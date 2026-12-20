@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>stellajot-ocr</AssemblyName>
+    <RootNamespace>StellaJot.OcrWorker</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <Version>0.1.0</Version>
+    <InformationalVersion>0.1.0-wp01</InformationalVersion>
+    <!-- Keep stdout reserved for the protocol; logs go to stderr. -->
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="RapidOcrNet" Version="4.2.0" />
+  </ItemGroup>
+
+  <!-- Offline model payload: copied next to the executable (models/), never downloaded at runtime. -->
+  <ItemGroup>
+    <None Include="..\..\models\**\*" Link="models\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="StellaJot.OcrWorker.Tests" />
+  </ItemGroup>
+
+  <!--
+    RapidOcrNet ships PP-OCRv5 Latin models and copies all of them to models/v5/ after Build/Publish.
+    StellaJot only uses the v5 classifier plus the v6 Tiny det/rec/dict set, so prune the unused
+    bundled v5 detector/recognizer/dictionary to keep the distribution small.
+  -->
+  <Target Name="PruneBundledV5ModelsBuild" AfterTargets="CopyModelsBuild">
+    <Delete Files="$(TargetDir)models\v5\ch_PP-OCRv5_mobile_det.onnx;$(TargetDir)models\v5\latin_PP-OCRv5_rec_mobile_infer.onnx;$(TargetDir)models\v5\ppocrv5_latin_dict.txt" />
+  </Target>
+  <Target Name="PruneBundledV5ModelsPublish" AfterTargets="CopyModelsPublish">
+    <Delete Files="$(PublishDir)models\v5\ch_PP-OCRv5_mobile_det.onnx;$(PublishDir)models\v5\latin_PP-OCRv5_rec_mobile_infer.onnx;$(PublishDir)models\v5\ppocrv5_latin_dict.txt" />
+  </Target>
+
+</Project>

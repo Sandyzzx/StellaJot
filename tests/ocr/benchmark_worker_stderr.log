@@ -1,0 +1,4 @@
+[2026-12-20T06:18:53.743Z] [info] protocol loop started (attachments_root=D:\StellaJot\tests\ocr, idle_timeout_sec=90)
+[2026-12-20T06:18:54.466Z] [info] ocr engine loaded (model=PP-OCRv6Tiny, version=pp-ocrv6-tiny)
+[2026-12-20T06:19:16.599Z] [info] unload request: was_loaded=True, unloaded=True
+[2026-12-20T06:19:18.107Z] [info] shutdown requested

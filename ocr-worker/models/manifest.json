@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "engine": {
+    "name": "RapidOcrNet",
+    "version": "4.2.0",
+    "license": "Apache-2.0",
+    "project_url": "https://github.com/BobLd/RapidOcrNet"
+  },
+  "model_set": "PP-OCRv6Tiny",
+  "model_version": "pp-ocrv6-tiny",
+  "options_preset": "PPOCRv6",
+  "target_arch": "win-x64",
+  "prepared_at": "2026-12-20",
+  "license_summary": "RapidOcrNet (Apache-2.0); RapidOCR redistribution (Apache-2.0); PaddleOCR PP-OCRv6 / PP-OCRv5 models (Apache-2.0).",
+  "files": [
+    {
+      "role": "det",
+      "path": "v6/PP-OCRv6_det_tiny.onnx",
+      "bytes": 1829618,
+      "sha256": "f42c0fbd294d95eac1a550e131b277dac97462c8025fa4b6c3cec1b7894bd3d5",
+      "source_url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/det/PP-OCRv6_det_tiny.onnx",
+      "license": "Apache-2.0",
+      "description": "PP-OCRv6 Tiny text detector (ONNX)"
+    },
+    {
+      "role": "rec",
+      "path": "v6/PP-OCRv6_rec_tiny.onnx",
+      "bytes": 4489813,
+      "sha256": "e16e242de5937ad92609223f19bc2aff3727ee40b095f996907c24749bad251b",
+      "source_url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv6/rec/PP-OCRv6_rec_tiny.onnx",
+      "license": "Apache-2.0",
+      "description": "PP-OCRv6 Tiny multilingual text recognizer (ONNX)"
+    },
+    {
+      "role": "dict",
+      "path": "v6/ppocrv6_tiny_dict.txt",
+      "bytes": 27156,
+      "sha256": "c5cbe34ef40c29c4df07ed012bf96569cb69a2d2a01a07027e9f13cb832bd9cd",
+      "source_url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv6/rec/PP-OCRv6_rec_tiny/ppocrv6_tiny_dict.txt",
+      "license": "Apache-2.0",
+      "description": "Character dictionary for the PP-OCRv6 Tiny recognizer (UTF-8)"
+    },
+    {
+      "role": "cls",
+      "path": "v5/ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx",
+      "bytes": 1018508,
+      "sha256": "54379ae5174d026780215fc748a7f31910dee36818e63d49e17dc598ecc82df7",
+      "source_url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/cls/ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx",
+      "license": "Apache-2.0",
+      "description": "PP-OCRv5 text-line orientation classifier shared by the v6 presets (ONNX)"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+# .NET build outputs
+bin/
+obj/
+ocr-worker/publish/
+**/TestResults/
+*.user
+.vs/
+
+# Test / tooling scratch
+__pycache__/
+*.pyc
+.pytest_cache/
+*.tmp

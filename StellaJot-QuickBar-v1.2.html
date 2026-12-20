@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星便签 · 快捷输入交互样例</title>
+<style>
+:root{color-scheme:light dark;--paper:#fffefa;--ink:#24242f;--sub:#666878;--line:#d9d9df;--violet:#5954cf;--base:#c4c3f4;--glint:#665cf1;--track:#f1f1f5;--shade:rgba(45,43,80,.09)}
+@media(prefers-color-scheme:dark){:root{--paper:#25252e;--ink:#f4f3fa;--sub:#b5b5c4;--line:#484853;--violet:#b0aaff;--base:#5c568e;--glint:#aaa4ff;--track:#33333f;--shade:rgba(0,0,0,.24)}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--foreground,var(--ink));font:14px/1.5 "Segoe UI","Microsoft YaHei UI",system-ui,sans-serif}
+main{max-width:540px;margin:0 auto;padding-block:12px}
+button,textarea{font:inherit;color:inherit}
+button{border:0;background:none;cursor:pointer;padding:0;border-radius:7px;white-space:nowrap}
+button:focus-visible{outline:2px solid var(--violet);outline-offset:2px}
+header,nav,footer,.entry,.control{display:flex;align-items:center}
+header,footer{justify-content:space-between;gap:10px}
+header{font-size:12px;color:var(--sub)}
+nav{gap:2px;background:var(--track);padding:3px;border-radius:10px}
+nav button{padding:4px 12px}
+nav button[aria-pressed=true]{background:var(--paper);color:var(--ink);box-shadow:0 1px 3px #17172412;font-weight:600}
+.entry{position:relative;gap:10px;margin:24px 0 16px;padding:10px 13px 10px 17px;min-height:52px;border-radius:16px;background:var(--paper);color:var(--ink);box-shadow:0 5px 19px var(--shade),0 1px 4px var(--shade)}
+.rim{position:absolute;inset:0;overflow:visible;pointer-events:none;width:100%;height:100%;fill:none}
+.rim rect{width:calc(100% - 2px);height:calc(100% - 2px);x:1px;y:1px;rx:15px;ry:15px}
+#edge{stroke:var(--line);stroke-width:1;transition:stroke .18s}
+.ai #edge{stroke:var(--base)}
+#arc{stroke:var(--glint);stroke-linecap:round;opacity:0;transition:opacity .18s}
+.ai #arc{opacity:1}
+#arc rect{animation:orbit 6.4s linear infinite;animation-play-state:paused;stroke-dashoffset:-18}
+.ai #arc rect{animation-play-state:running}
+.busy #arc{stroke:var(--violet)}
+@keyframes orbit{from{stroke-dashoffset:-18}to{stroke-dashoffset:-118}}
+.mark{width:19px;height:20px;flex:none;color:var(--sub)}
+.ai .mark,.ai .control{color:var(--violet)}
+.star,.ai .pen{display:none}
+.ai .star{display:block}
+textarea{display:block;resize:none;min-width:0;flex:1;background:none;border:0;outline:none;margin:0;padding:0;line-height:24px;max-height:144px;font-size:15px;caret-color:currentColor}
+textarea::placeholder{color:var(--sub);opacity:.92}
+.control{justify-content:center;height:30px;min-width:32px;padding:0 6px;font-size:12px;background:var(--track);color:var(--sub);align-self:flex-end}
+footer{align-items:baseline;color:var(--sub);font-size:12px;min-height:26px}
+#toggle{font-weight:500;color:var(--violet);padding:3px 1px}
+small{display:block;font-size:11px;color:var(--sub);margin-top:10px}
+[hidden]{display:none!important}
+@media(prefers-reduced-motion:reduce){#arc,#arc rect{display:none;animation:none}#edge{transition:none}}
+@media(forced-colors:active){#arc{display:none}.entry{outline:1px solid CanvasText}.entry:focus-within{outline:2px solid Highlight}}
+@media(max-width:400px){nav button{padding:4px 8px}footer{flex-wrap:wrap;gap:4px}.entry{margin:18px 0 12px}}
+</style>
+</head>
+<body>
+<main>
+<header><span>AI 介入模式</span><nav aria-label="切换介入模式">
+<button data-mode="smart" aria-pressed="false">智能</button>
+<button data-mode="manual" aria-pressed="true">按需</button>
+<button data-mode="local" aria-pressed="false">纯本地</button>
+</nav></header>
+<div class="entry ai" id="entry">
+<svg class="rim" aria-hidden="true"><rect id="edge"/><g id="arc"></g></svg>
+<svg class="mark" viewBox="0 0 24 24" aria-hidden="true">
+<path class="star" fill="currentColor" d="M10.4 2.2C11.65 9.15 12.9 10.65 19.6 12.2C12.9 13.75 11.65 15.2 10.4 22.2C9.15 15.2 7.9 13.75 1.2 12.2C7.9 10.65 9.15 9.15 10.4 2.2ZM19 1.2Q19.6 4.6 22.7 5.1Q19.6 5.6 19 9Q18.4 5.6 15.3 5.1Q18.4 4.6 19 1.2Z"/>
+<path class="pen" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" d="m4 16 12-12q1.5-1.5 3 0l1 1q1.5 1.5 0 3L8 20l-5 1ZM14 6l4 4"/>
+</svg>
+<textarea rows="1" id="text" spellcheck="false" aria-label="快捷输入" placeholder="想让我帮你做什么？"></textarea>
+<button id="send" class="control" aria-label="模拟提交"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4v6q0 2-2 2H4m4-4-4 4 4 4"/></svg></button>
+</div>
+<footer><span id="state" role="status" aria-live="polite"></span><button id="toggle">退出 AI</button></footer>
+<small>交互样例 · 不联网，不保存内容。输入文字后按 Enter 体验提交。</small>
+</main>
+<script>
+const $=s=>document.querySelector(s), box=$('#entry'), input=$('#text'), send=$('#send'), toggle=$('#toggle'), state=$('#state'), arrow=send.innerHTML;
+let mode='manual', active=true, busy=false, composing=false, timer;
+const layers=[[3.8,5,.08],[2.4,2.5,.11]];
+for(let i=1;i<=22;i++)layers.push([1.6,15*i/22,.32*Math.exp(-i/6)+.016]);
+for(const [w,len,alpha] of layers){
+ const r=document.createElementNS('http://www.w3.org/2000/svg','rect');
+ const x=15-len*.88;
+ for(const [k,v] of Object.entries({pathLength:100,'stroke-width':w,'stroke-dasharray':'0 '+x+' '+len+' '+(100-len-x),opacity:alpha}))r.setAttribute(k,v);
+ r.style.strokeLinecap='butt'; $('#arc').append(r)
+}
+function resize(){input.style.height='auto';input.style.height=Math.min(144,input.scrollHeight)+'px'}
+function paint(msg){
+ box.classList.toggle('ai',active||busy);box.classList.toggle('busy',busy);
+ input.readOnly=busy;
+ input.placeholder=active?'想让我帮你做什么？':'随手记点什么…';
+ input.setAttribute('aria-label',active?'AI 指令':'普通记录');
+ send.innerHTML=busy?'取消':arrow;send.setAttribute('aria-label',busy?'取消模拟处理':'模拟提交');
+ toggle.hidden=mode==='local'||busy;toggle.textContent=active?'退出 AI':'// 唤醒 AI';
+ state.textContent=msg||(busy?'正在处理 · Esc 取消':active?'已唤醒 · Enter 提交，Esc 退出':mode==='local'?'仅在本机记录，// 保留原样':mode==='smart'?'先保存在本机，再自动整理':'普通输入仅在本机保存');
+ document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===mode));
+ resize()
+}
+function end(msg){clearTimeout(timer);busy=false;active=false;paint(msg)}
+function flip(){active=!active;paint();input.focus()}
+function submit(){
+ if(busy){end('已取消模拟处理，原文保留');return}
+ if(!input.value.trim()){input.focus();paint('先输入一段文字');return}
+ if(!active&&mode!=='smart'){paint('模拟本地保存完成 · 原文留在框内');return}
+ busy=true;paint();timer=setTimeout(()=>end('模拟处理完成 · 原文留在框内'),2400)
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{if(mode!==b.dataset.mode){mode=b.dataset.mode;end()}input.focus()});
+toggle.onclick=flip;send.onclick=submit;
+input.oncompositionstart=()=>composing=true;input.oncompositionend=()=>composing=false;
+input.oninput=e=>{
+ if(!composing&&!e.isComposing&&!active&&mode!=='local'&&e.inputType==='insertText'&&e.data==='/'&&input.value==='//'){
+ input.value='';active=true
+ }
+ paint()
+};
+input.onkeydown=e=>{
+ if(composing||e.isComposing||e.keyCode===229)return;
+ if(e.key==='Escape'){e.preventDefault();if(busy)end('已取消模拟处理，原文保留');else if(active)flip();else input.blur()}
+ else if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!busy)submit()}
+ else if(e.key==='Backspace'&&!input.value&&active&&!busy){e.preventDefault();flip()}
+};
+document.addEventListener('visibilitychange',()=>{box.querySelectorAll('#arc rect').forEach(r=>r.style.animationPlayState=document.hidden?'paused':'')});
+paint();
+</script>
+</body></html>
