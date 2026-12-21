@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "reminder",
+  "description": "独立提醒窗接收提醒和事项变更事件。",
+  "windows": ["reminder"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

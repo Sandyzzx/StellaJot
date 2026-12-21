@@ -1,0 +1,824 @@
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::error::{ApiError, Result};
+
+pub const LATEST_SCHEMA_VERSION: i64 = 4;
+
+/// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
+pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
+    ("ai.mode", "\"local\""),
+    // WP-04：只保存非敏感配置与凭据引用/掩码；明文 API Key 仅存于系统凭据库。
+    ("ai.provider", "\"deepseek\""),
+    ("ai.base_url", "\"https://api.deepseek.com\""),
+    ("ai.model", "\"deepseek-flash\""),
+    ("ai.key_ref", "\"\""),
+    ("ai.key_mask", "\"\""),
+    ("ai.local_locked", "false"),
+    ("ai.auto_scope.history", "false"),
+    ("ai.auto_scope.ocr_text", "false"),
+    ("ai.auto_scope.background_prep", "false"),
+    ("assistant.auto_used_date", "\"\""),
+    ("assistant.auto_used_count", "0"),
+    ("assistant.ignore_state", "\"{}\""),
+    ("ocr.auto_enabled", "true"),
+    ("ocr.fold_text", "true"),
+    ("ocr.model_set", "\"PP-OCRv6Tiny\""),
+    ("ocr.model_version", "\"pp-ocrv6-tiny\""),
+    ("clipboard.watch", "false"),
+    ("schedule.rollover_hour", "4"),
+    ("schedule.carry_over_enabled", "true"),
+    ("schedule.prep_enabled", "false"),
+    ("assistant.quiet_start", "\"21:00\""),
+    ("assistant.quiet_end", "\"08:30\""),
+    ("assistant.auto_call_daily_limit", "20"),
+    ("window.appearance", "\"system\""),
+    ("window.theme", "\"starry\""),
+    ("window.reduce_motion", "\"system\""),
+    ("window.ai_orbit_seconds", "6"),
+    ("data.trash_retention_days", "30"),
+    ("data.backup_keep", "7"),
+    ("data.cloud_sync", "false"),
+    ("app.tz", "\"Asia/Shanghai\""),
+    ("policy_version", "1"),
+    // v1.3 阶段 A：登录启动、空闲收边、颜色设置与迁移快照指针
+    ("app.autostart", "false"),
+    ("app.idle_collapse_sec", "30"),
+    ("notes.colors", "[{\"id\":\"coral\",\"name\":\"珊瑚红\"},{\"id\":\"mint\",\"name\":\"薄荷绿\"},{\"id\":\"blue\",\"name\":\"雾蓝\"},{\"id\":\"amber\",\"name\":\"杏黄\"}]"),
+    ("notes.color_display", "\"dot\""),
+    ("notes.sort", "\"time\""),
+    ("migration.v13_snapshot", "\"\""),
+    ("migration.v13_migrated_at", "0"),
+    // A.1：提醒音效开关（默认开启，仅播放短提示音，不调整系统音量）
+    ("reminders.sound_enabled", "true"),
+];
+
+pub const MAIN_TABLES: &[&str] = &[
+    "notes",
+    "items",
+    "drafts",
+    "attachments",
+    "jobs",
+    "proposals",
+    "history",
+    "settings",
+    "window_states",
+    "search_docs",
+    "search_fts",
+    "reminder_events",
+];
+
+const MIGRATION_V1: &str = r#"
+CREATE TABLE notes (
+  id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '', day TEXT, color TEXT NOT NULL DEFAULT 'ivory',
+  local_only INTEGER NOT NULL DEFAULT 0, searchable INTEGER NOT NULL DEFAULT 1,
+  version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, deleted_at INTEGER
+);
+CREATE INDEX notes_day ON notes(day) WHERE deleted_at IS NULL;
+
+CREATE TABLE items (
+  id TEXT PRIMARY KEY NOT NULL, note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('todo','event')), title TEXT NOT NULL,
+  original_day TEXT, plan_day TEXT, starts_at INTEGER, ends_at INTEGER,
+  due_day TEXT, due_at INTEGER, remind_at INTEGER, tz TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','done','archived')),
+  completed_at INTEGER, manual_defers INTEGER NOT NULL DEFAULT 0,
+  series_id TEXT, occurrence_key TEXT, local_only INTEGER NOT NULL DEFAULT 0,
+  searchable INTEGER NOT NULL DEFAULT 1, version INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER,
+  CHECK(due_day IS NULL OR due_at IS NULL),
+  CHECK(kind <> 'event' OR starts_at IS NOT NULL),
+  CHECK(ends_at IS NULL OR (starts_at IS NOT NULL AND ends_at >= starts_at)),
+  UNIQUE(series_id, occurrence_key)
+);
+CREATE INDEX items_day ON items(status,plan_day) WHERE deleted_at IS NULL;
+CREATE INDEX items_due ON items(due_at) WHERE deleted_at IS NULL;
+CREATE INDEX items_remind ON items(remind_at) WHERE status='open' AND deleted_at IS NULL;
+
+CREATE TABLE drafts (
+  id TEXT PRIMARY KEY NOT NULL, owner_key TEXT NOT NULL UNIQUE, body TEXT NOT NULL,
+  context_json TEXT NOT NULL DEFAULT '{}', local_only INTEGER NOT NULL DEFAULT 0,
+  version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL
+);
+CREATE TABLE attachments (
+  id TEXT PRIMARY KEY NOT NULL, note_id TEXT REFERENCES notes(id),
+  draft_id TEXT REFERENCES drafts(id), rel_path TEXT NOT NULL UNIQUE,
+  digest TEXT NOT NULL, ocr_status TEXT NOT NULL DEFAULT 'queued',
+  ocr_raw TEXT, ocr_edited TEXT, lines_json TEXT, model_version TEXT,
+  version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, deleted_at INTEGER,
+  CHECK((note_id IS NULL) <> (draft_id IS NULL))
+);
+CREATE INDEX attachments_note ON attachments(note_id);
+
+CREATE TABLE jobs (
+  id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('ocr','agent')),
+  trigger_kind TEXT NOT NULL, scope_json TEXT NOT NULL, policy_version INTEGER NOT NULL,
+  dedup_key TEXT NOT NULL UNIQUE, state TEXT NOT NULL DEFAULT 'queued',
+  attempts INTEGER NOT NULL DEFAULT 0, error_code TEXT, updated_at INTEGER NOT NULL
+);
+CREATE TABLE proposals (
+  id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL,
+  target_kind TEXT NOT NULL CHECK(target_kind IN ('note','item','selection','request')),
+  target_id TEXT NOT NULL, base_version INTEGER NOT NULL, anchor_json TEXT,
+  sources_json TEXT NOT NULL DEFAULT '[]', patch_json TEXT NOT NULL,
+  reason TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL,
+  expires_at INTEGER
+);
+CREATE INDEX proposals_target ON proposals(target_kind,target_id,status);
+
+CREATE TABLE history (
+  operation_id TEXT NOT NULL, batch_id TEXT NOT NULL, actor TEXT NOT NULL,
+  target_kind TEXT NOT NULL, target_id TEXT NOT NULL, before_version INTEGER,
+  after_version INTEGER, delta_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+  PRIMARY KEY(operation_id,target_kind,target_id)
+);
+CREATE INDEX history_batch ON history(batch_id);
+CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value_json TEXT NOT NULL);
+CREATE TABLE window_states (
+  label TEXT PRIMARY KEY NOT NULL, monitor_id TEXT NOT NULL, geometry_json TEXT NOT NULL,
+  view_json TEXT NOT NULL, updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE search_docs (
+  id INTEGER PRIMARY KEY, source_kind TEXT NOT NULL, source_id TEXT NOT NULL,
+  normalized TEXT NOT NULL, source_version INTEGER NOT NULL,
+  UNIQUE(source_kind,source_id)
+);
+CREATE VIRTUAL TABLE search_fts USING fts5(
+  normalized, content='search_docs', content_rowid='id', tokenize='trigram'
+);
+CREATE TRIGGER search_insert AFTER INSERT ON search_docs BEGIN
+  INSERT INTO search_fts(rowid,normalized) VALUES(new.id,new.normalized);
+END;
+CREATE TRIGGER search_delete AFTER DELETE ON search_docs BEGIN
+  INSERT INTO search_fts(search_fts,rowid,normalized)
+  VALUES('delete',old.id,old.normalized);
+END;
+CREATE TRIGGER search_update AFTER UPDATE ON search_docs BEGIN
+  INSERT INTO search_fts(search_fts,rowid,normalized)
+  VALUES('delete',old.id,old.normalized);
+  INSERT INTO search_fts(rowid,normalized) VALUES(new.id,new.normalized);
+END;
+
+-- 内部表：整次请求幂等结果与迁移版本（不属于业务主表）。
+CREATE TABLE operations (
+  operation_id TEXT PRIMARY KEY NOT NULL,
+  batch_id TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+"#;
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 在已配置好 PRAGMA 的连接上执行迁移；返回当前 schema 版本。
+pub fn migrate(conn: &mut Connection) -> Result<i64> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+           version INTEGER PRIMARY KEY NOT NULL,
+           applied_at INTEGER NOT NULL,
+           description TEXT NOT NULL DEFAULT ''
+         );",
+    )?;
+
+    let current: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+
+    if current > LATEST_SCHEMA_VERSION {
+        return Err(ApiError::new(
+            "STORAGE_ERROR",
+            format!(
+                "数据库 schema 版本 {current} 高于当前应用支持的 {LATEST_SCHEMA_VERSION}，请升级应用。"
+            ),
+        ));
+    }
+
+    if current < 1 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V1)?;
+        for (key, value_json) in DEFAULT_SETTINGS {
+            tx.execute(
+                "INSERT OR IGNORE INTO settings(key, value_json) VALUES(?1, ?2)",
+                params![key, value_json],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(1, ?1, 'v1 附录 A 主表、FTS5 trigram 触发器与附录 B 默认设置')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 1)?;
+        tx.commit()?;
+    }
+
+    if current < 2 {
+        let tx = conn.transaction()?;
+        tx.execute_batch("ALTER TABLE notes ADD COLUMN completed_at INTEGER;")?;
+        tx.execute("INSERT INTO schema_migrations(version, applied_at, description) VALUES(2, ?1, '便签完成时间')", params![now_ms()])?;
+        tx.pragma_update(None, "user_version", 2)?;
+        tx.commit()?;
+    }
+
+    if current < 3 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE notes ADD COLUMN legacy_resident INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE notes ADD COLUMN legacy_resident_at INTEGER;
+             ALTER TABLE notes ADD COLUMN legacy_title TEXT;
+             ALTER TABLE notes ADD COLUMN v13_migrated INTEGER NOT NULL DEFAULT 0;",
+        )?;
+        apply_v13_data_migration(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(3, ?1, 'v1.3：旧标题并入正文、旧常驻按创建日归档并保留原常驻标记')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 3)?;
+        tx.commit()?;
+    }
+
+    if current < 4 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE items ADD COLUMN remind_offset_min INTEGER;
+             CREATE TABLE IF NOT EXISTS reminder_events (
+               key TEXT PRIMARY KEY NOT NULL,
+               item_id TEXT NOT NULL,
+               remind_at INTEGER NOT NULL,
+               state TEXT NOT NULL DEFAULT 'pending',
+               created_at INTEGER NOT NULL,
+               last_attempt_at INTEGER,
+               display_count INTEGER NOT NULL DEFAULT 0,
+               displayed_at INTEGER,
+               resolved_at INTEGER,
+               receipt TEXT,
+               last_error TEXT,
+               UNIQUE(item_id, remind_at)
+             );
+             CREATE INDEX IF NOT EXISTS reminder_events_state ON reminder_events(state, remind_at);
+             CREATE INDEX IF NOT EXISTS reminder_events_item ON reminder_events(item_id, state);",
+        )?;
+        // A.1：旧值 0 / "manual" 明确迁移为仅手动；新增「立即」使用独立值 "instant"。
+        tx.execute(
+            "UPDATE settings SET value_json='\"manual\"' WHERE key='app.idle_collapse_sec' AND (value_json='0' OR value_json='\"manual\"')",
+            [],
+        )?;
+        // 旧版外观 dark 迁移到暮紫主题，其余迁移到默认星夜奶黄。
+        tx.execute(
+            "INSERT OR IGNORE INTO settings(key, value_json) VALUES('window.theme',
+               CASE WHEN (SELECT value_json FROM settings WHERE key='window.appearance')='\"dark\"' THEN '\"dusk\"' ELSE '\"starry\"' END)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(4, ?1, 'A.1：相对提醒偏移、持久化提醒事件队列与仅手动收边值迁移')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 4)?;
+        tx.commit()?;
+    }
+
+    // 可重复执行：即使 schema 已是 v4，仍有未迁移标记的旧行时安全补做（每条只处理一次）。
+    let pending: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM notes WHERE v13_migrated = 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    if pending > 0 {
+        let tx = conn.transaction()?;
+        apply_v13_data_migration(&tx)?;
+        tx.commit()?;
+    }
+
+    // 为旧库补齐后续版本新增的非敏感默认设置（INSERT OR IGNORE 不覆盖已有值）。
+    for (key, value_json) in DEFAULT_SETTINGS {
+        conn.execute(
+            "INSERT OR IGNORE INTO settings(key, value_json) VALUES(?1, ?2)",
+            params![key, value_json],
+        )?;
+    }
+
+    let version: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(version)
+}
+
+
+/// 旧版数据升级前是否需要在数据目录建立可回退快照。
+/// 空库/新建库不需要；只有已存在 schema_migrations 且版本低于 v3 的旧库才触发。
+pub fn needs_v13_snapshot(conn: &Connection) -> bool {
+    let has_migrations: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    if has_migrations == 0 {
+        return false;
+    }
+    let current: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    current > 0 && current < 3
+}
+
+fn copy_dir_safe(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        if name == ".tmp" {
+            continue;
+        }
+        let destination = to.join(&name);
+        if path.is_dir() {
+            copy_dir_safe(&path, &destination)?;
+        } else if path.is_file() {
+            std::fs::copy(&path, &destination)?;
+        }
+    }
+    Ok(())
+}
+
+/// 在数据迁移前建立完整可回退快照：SQLite 一致性副本 + 附件目录原样副本 + 清单。
+/// 快照写入 `data_dir/snapshots/pre-v1.3-*`，失败时返回错误并阻止迁移继续。
+pub fn create_v13_snapshot(conn: &Connection, data_dir: &Path) -> Result<Option<PathBuf>> {
+    if !needs_v13_snapshot(conn) {
+        return Ok(None);
+    }
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let short = uuid::Uuid::new_v4().to_string();
+    let root = data_dir.join("snapshots");
+    std::fs::create_dir_all(&root)?;
+    let snapshot_dir = root.join(format!("pre-v1.3-{stamp}-{}", &short[..8]));
+    std::fs::create_dir_all(&snapshot_dir)?;
+    let db_file = snapshot_dir.join("stellajot.db");
+    {
+        let mut dest = Connection::open(&db_file)?;
+        let backup = rusqlite::backup::Backup::new(conn, &mut dest)?;
+        backup.run_to_completion(128, Duration::from_millis(5), None)?;
+        drop(backup);
+        dest.pragma_update(None, "journal_mode", "DELETE")?;
+    }
+    copy_dir_safe(&data_dir.join("attachments"), &snapshot_dir.join("attachments"))?;
+    let old_version: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let manifest = serde_json::json!({
+        "kind": "pre-v1.3-migration",
+        "createdAt": now_ms(),
+        "schemaVersion": old_version,
+        "dbFile": "stellajot.db",
+        "attachmentsIncluded": true,
+    });
+    std::fs::write(
+        snapshot_dir.join("snapshot_manifest.json"),
+        serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    Ok(Some(snapshot_dir))
+}
+
+fn apply_v13_data_migration(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    use crate::storage::models::{note_from_row, NOTE_COLS};
+    use crate::storage::writer::sync_note_doc;
+    let tz_name: String = tx
+        .query_row(
+            "SELECT value_json FROM settings WHERE key='app.tz'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .and_then(|raw| serde_json::from_str::<String>(&raw).ok())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| crate::util::DEFAULT_TZ.to_string());
+    let tz = crate::util::parse_tz(&tz_name).unwrap_or(chrono_tz::Asia::Shanghai);
+    let rows: Vec<(String, String, String, Option<String>, i64, i64, Option<i64>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, title, body, day, created_at, legacy_resident, legacy_resident_at
+             FROM notes WHERE v13_migrated = 0",
+        )?;
+        let mapped = stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+            ))
+        })?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (id, title, body, day, created_at, legacy_resident, legacy_resident_at) in rows {
+        let mut next_body = body.clone();
+        let legacy_title = if !title.trim().is_empty() {
+            let first_line = next_body.lines().next().unwrap_or("");
+            if next_body.trim().is_empty() {
+                next_body = title.clone();
+            } else if first_line.trim() != title.trim() {
+                next_body = format!("{title}\n{next_body}");
+            }
+            Some(title.clone())
+        } else {
+            None
+        };
+        let mut next_day = day.clone();
+        let mut is_legacy_resident = legacy_resident != 0;
+        if day.is_none() {
+            is_legacy_resident = true;
+            // 时间戳可判定（2000..2100）才按原创建日归档，否则保留未定日期。
+            if (946_684_800_000..=4_102_444_800_000).contains(&created_at) {
+                next_day = Some(crate::util::local_date(created_at, tz));
+            }
+        }
+        let resident_at = if is_legacy_resident {
+            legacy_resident_at.or(Some(created_at))
+        } else {
+            legacy_resident_at
+        };
+        tx.execute(
+            "UPDATE notes SET title='', body=?1, day=?2, legacy_resident=?3, legacy_resident_at=?4,
+                    legacy_title=COALESCE(legacy_title, ?5), v13_migrated=1
+             WHERE id=?6",
+            params![
+                next_body,
+                next_day,
+                if is_legacy_resident { 1 } else { 0 },
+                resident_at,
+                legacy_title,
+                id
+            ],
+        )?;
+        let sql = format!("SELECT {NOTE_COLS} FROM notes WHERE id=?1");
+        if let Some(note) = tx
+            .query_row(&sql, params![id], note_from_row)
+            .optional()?
+        {
+            sync_note_doc(tx, &note)?;
+        }
+    }
+    // 标记剩余所有旧行已处理（例如无标题、有日期的普通旧便签）。
+    tx.execute("UPDATE notes SET v13_migrated = 1 WHERE v13_migrated = 0", [])?;
+    Ok(())
+}
+
+pub fn schema_version(conn: &Connection) -> Result<i64> {
+    let version: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Database;
+    use tempfile::tempdir;
+
+    #[test]
+    fn migration_creates_all_tables_triggers_and_defaults() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(dir.path().join("test.db"), dir.path()).unwrap();
+        let conn = db.conn();
+
+        // WAL / FK / busy_timeout
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode.to_lowercase(), "wal");
+        let fk: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fk, 1);
+        let timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(timeout, 5000);
+
+        // 11 张主表
+        for table in MAIN_TABLES {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view') AND name = ?1",
+                    params![table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "缺少主表 {table}");
+        }
+
+        // 3 个 FTS5 同步触发器
+        let triggers: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('search_insert','search_delete','search_update')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(triggers, 3);
+
+        // schema_migrations 版本
+        assert_eq!(schema_version(&conn).unwrap(), LATEST_SCHEMA_VERSION);
+
+        // 附录 B 默认设置
+        let settings: Vec<(String, String)> = conn
+            .prepare("SELECT key, value_json FROM settings")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let map: std::collections::HashMap<_, _> = settings.into_iter().collect();
+        assert_eq!(map.get("ai.mode").map(String::as_str), Some("\"local\""));
+        assert_eq!(map.get("policy_version").map(String::as_str), Some("1"));
+        assert_eq!(
+            map.get("schedule.rollover_hour").map(String::as_str),
+            Some("4")
+        );
+        assert_eq!(
+            map.get("schedule.carry_over_enabled").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            map.get("data.trash_retention_days").map(String::as_str),
+            Some("30")
+        );
+        assert_eq!(map.get("data.backup_keep").map(String::as_str), Some("7"));
+        assert_eq!(
+            map.get("assistant.quiet_start").map(String::as_str),
+            Some("\"21:00\"")
+        );
+        assert_eq!(
+            map.get("assistant.auto_call_daily_limit").map(String::as_str),
+            Some("20")
+        );
+        assert_eq!(map.get("app.autostart").map(String::as_str), Some("false"));
+        assert_eq!(map.get("app.idle_collapse_sec").map(String::as_str), Some("30"));
+        assert_eq!(map.get("notes.color_display").map(String::as_str), Some("\"dot\""));
+        assert_eq!(map.get("notes.sort").map(String::as_str), Some("\"time\""));
+        let colors: serde_json::Value =
+            serde_json::from_str(map.get("notes.colors").expect("notes.colors")).unwrap();
+        assert_eq!(colors.as_array().map(Vec::len), Some(4));
+        assert_eq!(map.len(), DEFAULT_SETTINGS.len());
+
+        // FTS5 trigram 可用性：插入投影自动同步，删除触发器可清理
+        conn.execute(
+            "INSERT INTO search_docs(source_kind, source_id, normalized, source_version) VALUES('note','n1','周五前请老王确认报价单',1)",
+            [],
+        )
+        .unwrap();
+        let hit: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH '\"确认报价\"'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hit, 1);
+        conn.execute("DELETE FROM search_docs WHERE source_id='n1'", [])
+            .unwrap();
+        let after: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH '\"确认报价\"'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(after, 0);
+    }
+
+    #[test]
+    fn constraints_reject_inconsistent_items() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(dir.path().join("test.db"), dir.path()).unwrap();
+        let conn = db.conn();
+        // due_day 与 due_at 互斥
+        let err = conn.execute(
+            "INSERT INTO items(id,kind,title,starts_at,due_day,due_at,tz,created_at,updated_at) VALUES('i1','event','x',100,'2026-12-20',100,'Asia/Shanghai',1,1)",
+            [],
+        );
+        assert!(err.is_err());
+        // event 必须有 starts_at
+        let err = conn.execute(
+            "INSERT INTO items(id,kind,title,tz,created_at,updated_at) VALUES('i2','event','x','Asia/Shanghai',1,1)",
+            [],
+        );
+        assert!(err.is_err());
+        // 外键
+        let err = conn.execute(
+            "INSERT INTO items(id,note_id,kind,title,tz,created_at,updated_at) VALUES('i3','missing','todo','x','Asia/Shanghai',1,1)",
+            [],
+        );
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn v13_migration_snapshots_first_and_moves_legacy_titles_and_residents_idempotently() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(MIGRATION_V1).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE notes ADD COLUMN completed_at INTEGER;
+                 CREATE TABLE IF NOT EXISTS schema_migrations (
+                   version INTEGER PRIMARY KEY NOT NULL,
+                   applied_at INTEGER NOT NULL,
+                   description TEXT NOT NULL DEFAULT ''
+                 );
+                 INSERT INTO schema_migrations(version, applied_at, description) VALUES(1, 1, 'v1');
+                 INSERT INTO schema_migrations(version, applied_at, description) VALUES(2, 2, 'v2');",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO settings(key,value_json) VALUES('app.tz','\"Asia/Shanghai\"')",
+                [],
+            )
+            .unwrap();
+            let created = crate::util::local_ms(
+                "2026-12-01",
+                Some("12:00"),
+                crate::util::parse_tz("Asia/Shanghai").unwrap(),
+            )
+            .unwrap();
+            let insert = "INSERT INTO notes(id,title,body,day,color,local_only,searchable,version,created_at,updated_at,deleted_at,completed_at) VALUES(?1,?2,?3,?4,?5,?6,1,1,?7,?7,NULL,NULL)";
+            conn.execute(insert, params!["n1", "标题甲", "正文甲", Some("2026-12-20"), "sage", 1i64, created]).unwrap();
+            conn.execute(insert, params!["n2", "标题乙", "标题乙\n正文乙", Some("2026-12-20"), "ivory", 0i64, created]).unwrap();
+            conn.execute(insert, params!["n3", "只有标题", "", Some("2026-12-20"), "ivory", 0i64, created]).unwrap();
+            conn.execute(insert, params!["n4", "", "旧常驻正文", Option::<String>::None, "apricot", 1i64, created]).unwrap();
+            conn.execute(insert, params!["n5", "旧常驻标题", "无日期正文", Option::<String>::None, "mist", 0i64, 0i64]).unwrap();
+        }
+
+        let db = Database::open(&db_path, dir.path()).unwrap();
+        // 迁移前快照存在，且快照内保留旧标题/旧常驻原始数据。
+        let snapshots_root = dir.path().join("snapshots");
+        let snapshot_dirs: Vec<_> = std::fs::read_dir(&snapshots_root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
+            .collect();
+        assert_eq!(snapshot_dirs.len(), 1);
+        let snapshot_db = snapshot_dirs[0].join("stellajot.db");
+        assert!(snapshot_db.is_file());
+        assert!(snapshot_dirs[0].join("snapshot_manifest.json").is_file());
+        {
+            let snap = Connection::open(&snapshot_db).unwrap();
+            let old_body: String = snap
+                .query_row("SELECT body FROM notes WHERE id='n1'", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(old_body, "正文甲");
+            let old_resident_day: Option<String> = snap
+                .query_row("SELECT day FROM notes WHERE id='n4'", [], |row| row.get(0))
+                .unwrap();
+            assert!(old_resident_day.is_none());
+        }
+        let snapshot_setting = db.get_setting_json("migration.v13_snapshot").unwrap().unwrap();
+        assert!(!snapshot_setting.as_str().unwrap_or("").is_empty());
+
+        let n1 = db.get_note("n1").unwrap();
+        assert_eq!(n1.body, "标题甲\n正文甲");
+        assert!(n1.title.is_empty());
+        assert_eq!(n1.legacy_title.as_deref(), Some("标题甲"));
+        assert_eq!(n1.color, "sage");
+        assert!(n1.local_only);
+        assert!(!n1.legacy_resident);
+
+        let n2 = db.get_note("n2").unwrap();
+        assert_eq!(n2.body, "标题乙\n正文乙");
+        let n3 = db.get_note("n3").unwrap();
+        assert_eq!(n3.body, "只有标题");
+        let exported = db.export_day("2026-12-20", n3.created_at).unwrap();
+        let md = std::fs::read_to_string(exported.path).unwrap();
+        assert_eq!(md.matches("标题乙").count(), 1);
+        assert_eq!(md.matches("只有标题").count(), 1);
+        assert!(!md.contains("标题甲"));
+
+        let n4 = db.get_note("n4").unwrap();
+        let expected_day = crate::util::local_date(
+            n4.legacy_resident_at.expect("原常驻创建时间"),
+            crate::util::parse_tz("Asia/Shanghai").unwrap(),
+        );
+        assert_eq!(n4.day.as_deref(), Some(expected_day.as_str()));
+        assert!(n4.legacy_resident);
+        let page = db.list_notes_with_legacy(1, 0).unwrap();
+        assert!(page.iter().any(|n| n.id == "n4"));
+        assert!(page.iter().any(|n| n.id == "n5"));
+        assert_eq!(n4.color, "apricot");
+        assert!(n4.local_only);
+        assert_eq!(n4.body, "旧常驻正文");
+
+        let n5 = db.get_note("n5").unwrap();
+        assert_eq!(n5.day, None, "不可判定创建日的旧常驻进入未定日期");
+        assert!(n5.legacy_resident);
+        assert_eq!(n5.body, "旧常驻标题\n无日期正文");
+        assert_eq!(n5.color, "mist");
+        drop(db);
+
+        // 重复打开：只追加一次标题，不重复建立快照。
+        let db2 = Database::open(&db_path, dir.path()).unwrap();
+        assert_eq!(db2.get_note("n1").unwrap().body, "标题甲\n正文甲");
+        assert_eq!(db2.get_note("n5").unwrap().body, "旧常驻标题\n无日期正文");
+        let snapshot_count = std::fs::read_dir(&snapshots_root).unwrap().count();
+        assert_eq!(snapshot_count, 1);
+        // 新便签不会被迁移改写。
+        let fresh = db2
+            .create_note(
+                "fresh",
+                crate::storage::models::CreateNoteInput {
+                    title: String::new(),
+                    body: "新正文".into(),
+                    day: Some("2026-12-21".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(fresh.body, "新正文");
+        assert_eq!(fresh.color, "none");
+        assert!(!fresh.legacy_resident);
+        assert_eq!(fresh.legacy_title, None);
+    }
+
+    #[test]
+    fn v4_migration_adds_reminder_events_and_migrates_old_idle_zero_to_manual_and_dark_appearance() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("v3.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(MIGRATION_V1).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE notes ADD COLUMN completed_at INTEGER;
+                 ALTER TABLE notes ADD COLUMN legacy_resident INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE notes ADD COLUMN legacy_resident_at INTEGER;
+                 ALTER TABLE notes ADD COLUMN legacy_title TEXT;
+                 ALTER TABLE notes ADD COLUMN v13_migrated INTEGER NOT NULL DEFAULT 1;
+                 CREATE TABLE IF NOT EXISTS schema_migrations (
+                   version INTEGER PRIMARY KEY NOT NULL,
+                   applied_at INTEGER NOT NULL,
+                   description TEXT NOT NULL DEFAULT ''
+                 );
+                 INSERT INTO schema_migrations(version, applied_at, description) VALUES(1, 1, 'v1');
+                 INSERT INTO schema_migrations(version, applied_at, description) VALUES(2, 2, 'v2');
+                 INSERT INTO schema_migrations(version, applied_at, description) VALUES(3, 3, 'v3');
+                 INSERT INTO settings(key,value_json) VALUES('app.idle_collapse_sec','0');
+                 INSERT INTO settings(key,value_json) VALUES('window.appearance','\"dark\"');",
+            )
+            .unwrap();
+        }
+        let db = Database::open(&db_path, dir.path()).unwrap();
+        assert_eq!(schema_version(&db.conn()).unwrap(), 4);
+        assert_eq!(
+            db.get_setting_json("app.idle_collapse_sec").unwrap(),
+            Some(serde_json::json!("manual"))
+        );
+        assert_eq!(
+            db.get_setting_json("window.theme").unwrap(),
+            Some(serde_json::json!("dusk"))
+        );
+        assert_eq!(
+            db.get_setting_json("reminders.sound_enabled").unwrap(),
+            Some(serde_json::json!(true))
+        );
+        // 重复打开保持幂等。
+        drop(db);
+        let db2 = Database::open(&db_path, dir.path()).unwrap();
+        assert_eq!(
+            db2.get_setting_json("app.idle_collapse_sec").unwrap(),
+            Some(serde_json::json!("manual"))
+        );
+        assert_eq!(
+            db2.get_setting_json("window.theme").unwrap(),
+            Some(serde_json::json!("dusk"))
+        );
+    }
+}

@@ -1,0 +1,160 @@
+/* 星便签 StellaJot · 设计令牌（对齐 StellaJot-v1.2.md §4.2） */
+
+:root {
+  color-scheme: light;
+
+  --font-sans: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", "SFMono-Regular", monospace;
+
+  /* 布局与形状 */
+  --radius-float: 16px;
+  --radius-card: 10px;
+  --radius-btn: 6px;
+  --radius-pill: 999px;
+  --motion-fast: 180ms;
+  --motion-ease: ease;
+
+  /* 底座与文字 */
+  --bg-app: #f3f1ea;
+  --bg-panel: #fbfaf5;
+  --bg-elevated: #fffefa;
+  --surface: #fffefa;
+  --surface-muted: #f4f2ec;
+  --track: #f1f1f5;
+  --shade: rgba(45, 43, 80, 0.09);
+  --ink: #1c1e24;
+  --ink-sub: #626977;
+  --ink-faint: #8e94a3;
+  --line: #d9d9df;
+  --line-soft: #e9e8ee;
+
+  /* 便签纸色 4 套 */
+  --paper-ivory: #fcf9f0;
+  --paper-mist: #f1f3f6;
+  --paper-sage: #edf5ea;
+  --paper-apricot: #fdf0e1;
+  --paper-ink: #1c1e24;
+
+  /* 语义色 */
+  --violet: #5954cf;
+  --violet-soft: rgba(102, 92, 241, 0.1);
+  --ai-base: #c4c3f4;
+  --ai-glint: #665cf1;
+  --ai-glow: rgba(102, 92, 241, 0.16);
+  --orbit-duration: 6.4s;
+  --ok: #2f7a4e;
+  --ok-soft: rgba(47, 122, 78, 0.12);
+  --warn: #a8691a;
+  --warn-soft: rgba(168, 105, 26, 0.13);
+  --danger: #b5384a;
+  --danger-soft: rgba(181, 56, 74, 0.1);
+  --amber-dot: #d18a2e;
+  --focus: #665cf1;
+  --shadow-float: 0 5px 19px var(--shade), 0 1px 4px var(--shade);
+  --shadow-card: 0 1px 3px rgba(23, 23, 36, 0.08);
+  --overlay: rgba(24, 25, 34, 0.32);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-app: #18191f;
+  --bg-panel: #1e2027;
+  --bg-elevated: #25252e;
+  --surface: #25252e;
+  --surface-muted: #2b2c36;
+  --track: #33333f;
+  --shade: rgba(0, 0, 0, 0.24);
+  --ink: #eceef2;
+  --ink-sub: #b5b5c4;
+  --ink-faint: #8b8b9b;
+  --line: #484853;
+  --line-soft: #353642;
+
+  --paper-ivory: #23262e;
+  --paper-mist: #262b33;
+  --paper-sage: #232b25;
+  --paper-apricot: #2f2821;
+  --paper-ink: #eceef2;
+
+  --violet: #b0aaff;
+  --violet-soft: rgba(170, 164, 255, 0.14);
+  --ai-base: #5c568e;
+  --ai-glint: #aaa4ff;
+  --ai-glow: rgba(170, 164, 255, 0.18);
+  --ok: #7bd3a1;
+  --ok-soft: rgba(123, 211, 161, 0.14);
+  --warn: #e2b06a;
+  --warn-soft: rgba(226, 176, 106, 0.14);
+  --danger: #f08a98;
+  --danger-soft: rgba(240, 138, 152, 0.14);
+  --amber-dot: #e7a34d;
+  --focus: #aaa4ff;
+  --shadow-float: 0 6px 22px rgba(0, 0, 0, 0.38), 0 1px 4px rgba(0, 0, 0, 0.28);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.24);
+  --overlay: rgba(0, 0, 0, 0.52);
+}
+
+/* 应用级减少动效开关（设置 → 外观与快捷键 → 减少动效） */
+:root[data-reduce-motion="true"] *,
+:root[data-reduce-motion="true"] *::before,
+:root[data-reduce-motion="true"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+:root[data-reduce-motion="true"] .orbit-arc {
+  display: none !important;
+}
+
+/* 跟随系统减少动效 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .orbit-arc {
+    display: none !important;
+  }
+
+  .orbit-rim .orbit-edge {
+    transition: none;
+  }
+}
+
+/* 高对比度 / 强制颜色模式：保留星标与静态边线，使用系统焦点色 */
+@media (forced-colors: active) {
+  .orbit-arc {
+    display: none !important;
+  }
+
+  .orbit-rim .orbit-edge {
+    stroke: CanvasText;
+  }
+
+  .entry,
+  .note-card,
+  .panel,
+  .card {
+    border: 1px solid CanvasText;
+  }
+
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    forced-color-adjust: auto;
+  }
+}

@@ -164,3 +164,14 @@ internal sealed class ShutdownResponse
     [JsonPropertyName("shutting_down")]
     public bool ShuttingDown { get; init; } = true;
 }
+
+/// <summary>System.Text.Json source-generation context for all protocol messages (trim/AOT safe).</summary>
+[JsonSourceGenerationOptions(WriteIndented = false)]
+[JsonSerializable(typeof(OcrSuccessResponse))]
+[JsonSerializable(typeof(FailureResponse))]
+[JsonSerializable(typeof(HealthResponse))]
+[JsonSerializable(typeof(UnloadResponse))]
+[JsonSerializable(typeof(ShutdownResponse))]
+internal sealed partial class ProtocolJsonContext : JsonSerializerContext
+{
+}

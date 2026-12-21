@@ -1,0 +1,9 @@
+# These files are verified byte-for-byte on Windows as well as on Unix.
+/StellaJot-v1.2.md text eol=lf
+/StellaJot-design-review.md text eol=lf
+/StellaJot-QuickBar-v1.2.html text eol=lf
+/ocr-worker/models/**/*.txt text eol=lf
+*.onnx binary
+*.png binary
+*.ico binary
+*.icns binary

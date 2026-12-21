@@ -1,0 +1,2852 @@
+//! 桌面窗口壳：多窗口路由、单一系统托盘、全局快捷键、多屏几何自愈与窗口状态持久化。
+//!
+//! 纯函数 `clamp_geometry_to_work_area` 独立于 Tauri 运行时，可在单元测试中直接覆盖
+//! 原屏正常、副屏拔出回主屏、负坐标与超宽超界等场景。
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
+
+use crate::error::{ApiError, Result};
+use crate::storage::models::{WindowState, WINDOW_STATE_COLS};
+use crate::storage::Database;
+use crate::util::now_ms;
+use crate::AppState;
+
+// ---------------------------------------------------------------- 纯几何模型与限幅
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkArea {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorDescriptor {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    pub work_area: WorkArea,
+    #[serde(default)]
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowGeometry {
+    pub monitor_id: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClampedGeometry {
+    pub monitor_id: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub adjusted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoredWindow {
+    pub label: String,
+    pub geometry: ClampedGeometry,
+}
+
+// ---------------------------------------------------------------- 右侧停靠与缩边（WP-06）
+
+/// 主面板右侧停靠默认宽度（逻辑像素，A.1 推荐 320，允许 320–520；旧手调宽度保留）。
+pub const MAIN_DOCK_WIDTH: f64 = 320.0;
+/// 主面板展开宽度合法区间。
+pub const MAIN_DOCK_MIN_WIDTH: f64 = 320.0;
+pub const MAIN_DOCK_MAX_WIDTH: f64 = 520.0;
+/// 主面板默认高度（逻辑像素；停靠时高度取显示器工作区高度）。
+pub const MAIN_DOCK_DEFAULT_HEIGHT: f64 = 780.0;
+/// 缩边拉手条窗口宽度（逻辑像素；可见拉手 6px，命中区 12px）。
+pub const DOCK_COLLAPSED_WIDTH: f64 = 12.0;
+/// 缩边拉手条高度（逻辑像素）。
+pub const DOCK_COLLAPSED_HEIGHT: f64 = 96.0;
+/// 缩边拉手条宽度合法区间。
+pub const DOCK_COLLAPSED_MIN_WIDTH: f64 = 12.0;
+pub const DOCK_COLLAPSED_MAX_WIDTH: f64 = 16.0;
+/// 拉手初始相对高度（约屏幕三分之一处）。
+pub const DOCK_HANDLE_DEFAULT_FRACTION: f64 = 1.0 / 3.0;
+
+/// 快捷浮窗初始与最小尺寸（逻辑像素）：A.1 默认 440×96。
+pub const QUICK_BAR_DEFAULT_WIDTH: f64 = 440.0;
+pub const QUICK_BAR_DEFAULT_HEIGHT: f64 = 96.0;
+pub const QUICK_BAR_MIN_WIDTH: f64 = 320.0;
+pub const QUICK_BAR_MIN_HEIGHT: f64 = 96.0;
+/// 快捷浮窗自动高度上限（实际还会被当前工作区高度限制）。
+pub const QUICK_BAR_MAX_HEIGHT: f64 = 900.0;
+
+/// 独立提醒小窗尺寸与边距（逻辑像素）。
+pub const REMINDER_WINDOW_WIDTH: f64 = 308.0;
+pub const REMINDER_WINDOW_HEIGHT: f64 = 140.0;
+pub const REMINDER_WINDOW_EXPANDED_HEIGHT: f64 = 360.0;
+pub const REMINDER_WINDOW_MARGIN: f64 = 16.0;
+
+/// 提醒窗是否处于展开列表状态（用于重排/多屏自愈）。
+static REMINDER_WINDOW_EXPANDED: AtomicBool = AtomicBool::new(false);
+
+/// 主面板当前是否处于右侧缩边拉手态。
+static MAIN_DOCK_COLLAPSED: AtomicBool = AtomicBool::new(false);
+/// 正在以程序方式调整主面板几何：期间忽略 Moved/Resized 持久化，避免把缩边几何写进 window_states。
+static MAIN_DOCK_LAYOUT_BUSY: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DockRemembered {
+    width: f64,
+}
+
+fn dock_remembered() -> &'static Mutex<Option<DockRemembered>> {
+    static REMEMBERED: OnceLock<Mutex<Option<DockRemembered>>> = OnceLock::new();
+    REMEMBERED.get_or_init(|| Mutex::new(None))
+}
+
+/// 右侧停靠矩形：紧贴工作区右边缘，高占满工作区高度。
+pub fn dock_right_rect(work: &WorkArea, width: f64) -> DockRect {
+    let work_w = work.width.max(1.0);
+    let work_h = work.height.max(1.0);
+    let w = if width.is_finite() {
+        width.clamp(1.0, work_w)
+    } else {
+        MAIN_DOCK_WIDTH.min(work_w)
+    };
+    DockRect {
+        x: work.x + work_w - w,
+        y: work.y,
+        width: w,
+        height: work_h,
+    }
+}
+
+/// 展开后的右侧停靠矩形：宽恢复为记住的展开宽度（默认 320，限幅到工作区），高占满工作区。
+pub fn dock_expand_rect(work: &WorkArea, remembered_width: Option<f64>) -> DockRect {
+    let work_w = work.width.max(1.0);
+    let work_h = work.height.max(1.0);
+    let preferred = remembered_width
+        .filter(|width| width.is_finite() && *width > DOCK_COLLAPSED_MAX_WIDTH)
+        .unwrap_or(MAIN_DOCK_WIDTH);
+    let min_width = MAIN_DOCK_MIN_WIDTH.min(work_w);
+    let max_width = MAIN_DOCK_MAX_WIDTH.max(min_width).min(work_w);
+    let width = preferred.clamp(min_width, max_width);
+    DockRect {
+        x: work.x + work_w - width,
+        y: work.y,
+        width,
+        height: work_h,
+    }
+}
+
+/// 缩边拉手条矩形：紧贴工作区右边缘、默认放在中上部，宽 12、高 96 逻辑像素（超小工作区自动收缩）。
+pub fn dock_collapsed_rect(work: &WorkArea) -> DockRect {
+    let work_w = work.width.max(1.0);
+    let work_h = work.height.max(1.0);
+    let width = DOCK_COLLAPSED_WIDTH
+        .clamp(DOCK_COLLAPSED_MIN_WIDTH, DOCK_COLLAPSED_MAX_WIDTH)
+        .min(work_w);
+    let height = DOCK_COLLAPSED_HEIGHT.min(work_h);
+    DockRect {
+        x: work.x + work_w - width,
+        y: work.y + (work_h - height) * DOCK_HANDLE_DEFAULT_FRACTION,
+        width,
+        height,
+    }
+}
+
+/// 主面板宽度（逻辑像素）是否处于缩边拉手态。
+pub fn is_collapsed_dock_width(width_logical: f64) -> bool {
+    width_logical.is_finite() && width_logical > 0.0 && width_logical <= DOCK_COLLAPSED_MAX_WIDTH + 2.0
+}
+
+/// 启动时主面板摆放：
+/// - `window_states` 中存在有效历史几何（有限且宽高 ≥ 100 逻辑像素）→ 按多屏安全 Clamp 恢复；
+/// - 否则默认停靠到主显示器（或首个可用屏）工作区最右侧：宽 320、高占满工作区。
+pub fn dock_initial_geometry(
+    stored: Option<&WindowGeometry>,
+    monitors: &[MonitorDescriptor],
+    primary: Option<&MonitorDescriptor>,
+) -> ClampedGeometry {
+    if let Some(geometry) = stored.filter(|geometry| {
+        geometry.x.is_finite()
+            && geometry.y.is_finite()
+            && geometry.width.is_finite()
+            && geometry.height.is_finite()
+            && geometry.width >= 100.0
+            && geometry.height >= 100.0
+    }) {
+        return clamp_geometry_to_work_area(geometry, monitors, primary);
+    }
+    let target = primary
+        .filter(|primary| {
+            monitors.is_empty() || monitors.iter().any(|monitor| monitor.id == primary.id)
+        })
+        .or_else(|| monitors.iter().find(|monitor| monitor.is_primary))
+        .or_else(|| monitors.first());
+    let Some(target) = target else {
+        return ClampedGeometry {
+            monitor_id: "unknown".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: MAIN_DOCK_WIDTH,
+            height: MAIN_DOCK_DEFAULT_HEIGHT,
+            adjusted: true,
+        };
+    };
+    let rect = dock_right_rect(&target.work_area, MAIN_DOCK_WIDTH);
+    ClampedGeometry {
+        monitor_id: target.id.clone(),
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        adjusted: true,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortcutStatus {
+    pub accelerator: String,
+    pub registered: bool,
+    pub error: Option<String>,
+    pub hint: String,
+}
+
+impl Default for ShortcutStatus {
+    fn default() -> Self {
+        Self {
+            accelerator: "Alt+Space".to_string(),
+            registered: false,
+            error: None,
+            hint: "默认 Alt+Space 唤起快捷输入；若被其他应用占用，可改用托盘菜单「快捷输入」，或自行调整/关闭冲突快捷键以自定义。"
+                .to_string(),
+        }
+    }
+}
+
+/// 把窗口几何安全限幅到显示器可用工作区。
+///
+/// - 优先保留原显示器（`geometry.monitor_id` 仍存在时）；
+/// - 原显示器已拔出/不可用时回退到主显示器（无主屏信息则回退到第一个可用屏）并居中；
+/// - 窗口尺寸超过工作区时收缩到工作区大小，位置越界时夹回工作区，负坐标屏幕按工作区
+///   绝对坐标处理（例如左侧副屏 `x=-1920` 内的合法位置保持不变）。
+pub fn clamp_geometry_to_work_area(
+    geometry: &WindowGeometry,
+    available_monitors: &[MonitorDescriptor],
+    primary_monitor: Option<&MonitorDescriptor>,
+) -> ClampedGeometry {
+    let original = available_monitors
+        .iter()
+        .find(|monitor| monitor.id == geometry.monitor_id);
+    let fallback = original.is_none();
+    let target: Option<&MonitorDescriptor> = match original {
+        Some(monitor) => Some(monitor),
+        None => primary_monitor
+            .filter(|primary| {
+                available_monitors.is_empty()
+                    || available_monitors
+                        .iter()
+                        .any(|monitor| monitor.id == primary.id)
+            })
+            .or_else(|| available_monitors.iter().find(|monitor| monitor.is_primary))
+            .or_else(|| available_monitors.first()),
+    };
+    let Some(target) = target else {
+        return ClampedGeometry {
+            monitor_id: geometry.monitor_id.clone(),
+            x: geometry.x,
+            y: geometry.y,
+            width: geometry.width,
+            height: geometry.height,
+            adjusted: false,
+        };
+    };
+
+    let area = target.work_area;
+    let area_w = area.width.max(1.0);
+    let area_h = area.height.max(1.0);
+    let width = geometry.width.max(1.0).min(area_w);
+    let height = geometry.height.max(1.0).min(area_h);
+    let (x, y) = if fallback {
+        (
+            area.x + ((area_w - width) / 2.0),
+            area.y + ((area_h - height) / 2.0),
+        )
+    } else {
+        let max_x = area.x + (area_w - width);
+        let max_y = area.y + (area_h - height);
+        (geometry.x.clamp(area.x, max_x), geometry.y.clamp(area.y, max_y))
+    };
+    let adjusted = fallback
+        || target.id != geometry.monitor_id
+        || (x - geometry.x).abs() > f64::EPSILON
+        || (y - geometry.y).abs() > f64::EPSILON
+        || (width - geometry.width).abs() > f64::EPSILON
+        || (height - geometry.height).abs() > f64::EPSILON;
+    ClampedGeometry {
+        monitor_id: target.id.clone(),
+        x,
+        y,
+        width,
+        height,
+        adjusted,
+    }
+}
+
+// ---------------------------------------------------------------- 窗口状态持久化
+
+impl Database {
+    /// 写入/更新窗口状态（label 为主键），供多窗口与恢复位置使用。
+    pub fn save_window_state(
+        &self,
+        label: &str,
+        monitor_id: &str,
+        geometry_json: &str,
+        view_json: &str,
+    ) -> Result<WindowState> {
+        let label = label.trim();
+        if label.is_empty() || label.len() > 160 {
+            return Err(ApiError::validation("窗口 label 不能为空且不能超过 160 字节"));
+        }
+        if geometry_json.len() > 8 * 1024 {
+            return Err(ApiError::validation("窗口几何 JSON 过大"));
+        }
+        if view_json.len() > 64 * 1024 {
+            return Err(ApiError::validation("窗口视图状态 JSON 过大"));
+        }
+        let monitor_id = if monitor_id.trim().is_empty() {
+            "unknown"
+        } else {
+            monitor_id.trim()
+        };
+        let ts = now_ms();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO window_states(label,monitor_id,geometry_json,view_json,updated_at)
+                 VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(label) DO UPDATE SET
+                   monitor_id=excluded.monitor_id,
+                   geometry_json=excluded.geometry_json,
+                   view_json=excluded.view_json,
+                   updated_at=excluded.updated_at",
+                params![label, monitor_id, geometry_json, view_json, ts],
+            )?;
+            fetch_window_state(tx, label)?.ok_or_else(|| ApiError::internal("窗口状态写入后读取失败"))
+        })
+    }
+
+    pub fn get_window_state(&self, label: &str) -> Result<Option<WindowState>> {
+        self.with_conn(|conn| fetch_window_state(conn, label.trim()))
+    }
+
+    pub fn list_window_states(&self) -> Result<Vec<WindowState>> {
+        self.with_conn(|conn| {
+            let sql = format!(
+                "SELECT {WINDOW_STATE_COLS} FROM window_states ORDER BY label"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], crate::storage::models::window_state_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+}
+
+fn fetch_window_state(conn: &rusqlite::Connection, label: &str) -> Result<Option<WindowState>> {
+    let sql = format!("SELECT {WINDOW_STATE_COLS} FROM window_states WHERE label = ?1");
+    Ok(conn
+        .query_row(
+            &sql,
+            params![label],
+            crate::storage::models::window_state_from_row,
+        )
+        .optional()?)
+}
+
+// ---------------------------------------------------------------- 显示器与运行时辅助
+
+fn monitor_id_of(monitor: &tauri::Monitor) -> String {
+    if let Some(name) = monitor.name() {
+        if !name.trim().is_empty() {
+            return name.clone();
+        }
+    }
+    let position = monitor.position();
+    format!("monitor-{}-{}", position.x, position.y)
+}
+
+fn work_area_of(monitor: &tauri::Monitor) -> WorkArea {
+    let scale = monitor.scale_factor().max(0.1);
+    let work_area = monitor.work_area();
+    WorkArea {
+        x: work_area.position.x as f64 / scale,
+        y: work_area.position.y as f64 / scale,
+        width: work_area.size.width as f64 / scale,
+        height: work_area.size.height as f64 / scale,
+    }
+}
+
+pub fn monitor_descriptor(monitor: &tauri::Monitor) -> MonitorDescriptor {
+    MonitorDescriptor {
+        id: monitor_id_of(monitor),
+        name: monitor.name().cloned(),
+        work_area: work_area_of(monitor),
+        is_primary: false,
+    }
+}
+
+pub fn monitor_descriptors(app: &AppHandle) -> (Vec<MonitorDescriptor>, Option<MonitorDescriptor>) {
+    let primary = app.primary_monitor().ok().flatten();
+    let primary_id = primary.as_ref().map(monitor_id_of);
+    let mut list = Vec::new();
+    if let Ok(monitors) = app.available_monitors() {
+        for monitor in monitors.iter() {
+            let mut descriptor = monitor_descriptor(monitor);
+            descriptor.is_primary = primary_id.as_deref() == Some(descriptor.id.as_str());
+            list.push(descriptor);
+        }
+    }
+    let mut primary_descriptor = primary.as_ref().map(|monitor| {
+        let mut descriptor = monitor_descriptor(monitor);
+        descriptor.is_primary = true;
+        descriptor
+    });
+    if primary_descriptor.is_none() {
+        primary_descriptor = list.iter().find(|monitor| monitor.is_primary).cloned();
+    }
+    if list.is_empty() {
+        if let Some(primary) = &primary_descriptor {
+            list.push(primary.clone());
+        }
+    }
+    (list, primary_descriptor)
+}
+
+fn current_monitor_id(window: &WebviewWindow) -> Option<String> {
+    window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|monitor| monitor_id_of(&monitor))
+}
+
+fn logical_geometry_of(window: &WebviewWindow, monitor_id: Option<String>) -> WindowGeometry {
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+    let position = window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
+    let size = window.outer_size().unwrap_or(PhysicalSize::new(300, 420));
+    WindowGeometry {
+        monitor_id: monitor_id.unwrap_or_else(|| "unknown".to_string()),
+        x: position.x as f64 / scale,
+        y: position.y as f64 / scale,
+        width: size.width as f64 / scale,
+        height: size.height as f64 / scale,
+    }
+}
+
+fn apply_geometry(window: &WebviewWindow, geometry: &ClampedGeometry) -> Result<()> {
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+    window
+        .set_position(PhysicalPosition::new(
+            (geometry.x * scale).round() as i32,
+            (geometry.y * scale).round() as i32,
+        ))
+        .map_err(|error| ApiError::internal(format!("设置窗口位置失败：{error}")))?;
+    window
+        .set_size(PhysicalSize::new(
+            (geometry.width * scale).round().max(1.0) as u32,
+            (geometry.height * scale).round().max(1.0) as u32,
+        ))
+        .map_err(|error| ApiError::internal(format!("设置窗口尺寸失败：{error}")))?;
+    Ok(())
+}
+
+fn persist_window_geometry(app: &AppHandle, label: &str) -> Result<()> {
+    // 缩边拉手态或程序化停靠布局过程中绝不把 12px 拉手几何写入 window_states。
+    if label == "main-dock"
+        && (MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst)
+            || MAIN_DOCK_LAYOUT_BUSY.load(Ordering::SeqCst))
+    {
+        return Ok(());
+    }
+    let Some(state) = app.try_state::<Arc<AppState>>() else {
+        return Ok(());
+    };
+    let Some(window) = app.get_webview_window(label) else {
+        return Ok(());
+    };
+    let existing = state.db.get_window_state(label)?;
+    let monitor_id = current_monitor_id(&window)
+        .or_else(|| existing.as_ref().map(|row| row.monitor_id.clone()));
+    let geometry = logical_geometry_of(&window, monitor_id);
+    let geometry_json = serde_json::to_string(&geometry)?;
+    let view_json = existing
+        .as_ref()
+        .map(|row| row.view_json.clone())
+        .unwrap_or_else(|| "{}".to_string());
+    state
+        .db
+        .save_window_state(label, &geometry.monitor_id, &geometry_json, &view_json)?;
+    Ok(())
+}
+
+/// 窗口移动/缩放/失焦时持久化状态；快捷框失焦自动隐藏并保留草稿；
+/// 主面板的关闭请求（Alt+F4 / 系统关闭）改为隐藏到托盘，绝不销毁窗口（WP-06 修复托盘点击无反应）。
+pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    let label = window.label().to_string();
+    match event {
+        tauri::WindowEvent::CloseRequested { api, .. } if label == "main-dock" => {
+            // 关闭主窗口等同收边：保留草稿并缩回右侧拉手，绝不销毁窗口。
+            api.prevent_close();
+            let _ = dock_collapse_right(window.app_handle());
+        }
+        tauri::WindowEvent::Focused(false) => {
+            if label == "quick-bar" {
+                let _ = persist_quick_bar_geometry(window.app_handle(), None);
+            } else if label == "main-dock" {
+                let _ = persist_window_geometry(window.app_handle(), &label);
+                // 立即收边：失焦后短暂等待焦点落定（同应用其他窗口/菜单/文件选择器可能接管焦点），
+                // 再由统一判定在 200ms 内决定是否收起，不吞掉用户点击。
+                let app = window.app_handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(30));
+                    let _ = maybe_auto_collapse_dock(&app);
+                });
+            } else {
+                let _ = persist_window_geometry(window.app_handle(), &label);
+            }
+        }
+        tauri::WindowEvent::ScaleFactorChanged { .. } => {
+            if matches!(label.as_str(), "quick-bar" | "main-dock") {
+                let app = window.app_handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(120));
+                    let _ = ensure_windows_visible(&app);
+                });
+            }
+        }
+        tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+            if label == "quick-bar" {
+                return;
+            }
+            if label == "main-dock"
+                && (MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst)
+                    || MAIN_DOCK_LAYOUT_BUSY.load(Ordering::SeqCst))
+            {
+                return;
+            }
+            static LAST_PERSIST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+            let map = LAST_PERSIST.get_or_init(|| Mutex::new(HashMap::new()));
+            let should_persist = {
+                let mut guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let now = Instant::now();
+                match guard.get(&label) {
+                    Some(last) if now.duration_since(*last) < Duration::from_millis(600) => false,
+                    _ => {
+                        guard.insert(label.clone(), now);
+                        true
+                    }
+                }
+            };
+            if should_persist {
+                let _ = persist_window_geometry(window.app_handle(), &label);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------- 主面板右侧停靠运行时
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockActivityInput {
+    pub activity: Option<bool>,
+    pub editing: Option<bool>,
+    pub composing: Option<bool>,
+    pub dragging: Option<bool>,
+    pub menu_open: Option<bool>,
+    pub blocking: Option<bool>,
+    pub has_content: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+struct DockGuardState {
+    last_activity_ms: i64,
+    interacted: bool,
+    editing: bool,
+    composing: bool,
+    dragging: bool,
+    menu_open: bool,
+    blocking: bool,
+    has_content: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockGuardSnapshot {
+    pub last_activity_ms: i64,
+    pub interacted: bool,
+    pub editing: bool,
+    pub composing: bool,
+    pub dragging: bool,
+    pub menu_open: bool,
+    pub blocking: bool,
+    pub has_content: bool,
+}
+
+impl DockGuardSnapshot {
+    pub fn paused(&self) -> bool {
+        self.editing || self.composing || self.dragging || self.menu_open || self.blocking
+    }
+}
+
+fn dock_guard() -> &'static Mutex<DockGuardState> {
+    static GUARD: OnceLock<Mutex<DockGuardState>> = OnceLock::new();
+    GUARD.get_or_init(|| {
+        Mutex::new(DockGuardState {
+            last_activity_ms: now_ms(),
+            interacted: false,
+            editing: false,
+            composing: false,
+            dragging: false,
+            menu_open: false,
+            blocking: false,
+            has_content: false,
+        })
+    })
+}
+
+fn snapshot_guard(state: &DockGuardState) -> DockGuardSnapshot {
+    DockGuardSnapshot {
+        last_activity_ms: state.last_activity_ms,
+        interacted: state.interacted,
+        editing: state.editing,
+        composing: state.composing,
+        dragging: state.dragging,
+        menu_open: state.menu_open,
+        blocking: state.blocking,
+        has_content: state.has_content,
+    }
+}
+
+pub fn dock_guard_snapshot() -> DockGuardSnapshot {
+    let guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    snapshot_guard(&guard)
+}
+
+/// 前端上报交互/编辑/组词/拖动/菜单/截图等状态；任何 activity=true 都刷新空闲计时。
+pub fn dock_report_activity(input: DockActivityInput) -> DockGuardSnapshot {
+    let mut guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if input.activity.unwrap_or(false) {
+        guard.last_activity_ms = now_ms();
+        guard.interacted = true;
+    }
+    if let Some(value) = input.editing { guard.editing = value; }
+    if let Some(value) = input.composing { guard.composing = value; }
+    if let Some(value) = input.dragging { guard.dragging = value; }
+    if let Some(value) = input.menu_open { guard.menu_open = value; }
+    if let Some(value) = input.blocking { guard.blocking = value; }
+    if let Some(value) = input.has_content { guard.has_content = value; }
+    snapshot_guard(&guard)
+}
+
+pub fn dock_set_blocking(blocking: bool) {
+    let mut guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.blocking = blocking;
+    if blocking {
+        guard.last_activity_ms = now_ms();
+    }
+}
+
+/// 窗口显示/手动启动时重置守卫：空白窗口即使仍有系统初始焦点，也会在超时后收边。
+pub fn dock_guard_on_show(interacted: bool) {
+    let mut guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.last_activity_ms = now_ms();
+    guard.interacted = interacted;
+    guard.editing = false;
+    guard.composing = false;
+    guard.dragging = false;
+    guard.menu_open = false;
+    guard.blocking = false;
+    guard.has_content = false;
+}
+
+fn dock_guard_on_collapse() {
+    let mut guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.last_activity_ms = now_ms();
+    guard.editing = false;
+    guard.composing = false;
+    guard.dragging = false;
+    guard.menu_open = false;
+    guard.blocking = false;
+    guard.has_content = false;
+}
+
+/// 空闲自动收边模式：A.1 新增「立即（0 秒）」独立值；旧数字 0 与 "manual" 只表示仅手动。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleCollapseMode {
+    Manual,
+    Instant,
+    Delayed(i64),
+}
+
+/// 读取空闲收边模式：`"instant"` 立即（离开应用）；`"manual"`/数字 0 仅手动；正数秒数延迟。
+pub fn idle_collapse_mode(db: &Database) -> IdleCollapseMode {
+    let value = db.get_setting_json("app.idle_collapse_sec").ok().flatten();
+    match value {
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.eq_ignore_ascii_case("instant") {
+                IdleCollapseMode::Instant
+            } else if trimmed.eq_ignore_ascii_case("manual") || trimmed.is_empty() || trimmed == "0" {
+                IdleCollapseMode::Manual
+            } else if let Ok(seconds) = trimmed.parse::<i64>() {
+                if seconds <= 0 {
+                    IdleCollapseMode::Manual
+                } else {
+                    IdleCollapseMode::Delayed(seconds.clamp(1, 86_400) * 1000)
+                }
+            } else {
+                IdleCollapseMode::Delayed(30_000)
+            }
+        }
+        Some(Value::Number(number)) => {
+            let seconds = number.as_i64().unwrap_or(30);
+            if seconds <= 0 {
+                IdleCollapseMode::Manual
+            } else {
+                IdleCollapseMode::Delayed(seconds.clamp(1, 86_400) * 1000)
+            }
+        }
+        _ => IdleCollapseMode::Delayed(30_000),
+    }
+}
+
+/// 读取延迟收边超时毫秒：仅手动与立即模式都返回 0（立即模式由离开应用判定，不走空闲计时）。
+pub fn idle_collapse_timeout_ms(db: &Database) -> i64 {
+    match idle_collapse_mode(db) {
+        IdleCollapseMode::Delayed(ms) => ms,
+        IdleCollapseMode::Manual | IdleCollapseMode::Instant => 0,
+    }
+}
+
+/// 当前是否有星便签自己的窗口处于焦点（同应用窗口切换、提醒窗、快捷框均算内部交互）。
+fn app_has_focused_window(app: &AppHandle) -> bool {
+    app.webview_windows()
+        .values()
+        .any(|window| window.is_focused().unwrap_or(false))
+}
+
+/// 立即收边纯判定：未暂停且没有任何星便签窗口处于焦点（点击桌面/其他应用或 Alt+Tab 切走）。
+pub fn should_collapse_on_app_leave(snapshot: &DockGuardSnapshot, any_app_window_focused: bool) -> bool {
+    !snapshot.paused() && !any_app_window_focused
+}
+
+/// 纯判定函数：鼠标不在窗口内、连续无交互达到超时、且（已失焦或从未交互的空白窗口）。
+pub fn should_auto_collapse_idle(
+    snapshot: &DockGuardSnapshot,
+    now_ms: i64,
+    timeout_ms: i64,
+    window_focused: bool,
+    pointer_inside: bool,
+) -> bool {
+    if timeout_ms <= 0 || pointer_inside || snapshot.paused() {
+        return false;
+    }
+    if snapshot.has_content {
+        // 有内容时仍遵守“失焦 + 鼠标离开”条件；聚焦编辑不会收起。
+        if window_focused {
+            return false;
+        }
+    }
+    let elapsed = now_ms.saturating_sub(snapshot.last_activity_ms);
+    if elapsed < timeout_ms {
+        return false;
+    }
+    if !window_focused {
+        return true;
+    }
+    // 手动启动后从未操作过的空白窗口：即使系统初始焦点仍在窗口也收起。
+    !snapshot.interacted && !snapshot.has_content
+}
+
+fn pointer_inside_window(app: &AppHandle, window: &WebviewWindow) -> bool {
+    let Ok(cursor) = app.cursor_position() else {
+        return false;
+    };
+    let Ok(position) = window.outer_position() else {
+        return false;
+    };
+    let Ok(size) = window.outer_size() else {
+        return false;
+    };
+    let x = cursor.x as f64;
+    let y = cursor.y as f64;
+    x >= position.x as f64
+        && x < (position.x + size.width as i32) as f64
+        && y >= position.y as f64
+        && y < (position.y + size.height as i32) as f64
+}
+
+/// 后台空闲看门狗调用：满足条件时将主面板收成右侧拉手。
+pub fn maybe_auto_collapse_dock(app: &AppHandle) -> bool {
+    let Some(window) = app.get_webview_window("main-dock") else {
+        return false;
+    };
+    if !window.is_visible().unwrap_or(false) || window_is_collapsed(&window) {
+        return false;
+    }
+    let Some(state) = app.try_state::<Arc<AppState>>() else {
+        return false;
+    };
+    let mode = idle_collapse_mode(&state.db);
+    let snapshot = dock_guard_snapshot();
+    let focused = window.is_focused().unwrap_or(false);
+    match mode {
+        IdleCollapseMode::Manual => false,
+        IdleCollapseMode::Instant => {
+            // 立即收边：离开应用（无任何星便签窗口聚焦）且未处于编辑/组词/拖动/菜单/截图/文件选择等内部交互。
+            // 鼠标移出但仍在输入、窗口仍聚焦时不会收起；不拦截点击本身。
+            if should_collapse_on_app_leave(&snapshot, app_has_focused_window(app)) {
+                if dock_collapse_right(app).is_ok() {
+                    return true;
+                }
+            }
+            false
+        }
+        IdleCollapseMode::Delayed(timeout) => {
+            let pointer_inside = pointer_inside_window(app, &window);
+            // 已交互/有内容的窗口在聚焦期间暂停计时，失焦（且鼠标在外）后重新计算完整超时；
+            // 从未交互的空白窗口即使在手动态保持初始焦点，也照常计时并自动收边。
+            let pause_while_focused = focused && (snapshot.interacted || snapshot.has_content);
+            if snapshot.paused() || pointer_inside || pause_while_focused {
+                let mut guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.last_activity_ms = now_ms();
+                return false;
+            }
+            if should_auto_collapse_idle(&snapshot, now_ms(), timeout, focused, pointer_inside) {
+                if dock_collapse_right(app).is_ok() {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
+
+fn current_monitor_info(window: &WebviewWindow) -> Result<(String, WorkArea)> {
+    let app = window.app_handle();
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .or_else(|| {
+            app.available_monitors()
+                .ok()
+                .and_then(|list| list.into_iter().next())
+        })
+        .ok_or_else(|| ApiError::internal("未找到可用的显示器工作区"))?;
+    Ok((monitor_id_of(&monitor), work_area_of(&monitor)))
+}
+
+#[allow(dead_code)]
+fn current_monitor_work_area(window: &WebviewWindow) -> Result<WorkArea> {
+    current_monitor_info(window).map(|(_, area)| area)
+}
+
+fn read_view_object(app: &AppHandle, label: &str) -> serde_json::Map<String, Value> {
+    app.try_state::<Arc<AppState>>()
+        .and_then(|state| state.db.get_window_state(label).ok().flatten())
+        .and_then(|row| serde_json::from_str::<Value>(&row.view_json).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn update_window_view<F>(app: &AppHandle, label: &str, updater: F) -> Result<()>
+where
+    F: FnOnce(&mut serde_json::Map<String, Value>),
+{
+    let Some(state) = app.try_state::<Arc<AppState>>() else {
+        return Ok(());
+    };
+    let existing = state.db.get_window_state(label)?;
+    let window = app.get_webview_window(label);
+    let (monitor_id, geometry_json) = match &existing {
+        Some(row) => (row.monitor_id.clone(), row.geometry_json.clone()),
+        None => {
+            let Some(window) = window.as_ref() else {
+                return Ok(());
+            };
+            let monitor = current_monitor_id(window).unwrap_or_else(|| "unknown".to_string());
+            let geometry = logical_geometry_of(window, Some(monitor.clone()));
+            (monitor, serde_json::to_string(&geometry)?)
+        }
+    };
+    let mut view = existing
+        .as_ref()
+        .and_then(|row| serde_json::from_str::<Value>(&row.view_json).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    updater(&mut view);
+    state
+        .db
+        .save_window_state(label, &monitor_id, &geometry_json, &Value::Object(view).to_string())?;
+    Ok(())
+}
+
+fn dock_handle_fraction(app: &AppHandle, monitor_id: &str) -> f64 {
+    let view = read_view_object(app, "main-dock");
+    view.get("handlePositions")
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(monitor_id))
+        .and_then(Value::as_f64)
+        .or_else(|| view.get("handleY").and_then(Value::as_f64))
+        .unwrap_or(DOCK_HANDLE_DEFAULT_FRACTION)
+        .clamp(0.0, 1.0)
+}
+
+fn apply_dock_rect(window: &WebviewWindow, rect: DockRect, size_first: bool) -> Result<()> {
+    MAIN_DOCK_LAYOUT_BUSY.store(true, Ordering::SeqCst);
+    let outcome = (|| -> Result<()> {
+        let set_size = || -> Result<()> {
+            window
+                .set_size(LogicalSize::new(rect.width.max(1.0), rect.height.max(1.0)))
+                .map_err(|error| ApiError::internal(format!("设置主面板停靠尺寸失败：{error}")))
+        };
+        let set_position = || -> Result<()> {
+            window
+                .set_position(LogicalPosition::new(rect.x, rect.y))
+                .map_err(|error| ApiError::internal(format!("设置主面板停靠位置失败：{error}")))
+        };
+        if size_first {
+            set_size()?;
+            set_position()?;
+        } else {
+            set_position()?;
+            set_size()?;
+        }
+        Ok(())
+    })();
+    MAIN_DOCK_LAYOUT_BUSY.store(false, Ordering::SeqCst);
+    outcome
+}
+
+fn window_is_collapsed(window: &WebviewWindow) -> bool {
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+    window
+        .outer_size()
+        .map(|size| is_collapsed_dock_width(size.width as f64 / scale))
+        .unwrap_or(false)
+}
+
+/// 主面板当前是否处于右侧缩边拉手态。
+pub fn dock_is_collapsed(app: &AppHandle) -> bool {
+    match app.get_webview_window("main-dock") {
+        Some(window) => window_is_collapsed(&window),
+        None => false,
+    }
+}
+
+/// 把 `main-dock` 缩到当前屏幕最右侧边缘为 12×96 拉手条，并广播 `dock:collapsed`（true）。
+pub fn dock_collapse_right(app: &AppHandle) -> Result<()> {
+    let window = app
+        .get_webview_window("main-dock")
+        .ok_or_else(|| ApiError::not_found("主面板窗口尚未创建"))?;
+    let (monitor_id, work) = current_monitor_info(&window)?;
+    if MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) && window_is_collapsed(&window) {
+        return Ok(());
+    }
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+    let current = window
+        .outer_size()
+        .unwrap_or_else(|_| PhysicalSize::new((MAIN_DOCK_WIDTH * scale) as u32, (MAIN_DOCK_DEFAULT_HEIGHT * scale) as u32));
+    let current_width = (current.width as f64 / scale).clamp(MAIN_DOCK_MIN_WIDTH, MAIN_DOCK_MAX_WIDTH);
+    {
+        let mut guard = dock_remembered()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(DockRemembered { width: current_width });
+    }
+    // 先把展开宽度/位置记录到 window_states，再切换到拉手几何。
+    if !MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) && !window_is_collapsed(&window) {
+        let _ = persist_window_geometry(app, "main-dock");
+    }
+    let mut rect = dock_collapsed_rect(&work);
+    let fraction = dock_handle_fraction(app, &monitor_id);
+    rect.y = work.y + fraction * (work.height - rect.height).max(0.0);
+    let _ = window.set_resizable(false);
+    let _ = window.set_min_size(Some(LogicalSize::new(DOCK_COLLAPSED_MIN_WIDTH, 96.0)));
+    let _ = window.set_max_size(None::<LogicalSize<f64>>);
+    if let Err(err) = apply_dock_rect(&window, rect, true) {
+        let _ = window.set_resizable(true);
+        return Err(err);
+    }
+    let _ = window.set_always_on_top(true);
+    let _ = window.show();
+    MAIN_DOCK_COLLAPSED.store(true, Ordering::SeqCst);
+    dock_guard_on_collapse();
+    let _ = app.emit("dock:collapsed", true);
+    Ok(())
+}
+
+// The pointer offset is local to the handle. Query the OS cursor in physical
+// pixels so moving the window never feeds back into the next drag delta.
+pub fn dock_move_handle(app: &AppHandle, offset: f64, finish: bool) -> Result<()> {
+    if !MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) || !offset.is_finite() {
+        return Ok(());
+    }
+    let window = app.get_webview_window("main-dock")
+        .ok_or_else(|| ApiError::not_found("主面板窗口尚未创建"))?;
+    let (monitor_id, area) = current_monitor_info(&window)?;
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+    let cursor = app.cursor_position().map_err(|e| ApiError::internal(e.to_string()))?;
+    let rect = dock_collapsed_rect(&area);
+    let travel = (area.height - rect.height).max(0.0);
+    let y = (cursor.y / scale - area.y - offset.clamp(0.0, rect.height)).clamp(0.0, travel);
+    window.set_position(LogicalPosition::new(rect.x, area.y + y))
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    if finish && travel > 0.0 {
+        let fraction = (y / travel).clamp(0.0, 1.0);
+        update_window_view(app, "main-dock", |view| {
+            let positions = view
+                .entry("handlePositions".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            if !positions.is_object() {
+                *positions = serde_json::json!({});
+            }
+            positions[&monitor_id] = serde_json::json!(fraction);
+            view.insert("handleY".to_string(), serde_json::json!(fraction));
+            view.insert("handleMonitorId".to_string(), serde_json::json!(monitor_id));
+        })?;
+        dock_report_activity(DockActivityInput { activity: Some(true), ..Default::default() });
+    }
+    Ok(())
+}
+
+/// 恢复右侧停靠的推荐宽度（A.1 默认 320），清除手调记忆并持久化。
+pub fn reset_dock_width(app: &AppHandle) -> Result<f64> {
+    let window = app
+        .get_webview_window("main-dock")
+        .ok_or_else(|| ApiError::not_found("主面板窗口尚未创建"))?;
+    {
+        let mut guard = dock_remembered()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
+    }
+    let (_, work) = current_monitor_info(&window)?;
+    let rect = dock_right_rect(&work, MAIN_DOCK_WIDTH);
+    if dock_is_collapsed(app) || MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) {
+        dock_expand_right_with_width(app, Some(MAIN_DOCK_WIDTH))?;
+        return Ok(rect.width);
+    }
+    let _ = window.set_min_size(Some(LogicalSize::new(MAIN_DOCK_MIN_WIDTH, 360.0)));
+    let _ = window.set_max_size(Some(LogicalSize::new(MAIN_DOCK_MAX_WIDTH, 20_000.0)));
+    apply_dock_rect(&window, rect, false)?;
+    let _ = persist_window_geometry(app, "main-dock");
+    reposition_reminder_if_visible(app);
+    Ok(rect.width)
+}
+
+/// 恢复完整右侧停靠尺寸（宽恢复为记住的展开宽度 320–520，高占满工作区），始终置顶并广播 `dock:collapsed`（false）。
+pub fn dock_expand_right(app: &AppHandle) -> Result<()> {
+    dock_expand_right_with_width(app, None)
+}
+
+fn dock_expand_right_with_width(app: &AppHandle, preferred_width: Option<f64>) -> Result<()> {
+    let window = app
+        .get_webview_window("main-dock")
+        .ok_or_else(|| ApiError::not_found("主面板窗口尚未创建"))?;
+    let (_, work) = current_monitor_info(&window)?;
+    let remembered = dock_remembered()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    let remembered_width = preferred_width.or_else(|| {
+        remembered.map(|value| value.width).or_else(|| {
+            app.try_state::<Arc<AppState>>()
+                .and_then(|state| state.db.get_window_state("main-dock").ok().flatten())
+                .and_then(|row| serde_json::from_str::<WindowGeometry>(&row.geometry_json).ok())
+                .map(|geometry| geometry.width)
+        })
+    });
+    let rect = dock_expand_rect(&work, remembered_width);
+    // 先放宽最小尺寸，再设置为展开尺寸并锁定 320–520 宽度区间。
+    let _ = window.set_min_size(Some(LogicalSize::new(MAIN_DOCK_MIN_WIDTH, 360.0)));
+    let _ = window.set_max_size(Some(LogicalSize::new(MAIN_DOCK_MAX_WIDTH, 20_000.0)));
+    apply_dock_rect(&window, rect, false)?;
+    let _ = window.set_resizable(true);
+    let _ = window.set_always_on_top(true);
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    MAIN_DOCK_COLLAPSED.store(false, Ordering::SeqCst);
+    {
+        let mut guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.last_activity_ms = now_ms();
+    }
+    let _ = app.emit("dock:collapsed", false);
+    let _ = persist_window_geometry(app, "main-dock");
+    reposition_reminder_if_visible(app);
+    Ok(())
+}
+
+/// 在缩边与展开之间切换，返回切换后的缩边状态（true = 已缩边）。
+pub fn toggle_dock_collapsed(app: &AppHandle) -> Result<bool> {
+    if dock_is_collapsed(app) {
+        dock_expand_right(app)?;
+        Ok(false)
+    } else {
+        dock_collapse_right(app)?;
+        Ok(true)
+    }
+}
+
+/// 启动时为主面板选择安全摆放：优先恢复有效历史几何（多屏限幅），否则右侧停靠主显示器工作区。
+/// `autostart=true` 时静默缩到右侧拉手且不抢焦点。
+pub fn setup_main_dock(app: &AppHandle, autostart: bool) -> Result<()> {
+    let Some(window) = app.get_webview_window("main-dock") else {
+        return Ok(());
+    };
+    let stored = app
+        .try_state::<Arc<AppState>>()
+        .and_then(|state| state.db.get_window_state("main-dock").ok().flatten())
+        .and_then(|row| serde_json::from_str::<WindowGeometry>(&row.geometry_json).ok());
+    let (monitors, primary) = monitor_descriptors(app);
+    let mut placement = dock_initial_geometry(stored.as_ref(), &monitors, primary.as_ref());
+    // 旧版 320 宽历史或越界宽度：按 320–520 与目标屏幕工作区约束展开宽度。
+    let target_work_w = monitors
+        .iter()
+        .find(|monitor| monitor.id == placement.monitor_id)
+        .map(|monitor| monitor.work_area.width)
+        .unwrap_or(MAIN_DOCK_WIDTH);
+    let min_w = MAIN_DOCK_MIN_WIDTH.min(target_work_w.max(1.0));
+    let max_w = MAIN_DOCK_MAX_WIDTH.min(target_work_w.max(1.0)).max(min_w);
+    placement.width = placement.width.clamp(min_w, max_w);
+    MAIN_DOCK_LAYOUT_BUSY.store(true, Ordering::SeqCst);
+    let _ = window.set_resizable(true);
+    let _ = window.set_min_size(Some(LogicalSize::new(MAIN_DOCK_MIN_WIDTH, 360.0)));
+    let _ = window.set_max_size(Some(LogicalSize::new(MAIN_DOCK_MAX_WIDTH, 20_000.0)));
+    let applied = apply_geometry(&window, &placement);
+    MAIN_DOCK_LAYOUT_BUSY.store(false, Ordering::SeqCst);
+    applied?;
+    let _ = window.set_always_on_top(true);
+    MAIN_DOCK_COLLAPSED.store(false, Ordering::SeqCst);
+    if let Some(state) = app.try_state::<Arc<AppState>>() {
+        let previous_view = state
+            .db
+            .get_window_state("main-dock")
+            .ok()
+            .flatten()
+            .map(|row| row.view_json)
+            .unwrap_or_else(|| "{}".to_string());
+        let stored_geometry = WindowGeometry {
+            monitor_id: placement.monitor_id.clone(),
+            x: placement.x,
+            y: placement.y,
+            width: placement.width,
+            height: placement.height,
+        };
+        if let Ok(geometry_json) = serde_json::to_string(&stored_geometry) {
+            let _ = state.db.save_window_state(
+                "main-dock",
+                &placement.monitor_id,
+                &geometry_json,
+                &previous_view,
+            );
+        }
+    }
+    if autostart {
+        dock_guard_on_show(false);
+        // 登录启动：静默显示拉手，不抢输入焦点。
+        let _ = window.set_focusable(false);
+        dock_collapse_right(app)?;
+        let _ = window.show();
+        let _ = window.set_focusable(true);
+    } else {
+        let _ = window.show();
+        let _ = window.set_focus();
+        dock_guard_on_show(false);
+    }
+    Ok(())
+}
+
+/// 隐藏主面板到托盘（保留展开几何与草稿；可由托盘或 `show_main_dock` 恢复）。
+pub fn hide_main_dock(app: &AppHandle) -> Result<()> {
+    if let Some(window) = app.get_webview_window("main-dock") {
+        if !window_is_collapsed(&window) {
+            let _ = persist_window_geometry(app, "main-dock");
+        }
+        window
+            .hide()
+            .map_err(|error| ApiError::internal(format!("隐藏主面板失败：{error}")))?;
+    }
+    Ok(())
+}
+
+/// 显示主面板：窗口缺失时按相同配置重建并停靠右侧；缩边态自动展开；取消最小化并置前聚焦。
+pub fn show_main_dock(app: &AppHandle) -> Result<()> {
+    let window = match app.get_webview_window("main-dock") {
+        Some(window) => window,
+        None => {
+            let created = WebviewWindowBuilder::new(
+                app,
+                "main-dock",
+                WebviewUrl::App("index.html#main-dock".into()),
+            )
+            .title("星便签 StellaJot")
+            .inner_size(MAIN_DOCK_WIDTH, MAIN_DOCK_DEFAULT_HEIGHT)
+            .min_inner_size(MAIN_DOCK_MIN_WIDTH, 360.0)
+            .resizable(true)
+            .transparent(true)
+            .shadow(false)
+            .decorations(false)
+            .skip_taskbar(true)
+            .visible(false)
+            .build()
+            .map_err(|error| ApiError::internal(format!("重建主面板窗口失败：{error}")))?;
+            MAIN_DOCK_COLLAPSED.store(false, Ordering::SeqCst);
+            {
+                let mut guard = dock_remembered()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *guard = None;
+            }
+            let _ = setup_main_dock(app, false);
+            created
+        }
+    };
+    dock_guard_on_show(false);
+    if window_is_collapsed(&window) || MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) {
+        dock_expand_right(app)?;
+    }
+    let _ = window.set_always_on_top(true);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
+}
+
+// ---------------------------------------------------------------- 快捷框几何、拖动缩放与自适应高度
+
+/// 把内容高度限幅到 `96.0..=900.0` 逻辑像素；非有限值回退初始高度 112。
+pub fn clamp_quick_bar_height(height: f64) -> f64 {
+    if !height.is_finite() {
+        return QUICK_BAR_DEFAULT_HEIGHT;
+    }
+    height
+        .clamp(QUICK_BAR_MIN_HEIGHT, QUICK_BAR_MAX_HEIGHT)
+        .round()
+}
+
+/// 计算调整高度后的快捷框顶部 `y`（逻辑像素），确保整个窗口留在当前屏幕工作区内。
+/// 返回 `(adjusted_y, applied_height)`。
+pub fn fit_quick_bar_in_work_area(
+    y: f64,
+    height: f64,
+    work_area_y: f64,
+    work_area_height: f64,
+) -> (f64, f64) {
+    let work_height = work_area_height.max(1.0);
+    let applied = height.min(work_height);
+    let max_y = (work_area_y + work_height - applied).max(work_area_y);
+    let adjusted_y = if y.is_finite() {
+        y.clamp(work_area_y, max_y)
+    } else {
+        work_area_y
+    };
+    (adjusted_y, applied)
+}
+
+fn quick_bar_auto_height(app: &AppHandle, label: &str) -> bool {
+    read_view_object(app, label)
+        .get("autoHeight")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+fn persist_quick_bar_geometry(app: &AppHandle, auto_height: Option<bool>) -> Result<()> {
+    let Some(window) = app.get_webview_window("quick-bar") else {
+        return Ok(());
+    };
+    let Some(state) = app.try_state::<Arc<AppState>>() else {
+        return Ok(());
+    };
+    let existing = state.db.get_window_state("quick-bar")?;
+    let monitor_id = current_monitor_id(&window)
+        .or_else(|| existing.as_ref().map(|row| row.monitor_id.clone()));
+    let geometry = logical_geometry_of(&window, monitor_id);
+    let mut view = existing
+        .as_ref()
+        .and_then(|row| serde_json::from_str::<Value>(&row.view_json).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    if let Some(auto) = auto_height {
+        view.insert("autoHeight".to_string(), Value::Bool(auto));
+    }
+    state.db.save_window_state(
+        "quick-bar",
+        &geometry.monitor_id,
+        &serde_json::to_string(&geometry)?,
+        &Value::Object(view).to_string(),
+    )?;
+    Ok(())
+}
+
+/// 快捷浮窗几何摆放纯函数：恢复历史位置尺寸（限幅可见），否则默认 480×112 放在目标屏中上部。
+pub fn quick_bar_initial_geometry(
+    stored: Option<&WindowGeometry>,
+    monitors: &[MonitorDescriptor],
+    primary: Option<&MonitorDescriptor>,
+    cursor_monitor: Option<&MonitorDescriptor>,
+) -> ClampedGeometry {
+    if let Some(geometry) = stored.filter(|geometry| {
+        geometry.x.is_finite()
+            && geometry.y.is_finite()
+            && geometry.width.is_finite()
+            && geometry.height.is_finite()
+            && geometry.width > 0.0
+            && geometry.height > 0.0
+    }) {
+        let mut clamped = clamp_geometry_to_work_area(geometry, monitors, primary);
+        let target = monitors
+            .iter()
+            .find(|monitor| monitor.id == clamped.monitor_id)
+            .or_else(|| primary)
+            .or_else(|| monitors.first());
+        if let Some(target) = target {
+            let area = target.work_area;
+            let min_w = QUICK_BAR_MIN_WIDTH.min(area.width.max(1.0));
+            let min_h = QUICK_BAR_MIN_HEIGHT.min(area.height.max(1.0));
+            let width = clamped.width.max(min_w).min(area.width.max(1.0));
+            let height = clamped.height.max(min_h).min(area.height.max(1.0));
+            let max_x = area.x + (area.width - width).max(0.0);
+            let max_y = area.y + (area.height - height).max(0.0);
+            let x = clamped.x.clamp(area.x, max_x);
+            let y = clamped.y.clamp(area.y, max_y);
+            clamped.adjusted = clamped.adjusted
+                || (x - clamped.x).abs() > f64::EPSILON
+                || (y - clamped.y).abs() > f64::EPSILON
+                || (width - clamped.width).abs() > f64::EPSILON
+                || (height - clamped.height).abs() > f64::EPSILON;
+            clamped.x = x;
+            clamped.y = y;
+            clamped.width = width;
+            clamped.height = height;
+            clamped.monitor_id = target.id.clone();
+        }
+        return clamped;
+    }
+    let target = cursor_monitor
+        .or_else(|| primary.filter(|primary| {
+            monitors.is_empty() || monitors.iter().any(|monitor| monitor.id == primary.id)
+        }))
+        .or_else(|| monitors.iter().find(|monitor| monitor.is_primary))
+        .or_else(|| monitors.first());
+    let Some(target) = target else {
+        return ClampedGeometry {
+            monitor_id: "unknown".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: QUICK_BAR_DEFAULT_WIDTH,
+            height: QUICK_BAR_DEFAULT_HEIGHT,
+            adjusted: true,
+        };
+    };
+    let area = target.work_area;
+    let width = QUICK_BAR_DEFAULT_WIDTH.min(area.width.max(1.0));
+    let height = QUICK_BAR_DEFAULT_HEIGHT.min(area.height.max(1.0));
+    ClampedGeometry {
+        monitor_id: target.id.clone(),
+        x: area.x + (area.width - width) / 2.0,
+        y: area.y + (area.height - height) * 0.22,
+        width,
+        height,
+        adjusted: true,
+    }
+}
+
+/// 纯几何变换：移动或按方向（n/s/e/w/ne/nw/se/sw）调整大小，始终限幅工作区与最小尺寸。
+pub fn compute_quick_bar_transform_rect(
+    start: DockRect,
+    mode: &str,
+    direction: &str,
+    dx: f64,
+    dy: f64,
+    work: &WorkArea,
+) -> DockRect {
+    let work_w = work.width.max(1.0);
+    let work_h = work.height.max(1.0);
+    let min_w = QUICK_BAR_MIN_WIDTH.min(work_w);
+    let min_h = QUICK_BAR_MIN_HEIGHT.min(work_h);
+    if mode == "move" {
+        let width = start.width.clamp(min_w, work_w);
+        let height = start.height.clamp(min_h, work_h);
+        let max_x = work.x + (work_w - width).max(0.0);
+        let max_y = work.y + (work_h - height).max(0.0);
+        return DockRect {
+            x: (start.x + dx).clamp(work.x, max_x.max(work.x)),
+            y: (start.y + dy).clamp(work.y, max_y.max(work.y)),
+            width,
+            height,
+        };
+    }
+    let dir = direction.to_ascii_lowercase();
+    let start_w = start.width.clamp(min_w, work_w);
+    let start_h = start.height.clamp(min_h, work_h);
+    let start_left = start.x;
+    let start_right = start.x + start_w;
+    let start_top = start.y;
+    let start_bottom = start.y + start_h;
+    let mut width = start_w;
+    let mut height = start_h;
+    let mut x = start_left;
+    let mut y = start_top;
+    if dir.contains('e') || dir.contains('w') {
+        let delta = if dir.contains('e') { dx } else { -dx };
+        width = (start_w + delta).clamp(min_w, work_w);
+        x = if dir.contains('w') { start_right - width } else { start_left };
+    }
+    if dir.contains('s') || dir.contains('n') {
+        let delta = if dir.contains('s') { dy } else { -dy };
+        height = (start_h + delta).clamp(min_h, work_h);
+        y = if dir.contains('n') { start_bottom - height } else { start_top };
+    }
+    let max_x = work.x + (work_w - width).max(0.0);
+    let max_y = work.y + (work_h - height).max(0.0);
+    x = x.clamp(work.x, max_x.max(work.x));
+    y = y.clamp(work.y, max_y.max(work.y));
+    DockRect { x, y, width, height }
+}
+
+#[derive(Debug, Clone)]
+struct QuickBarTransformState {
+    mode: String,
+    direction: String,
+    start_cursor: PhysicalPosition<f64>,
+    start_rect: DockRect,
+    work: WorkArea,
+    scale: f64,
+}
+
+static QUICK_BAR_TRANSFORM_BUSY: AtomicBool = AtomicBool::new(false);
+
+fn transform_busy() -> &'static Mutex<Option<QuickBarTransformState>> {
+    static STATE: OnceLock<Mutex<Option<QuickBarTransformState>>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(windows)]
+fn left_mouse_button_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    unsafe { GetAsyncKeyState(0x01) < 0 }
+}
+
+#[cfg(not(windows))]
+fn left_mouse_button_down() -> bool {
+    false
+}
+
+/// 开始快捷浮窗拖动/缩放：后台读取系统光标与左键状态，实现真正跨屏移动与四边缩放。
+pub fn quick_bar_transform_start(app: &AppHandle, mode: &str, direction: &str) -> Result<()> {
+    if mode != "move" && mode != "resize" {
+        return Err(ApiError::validation("未知窗口变换模式"));
+    }
+    if mode == "resize"
+        && !matches!(direction, "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw")
+    {
+        return Err(ApiError::validation("未知缩放方向"));
+    }
+    let window = ensure_quick_bar(app)?;
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+    let cursor = app
+        .cursor_position()
+        .map_err(|error| ApiError::internal(format!("读取光标位置失败：{error}")))?;
+    let position = window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
+    let size = window
+        .outer_size()
+        .unwrap_or(PhysicalSize::new((QUICK_BAR_DEFAULT_WIDTH * scale) as u32, (QUICK_BAR_DEFAULT_HEIGHT * scale) as u32));
+    let start_rect = DockRect {
+        x: position.x as f64 / scale,
+        y: position.y as f64 / scale,
+        width: (size.width as f64 / scale).max(QUICK_BAR_MIN_WIDTH),
+        height: (size.height as f64 / scale).max(QUICK_BAR_MIN_HEIGHT),
+    };
+    let (_, work) = current_monitor_info(&window)?;
+    if QUICK_BAR_TRANSFORM_BUSY
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    {
+        let mut guard = transform_busy().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(QuickBarTransformState {
+            mode: mode.to_string(),
+            direction: direction.to_string(),
+            start_cursor: cursor,
+            start_rect,
+            work,
+            scale,
+        });
+    }
+    dock_set_blocking(true);
+    let handle = app.clone();
+    let was_resize = mode == "resize";
+    std::thread::Builder::new()
+        .name("stellajot-quickbar-transform".to_string())
+        .spawn(move || {
+            let started = Instant::now();
+            let mut moved = false;
+            loop {
+                if started.elapsed() > Duration::from_secs(120) || !left_mouse_button_down() {
+                    break;
+                }
+                let state = {
+                    let guard = transform_busy().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.clone()
+                };
+                let Some(state) = state else {
+                    break;
+                };
+                let Some(win) = handle.get_webview_window("quick-bar") else {
+                    break;
+                };
+                let cursor = handle.cursor_position().unwrap_or(state.start_cursor);
+                let dx = (cursor.x - state.start_cursor.x) / state.scale;
+                let dy = (cursor.y - state.start_cursor.y) / state.scale;
+                if dx.abs() > 0.5 || dy.abs() > 0.5 {
+                    moved = true;
+                }
+                let rect = compute_quick_bar_transform_rect(
+                    state.start_rect,
+                    &state.mode,
+                    &state.direction,
+                    dx,
+                    dy,
+                    &state.work,
+                );
+                let _ = win.set_size(LogicalSize::new(rect.width, rect.height));
+                let _ = win.set_position(LogicalPosition::new(rect.x, rect.y));
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            {
+                let mut guard = transform_busy().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                *guard = None;
+            }
+            let auto_height = if was_resize && moved { Some(false) } else { None };
+            let _ = persist_quick_bar_geometry(&handle, auto_height);
+            dock_set_blocking(false);
+            QUICK_BAR_TRANSFORM_BUSY.store(false, Ordering::SeqCst);
+            let _ = handle.emit("quickbar:transformed", was_resize);
+        })
+        .map_err(|error| {
+            QUICK_BAR_TRANSFORM_BUSY.store(false, Ordering::SeqCst);
+            dock_set_blocking(false);
+            {
+                let mut guard = transform_busy().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                *guard = None;
+            }
+            ApiError::internal(format!("启动快捷浮窗拖动线程失败：{error}"))
+        })?;
+    Ok(())
+}
+
+/// 双击拖柄恢复自适应高度；手动缩放后可用此命令重新允许自动测高。
+pub fn set_quick_bar_auto_height(app: &AppHandle, enabled: bool) -> Result<bool> {
+    update_window_view(app, "quick-bar", |view| {
+        view.insert("autoHeight".to_string(), Value::Bool(enabled));
+    })?;
+    Ok(enabled)
+}
+
+/// 快捷浮窗内容高度变化时同步窗口高度（自动模式下按工作区限幅；手动缩放后不再覆盖）。
+/// 返回实际应用的逻辑高度。
+pub fn resize_quick_bar(app: &AppHandle, height: f64) -> Result<f64> {
+    let window = app
+        .get_webview_window("quick-bar")
+        .ok_or_else(|| ApiError::not_found("快捷输入窗口尚未创建"))?;
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+    let outer = window
+        .outer_position()
+        .unwrap_or_else(|_| PhysicalPosition::new(0, 0));
+    let outer_size = window.outer_size().unwrap_or_else(|_| {
+        PhysicalSize::new(
+            (QUICK_BAR_DEFAULT_WIDTH * scale) as u32,
+            (QUICK_BAR_DEFAULT_HEIGHT * scale) as u32,
+        )
+    });
+    if !quick_bar_auto_height(app, "quick-bar") {
+        return Ok((outer_size.height as f64 / scale).round());
+    }
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .or_else(|| {
+            app.available_monitors()
+                .ok()
+                .and_then(|list| list.into_iter().next())
+        });
+    let mut target = clamp_quick_bar_height(height);
+    let width_logical = (outer_size.width as f64 / scale).max(QUICK_BAR_MIN_WIDTH);
+    let current_y_logical = outer.y as f64 / scale;
+    let current_x_logical = outer.x as f64 / scale;
+    let (applied_logical, new_y_logical) = match monitor {
+        Some(monitor) => {
+            let work_area = monitor.work_area();
+            let work_y = work_area.position.y as f64 / scale;
+            let work_height = work_area.size.height as f64 / scale;
+            target = target.min(work_height.max(QUICK_BAR_MIN_HEIGHT.min(work_height)));
+            let (fitted_y, applied) =
+                fit_quick_bar_in_work_area(current_y_logical, target, work_y, work_height);
+            (applied, fitted_y)
+        }
+        None => (target, current_y_logical),
+    };
+    let applied_logical = applied_logical.round();
+    window
+        .set_size(LogicalSize::new(width_logical, applied_logical))
+        .map_err(|error| ApiError::internal(format!("调整快捷输入窗口高度失败：{error}")))?;
+    if (new_y_logical - current_y_logical).abs() > 0.5 {
+        let _ = window.set_position(LogicalPosition::new(current_x_logical, new_y_logical));
+    }
+    let _ = persist_quick_bar_geometry(app, None);
+    Ok(applied_logical)
+}
+
+// ---------------------------------------------------------------- 独立提醒小窗（A.1）
+
+/// 独立提醒小窗位置纯函数：工作区右下角，距边缘 16px；避开已展开侧栏与快捷浮窗。
+pub fn reminder_window_rect(
+    work: &WorkArea,
+    dock_expanded: Option<DockRect>,
+    quick_bar: Option<DockRect>,
+    width: f64,
+    height: f64,
+) -> DockRect {
+    let work_w = work.width.max(1.0);
+    let work_h = work.height.max(1.0);
+    let w = width.clamp(1.0, work_w);
+    let h = height.clamp(1.0, work_h);
+    let margin = REMINDER_WINDOW_MARGIN.min(work_w / 4.0).min(work_h / 4.0);
+    let fits = |x: f64, y: f64| {
+        x >= work.x - 0.01
+            && y >= work.y - 0.01
+            && x + w <= work.x + work_w + 0.01
+            && y + h <= work.y + work_h + 0.01
+    };
+    let overlaps = |x: f64, y: f64, other: DockRect| {
+        x < other.x + other.width
+            && x + w > other.x
+            && y < other.y + other.height
+            && y + h > other.y
+    };
+    let mut x = work.x + work_w - w - margin;
+    let mut y = work.y + work_h - h - margin;
+    if let Some(dock) = dock_expanded {
+        if overlaps(x, y, dock) {
+            x = dock.x - w - margin;
+        }
+    }
+    if let Some(quick) = quick_bar {
+        if overlaps(x, y, quick) {
+            let above = (x, quick.y - h - margin);
+            let left = (quick.x - w - margin, y);
+            let right = (quick.x + quick.width + margin, y);
+            if fits(above.0, above.1) {
+                x = above.0;
+                y = above.1;
+            } else if fits(left.0, left.1) {
+                x = left.0;
+                y = left.1;
+            } else if fits(right.0, right.1) {
+                x = right.0;
+                y = right.1;
+            }
+        }
+    }
+    let max_x = work.x + (work_w - w).max(0.0);
+    let max_y = work.y + (work_h - h).max(0.0);
+    x = if max_x >= work.x { x.clamp(work.x, max_x) } else { work.x };
+    y = if max_y >= work.y { y.clamp(work.y, max_y) } else { work.y };
+    DockRect { x, y, width: w, height: h }
+}
+
+pub fn ensure_reminder_window(app: &AppHandle) -> Result<WebviewWindow> {
+    if let Some(window) = app.get_webview_window("reminder") {
+        return Ok(window);
+    }
+    WebviewWindowBuilder::new(
+        app,
+        "reminder",
+        WebviewUrl::App("index.html#reminder".into()),
+    )
+    .title("星便签 · 提醒")
+    .inner_size(REMINDER_WINDOW_WIDTH, REMINDER_WINDOW_HEIGHT)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .focused(false)
+    .build()
+    .map_err(|error| ApiError::internal(format!("创建提醒窗口失败：{error}")))
+}
+
+fn visible_window_rect(window: &WebviewWindow) -> Option<DockRect> {
+    if !window.is_visible().unwrap_or(false) {
+        return None;
+    }
+    let monitor_id = current_monitor_id(window);
+    let geometry = logical_geometry_of(window, monitor_id);
+    Some(DockRect {
+        x: geometry.x,
+        y: geometry.y,
+        width: geometry.width,
+        height: geometry.height,
+    })
+}
+
+fn reminder_target_work_area(app: &AppHandle) -> WorkArea {
+    // 优先侧栏所属显示器；侧栏不存在或显示器断开时回退主显示器。
+    if let Some(dock) = app.get_webview_window("main-dock") {
+        if let Ok((_, work)) = current_monitor_info(&dock) {
+            return work;
+        }
+    }
+    let (_, primary) = monitor_descriptors(app);
+    if let Some(primary) = primary {
+        return primary.work_area;
+    }
+    app.primary_monitor()
+        .ok()
+        .flatten()
+        .map(|monitor| work_area_of(&monitor))
+        .unwrap_or(WorkArea {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        })
+}
+
+fn current_dock_rect(app: &AppHandle) -> Option<DockRect> {
+    let dock = app.get_webview_window("main-dock")?;
+    if MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) || window_is_collapsed(&dock) {
+        return None;
+    }
+    visible_window_rect(&dock)
+}
+
+fn place_reminder_window(app: &AppHandle, expanded: bool) -> Result<(WebviewWindow, DockRect)> {
+    let window = ensure_reminder_window(app)?;
+    let work = reminder_target_work_area(app);
+    let dock = current_dock_rect(app);
+    let quick = app
+        .get_webview_window("quick-bar")
+        .and_then(|window| visible_window_rect(&window));
+    let height = if expanded {
+        REMINDER_WINDOW_EXPANDED_HEIGHT
+    } else {
+        REMINDER_WINDOW_HEIGHT
+    };
+    let rect = reminder_window_rect(&work, dock, quick, REMINDER_WINDOW_WIDTH, height);
+    window
+        .set_size(LogicalSize::new(rect.width, rect.height))
+        .map_err(|error| ApiError::internal(format!("调整提醒窗尺寸失败：{error}")))?;
+    window
+        .set_position(LogicalPosition::new(rect.x, rect.y))
+        .map_err(|error| ApiError::internal(format!("定位提醒窗失败：{error}")))?;
+    Ok((window, rect))
+}
+
+#[cfg(windows)]
+fn show_window_without_focus(window: &WebviewWindow) -> Result<()> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+    };
+    let hwnd = window
+        .hwnd()
+        .map_err(|error| ApiError::internal(format!("读取提醒窗句柄失败：{error}")))?;
+    let hwnd = hwnd.0 as _;
+    unsafe {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn show_window_without_focus(window: &WebviewWindow) -> Result<()> {
+    window
+        .show()
+        .map_err(|error| ApiError::internal(format!("显示提醒窗失败：{error}")))
+}
+
+/// 显示提醒窗但不抢键盘焦点、不移动输入光标。
+pub fn show_reminder_window(app: &AppHandle, expanded: bool) -> Result<DockRect> {
+    REMINDER_WINDOW_EXPANDED.store(expanded, Ordering::SeqCst);
+    let (window, rect) = place_reminder_window(app, expanded)?;
+    let _ = window.set_always_on_top(true);
+    show_window_without_focus(&window)?;
+    Ok(rect)
+}
+
+/// 展开/收起汇总提醒列表，并保持底部右侧/避让布局。
+pub fn resize_reminder_window(app: &AppHandle, expanded: bool) -> Result<DockRect> {
+    REMINDER_WINDOW_EXPANDED.store(expanded, Ordering::SeqCst);
+    if app.get_webview_window("reminder").is_some() {
+        let (_, rect) = place_reminder_window(app, expanded)?;
+        return Ok(rect);
+    }
+    let work = reminder_target_work_area(app);
+    Ok(reminder_window_rect(
+        &work,
+        current_dock_rect(app),
+        None,
+        REMINDER_WINDOW_WIDTH,
+        if expanded {
+            REMINDER_WINDOW_EXPANDED_HEIGHT
+        } else {
+            REMINDER_WINDOW_HEIGHT
+        },
+    ))
+}
+
+pub fn reminder_window_expanded() -> bool {
+    REMINDER_WINDOW_EXPANDED.load(Ordering::SeqCst)
+}
+
+pub fn hide_reminder_window(app: &AppHandle) -> Result<()> {
+    if let Some(window) = app.get_webview_window("reminder") {
+        // SW_SHOWNOACTIVATE 绕过了 Tao 的可见性缓存。用同一原生接口隐藏，
+        // 否则 Tao 仍认为窗口是初始隐藏状态，会跳过实际的隐藏操作。
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, ShowWindow, SW_HIDE};
+            let hwnd = window.hwnd()
+                .map_err(|error| ApiError::internal(format!("读取提醒窗句柄失败：{error}")))?;
+            unsafe {
+                if IsWindowVisible(hwnd.0 as _) != 0 {
+                    ShowWindow(hwnd.0 as _, SW_HIDE);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        window.hide().map_err(|error| ApiError::internal(format!("收起提醒窗失败：{error}")))?;
+    }
+    Ok(())
+}
+
+pub fn reposition_reminder_if_visible(app: &AppHandle) {
+    let visible = app
+        .get_webview_window("reminder")
+        .map(|window| window.is_visible().unwrap_or(false))
+        .unwrap_or(false);
+    if !visible {
+        return;
+    }
+    let expanded = REMINDER_WINDOW_EXPANDED.load(Ordering::SeqCst);
+    let _ = place_reminder_window(app, expanded);
+}
+
+/// 锁屏检测（Windows：输入桌面句柄不可打开时视为锁屏/安全桌面）。
+#[cfg(windows)]
+pub fn session_is_locked() -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        CloseDesktop, OpenInputDesktop, DESKTOP_READOBJECTS,
+    };
+    unsafe {
+        let handle = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if handle.is_null() {
+            true
+        } else {
+            CloseDesktop(handle);
+            false
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn session_is_locked() -> bool {
+    false
+}
+
+/// 提醒窗不可用时的系统通知兜底（Windows 托盘气泡；不写正文到日志，不改变音量）。
+#[cfg(windows)]
+pub fn show_system_notification(app: &AppHandle, title: &str, body: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::{
+        Shell_NotifyIconW, NOTIFYICONDATAW, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+        NIM_MODIFY,
+    };
+    let Some(window) = app.get_webview_window("main-dock") else {
+        return false;
+    };
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    let encode = |value: &str, size: usize| -> Vec<u16> {
+        let mut out: Vec<u16> = value.encode_utf16().take(size.saturating_sub(1)).collect();
+        out.resize(size, 0);
+        out
+    };
+    const BALLOON_UID: u32 = 0x5354;
+    let data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd.0 as _,
+        uID: BALLOON_UID,
+        uFlags: NIF_INFO | NIF_TIP,
+        uCallbackMessage: 0,
+        hIcon: std::ptr::null_mut(),
+        szTip: encode("星便签", 128).try_into().unwrap_or([0; 128]),
+        dwState: 0,
+        dwStateMask: 0,
+        szInfo: encode(body, 256).try_into().unwrap_or([0; 256]),
+        Anonymous: windows_sys::Win32::UI::Shell::NOTIFYICONDATAW_0 { uTimeout: 8000 },
+        szInfoTitle: encode(title, 64).try_into().unwrap_or([0; 64]),
+        dwInfoFlags: NIIF_INFO,
+        guidItem: windows_sys::core::GUID::from_u128(0),
+        hBalloonIcon: std::ptr::null_mut(),
+    };
+    unsafe {
+        if Shell_NotifyIconW(NIM_ADD, &data) == 0 && Shell_NotifyIconW(NIM_MODIFY, &data) == 0 {
+            return false;
+        }
+        // 保留短暂展示后清理临时气泡图标，避免残留第二托盘图标。
+        let hwnd_raw = hwnd.0 as usize;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(9000));
+            let cleanup = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd_raw as *mut core::ffi::c_void,
+                uID: BALLOON_UID,
+                uFlags: 0,
+                uCallbackMessage: 0,
+                hIcon: std::ptr::null_mut(),
+                szTip: [0; 128],
+                dwState: 0,
+                dwStateMask: 0,
+                szInfo: [0; 256],
+                Anonymous: windows_sys::Win32::UI::Shell::NOTIFYICONDATAW_0 { uTimeout: 0 },
+                szInfoTitle: [0; 64],
+                dwInfoFlags: 0,
+                guidItem: windows_sys::core::GUID::from_u128(0),
+                hBalloonIcon: std::ptr::null_mut(),
+            };
+            Shell_NotifyIconW(NIM_DELETE, &cleanup);
+        });
+    }
+    true
+}
+
+#[cfg(not(windows))]
+pub fn show_system_notification(_app: &AppHandle, _title: &str, _body: &str) -> bool {
+    false
+}
+
+// ---------------------------------------------------------------- 窗口路由与唤起
+
+pub fn ensure_quick_bar(app: &AppHandle) -> Result<WebviewWindow> {
+    if let Some(window) = app.get_webview_window("quick-bar") {
+        return Ok(window);
+    }
+    WebviewWindowBuilder::new(
+        app,
+        "quick-bar",
+        WebviewUrl::App("index.html#quick-bar".into()),
+    )
+    .title("星便签 · 快捷输入")
+    .inner_size(QUICK_BAR_DEFAULT_WIDTH, QUICK_BAR_DEFAULT_HEIGHT)
+    .min_inner_size(QUICK_BAR_MIN_WIDTH, QUICK_BAR_MIN_HEIGHT)
+    .resizable(true)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .focused(false)
+    .build()
+    .map_err(|error| ApiError::internal(format!("创建快捷输入窗口失败：{error}")))
+}
+
+fn cursor_monitor_descriptor(app: &AppHandle) -> Option<MonitorDescriptor> {
+    let position = app.cursor_position().ok()?;
+    let monitor = app.monitor_from_point(position.x as f64, position.y as f64).ok().flatten()?;
+    let primary = app.primary_monitor().ok().flatten().map(|m| monitor_id_of(&m));
+    let mut descriptor = monitor_descriptor(&monitor);
+    descriptor.is_primary = primary.as_deref() == Some(descriptor.id.as_str());
+    Some(descriptor)
+}
+
+fn stored_quick_bar_geometry(app: &AppHandle) -> Option<WindowGeometry> {
+    app.try_state::<Arc<AppState>>()
+        .and_then(|state| state.db.get_window_state("quick-bar").ok().flatten())
+        .and_then(|row| serde_json::from_str::<WindowGeometry>(&row.geometry_json).ok())
+}
+
+fn restore_quick_bar_geometry(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
+    let stored = stored_quick_bar_geometry(app);
+    let (monitors, primary) = monitor_descriptors(app);
+    let cursor_monitor = cursor_monitor_descriptor(app);
+    let placement = quick_bar_initial_geometry(
+        stored.as_ref(),
+        &monitors,
+        primary.as_ref(),
+        cursor_monitor.as_ref(),
+    );
+    apply_geometry(window, &placement)?;
+    Ok(())
+}
+
+pub fn toggle_quick_bar(app: &AppHandle) -> Result<bool> {
+    let window = ensure_quick_bar(app)?;
+    let visible = window.is_visible().unwrap_or(false);
+    if visible {
+        let _ = persist_quick_bar_geometry(app, None);
+        let _ = window.hide();
+        let _ = app.emit("quickbar:visibility", false);
+        Ok(false)
+    } else {
+        restore_quick_bar_geometry(app, &window)?;
+        window
+            .show()
+            .map_err(|error| ApiError::internal(format!("显示快捷输入窗口失败：{error}")))?;
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_focus();
+        let _ = app.emit("quickbar:visibility", true);
+        Ok(true)
+    }
+}
+
+pub fn hide_quick_bar(app: &AppHandle) -> Result<()> {
+    if let Some(window) = app.get_webview_window("quick-bar") {
+        let _ = persist_quick_bar_geometry(app, None);
+        window
+            .hide()
+            .map_err(|error| ApiError::internal(format!("隐藏快捷输入窗口失败：{error}")))?;
+    }
+    Ok(())
+}
+
+pub fn open_note_window(
+    app: &AppHandle,
+    note_id: &str,
+    always_on_top: Option<bool>,
+) -> Result<String> {
+    let note_id = note_id.trim();
+    if note_id.is_empty()
+        || note_id.len() > 80
+        || !note_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(ApiError::validation("便签 ID 非法，无法打开独立窗口"));
+    }
+    let label = format!("note-win-{note_id}");
+    let on_top = always_on_top.unwrap_or(false);
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.set_always_on_top(on_top);
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return Ok(label);
+    }
+    WebviewWindowBuilder::new(
+        app,
+        &label,
+        WebviewUrl::App(format!("index.html#note/{note_id}").into()),
+    )
+    .title("星便签")
+    .decorations(false)
+    .inner_size(344.0, 436.0)
+    .min_inner_size(280.0, 230.0)
+    .resizable(true)
+    .always_on_top(on_top)
+    .skip_taskbar(true)
+    .build()
+    .map_err(|error| ApiError::internal(format!("创建独立便签窗口失败：{error}")))?;
+    Ok(label)
+}
+
+/// 删除便签时同步关闭所有独立副本窗口（label = `note-win-<id>`）。
+pub fn close_note_windows(app: &AppHandle, note_id: &str) -> usize {
+    let label = format!("note-win-{note_id}");
+    let mut closed = 0;
+    if let Some(window) = app.get_webview_window(&label) {
+        if window.destroy().is_ok() || window.close().is_ok() {
+            closed += 1;
+        }
+    }
+    closed
+}
+
+pub fn set_always_on_top(app: &AppHandle, label: &str, on_top: bool) -> Result<bool> {
+    let window = app
+        .get_webview_window(label)
+        .ok_or_else(|| ApiError::not_found(format!("窗口 {label} 不存在")))?;
+    window
+        .set_always_on_top(on_top)
+        .map_err(|error| ApiError::internal(format!("设置窗口置顶失败：{error}")))?;
+    Ok(on_top)
+}
+
+pub fn restore_windows_to_primary(app: &AppHandle) -> Result<Vec<RestoredWindow>> {
+    let (monitors, primary) = monitor_descriptors(app);
+    let mut restored = Vec::new();
+    for (label, window) in app.webview_windows() {
+        if label == "reminder" {
+            // 提醒窗位置由提醒流程按当前侧栏/浮窗实时计算，不写入通用 window_states。
+            continue;
+        }
+        if label == "quick-bar" {
+            let stored = stored_quick_bar_geometry(app);
+            let cursor_monitor = cursor_monitor_descriptor(app);
+            let placement = quick_bar_initial_geometry(
+                stored.as_ref(),
+                &monitors,
+                primary.as_ref(),
+                cursor_monitor.as_ref(),
+            );
+            let _ = apply_geometry(&window, &placement);
+            if let Some(state) = app.try_state::<Arc<AppState>>() {
+                if let Ok(geometry_json) = serde_json::to_string(&placement) {
+                    let view_json = state
+                        .db
+                        .get_window_state(&label)
+                        .ok()
+                        .flatten()
+                        .map(|row| row.view_json)
+                        .unwrap_or_else(|| "{\"autoHeight\":true}".to_string());
+                    let _ = state.db.save_window_state(
+                        &label,
+                        &placement.monitor_id,
+                        &geometry_json,
+                        &view_json,
+                    );
+                }
+            }
+            restored.push(RestoredWindow {
+                label,
+                geometry: placement,
+            });
+            continue;
+        }
+        if label == "main-dock" && (MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) || window_is_collapsed(&window)) {
+            if let Ok((monitor_id, work)) = current_monitor_info(&window) {
+                let mut rect = dock_collapsed_rect(&work);
+                let fraction = dock_handle_fraction(app, &monitor_id);
+                rect.y = work.y + fraction * (work.height - rect.height).max(0.0);
+                let _ = apply_dock_rect(&window, rect, true);
+                let _ = window.set_always_on_top(true);
+                let geometry = ClampedGeometry {
+                    monitor_id: monitor_id.clone(),
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                    adjusted: true,
+                };
+                restored.push(RestoredWindow {
+                    label,
+                    geometry,
+                });
+                continue;
+            }
+        }
+        let monitor_id = current_monitor_id(&window);
+        let geometry = logical_geometry_of(&window, monitor_id);
+        let clamped = clamp_geometry_to_work_area(&geometry, &monitors, primary.as_ref());
+        if let Err(error) = apply_geometry(&window, &clamped) {
+            let _ = error;
+        }
+        if label == "main-dock" {
+            let _ = window.set_always_on_top(true);
+        }
+        if let Some(state) = app.try_state::<Arc<AppState>>() {
+            if let Ok(geometry_json) = serde_json::to_string(&clamped) {
+                let view_json = state
+                    .db
+                    .get_window_state(&label)
+                    .ok()
+                    .flatten()
+                    .map(|row| row.view_json)
+                    .unwrap_or_else(|| "{}".to_string());
+                let _ = state
+                    .db
+                    .save_window_state(&label, &clamped.monitor_id, &geometry_json, &view_json);
+            }
+        }
+        restored.push(RestoredWindow {
+            label,
+            geometry: clamped,
+        });
+    }
+    Ok(restored)
+}
+
+fn ensure_quick_bar_visible(app: &AppHandle) -> Result<()> {
+    let Some(window) = app.get_webview_window("quick-bar") else {
+        return Ok(());
+    };
+    if !window.is_visible().unwrap_or(false) || QUICK_BAR_TRANSFORM_BUSY.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let (monitors, primary) = monitor_descriptors(app);
+    let monitor_id = current_monitor_id(&window).or_else(|| {
+        app.try_state::<Arc<AppState>>()
+            .and_then(|state| state.db.get_window_state("quick-bar").ok().flatten())
+            .map(|row| row.monitor_id)
+    });
+    let geometry = logical_geometry_of(&window, monitor_id);
+    let placement = quick_bar_initial_geometry(Some(&geometry), &monitors, primary.as_ref(), None);
+    let changed = placement.adjusted
+        || (placement.x - geometry.x).abs() > 1.0
+        || (placement.y - geometry.y).abs() > 1.0
+        || (placement.width - geometry.width).abs() > 1.0
+        || (placement.height - geometry.height).abs() > 1.0;
+    if changed {
+        apply_geometry(&window, &placement)?;
+        let _ = persist_quick_bar_geometry(app, None);
+    }
+    Ok(())
+}
+
+/// 多屏变化/DPI 变化后的运行时自愈：快捷浮窗与主面板拉手/窗口始终留在可见工作区。
+pub fn ensure_windows_visible(app: &AppHandle) -> Result<()> {
+    ensure_quick_bar_visible(app)?;
+    if app
+        .get_webview_window("reminder")
+        .map(|window| window.is_visible().unwrap_or(false))
+        .unwrap_or(false)
+    {
+        reposition_reminder_if_visible(app);
+    }
+    let Some(window) = app.get_webview_window("main-dock") else {
+        return Ok(());
+    };
+    if !window.is_visible().unwrap_or(false) || MAIN_DOCK_LAYOUT_BUSY.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    if MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) || window_is_collapsed(&window) {
+        let (monitor_id, work) = current_monitor_info(&window)?;
+        let mut rect = dock_collapsed_rect(&work);
+        let fraction = dock_handle_fraction(app, &monitor_id);
+        rect.y = work.y + fraction * (work.height - rect.height).max(0.0);
+        let current = logical_geometry_of(&window, Some(monitor_id));
+        let moved = (current.x - rect.x).abs() > 1.5
+            || (current.y - rect.y).abs() > 1.5
+            || (current.width - rect.width).abs() > 1.5
+            || (current.height - rect.height).abs() > 1.5;
+        if moved {
+            let _ = apply_dock_rect(&window, rect, true);
+            let _ = window.set_always_on_top(true);
+        }
+    } else if !MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) {
+        let (monitors, primary) = monitor_descriptors(app);
+        let monitor_id = current_monitor_id(&window);
+        let geometry = logical_geometry_of(&window, monitor_id);
+        let clamped = clamp_geometry_to_work_area(&geometry, &monitors, primary.as_ref());
+        if clamped.adjusted {
+            let _ = apply_geometry(&window, &clamped);
+            let _ = window.set_always_on_top(true);
+        }
+    }
+    Ok(())
+}
+
+pub fn register_quick_bar_shortcut(app: &AppHandle) -> ShortcutStatus {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let mut status = ShortcutStatus::default();
+    match app.global_shortcut().register("Alt+Space") {
+        Ok(()) => {
+            status.registered = true;
+        }
+        Err(error) => {
+            status.error = Some(format!(
+                "Alt+Space 注册失败（可能被其他应用占用）：{error}。可继续使用托盘菜单「快捷输入」，或自行调整/关闭冲突快捷键后重启自定义。"
+            ));
+        }
+    }
+    status
+}
+
+// ---------------------------------------------------------------- 系统托盘
+
+pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let show_main = MenuItem::with_id(app, "tray-show-main", "展开并聚焦主面板", true, None::<&str>)?;
+    let quick_bar = MenuItem::with_id(app, "tray-quick-bar", "快捷输入", true, None::<&str>)?;
+    let restore = MenuItem::with_id(app, "tray-restore", "恢复窗口到主屏", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "tray-quit", "退出星便签", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[&show_main, &quick_bar, &restore, &separator, &quit],
+    )?;
+
+    let mut builder = TrayIconBuilder::with_id("stellajot-tray")
+        .tooltip("星便签 StellaJot")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray-show-main" => {
+                let _ = show_main_dock(app);
+            }
+            "tray-quick-bar" => {
+                let _ = toggle_quick_bar(app);
+            }
+            "tray-restore" => {
+                let _ = restore_windows_to_primary(app);
+            }
+            "tray-quit" => {
+                if let Some(state) = app.try_state::<Arc<AppState>>() {
+                    state.shutdown.store(true, Ordering::SeqCst);
+                    state.ocr.shutdown();
+                }
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            let app = tray.app_handle();
+            match event {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => {
+                    // 托盘单击明确展开并聚焦（包括缩边拉手态）。
+                    let _ = show_main_dock(app);
+                }
+                TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    let _ = show_main_dock(app);
+                }
+                _ => {}
+            }
+        });
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- 单元测试
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn monitor(id: &str, x: f64, y: f64, width: f64, height: f64, primary: bool) -> MonitorDescriptor {
+        MonitorDescriptor {
+            id: id.to_string(),
+            name: Some(id.to_string()),
+            work_area: WorkArea {
+                x,
+                y,
+                width,
+                height,
+            },
+            is_primary: primary,
+        }
+    }
+
+    #[test]
+    fn clamp_keeps_window_on_existing_monitor_when_inside() {
+        let monitors = vec![
+            monitor("primary", 0.0, 0.0, 1920.0, 1040.0, true),
+            monitor("right", 1920.0, 0.0, 2560.0, 1400.0, false),
+        ];
+        let geometry = WindowGeometry {
+            monitor_id: "right".into(),
+            x: 2100.0,
+            y: 120.0,
+            width: 360.0,
+            height: 780.0,
+        };
+        let clamped = clamp_geometry_to_work_area(&geometry, &monitors, monitors.first());
+        assert!(!clamped.adjusted);
+        assert_eq!(clamped.monitor_id, "right");
+        assert_eq!((clamped.x, clamped.y), (2100.0, 120.0));
+        assert_eq!((clamped.width, clamped.height), (360.0, 780.0));
+    }
+
+    #[test]
+    fn clamp_moves_window_to_primary_when_monitor_unplugged() {
+        let monitors = vec![monitor("primary", 0.0, 0.0, 1920.0, 1040.0, true)];
+        let geometry = WindowGeometry {
+            monitor_id: "right".into(),
+            x: 2200.0,
+            y: 200.0,
+            width: 360.0,
+            height: 780.0,
+        };
+        let clamped = clamp_geometry_to_work_area(&geometry, &monitors, monitors.first());
+        assert!(clamped.adjusted);
+        assert_eq!(clamped.monitor_id, "primary");
+        // 居中回主屏
+        assert_eq!(clamped.x, (1920.0 - 360.0) / 2.0);
+        assert_eq!(clamped.y, (1040.0 - 780.0) / 2.0);
+    }
+
+    #[test]
+    fn clamp_handles_negative_coordinates_and_oversized_windows() {
+        let monitors = vec![
+            monitor("primary", 0.0, 0.0, 1920.0, 1040.0, true),
+            monitor("left", -1920.0, 0.0, 1920.0, 1040.0, false),
+        ];
+        // 合法负坐标保持
+        let inside_left = WindowGeometry {
+            monitor_id: "left".into(),
+            x: -1500.0,
+            y: 40.0,
+            width: 300.0,
+            height: 420.0,
+        };
+        let clamped = clamp_geometry_to_work_area(&inside_left, &monitors, monitors.first());
+        assert!(!clamped.adjusted);
+        assert_eq!((clamped.x, clamped.y), (-1500.0, 40.0));
+
+        // 越界负坐标与超宽/超高窗口被安全限幅
+        let oversized = WindowGeometry {
+            monitor_id: "left".into(),
+            x: -4000.0,
+            y: -300.0,
+            width: 4000.0,
+            height: 2000.0,
+        };
+        let clamped = clamp_geometry_to_work_area(&oversized, &monitors, monitors.first());
+        assert!(clamped.adjusted);
+        assert_eq!(clamped.monitor_id, "left");
+        assert_eq!((clamped.width, clamped.height), (1920.0, 1040.0));
+        assert_eq!((clamped.x, clamped.y), (-1920.0, 0.0));
+
+        // 右侧越界
+        let off_right = WindowGeometry {
+            monitor_id: "primary".into(),
+            x: 5000.0,
+            y: 900.0,
+            width: 360.0,
+            height: 780.0,
+        };
+        let clamped = clamp_geometry_to_work_area(&off_right, &monitors, monitors.first());
+        assert!(clamped.adjusted);
+        assert_eq!(clamped.x, 1920.0 - 360.0);
+        assert_eq!(clamped.y, 1040.0 - 780.0);
+    }
+
+    #[test]
+    fn window_states_persist_and_update() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(dir.path().join("stellajot.db"), dir.path()).unwrap();
+        assert!(db.get_window_state("main-dock").unwrap().is_none());
+        assert!(db.list_window_states().unwrap().is_empty());
+
+        let saved = db
+            .save_window_state(
+                "main-dock",
+                "\\\\.\\DISPLAY1",
+                r#"{"monitorId":"\\\\.\\DISPLAY1","x":120,"y":40,"width":360,"height":780}"#,
+                r#"{"tab":"today"}"#,
+            )
+            .unwrap();
+        assert_eq!(saved.label, "main-dock");
+        assert!(saved.updated_at > 0);
+
+        let updated = db
+            .save_window_state(
+                "main-dock",
+                "\\\\.\\DISPLAY2",
+                r#"{"monitorId":"\\\\.\\DISPLAY2","x":0,"y":0,"width":360,"height":780}"#,
+                r#"{"tab":"resident"}"#,
+            )
+            .unwrap();
+        assert_eq!(updated.monitor_id, "\\\\.\\DISPLAY2");
+        assert!(updated.view_json.contains("resident"));
+
+        db.save_window_state("note-win-abc", "p", "{}", "{}").unwrap();
+        let all = db.list_window_states().unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].label, "main-dock");
+        let fetched = db.get_window_state("note-win-abc").unwrap().unwrap();
+        assert_eq!(fetched.monitor_id, "p");
+        assert!(db.save_window_state("  ", "p", "{}", "{}").is_err());
+    }
+
+    #[test]
+    fn quick_bar_height_clamp_and_work_area_fit() {
+        assert_eq!(clamp_quick_bar_height(10.0), QUICK_BAR_MIN_HEIGHT);
+        assert_eq!(clamp_quick_bar_height(96.0), 96.0);
+        assert_eq!(clamp_quick_bar_height(236.4), 236.0);
+        assert_eq!(clamp_quick_bar_height(900.0), QUICK_BAR_MAX_HEIGHT);
+        assert_eq!(clamp_quick_bar_height(1200.0), QUICK_BAR_MAX_HEIGHT);
+        assert_eq!(clamp_quick_bar_height(f64::NAN), QUICK_BAR_DEFAULT_HEIGHT);
+        assert_eq!(clamp_quick_bar_height(f64::INFINITY), QUICK_BAR_DEFAULT_HEIGHT);
+        assert_eq!(QUICK_BAR_DEFAULT_WIDTH, 440.0);
+        assert_eq!(QUICK_BAR_DEFAULT_HEIGHT, 96.0);
+        assert_eq!(MAIN_DOCK_WIDTH, 320.0);
+        assert_eq!(QUICK_BAR_MIN_WIDTH, 320.0);
+        assert_eq!(QUICK_BAR_MIN_HEIGHT, 96.0);
+
+        // 工作区内保持原位置与高度。
+        assert_eq!(fit_quick_bar_in_work_area(100.0, 400.0, 0.0, 1040.0), (100.0, 400.0));
+        // 向下扩展超出工作区底边时上移，保证整个窗口仍在工作区内。
+        assert_eq!(fit_quick_bar_in_work_area(900.0, 400.0, 0.0, 1040.0), (640.0, 400.0));
+        // 工作区高度小于请求高度时收缩到工作区高度。
+        assert_eq!(fit_quick_bar_in_work_area(120.0, 560.0, 0.0, 500.0), (0.0, 500.0));
+        // 负坐标副屏（顶部 -200、高 1000）也按工作区绝对坐标夹紧。
+        assert_eq!(fit_quick_bar_in_work_area(-150.0, 400.0, -200.0, 1000.0), (-150.0, 400.0));
+        assert_eq!(fit_quick_bar_in_work_area(500.0, 400.0, -200.0, 1000.0), (400.0, 400.0));
+    }
+
+    #[test]
+    fn dock_right_rect_and_collapse_geometry_stick_to_work_area_edges() {
+        let work = WorkArea {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+        let expanded = dock_right_rect(&work, MAIN_DOCK_WIDTH);
+        assert_eq!(
+            expanded,
+            DockRect {
+                x: 1600.0,
+                y: 0.0,
+                width: 320.0,
+                height: 1040.0,
+            }
+        );
+        // 工作区比最小宽度窄时收缩到工作区宽度，仍贴右边缘。
+        let narrow = WorkArea {
+            x: 0.0,
+            y: 0.0,
+            width: 280.0,
+            height: 600.0,
+        };
+        let narrowed = dock_right_rect(&narrow, MAIN_DOCK_WIDTH);
+        assert_eq!((narrowed.x, narrowed.width), (0.0, 280.0));
+
+        // 缩边拉手：紧贴右边缘、约 1/3 高度处，宽 12 高 96。
+        let collapsed = dock_collapsed_rect(&work);
+        assert_eq!(collapsed.x, 1920.0 - DOCK_COLLAPSED_WIDTH);
+        assert_eq!(collapsed.width, DOCK_COLLAPSED_WIDTH);
+        assert_eq!(collapsed.height, DOCK_COLLAPSED_HEIGHT);
+        assert!((collapsed.y - (1040.0 - DOCK_COLLAPSED_HEIGHT) / 3.0).abs() < 1e-9);
+        assert!((DOCK_COLLAPSED_WIDTH - 12.0).abs() < f64::EPSILON);
+        assert!((12.0..=16.0).contains(&collapsed.width));
+
+        let left_screen = WorkArea {
+            x: -1920.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+        let left_rect = dock_collapsed_rect(&left_screen);
+        assert_eq!(left_rect.x, -12.0);
+        assert_eq!(left_rect.width, 12.0);
+
+        // 展开恢复：默认 320，宽限幅 320–520，高占满工作区。
+        let expanded_again = dock_expand_rect(&work, Some(480.0));
+        assert_eq!((expanded_again.x, expanded_again.width, expanded_again.height), (1440.0, 480.0, 1040.0));
+        let default_expand = dock_expand_rect(&work, None);
+        assert_eq!((default_expand.x, default_expand.width), (1600.0, 320.0));
+        assert_eq!(dock_expand_rect(&work, Some(f64::NAN)).width, 320.0);
+        assert_eq!(dock_expand_rect(&work, Some(10.0)).width, 320.0);
+        assert_eq!(dock_expand_rect(&work, Some(900.0)).width, 520.0);
+        assert_eq!(dock_expand_rect(&narrow, Some(400.0)).width, 280.0);
+
+        assert!(is_collapsed_dock_width(14.0));
+        assert!(is_collapsed_dock_width(16.0));
+        assert!(!is_collapsed_dock_width(20.0));
+        assert!(!is_collapsed_dock_width(320.0));
+        assert!(!is_collapsed_dock_width(f64::NAN));
+    }
+
+    #[test]
+    fn dock_initial_geometry_defaults_right_and_clamps_stored_multi_monitor() {
+        let monitors = vec![
+            monitor("primary", 0.0, 0.0, 1920.0, 1040.0, true),
+            monitor("right", 1920.0, 0.0, 2560.0, 1400.0, false),
+        ];
+        let fresh = dock_initial_geometry(None, &monitors, monitors.first());
+        assert_eq!(fresh.monitor_id, "primary");
+        assert_eq!((fresh.x, fresh.y), (1600.0, 0.0));
+        assert_eq!((fresh.width, fresh.height), (320.0, 1040.0));
+        assert!(fresh.adjusted);
+
+        let stored = WindowGeometry {
+            monitor_id: "right".into(),
+            x: 2200.0,
+            y: 120.0,
+            width: 360.0,
+            height: 900.0,
+        };
+        let restored = dock_initial_geometry(Some(&stored), &monitors, monitors.first());
+        assert!(!restored.adjusted);
+        assert_eq!(restored.monitor_id, "right");
+        assert_eq!((restored.x, restored.y, restored.width, restored.height), (2200.0, 120.0, 360.0, 900.0));
+
+        let unplugged = WindowGeometry {
+            monitor_id: "gone".into(),
+            x: 4000.0,
+            y: 200.0,
+            width: 360.0,
+            height: 780.0,
+        };
+        let recovered = dock_initial_geometry(Some(&unplugged), &monitors, monitors.first());
+        assert!(recovered.adjusted);
+        assert_eq!(recovered.monitor_id, "primary");
+        assert_eq!((recovered.width, recovered.height), (360.0, 780.0));
+        assert!(recovered.x >= 0.0 && recovered.x + recovered.width <= 1920.0);
+
+        let collapsed_junk = WindowGeometry {
+            monitor_id: "primary".into(),
+            x: 1906.0,
+            y: 454.0,
+            width: 14.0,
+            height: 132.0,
+        };
+        let fallback = dock_initial_geometry(Some(&collapsed_junk), &monitors, monitors.first());
+        assert_eq!((fallback.width, fallback.height), (320.0, 1040.0));
+        assert_eq!(fallback.x, 1600.0);
+
+        let none = dock_initial_geometry(None, &[], None);
+        assert_eq!((none.width, none.height), (320.0, 780.0));
+    }
+
+    #[test]
+    fn idle_guard_respects_timeout_focus_pointer_and_pause_flags() {
+        let mut snapshot = DockGuardSnapshot {
+            last_activity_ms: 1_000,
+            interacted: false,
+            editing: false,
+            composing: false,
+            dragging: false,
+            menu_open: false,
+            blocking: false,
+            has_content: false,
+        };
+        // 手动启动后从未操作过的空白窗口：即使系统初始焦点仍在窗口，30 秒后也收起。
+        assert!(!should_auto_collapse_idle(&snapshot, 30_999, 30_000, true, false));
+        assert!(should_auto_collapse_idle(&snapshot, 31_000, 30_000, true, false));
+        // 鼠标进入窗口不收起；失焦时到点收起。
+        assert!(!should_auto_collapse_idle(&snapshot, 40_000, 30_000, true, true));
+        assert!(should_auto_collapse_idle(&snapshot, 40_000, 30_000, false, false));
+        // 用户已交互且仍聚焦：不收起。
+        snapshot.interacted = true;
+        assert!(!should_auto_collapse_idle(&snapshot, 40_000, 30_000, true, false));
+        // 有内容时聚焦不收起，失焦且鼠标在外仍可收起。
+        snapshot.has_content = true;
+        assert!(!should_auto_collapse_idle(&snapshot, 40_000, 30_000, true, false));
+        assert!(should_auto_collapse_idle(&snapshot, 40_000, 30_000, false, false));
+        // 编辑/组词/拖动/菜单/阻塞期间暂停计时。
+        for flag in 0..5 {
+            let mut paused = snapshot.clone();
+            paused.interacted = false;
+            paused.has_content = false;
+            match flag {
+                0 => paused.editing = true,
+                1 => paused.composing = true,
+                2 => paused.dragging = true,
+                3 => paused.menu_open = true,
+                _ => paused.blocking = true,
+            }
+            assert!(paused.paused());
+            assert!(!should_auto_collapse_idle(&paused, 60_000, 30_000, false, false));
+        }
+        // 仅手动（timeout=0）永不自动收起。
+        assert!(!should_auto_collapse_idle(&snapshot, 999_999, 0, false, false));
+        // 空闲超时可读取设置：10/30/60/0。
+        let dir = tempdir().unwrap();
+        let db = Database::open(dir.path().join("t.db"), dir.path()).unwrap();
+        assert_eq!(idle_collapse_timeout_ms(&db), 30_000);
+        db.set_setting("s1", "app.idle_collapse_sec", "10").unwrap();
+        assert_eq!(idle_collapse_timeout_ms(&db), 10_000);
+        db.set_setting("s2", "app.idle_collapse_sec", "\"manual\"").unwrap();
+        assert_eq!(idle_collapse_timeout_ms(&db), 0);
+    }
+
+    #[test]
+    fn quick_bar_geometry_restores_visible_and_moves_resizes_within_work_area() {
+        let monitors = vec![
+            monitor("primary", 0.0, 0.0, 1920.0, 1040.0, true),
+            monitor("left", -1920.0, 0.0, 1600.0, 900.0, false),
+        ];
+        // 无历史：默认 440×96 在目标屏中上部。
+        let fresh = quick_bar_initial_geometry(None, &monitors, monitors.first(), None);
+        assert_eq!(fresh.monitor_id, "primary");
+        assert_eq!((fresh.width, fresh.height), (440.0, 96.0));
+        assert_eq!(fresh.x, (1920.0 - 440.0) / 2.0);
+        assert_eq!(fresh.y, (1040.0 - 96.0) * 0.22);
+
+        // 记忆位置在左副屏：原样保留（负坐标合法）。
+        let stored_left = WindowGeometry {
+            monitor_id: "left".into(),
+            x: -1200.0,
+            y: 80.0,
+            width: 520.0,
+            height: 300.0,
+        };
+        let restored = quick_bar_initial_geometry(Some(&stored_left), &monitors, monitors.first(), None);
+        assert_eq!(restored.monitor_id, "left");
+        assert_eq!((restored.x, restored.y), (-1200.0, 80.0));
+        assert_eq!((restored.width, restored.height), (520.0, 300.0));
+
+        // 副屏拔出：回主屏可见范围，过小尺寸提升到最小 320×96。
+        let stored_gone = WindowGeometry {
+            monitor_id: "gone".into(),
+            x: 3000.0,
+            y: 500.0,
+            width: 180.0,
+            height: 60.0,
+        };
+        let recovered = quick_bar_initial_geometry(Some(&stored_gone), &monitors, monitors.first(), None);
+        assert_eq!(recovered.monitor_id, "primary");
+        assert_eq!((recovered.width, recovered.height), (320.0, 96.0));
+        assert!(recovered.x >= 0.0 && recovered.x + recovered.width <= 1920.0);
+        assert!(recovered.y >= 0.0 && recovered.y + recovered.height <= 1040.0);
+
+        let work = WorkArea { x: 0.0, y: 0.0, width: 1920.0, height: 1040.0 };
+        let start = DockRect { x: 100.0, y: 100.0, width: 480.0, height: 96.0 };
+        // 移动越出工作区时夹回，不改变尺寸。
+        let moved = compute_quick_bar_transform_rect(start, "move", "", -500.0, 2000.0, &work);
+        assert_eq!((moved.x, moved.y), (0.0, 1040.0 - 96.0));
+        assert_eq!((moved.width, moved.height), (480.0, 96.0));
+        // 右下角缩放：不能小于 320×96，不能超过工作区。
+        let shrunk = compute_quick_bar_transform_rect(start, "resize", "se", -1000.0, -1000.0, &work);
+        assert_eq!((shrunk.width, shrunk.height), (320.0, 96.0));
+        assert_eq!((shrunk.x, shrunk.y), (100.0, 100.0));
+        let grown = compute_quick_bar_transform_rect(start, "resize", "se", 5000.0, 5000.0, &work);
+        assert!(grown.width <= 1920.0 && grown.height <= 1040.0);
+        // 向左上缩放超过最小尺寸时保持右/下边界固定。
+        let from_nw = compute_quick_bar_transform_rect(start, "resize", "nw", -200.0, -30.0, &work);
+        // 向左上扩展超出工作区左边界时夹回可见区域，右/下边界随之收缩可见范围。
+        assert_eq!((from_nw.x, from_nw.y), (0.0, 70.0));
+        assert_eq!((from_nw.width, from_nw.height), (680.0, 126.0));
+        let clamped_nw = compute_quick_bar_transform_rect(start, "resize", "nw", 1000.0, 1000.0, &work);
+        assert_eq!((clamped_nw.width, clamped_nw.height), (320.0, 96.0));
+        assert_eq!((clamped_nw.x, clamped_nw.y), (100.0 + 480.0 - 320.0, 100.0 + 96.0 - 96.0));
+    }
+
+    #[test]
+    fn reminder_window_rect_defaults_bottom_right_and_avoids_dock_quickbar() {
+        let work = WorkArea { x: 0.0, y: 0.0, width: 1920.0, height: 1040.0 };
+        let base = reminder_window_rect(&work, None, None, REMINDER_WINDOW_WIDTH, REMINDER_WINDOW_HEIGHT);
+        assert_eq!((base.width, base.height), (308.0, 140.0));
+        assert_eq!(base.x, 1920.0 - 308.0 - 16.0);
+        assert_eq!(base.y, 1040.0 - 140.0 - 16.0);
+
+        // 避开已展开侧栏（320 宽贴右）。
+        let dock = dock_expand_rect(&work, None);
+        let beside_dock = reminder_window_rect(&work, Some(dock), None, REMINDER_WINDOW_WIDTH, REMINDER_WINDOW_HEIGHT);
+        assert_eq!(beside_dock.x, dock.x - 308.0 - 16.0);
+        assert!(beside_dock.x + beside_dock.width <= dock.x);
+        assert_eq!(beside_dock.width, 308.0);
+
+        // 避开快捷浮窗（优先移到浮窗上方，仍限幅工作区）。
+        let quick = DockRect { x: 1200.0, y: 800.0, width: 440.0, height: 96.0 };
+        let avoided = reminder_window_rect(&work, Some(dock), Some(quick), REMINDER_WINDOW_WIDTH, REMINDER_WINDOW_EXPANDED_HEIGHT);
+        assert!(avoided.y + avoided.height <= quick.y);
+        assert!(avoided.x >= 0.0 && avoided.x + avoided.width <= 1920.0);
+        assert!(avoided.y >= 0.0 && avoided.y + avoided.height <= 1040.0);
+
+        // 负坐标副屏 + 窄工作区：始终留在工作区内。
+        let small = WorkArea { x: -800.0, y: 0.0, width: 300.0, height: 200.0 };
+        let clamped = reminder_window_rect(&small, None, None, REMINDER_WINDOW_WIDTH, REMINDER_WINDOW_HEIGHT);
+        assert!(clamped.x >= -800.0 && clamped.x + clamped.width <= -500.0);
+        assert!(clamped.y >= 0.0 && clamped.y + clamped.height <= 200.0);
+    }
+
+    #[test]
+    fn idle_collapse_mode_supports_instant_and_keeps_old_manual_compatible() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(dir.path().join("idle.db"), dir.path()).unwrap();
+        assert_eq!(idle_collapse_mode(&db), IdleCollapseMode::Delayed(30_000));
+        db.set_setting("i1", "app.idle_collapse_sec", "\"instant\"").unwrap();
+        assert_eq!(idle_collapse_mode(&db), IdleCollapseMode::Instant);
+        assert_eq!(idle_collapse_timeout_ms(&db), 0);
+        // 旧 0 与 "manual" 都只表示仅手动；新增立即用独立值。
+        db.set_setting("i2", "app.idle_collapse_sec", "0").unwrap();
+        assert_eq!(idle_collapse_mode(&db), IdleCollapseMode::Manual);
+        db.set_setting("i3", "app.idle_collapse_sec", "\"manual\"").unwrap();
+        assert_eq!(idle_collapse_mode(&db), IdleCollapseMode::Manual);
+        db.set_setting("i4", "app.idle_collapse_sec", "\"10\"").unwrap();
+        assert_eq!(idle_collapse_mode(&db), IdleCollapseMode::Delayed(10_000));
+
+        // 立即收边：离开应用（无星便签窗口聚焦）且未处于内部交互/编辑/截图等状态。
+        let mut snapshot = DockGuardSnapshot {
+            last_activity_ms: 1,
+            interacted: true,
+            editing: false,
+            composing: false,
+            dragging: false,
+            menu_open: false,
+            blocking: false,
+            has_content: true,
+        };
+        assert!(!should_collapse_on_app_leave(&snapshot, true));
+        assert!(should_collapse_on_app_leave(&snapshot, false));
+        snapshot.editing = true;
+        assert!(!should_collapse_on_app_leave(&snapshot, false));
+        snapshot.editing = false;
+        snapshot.blocking = true;
+        assert!(!should_collapse_on_app_leave(&snapshot, false));
+        snapshot.blocking = false;
+        snapshot.menu_open = true;
+        assert!(!should_collapse_on_app_leave(&snapshot, false));
+        snapshot.menu_open = false;
+        snapshot.composing = true;
+        assert!(!should_collapse_on_app_leave(&snapshot, false));
+    }
+}

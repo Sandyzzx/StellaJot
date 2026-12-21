@@ -1,0 +1,283 @@
+use super::{
+    models::{note_from_row, Note, NOTE_COLS},
+    Database,
+};
+use crate::{
+    error::Result,
+    util::{local_time, parse_date, parse_tz},
+};
+use std::{collections::HashSet, fs, io::Write};
+
+#[derive(serde::Serialize)]
+pub struct DailyExport {
+    pub path: String,
+    pub count: usize,
+    pub skipped: usize,
+}
+
+impl Database {
+    pub fn day_notes(&self, day: &str) -> Result<Vec<Note>> {
+        parse_date(day)?;
+        self.with_conn(|conn|{
+            let mut query=conn.prepare(&format!("SELECT {NOTE_COLS} FROM notes WHERE day=? AND deleted_at IS NULL ORDER BY created_at DESC,id"))?;
+            let rows=query.query_map([day],note_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+    pub fn export_today(&self, now: i64) -> Result<DailyExport> {
+        let view = self.query_today_view(Some(now), None, None, None)?;
+        self.export_day_with_view(&view.today, now, Some(&view))
+    }
+
+    /// 导出任意选中日的 Markdown（按记录时间正序；跳过仅本地；不导出未插入 OCR 文本）。
+    pub fn export_day(&self, day: &str, now: i64) -> Result<DailyExport> {
+        parse_date(day)?;
+        let view = self.query_today_view(Some(now), None, None, None)?;
+        let day_view = if view.today == day { Some(&view) } else { None };
+        self.export_day_with_view(day, now, day_view)
+    }
+
+    fn export_day_with_view(
+        &self,
+        day: &str,
+        now: i64,
+        view: Option<&super::models::TodayView>,
+    ) -> Result<DailyExport> {
+        let tz_name = self
+            .get_setting_json("app.tz")?
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| crate::util::DEFAULT_TZ.to_string());
+        let zone = parse_tz(&tz_name).unwrap_or(chrono_tz::Asia::Shanghai);
+        let mut records = Vec::new();
+        let mut skipped = 0;
+        for note in self.day_notes(day)? {
+            if note.local_only {
+                skipped += 1;
+                continue;
+            }
+            let mut text = [note.title.trim(), note.body.trim()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            // 未插入正文的 OCR 结果不属于导出内容；只标记原图数量。
+            let image_count = self.list_attachments(Some(&note.id), None)?.len();
+            if image_count > 0 {
+                text.push_str(&format!("\n[图片 {image_count} 张]"));
+            }
+            records.push((note.created_at, note.completed_at.is_some(), "便签", text));
+        }
+        let mut seen = HashSet::new();
+        let mut item_rows = Vec::new();
+        if let Some(view) = view {
+            for row in view
+                .events
+                .clone()
+                .into_iter()
+                .chain(view.planned.clone())
+                .chain(view.due_today.clone())
+                .chain(view.completed_today.clone())
+            {
+                item_rows.push(row.item);
+            }
+        } else {
+            let mut offset = 0;
+            loop {
+                let items = self.list_items(super::models::ItemFilter {
+                    limit: 500,
+                    offset,
+                    ..Default::default()
+                })?;
+                let count = items.len();
+                for item in items {
+                    let on_day = item.plan_day.as_deref() == Some(day)
+                        || item.due_day.as_deref() == Some(day)
+                        || item
+                            .starts_at
+                            .map(|ms| crate::util::local_date(ms, zone) == day)
+                            .unwrap_or(false)
+                        || item
+                            .completed_at
+                            .map(|ms| crate::util::local_date(ms, zone) == day)
+                            .unwrap_or(false)
+                        || item
+                            .original_day
+                            .as_deref()
+                            == Some(day);
+                    if on_day {
+                        item_rows.push(item);
+                    }
+                }
+                if count < 500 {
+                    break;
+                }
+                offset += count as i64;
+            }
+        }
+        for item in item_rows {
+            if !seen.insert(item.id.clone()) {
+                continue;
+            }
+            if item.local_only
+                || item.note_id.as_ref().is_some_and(|id| {
+                    self.get_note(id)
+                        .map_or(true, |n| n.local_only || n.deleted_at.is_some())
+                })
+            {
+                skipped += 1;
+                continue;
+            }
+            records.push((
+                item.created_at,
+                item.status == super::models::ItemStatus::Done,
+                if item.kind == super::models::ItemKind::Event {
+                    "日程"
+                } else {
+                    "待办"
+                },
+                item.title,
+            ));
+        }
+        records.sort_by_key(|row| row.0);
+        let mut body = format!(
+            "# 星便签 · {day}\n\n完成 {} / {}　·　按记录时间排列\n\n",
+            records.iter().filter(|r| r.1).count(),
+            records.len()
+        );
+        for (time, done, kind, text) in &records {
+            let text = text
+                .trim()
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('[', "\\[")
+                .replace('\n', "\n  ");
+            body.push_str(&format!(
+                "- [{}] {} · {} · {}\n",
+                if *done { "x" } else { " " },
+                local_time(*time, zone),
+                kind,
+                if text.is_empty() {
+                    "（空便签）"
+                } else {
+                    &text
+                }
+            ));
+        }
+        let dir = self.data_dir().join("exports");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("星便签-{day}-{now}.md"));
+        let mut out = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        out.write_all(body.as_bytes())?;
+        out.sync_all()?;
+        Ok(DailyExport {
+            path: path.display().to_string(),
+            count: records.len(),
+            skipped,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::models::{CreateNoteInput, NotePatch};
+    #[test]
+    fn export_has_time_state_and_no_private_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory(root.path()).unwrap();
+        let day = db.query_today_view(None, None, None, None).unwrap().today;
+        let n = db
+            .create_note(
+                "a",
+                CreateNoteInput {
+                    day: Some(day.clone()),
+                    body: "第一行\n第二行".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        db.create_note(
+            "b",
+            CreateNoteInput {
+                day: Some(day),
+                local_only: true,
+                body: "排除文字".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db.update_note(
+            "c",
+            &n.id,
+            n.version,
+            NotePatch {
+                done: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let report = db.export_today(crate::util::now_ms()).unwrap();
+        assert_eq!((report.count, report.skipped), (1, 1));
+        let md = fs::read_to_string(report.path).unwrap();
+        assert!(
+            md.contains("- [x] ") && md.contains("第一行\n  第二行") && !md.contains("排除文字")
+        );
+    }
+
+    #[test]
+    fn export_day_selected_date_and_never_leaks_uninserted_ocr() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::open(root.path().join("t.db"), root.path()).unwrap();
+        let store = crate::storage::attachments::AttachmentStore::new(root.path()).unwrap();
+        let note = db
+            .create_note(
+                "n1",
+                CreateNoteInput {
+                    day: Some("2026-12-20".into()),
+                    body: "选中日正文".into(),
+                    color: "mint".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let attachment = store
+            .add_from_bytes(
+                &db,
+                "a1",
+                crate::storage::models::AttachmentOwnerInput {
+                    draft_id: None,
+                    note_id: Some(note.id.clone()),
+                },
+                b"image",
+                "png",
+            )
+            .unwrap();
+        db.apply_ocr_result(
+            "ocr1",
+            &attachment.id,
+            attachment.version,
+            &attachment.digest,
+            crate::storage::models::OcrPayload {
+                text: "未插入的敏感识别文字".into(),
+                lines_json: "[]".into(),
+                model_version: "test".into(),
+                status: "done".into(),
+            },
+        )
+        .unwrap();
+        let report = db.export_day("2026-12-20", 1_795_000_000_000).unwrap();
+        assert_eq!(report.count, 1);
+        let md = fs::read_to_string(&report.path).unwrap();
+        assert!(md.contains("选中日正文"));
+        assert!(md.contains("[图片 1 张]"));
+        assert!(!md.contains("未插入的敏感识别文字"));
+        assert!(!md.contains("未插入"), "未插入 OCR 不得导出");
+        // 另一天没有便签也能独立导出且不混入选中日内容。
+        let other = db.export_day("2026-12-19", 1_795_000_000_001).unwrap();
+        assert_eq!(other.count, 0);
+        assert!(!fs::read_to_string(&other.path).unwrap().contains("选中日正文"));
+    }
+}

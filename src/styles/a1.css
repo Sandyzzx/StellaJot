@@ -1,0 +1,1435 @@
+/* 星便签 A.1 · 四主题、统一输入工具行、固定设置顶栏与独立提醒小窗 */
+
+:root,
+:root[data-palette="starry"] {
+  color-scheme: light;
+  --bg-app: #f4f0e6;
+  --bg-panel: #fffdf8;
+  --bg-elevated: #fffdf8;
+  --surface: #fffdf8;
+  --surface-muted: #f6f1e5;
+  --track: #f0e9da;
+  --shade: rgba(38, 31, 67, 0.12);
+  --ink: #261f43;
+  --ink-sub: #5c5479;
+  --ink-faint: #8b84a3;
+  --line: rgba(38, 31, 67, 0.16);
+  --line-soft: rgba(38, 31, 67, 0.09);
+  --spruce: #392e61;
+  --primary: #392e61;
+  --on-spruce: #fffdf8;
+  --on-primary: #fffdf8;
+  --mint: #f7eccb;
+  --reminder-highlight: #ffe095;
+  --focus: #392e61;
+  --ok: #392e61;
+  --ok-soft: rgba(57, 46, 97, 0.12);
+  --warn: #93621a;
+  --warn-soft: #fbefd1;
+  --danger: #b53b4c;
+  --danger-soft: rgba(181, 59, 76, 0.1);
+  --violet: #6558af;
+  --violet-soft: rgba(101, 88, 175, 0.1);
+  --ai-base: #b8b1e6;
+  --ai-glint: #6558af;
+  --ai-glow: rgba(101, 88, 175, 0.18);
+  --card-glass: #fffdf8;
+  --card-glass-top: #fffdf8;
+  --card-tint: #fffdf8;
+  --paper-ivory: #fffdf8;
+  --shadow-float: 0 8px 26px rgba(38, 31, 67, 0.16), 0 1px 4px rgba(38, 31, 67, 0.08);
+  --shadow-card: 0 3px 12px rgba(38, 31, 67, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+:root[data-palette="pine"] {
+  color-scheme: light;
+  --bg-app: #eef5f1;
+  --bg-panel: #f7fbf9;
+  --bg-elevated: #f7fbf9;
+  --surface: #f7fbf9;
+  --surface-muted: #edf5f1;
+  --track: #e3efe9;
+  --shade: rgba(24, 61, 57, 0.12);
+  --ink: #183d39;
+  --ink-sub: #4c6a65;
+  --ink-faint: #7a938d;
+  --line: rgba(24, 61, 57, 0.15);
+  --line-soft: rgba(24, 61, 57, 0.08);
+  --spruce: #196555;
+  --primary: #196555;
+  --on-spruce: #ffffff;
+  --on-primary: #ffffff;
+  --mint: #d3efe0;
+  --reminder-highlight: #d3efe0;
+  --focus: #196555;
+  --ok: #196555;
+  --ok-soft: rgba(25, 101, 85, 0.12);
+  --card-glass: #f7fbf9;
+  --card-glass-top: #f7fbf9;
+  --card-tint: #f7fbf9;
+  --paper-ivory: #f7fbf9;
+}
+
+:root[data-palette="mist"] {
+  color-scheme: light;
+  --bg-app: #eef3fa;
+  --bg-panel: #fafcff;
+  --bg-elevated: #fafcff;
+  --surface: #fafcff;
+  --surface-muted: #f0f5fc;
+  --track: #e5eef9;
+  --shade: rgba(41, 61, 91, 0.12);
+  --ink: #293d5b;
+  --ink-sub: #526682;
+  --ink-faint: #8494ab;
+  --line: rgba(41, 61, 91, 0.15);
+  --line-soft: rgba(41, 61, 91, 0.08);
+  --spruce: #345884;
+  --primary: #345884;
+  --on-spruce: #ffffff;
+  --on-primary: #ffffff;
+  --mint: #d8e9ff;
+  --reminder-highlight: #d8e9ff;
+  --focus: #345884;
+  --ok: #345884;
+  --ok-soft: rgba(52, 88, 132, 0.12);
+  --card-glass: #fafcff;
+  --card-glass-top: #fafcff;
+  --card-tint: #fafcff;
+  --paper-ivory: #fafcff;
+}
+
+:root[data-palette="dusk"],
+:root[data-palette="dusk"][data-theme="dark"] {
+  color-scheme: dark;
+  --bg-app: #1d1a2d;
+  --bg-panel: #26233a;
+  --bg-elevated: #312d4a;
+  --surface: #2c2943;
+  --surface-muted: #373254;
+  --track: #403a60;
+  --shade: rgba(0, 0, 0, 0.4);
+  --ink: #f4effc;
+  --ink-sub: #cfc6e4;
+  --ink-faint: #9f95b8;
+  --line: rgba(244, 239, 252, 0.18);
+  --line-soft: rgba(244, 239, 252, 0.1);
+  --spruce: #ffe095;
+  --primary: #ffe095;
+  --on-spruce: #261f43;
+  --on-primary: #261f43;
+  --mint: rgba(255, 224, 149, 0.18);
+  --reminder-highlight: #ffe095;
+  --focus: #ffe095;
+  --ok: #ffe095;
+  --ok-soft: rgba(255, 224, 149, 0.16);
+  --warn: #ffd28a;
+  --warn-soft: rgba(255, 210, 138, 0.14);
+  --danger: #ff9eac;
+  --danger-soft: rgba(255, 158, 172, 0.14);
+  --violet: #b8b0ff;
+  --violet-soft: rgba(184, 176, 255, 0.14);
+  --ai-base: #7a72bd;
+  --ai-glint: #b8b0ff;
+  --ai-glow: rgba(184, 176, 255, 0.2);
+  --card-glass: #2c2943;
+  --card-glass-top: #2c2943;
+  --card-tint: #2c2943;
+  --paper-ivory: #26233a;
+  --shadow-float: 0 10px 30px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.3);
+  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+/* 不透明底色，防止背后窗口文字透出；玻璃感只保留在边缘高光与阴影。 */
+.main-dock,
+.main-dock[class] {
+  background: var(--bg-panel) !important;
+  color: var(--ink);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border-color: var(--line);
+}
+
+.main-dock .compose-slot .quickbar-card,
+.quickbar-screen.is-floating .quickbar-card {
+  background: var(--bg-panel) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-card);
+  overflow: visible;
+}
+
+.quickbar-screen.is-floating {
+  padding: 11px 8px 8px;
+  overflow: hidden;
+}
+
+.quickbar-screen.is-floating .quickbar-card {
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0;
+  gap: 0;
+}
+
+.main-dock .compose-slot {
+  background: var(--bg-panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+}
+
+.main-dock .compose-slot:focus-within {
+  border-color: var(--primary);
+}
+
+.main-dock .dock-top,
+.main-dock .dock-foot {
+  background: var(--bg-panel);
+}
+
+.main-dock .note-card,
+.note-shell .note-card {
+  background: var(--surface) !important;
+  color: var(--ink);
+}
+
+.note-shell,
+.note-shell[class] {
+  background: var(--bg-panel) !important;
+}
+
+.main-dock .week-day.selected,
+.main-dock .week-day.selected:hover {
+  background: var(--primary) !important;
+  color: var(--on-primary) !important;
+}
+
+.main-dock .week-day.selected :is(.week-weekday, .week-date) {
+  color: inherit !important;
+}
+
+.main-dock .dock-toolbar .icon-btn,
+.dock-foot .link-btn {
+  color: var(--ink-sub);
+}
+
+.theme-switch-applied .main-dock {
+  background: var(--bg-panel);
+}
+
+/* 按钮：深紫/主题主操作；暮紫主题奶黄按钮使用深紫字。 */
+.entry:not(.ai) .quickbar-send,
+.entry:not(.ai) .quickbar-send:hover:not(:disabled),
+.tool.save-btn,
+.tool.primary,
+.btn.primary {
+  background: var(--primary) !important;
+  color: var(--on-primary) !important;
+  border-color: transparent;
+}
+
+.btn.primary:hover:not(:disabled),
+.tool.save-btn:hover:not(:disabled),
+.tool.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+/* ---------------- 统一两行输入框与工具行 ---------------- */
+.quickbar-screen.is-embedded .entry,
+.quickbar-screen.is-embedded .entry:focus-within,
+.main-dock .compose-slot .quickbar-screen.is-embedded .entry {
+  min-height: 34px;
+  padding: 8px 10px 2px 12px;
+  gap: 6px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  align-items: flex-start;
+}
+
+.quickbar-screen.is-floating .entry {
+  min-height: 38px;
+  padding: 4px 10px 1px 11px;
+  gap: 6px;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 14px 14px 0 0;
+  align-items: flex-start;
+}
+
+.quickbar-input,
+.main-dock .quickbar-input,
+.is-embedded .quickbar-input {
+  font-size: 14px;
+  line-height: 22px;
+  min-height: 22px;
+  max-height: 132px;
+  padding: 0;
+  overflow-y: auto;
+}
+
+.entry.has-saved-feedback .quickbar-input::placeholder {
+  color: transparent;
+}
+
+.entry .saved-feedback.in-place {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 3px;
+  height: 30px;
+  margin: 0;
+  padding: 2px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  z-index: 2;
+  animation: none;
+}
+
+.entry .saved-feedback.in-place .link-btn {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.composer-tools,
+.inline-editor-tools {
+  display: flex;
+  flex-wrap: nowrap !important;
+  align-items: center;
+  align-self: stretch;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 8px 7px 9px;
+  overflow: visible;
+  white-space: nowrap;
+}
+
+.composer-tools .tools-spacer,
+.inline-editor-tools .tools-spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.composer-tools .tools-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.composer-tools.density-compact,
+.composer-tools.density-tight,
+.inline-editor-tools.density-compact,
+.inline-editor-tools.density-tight {
+  gap: 1px;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
+.composer-tools.density-tight,
+.inline-editor-tools.density-tight {
+  gap: 0;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+.tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  min-height: 26px;
+  height: 26px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-sub);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+
+.tool:hover:not(:disabled) {
+  background: var(--track);
+  color: var(--ink);
+}
+
+.tool[aria-pressed="true"],
+.tool.is-set,
+.todo-chip.is-set {
+  background: var(--mint);
+  color: var(--primary);
+}
+
+.tool.spark {
+  color: var(--violet);
+}
+
+.tool svg {
+  flex: 0 0 auto;
+}
+
+.density-compact .tool,
+.density-tight .tool {
+  padding: 2px 4px;
+  min-height: 26px;
+  height: 26px;
+}
+
+.density-tight .tool {
+  padding: 2px 3px;
+}
+
+.tool.save-btn {
+  min-width: 26px;
+  padding: 3px 6px;
+  border-radius: 9px;
+}
+
+.tool .tool-label {
+  white-space: nowrap;
+}
+
+.shot-split {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 0;
+}
+
+.shot-split .shot-main {
+  border-radius: 8px 0 0 8px;
+  padding-right: 3px;
+}
+
+.shot-split .shot-caret {
+  min-width: 14px;
+  width: 14px;
+  padding: 0 1px;
+  border-radius: 0 8px 8px 0;
+  font-size: 10px;
+}
+
+.density-tight .shot-split .shot-main,
+.density-compact .shot-split .shot-main {
+  padding-left: 3px;
+  padding-right: 2px;
+}
+
+.inline-pop-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.tool.day-btn .day-label {
+  display: inline-block;
+  max-width: 70px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popover-panel {
+  z-index: 90;
+  background: var(--bg-elevated);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-float);
+  padding: 8px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.popover-row {
+  margin: 0 9px 8px;
+  background: var(--surface-muted);
+  color: var(--ink);
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  padding: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.popover-row input[type="date"],
+.popover-row input[type="time"],
+.popover-row input[type="datetime-local"],
+.popover-panel input[type="date"],
+.popover-panel input[type="time"],
+.reminder-custom-field input {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 7px;
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font-size: 12px;
+  min-height: 28px;
+}
+
+/* 标签色点：无色 + 四色常显、同一行、不折叠；选中外环不改变占位。 */
+.color-picker {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 1px;
+  padding: 0;
+  white-space: nowrap;
+}
+
+.color-dot-btn {
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.density-compact .color-dot-btn,
+.density-tight .color-dot-btn {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+}
+
+.color-dot-btn:hover:not(:disabled) {
+  background: var(--track);
+}
+
+.color-dot-btn.selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1.5px var(--mint);
+}
+
+.color-dot-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.color-dot {
+  width: 11px;
+  height: 11px;
+}
+
+.color-dot-btn .color-dot {
+  width: 12px;
+  height: 12px;
+}
+
+.density-compact .color-dot-btn .color-dot,
+.density-tight .color-dot-btn .color-dot {
+  width: 11px;
+  height: 11px;
+}
+
+.color-dot.none {
+  background: transparent;
+  border: 1.5px dashed var(--ink-faint);
+}
+
+/* 待办单行：今天 截止时间 ＋提醒 */
+.todo-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ink-sub);
+}
+
+.todo-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 24px;
+  padding: 2px 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--ink-sub);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.todo-chip:hover {
+  background: var(--track);
+  color: var(--ink);
+}
+
+.todo-reminder-summary {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+/* 提醒浮层（在文档流中展开，撑高浮窗而不参与工具行排版） */
+.reminder-panel {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.reminder-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.reminder-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.reminder-panel .chip {
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  color: var(--ink-sub);
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 12px;
+  min-height: 26px;
+}
+
+.reminder-panel .chip.active,
+.reminder-panel .chip[aria-pressed="true"] {
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: transparent;
+}
+
+.reminder-past {
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 6px 8px;
+}
+
+.reminder-past p {
+  margin: 0 0 5px;
+  font-weight: 600;
+}
+
+.reminder-past-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.reminder-custom-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-sub);
+}
+
+.reminder-preview {
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--ink-sub);
+  font-size: 12px;
+}
+
+.reminder-panel-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* 内联编辑：同一位置直接出现光标，不在卡片内再套有边框输入框。 */
+.main-dock .note-card.is-editing,
+.main-dock .note-card.is-editing:hover {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary), var(--shadow-card);
+  padding: 10px;
+}
+
+.inline-editor {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  width: 100%;
+  animation: none;
+}
+
+.inline-editor-body {
+  width: 100%;
+  resize: none;
+  min-height: 22px;
+  border: 0 !important;
+  border-radius: 0;
+  padding: 0 !important;
+  margin: 0;
+  background: transparent !important;
+  color: var(--ink) !important;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  outline: none !important;
+  box-shadow: none !important;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.inline-editor-body:focus,
+.inline-editor-body:focus-visible {
+  outline: none !important;
+  border: 0;
+}
+
+.inline-editor-tools,
+.inline-editor .composer-tools {
+  padding: 2px 0 0;
+  gap: 2px;
+  flex-wrap: nowrap !important;
+  min-width: 0;
+}
+
+.inline-editor-tools .tool {
+  min-height: 24px;
+  height: 24px;
+  padding: 2px 4px;
+}
+
+.inline-editor-tools .shot-split .shot-main {
+  padding-right: 2px;
+}
+
+.inline-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.more-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  z-index: 95;
+  min-width: 132px;
+  display: grid;
+  gap: 2px;
+  padding: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-float);
+}
+
+.more-menu button {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.more-menu button:hover {
+  background: var(--track);
+}
+
+.more-menu button.danger {
+  color: var(--danger);
+}
+
+.more-menu-date {
+  display: grid;
+  gap: 4px;
+  padding: 4px 6px 6px;
+  font-size: 11px;
+  color: var(--ink-sub);
+  white-space: nowrap;
+}
+
+.more-menu-date input {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px 6px;
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.inline-editor .composer-attachments {
+  margin: 4px 0 0;
+}
+
+.legacy-color-mark {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px dashed var(--line);
+  flex: 0 0 auto;
+}
+
+.note-card-main.is-editing-main {
+  cursor: default;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.note-card-main.is-editing-main :focus-visible {
+  outline: none;
+}
+
+.note-reading {
+  width: 100%;
+  min-height: 24px;
+  padding: 2px 0;
+  cursor: text;
+  outline: none;
+  border-radius: 8px;
+}
+
+.note-reading:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.note-reading-body {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 1.75;
+  color: var(--ink);
+}
+
+.note-context-popover {
+  background: var(--surface-muted);
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  padding: 7px 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.note-attach-toolbar {
+  padding: 2px 0;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.draft-tag,
+.note-card-meta .draft-tag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--mint);
+  color: var(--primary);
+}
+
+.card-saved-feedback {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.card-saved-feedback .link-btn {
+  color: var(--primary);
+}
+
+/* 卡片元信息里的提醒按钮（已保存待办直接点时间/铃铛修改） */
+.reminder-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-sub);
+  font-size: 11px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reminder-edit-btn.is-set {
+  background: var(--mint);
+  color: var(--primary);
+  border-color: transparent;
+}
+
+.item-reminder-editor {
+  margin-top: 6px;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-soft);
+}
+
+/* 未处理提醒入口与拉手圆点 */
+.unhandled-reminders {
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  background: var(--surface-muted);
+  padding: 5px 8px;
+}
+
+.unhandled-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 2px;
+  text-align: left;
+}
+
+.unhandled-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--reminder-highlight);
+  border: 1px solid var(--primary);
+  flex: 0 0 auto;
+}
+
+.unhandled-caret {
+  margin-left: auto;
+  color: var(--ink-sub);
+}
+
+.unhandled-reminders .reminder-list {
+  margin-top: 4px;
+}
+
+.dock-unhandled-dot {
+  position: absolute;
+  right: 0;
+  top: 6px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--reminder-highlight);
+  border: 1.5px solid #392e61;
+  box-shadow: 0 0 0 2px rgba(255, 224, 149, 0.35);
+  pointer-events: none;
+}
+
+.dock-edge-handle {
+  position: relative;
+}
+
+/* ---------------- 设置抽屉：固定顶栏与内部滚动 ---------------- */
+.drawer-backdrop {
+  background: var(--overlay);
+}
+
+.settings-drawer {
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100vh !important;
+  max-height: 100vh !important;
+  background: var(--bg-panel) !important;
+  color: var(--ink) !important;
+  overflow: hidden !important;
+  padding: 0 !important;
+  border-left: 1px solid var(--line);
+}
+
+.settings-drawer .drawer-head {
+  flex: 0 0 auto;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  min-height: 56px;
+  background: var(--bg-panel);
+  color: var(--ink);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.settings-drawer .drawer-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.drawer-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.settings-version {
+  font-size: 11px;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.settings-close {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-size: 20px;
+  line-height: 1;
+  padding: 0;
+}
+
+.settings-close:hover {
+  background: var(--track);
+}
+
+.settings-drawer .settings-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto !important;
+  overflow-x: hidden;
+  padding: 12px 14px 32px;
+  overscroll-behavior: contain;
+}
+
+.settings-drawer .settings-group {
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.settings-drawer h3,
+.settings-drawer h4 {
+  color: var(--ink);
+}
+
+.settings-drawer input:not([type="checkbox"]):not([type="radio"]),
+.settings-drawer select,
+.settings-drawer textarea {
+  background: var(--bg-elevated);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.settings-drawer .field-hint,
+.settings-drawer .muted {
+  color: var(--ink-sub);
+}
+
+.inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-sub);
+}
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.theme-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface-muted);
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.theme-option.active {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.theme-option input {
+  accent-color: var(--primary);
+}
+
+.theme-swatch {
+  display: inline-flex;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.theme-swatch i {
+  width: 10px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid rgba(0, 0, 0, 0.16);
+}
+
+.version-block {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--surface-muted);
+}
+
+.version-line {
+  margin: 2px 0 4px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------- 独立提醒小窗 ---------------- */
+.reminder-shell {
+  width: 100vw;
+  height: 100vh;
+  background: transparent;
+  overflow: hidden;
+}
+
+.reminder-window {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  background: transparent;
+}
+
+.reminder-card {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px 8px;
+  background: var(--bg-panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-float);
+  overflow-y: auto;
+  overflow-x: hidden;
+  animation: reminder-rise 180ms ease-out;
+}
+
+.reminder-window.reduce-motion .reminder-card,
+:root[data-reduce-motion="true"] .reminder-card {
+  animation: none;
+}
+
+@keyframes reminder-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.reminder-bell {
+  width: 18px;
+  height: 18px;
+  display: block;
+  transform-origin: 50% 12%;
+  animation: reminder-bell-swing 520ms ease-in-out 1;
+}
+
+.reminder-window.reduce-motion .reminder-bell,
+:root[data-reduce-motion="true"] .reminder-bell {
+  animation: none;
+}
+
+@keyframes reminder-bell-swing {
+  0% { transform: rotate(0deg); }
+  25% { transform: rotate(12deg); }
+  50% { transform: rotate(-10deg); }
+  75% { transform: rotate(6deg); }
+  100% { transform: rotate(0deg); }
+}
+
+.reminder-window-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+}
+
+.reminder-bell-wrap {
+  display: inline-flex;
+  align-items: center;
+  color: var(--primary);
+}
+
+.reminder-window-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reminder-close {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-sub);
+  font-size: 16px;
+  line-height: 1;
+  padding: 0;
+}
+
+.reminder-close:hover {
+  background: var(--track);
+  color: var(--ink);
+}
+
+.reminder-window-body {
+  display: block;
+  min-width: 0;
+  padding: 1px 2px;
+  border-radius: 8px;
+  cursor: pointer;
+  outline: none;
+}
+
+.reminder-window-body:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.reminder-window-body:hover .reminder-primary-line {
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+}
+
+.reminder-primary-line {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.reminder-secondary-line {
+  margin: 1px 0 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ink-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reminder-expand-btn {
+  align-self: flex-start;
+  font-size: 11px;
+  line-height: 1.15;
+  color: var(--primary);
+  padding: 0 2px;
+}
+
+.reminder-batch-list {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.reminder-batch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 6px;
+  padding: 5px 6px;
+  border-radius: 9px;
+  background: var(--surface-muted);
+}
+
+.reminder-row-title {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  padding: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reminder-row-title:hover {
+  text-decoration: underline;
+}
+
+.reminder-row-meta {
+  grid-column: 1;
+  font-size: 10px;
+  color: var(--ink-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reminder-row-actions {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.reminder-batch-row .btn.tiny {
+  padding: 2px 5px;
+  font-size: 11px;
+  min-height: 22px;
+}
+
+.reminder-window-foot {
+  margin-top: auto;
+  padding-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.reminder-window-foot .btn.tiny {
+  flex: 1 1 0;
+  min-height: 26px;
+  padding: 3px 8px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+
+.reminder-window .btn.tiny {
+  border: 1px solid var(--line);
+  background: var(--surface-muted);
+  color: var(--ink);
+}
+
+.reminder-window .btn.tiny.primary {
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: transparent;
+}
+
+/* 设置/引导小图标提示 */
+.tooltip-host:hover::after,
+.tooltip-host:focus-visible::after,
+[data-tip]:hover::after,
+[data-tip]:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 140;
+  padding: 3px 7px;
+  border-radius: 7px;
+  background: var(--ink);
+  color: var(--bg-panel);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
+}
+
+[data-tip] {
+  position: relative;
+}
+
+/* 主面板内嵌时紧凑标题等 */
+.main-dock .dock-body {
+  scrollbar-width: thin;
+}
+
+@media (forced-colors: active) {
+  .reminder-card,
+  .quickbar-screen.is-floating .quickbar-card,
+  .settings-drawer {
+    border: 1px solid CanvasText;
+  }
+}

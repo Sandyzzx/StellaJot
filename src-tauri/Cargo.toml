@@ -1,0 +1,54 @@
+[package]
+name = "stellajot"
+version = "0.1.0"
+description = "星便签 StellaJot 桌面应用核心"
+authors = ["StellaJot"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "stellajot_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+serde_json = "1"
+
+# WP-06：Release 发布体积大幅瘦身（实测见 docs/wp06-polish-report.md）。
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[features]
+# 生产构建必须启用 custom-protocol 才会将 dist/ 静态资源内嵌到可执行文件，不依赖 localhost:1420。
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+rusqlite = { version = "0.32", features = ["bundled", "backup", "functions", "serde_json"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = { version = "0.10", features = ["serde"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+# WP-04：DeepSeek 兼容 HTTP 客户端（rustls，无 OpenSSL 依赖）与系统凭据管理器。
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "http2", "charset"] }
+keyring = "4.2"
+
+[target.'cfg(windows)'.dependencies]
+png = "0.18"
+windows-sys = { version = "0.61", features = [
+  "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader",
+  "Win32_Foundation", "Win32_System_Registry", "Win32_System_Threading",
+  "Win32_UI_Shell", "Win32_System_StationsAndDesktops", "Win32_Media_Audio",
+] }
+
+[dev-dependencies]
+tempfile = "3"

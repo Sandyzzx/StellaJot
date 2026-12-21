@@ -1,0 +1,215 @@
+import { useEffect, useMemo, useState } from "react";
+import { api, events } from "./ipc/client";
+import type { AiMode, SettingEntry } from "./ipc/types";
+import { parseJsonSafe } from "./lib/errors";
+import { parseColorConfig } from "./lib/colors";
+import { MainDock } from "./windows/MainDock";
+import { NoteCard } from "./windows/NoteCard";
+import { QuickBar } from "./windows/QuickBar";
+import { ReminderWindow } from "./components/ReminderWindow";
+
+type Route =
+  | { kind: "main-dock" }
+  | { kind: "quick-bar" }
+  | { kind: "reminder" }
+  | { kind: "note"; noteId: string };
+
+export type ThemePalette = "starry" | "pine" | "mist" | "dusk";
+
+export function resolveThemePalette(entries: SettingEntry[], systemDark: boolean): ThemePalette {
+  const stored = readSetting<unknown>(entries, "window.theme", null);
+  if (stored === "starry" || stored === "pine" || stored === "mist" || stored === "dusk") {
+    return stored;
+  }
+  const legacy = readSetting<string>(entries, "window.appearance", "system");
+  if (legacy === "dark") return "dusk";
+  return legacy === "system" && systemDark ? "dusk" : "starry";
+}
+
+export function resolveRoute(hash: string): Route {
+  const clean = hash.replace(/^#\/?/, "");
+  if (clean === "quick-bar") return { kind: "quick-bar" };
+  if (clean === "reminder") return { kind: "reminder" };
+  if (clean.startsWith("note/")) {
+    const noteId = decodeURIComponent(clean.slice("note/".length));
+    if (noteId) return { kind: "note", noteId };
+  }
+  return { kind: "main-dock" };
+}
+
+function readSetting<T>(entries: SettingEntry[], key: string, fallback: T): T {
+  const entry = entries.find((item) => item.key === key);
+  if (!entry) return fallback;
+  const parsed = parseJsonSafe<unknown>(entry.valueJson, entry.valueJson);
+  return (parsed as T) ?? fallback;
+}
+
+function useMediaQuery(query: string): boolean {
+  const getMatch = () =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(query).matches
+      : false;
+  const [matches, setMatches] = useState(getMatch);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return undefined;
+    const media = window.matchMedia(query);
+    const onChange = () => setMatches(media.matches);
+    onChange();
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", onChange);
+      return () => media.removeEventListener("change", onChange);
+    }
+    media.addListener?.(onChange);
+    return () => media.removeListener?.(onChange);
+  }, [query]);
+  return matches;
+}
+
+export default function App() {
+  const [route, setRoute] = useState<Route>(() =>
+    resolveRoute(typeof window !== "undefined" ? window.location.hash : ""),
+  );
+  const [settings, setSettings] = useState<SettingEntry[]>([]);
+  const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
+  const systemReduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+
+  useEffect(() => {
+    const onHashChange = () => setRoute(resolveRoute(window.location.hash));
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const refreshSettings = async () => {
+      try {
+        const entries = await api.getSettings();
+        if (alive) setSettings(entries);
+      } catch {
+        // 非 Tauri 环境或读取失败时保持默认（纯本地）
+      }
+    };
+    void refreshSettings();
+    // 模式/外观升级不一定触发 policy:changed，窗口重新获得焦点或恢复可见时核对设置，保证全窗口即时生效。
+    const onFocus = () => void refreshSettings();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void refreshSettings();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    let unlisten: (() => void) | null = null;
+    void (async () => {
+      try {
+        unlisten = await events.onPolicyChanged(() => {
+          void refreshSettings();
+        });
+      } catch {
+        // 事件总线不可用时忽略
+      }
+    })();
+    return () => {
+      alive = false;
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      unlisten?.();
+    };
+  }, []);
+
+  const aiMode = useMemo<AiMode>(() => {
+    const value = readSetting<string>(settings, "ai.mode", "local");
+    return value === "smart" || value === "ondemand" || value === "local" ? value : "local";
+  }, [settings]);
+
+  const palette = resolveThemePalette(settings, systemDark);
+  const effectiveTheme = palette === "dusk" ? "dark" : "light";
+
+  const reduceMotionSetting = readSetting<string | boolean>(
+    settings,
+    "window.reduce_motion",
+    "system",
+  );
+  const reduceMotion =
+    reduceMotionSetting === true || reduceMotionSetting === "true"
+      ? true
+      : reduceMotionSetting === false || reduceMotionSetting === "false"
+        ? false
+        : systemReduceMotion;
+  const reminderSoundSetting = readSetting<unknown>(settings, "reminders.sound_enabled", true);
+  const reminderSoundEnabled = !(
+    reminderSoundSetting === false ||
+    reminderSoundSetting === "false" ||
+    reminderSoundSetting === 0
+  );
+
+  const colorConfig = useMemo(() => parseColorConfig(settings), [settings]);
+
+  const orbitSeconds = (() => {
+    const value = readSetting<number>(settings, "window.ai_orbit_seconds", 6);
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 6;
+  })();
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    root.dataset.theme = effectiveTheme;
+    root.dataset.palette = palette;
+    root.dataset.reduceMotion = reduceMotion ? "true" : "false";
+  }, [effectiveTheme, palette, reduceMotion]);
+
+  const updateAiModeLocal = (mode: AiMode) => {
+    setSettings((previous) => {
+      const next = previous.filter((entry) => entry.key !== "ai.mode");
+      next.push({ key: "ai.mode", valueJson: JSON.stringify(mode) });
+      return next;
+    });
+  };
+
+  if (route.kind === "quick-bar") {
+    return (
+      <div className="app-shell quickbar-shell">
+        <QuickBar
+          aiMode={aiMode}
+          reduceMotion={reduceMotion}
+          orbitSeconds={orbitSeconds}
+          colorConfig={colorConfig}
+        />
+      </div>
+    );
+  }
+
+  if (route.kind === "reminder") {
+    return (
+      <div className="app-shell reminder-shell">
+        <ReminderWindow soundEnabled={reminderSoundEnabled} reduceMotion={reduceMotion} />
+      </div>
+    );
+  }
+
+  if (route.kind === "note") {
+    return (
+      <div className="app-shell note-shell">
+        <NoteCard
+          key={route.noteId}
+          noteId={route.noteId}
+          standalone
+          aiMode={aiMode}
+          reduceMotion={reduceMotion}
+          colorConfig={colorConfig}
+          windowLabel={`note-win-${route.noteId}`}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-shell dock-shell">
+      <MainDock
+        aiMode={aiMode}
+        reduceMotion={reduceMotion}
+        orbitSeconds={orbitSeconds}
+        onAiModeChanged={updateAiModeLocal}
+        onSettingsChanged={(entries) => setSettings(entries)}
+      />
+    </div>
+  );
+}

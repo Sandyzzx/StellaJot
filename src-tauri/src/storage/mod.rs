@@ -1,0 +1,505 @@
+pub mod attachments;
+pub mod backup;
+pub mod migrations;
+pub mod models;
+pub mod policy;
+pub mod portable;
+pub mod daily;
+pub mod search;
+pub mod undo;
+pub mod writer;
+
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::Duration;
+
+use crate::error::{ApiError, Result};
+use crate::util::{now_ms, DEFAULT_TZ};
+use models::{
+    Bootstrap, DomainEvent, DomainEventName, HistoryEntry, SettingEntry,
+};
+
+pub trait EventSink: Send + Sync {
+    fn emit(&self, event: DomainEvent);
+}
+
+pub struct Database {
+    pub(crate) path: PathBuf,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) writer: Mutex<Connection>,
+    pub(crate) event_sink: RwLock<Option<Arc<dyn EventSink>>>,
+    /// 写事务提交成功后的非阻塞通知钩子（用于后台调度器，如每日自动备份）。
+    pub(crate) after_write_hook: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Database {
+    pub fn open(path: impl AsRef<Path>, data_dir: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        let data_dir = data_dir.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::create_dir_all(&data_dir)?;
+        let mut conn = Connection::open(&path)?;
+        configure_connection(&conn)?;
+        // v1.3 数据迁移前先建立完整可回退快照；失败则不执行迁移。
+        let snapshot = migrations::create_v13_snapshot(&conn, &data_dir)?;
+        migrations::migrate(&mut conn)?;
+        if let Some(snapshot_path) = snapshot {
+            let snapshot_text = serde_json::to_string(&snapshot_path.to_string_lossy().to_string())?;
+            conn.execute(
+                "INSERT INTO settings(key,value_json) VALUES('migration.v13_snapshot',?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                params![snapshot_text],
+            )?;
+            conn.execute(
+                "INSERT INTO settings(key,value_json) VALUES('migration.v13_migrated_at',?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                params![now_ms().to_string()],
+            )?;
+        }
+        Ok(Self {
+            path,
+            data_dir,
+            writer: Mutex::new(conn),
+            event_sink: RwLock::new(None),
+            after_write_hook: RwLock::new(None),
+        })
+    }
+
+    pub fn open_in_memory(data_dir: impl AsRef<Path>) -> Result<Self> {
+        let data_dir = data_dir.as_ref().to_path_buf();
+        std::fs::create_dir_all(&data_dir)?;
+        let mut conn = Connection::open_in_memory()?;
+        configure_connection(&conn)?;
+        migrations::migrate(&mut conn)?;
+        Ok(Self {
+            path: PathBuf::new(),
+            data_dir,
+            writer: Mutex::new(conn),
+            event_sink: RwLock::new(None),
+            after_write_hook: RwLock::new(None),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn schema_version(&self) -> Result<i64> {
+        let conn = self.conn();
+        migrations::schema_version(&conn)
+    }
+
+    pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
+        if let Ok(mut guard) = self.event_sink.write() {
+            *guard = Some(sink);
+        }
+    }
+
+    pub fn clear_event_sink(&self) {
+        if let Ok(mut guard) = self.event_sink.write() {
+            *guard = None;
+        }
+    }
+
+    /// 注册写事务提交后的非阻塞通知（后台调度器使用；钩子实现不得阻塞写路径）。
+    pub fn set_after_write_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut guard) = self.after_write_hook.write() {
+            *guard = Some(hook);
+        }
+    }
+
+    fn notify_after_write(&self) {
+        let hook = self
+            .after_write_hook
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    pub(crate) fn emit(&self, event: DomainEvent) {
+        let sink = self
+            .event_sink
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned());
+        if let Some(sink) = sink {
+            sink.emit(event);
+        }
+    }
+
+    pub(crate) fn emit_all(&self, events: Vec<DomainEvent>) {
+        for event in events {
+            self.emit(event);
+        }
+    }
+
+    /// 所有变更的唯一入口：单个串行写连接 + 单事务 + 整次请求幂等。
+    ///
+    /// `f` 返回业务结果和需要在提交后广播的事件。若 `operation_id` 已存在，
+    /// 直接反序列化上次结果返回，绝不重复写业务表或历史。
+    pub(crate) fn execute_idempotent<T, F>(
+        &self,
+        operation_id: &str,
+        _actor: &str,
+        f: F,
+    ) -> Result<T>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce(&Transaction<'_>, &str, &str) -> Result<(T, Vec<DomainEvent>)>,
+    {
+        let operation_id = operation_id.trim();
+        if operation_id.is_empty() {
+            return Err(ApiError::validation("operationId 不能为空"));
+        }
+        if operation_id.len() > 200 {
+            return Err(ApiError::validation("operationId 过长（最多 200 字节）"));
+        }
+
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT result_json FROM operations WHERE operation_id = ?1",
+                params![operation_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(result_json) = existing {
+            let value: T = serde_json::from_str(&result_json)?;
+            // tx 在 drop 时回滚；重放不产生任何写入。
+            return Ok(value);
+        }
+
+        let batch_id = uuid::Uuid::new_v4().to_string();
+        let (value, events) = f(&tx, operation_id, &batch_id)?;
+        let result_json = serde_json::to_string(&value)?;
+        tx.execute(
+            "INSERT INTO operations(operation_id, batch_id, result_json, created_at) VALUES(?1, ?2, ?3, ?4)",
+            params![operation_id, batch_id, result_json, now_ms()],
+        )?;
+        tx.commit()?;
+        drop(conn);
+        self.emit_all(events);
+        // 持久化变更提交成功后通知后台调度器（非阻塞；每日首次变更触发自动备份）。
+        self.notify_after_write();
+        Ok(value)
+    }
+
+    /// 只读查询也可以走同一连接，保证内存数据库与文件数据库行为一致。
+    pub(crate) fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let conn = self.conn();
+        f(&conn)
+    }
+
+    /// 非幂等场景（启动自检、任务认领）使用的单事务写入口。
+    pub(crate) fn with_tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let value = f(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    pub fn get_settings(&self) -> Result<Vec<SettingEntry>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT key, value_json FROM settings ORDER BY key")?;
+            let rows = stmt.query_map([], |row| {
+                Ok(SettingEntry {
+                    key: row.get(0)?,
+                    value_json: row.get(1)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn get_setting_json(&self, key: &str) -> Result<Option<Value>> {
+        self.with_conn(|conn| read_setting(conn, key))
+    }
+
+    pub fn bootstrap(&self) -> Result<Bootstrap> {
+        self.with_conn(|conn| {
+            let schema_version = migrations::schema_version(conn)?;
+            let note_count = count_where(conn, "notes", "deleted_at IS NULL")?;
+            let item_count = count_where(conn, "items", "deleted_at IS NULL")?;
+            let pending_proposal_count =
+                count_where(conn, "proposals", "status = 'pending'")?;
+            let mut stmt = conn.prepare("SELECT key, value_json FROM settings ORDER BY key")?;
+            let settings = stmt
+                .query_map([], |row| {
+                    Ok(SettingEntry {
+                        key: row.get(0)?,
+                        value_json: row.get(1)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(Bootstrap {
+                schema_version,
+                note_count,
+                item_count,
+                pending_proposal_count,
+                settings,
+            })
+        })
+    }
+
+    pub fn set_setting(&self, operation_id: &str, key: &str, value_json: &str) -> Result<SettingEntry> {
+        let parsed: Value = serde_json::from_str(value_json)
+            .map_err(|e| ApiError::validation(format!("设置值必须是合法 JSON：{e}")))?;
+        if key.trim().is_empty() {
+            return Err(ApiError::validation("设置键不能为空"));
+        }
+        let key = key.to_string();
+        let value_json = serde_json::to_string(&parsed)?;
+        self.execute_idempotent(operation_id, "user", move |tx, op, batch| {
+            let before = read_setting(tx, &key)?;
+            tx.execute(
+                "INSERT INTO settings(key, value_json) VALUES(?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![key, value_json],
+            )?;
+            let after = read_setting(tx, &key)?;
+            record_history(
+                tx,
+                op,
+                batch,
+                "user",
+                "setting",
+                &key,
+                None,
+                None,
+                before.clone(),
+                after.clone(),
+            )?;
+            // 任意设置变更（AI/主题/提醒音效/颜色等）都广播 policy:changed，让首页、快捷浮窗、独立窗与提醒窗即时同步。
+            let events = vec![DomainEvent::new(DomainEventName::Policy, &key, 0)];
+            Ok((
+                SettingEntry {
+                    key,
+                    value_json,
+                },
+                events,
+            ))
+        })
+    }
+
+    pub fn set_ai_mode(&self, operation_id: &str, mode: &str) -> Result<SettingEntry> {
+        let mode = match mode {
+            "smart" | "ondemand" | "local" => mode.to_string(),
+            other => {
+                return Err(ApiError::validation(format!(
+                    "AI 模式必须是 smart / ondemand / local，收到 {other}"
+                )))
+            }
+        };
+        self.execute_idempotent(operation_id, "user", move |tx, op, batch| {
+            let before = read_setting(tx, "ai.mode")?
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "local".to_string());
+            let old_rank = mode_rank(&before);
+            let new_rank = mode_rank(&mode);
+            tx.execute(
+                "INSERT INTO settings(key, value_json) VALUES('ai.mode', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![serde_json::to_string(&mode)?],
+            )?;
+            // 记录用户是否明确选择过纯本地：仅用于首次配置 Key 时是否自动推荐按需模式。
+            tx.execute(
+                "INSERT INTO settings(key, value_json) VALUES('ai.local_locked', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![if mode == "local" { "true" } else { "false" }],
+            )?;
+            let mut events = Vec::new();
+            let mut version = 0i64;
+            if new_rank < old_rank {
+                version = policy::bump_policy_version(
+                    tx,
+                    &format!("AI 模式由 {before} 降级为 {mode}"),
+                    now_ms(),
+                )?;
+            }
+            // 无论升级还是降级都广播策略事件，确保所有窗口即时同步模式。
+            events.push(DomainEvent::new(DomainEventName::Policy, "ai.mode", version));
+            let after = read_setting(tx, "ai.mode")?;
+            record_history(
+                tx,
+                op,
+                batch,
+                "user",
+                "setting",
+                "ai.mode",
+                None,
+                None,
+                Some(Value::String(before)),
+                after,
+            )?;
+            Ok((
+                SettingEntry {
+                    key: "ai.mode".to_string(),
+                    value_json: serde_json::to_string(&mode)?,
+                },
+                events,
+            ))
+        })
+    }
+
+    /// 由幂等 operationId 反查所属历史批次，供前端“撤销上一步”使用。
+    pub fn batch_id_for_operation(&self, operation_id: &str) -> Result<Option<String>> {
+        self.with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT batch_id FROM operations WHERE operation_id = ?1",
+                    params![operation_id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+    }
+
+    pub fn list_history(&self, batch_id: &str) -> Result<Vec<HistoryEntry>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT operation_id,batch_id,actor,target_kind,target_id,before_version,after_version,delta_json,created_at
+                 FROM history WHERE batch_id = ?1 ORDER BY rowid",
+            )?;
+            let rows = stmt.query_map(params![batch_id], |row| {
+                Ok(HistoryEntry {
+                    operation_id: row.get(0)?,
+                    batch_id: row.get(1)?,
+                    actor: row.get(2)?,
+                    target_kind: row.get(3)?,
+                    target_id: row.get(4)?,
+                    before_version: row.get(5)?,
+                    after_version: row.get(6)?,
+                    delta_json: row.get(7)?,
+                    created_at: row.get(8)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn policy_version(&self) -> Result<i64> {
+        self.with_conn(|conn| policy::current_policy_version(conn))
+    }
+}
+
+fn mode_rank(mode: &str) -> u8 {
+    match mode {
+        "smart" => 3,
+        "ondemand" => 2,
+        _ => 1,
+    }
+}
+
+fn configure_connection(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(Duration::from_millis(5000))?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(())
+}
+
+pub(crate) fn read_setting(conn: &Connection, key: &str) -> Result<Option<Value>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value_json FROM settings WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match raw {
+        Some(text) => Ok(Some(serde_json::from_str(&text)?)),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn read_setting_bool(conn: &Connection, key: &str, default: bool) -> Result<bool> {
+    Ok(read_setting(conn, key)?
+        .and_then(|v| v.as_bool())
+        .unwrap_or(default))
+}
+
+pub(crate) fn read_setting_i64(conn: &Connection, key: &str, default: i64) -> Result<i64> {
+    Ok(read_setting(conn, key)?
+        .and_then(|v| v.as_i64())
+        .unwrap_or(default))
+}
+
+pub(crate) fn read_setting_string(conn: &Connection, key: &str, default: &str) -> Result<String> {
+    Ok(read_setting(conn, key)?
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| default.to_string()))
+}
+
+pub(crate) fn app_tz(conn: &Connection) -> Result<String> {
+    read_setting_string(conn, "app.tz", DEFAULT_TZ)
+}
+
+pub(crate) fn record_history(
+    tx: &Transaction<'_>,
+    operation_id: &str,
+    batch_id: &str,
+    actor: &str,
+    target_kind: &str,
+    target_id: &str,
+    before_version: Option<i64>,
+    after_version: Option<i64>,
+    before: Option<Value>,
+    after: Option<Value>,
+) -> Result<()> {
+    let delta = serde_json::json!({
+        "before": before,
+        "after": after,
+    });
+    tx.execute(
+        "INSERT INTO history(operation_id,batch_id,actor,target_kind,target_id,before_version,after_version,delta_json,created_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![
+            operation_id,
+            batch_id,
+            actor,
+            target_kind,
+            target_id,
+            before_version,
+            after_version,
+            serde_json::to_string(&delta)?,
+            now_ms()
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn count_where(conn: &Connection, table: &str, condition: &str) -> Result<i64> {
+    let sql = format!("SELECT COUNT(*) FROM {table} WHERE {condition}");
+    Ok(conn.query_row(&sql, [], |row| row.get(0))?)
+}
+
+pub(crate) fn next_version(current: i64) -> i64 {
+    current.saturating_add(1)
+}
+
+/// 兼容旧调用：检查数据库完整性。
+pub fn integrity_check(conn: &Connection) -> Result<String> {
+    Ok(conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?)
+}

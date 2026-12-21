@@ -1,0 +1,118 @@
+/* 桌面纸面 · 墨绿用于操作，靛紫留给助手 */
+:root {
+  --bg-panel:#f7f8f5; --surface:#fff; --bg-elevated:#fff;
+  --ink:#1e3232; --ink-sub:#526965; --ink-faint:#657975;
+  --line:#cfdad6; --line-soft:#e2e8e4; --surface-muted:#edf2ee;
+  --spruce:#226758; --mint:#dfefe7; --on-spruce:#fff;
+  --paper-ivory:#fffdf6; --focus:#398877; --track:#edf1ef;
+}
+:root[data-theme="dark"] {
+  --spruce:#9cdac7; --mint:#25473f; --on-spruce:#142d27;
+  --ink-faint:#acb6bf; --focus:#9cdac7;
+}
+.main-dock {padding:14px 14px 10px;gap:12px}
+.main-dock .month-label {font-size:16px;font-weight:650;letter-spacing:.01em}
+.dock-toolbar {gap:1px}
+.main-dock .week-strip {padding-block:1px 3px}
+.week-day.selected, .week-day.selected:hover {background:var(--spruce);color:var(--on-spruce);border-radius:12px}
+.week-day.selected :is(.week-weekday,.week-date){color:inherit;background:none}
+.week-day.selected .day-dot {background:currentColor}
+.week-day:not(.selected) .day-dot {background:var(--spruce)}
+.compose-slot {background:var(--surface);border:1px solid var(--line);border-radius:16px;
+  box-shadow:0 3px 8px #193d3210;transition:border-color .18s}
+.compose-slot:focus-within {border-color:var(--spruce)}
+.compose-slot:has(.ai) {border-color:var(--ai-base)}
+.is-embedded .quickbar-card {gap:0}
+.quickbar-screen.is-embedded .entry,.quickbar-screen.is-embedded .entry:focus-within {
+  min-height:78px;padding:13px 10px 8px 13px;gap:6px;box-shadow:none;border:0;border-radius:15px
+}
+.is-embedded .entry:not(.ai) .mark,.is-embedded .entry:not(.ai) .orbit-rim{display:none}
+.is-embedded .quickbar-input {min-height:52px;font-size:14px;line-height:1.75}
+.quickbar-input::placeholder {color:var(--ink-faint)}
+.entry:not(.ai) .quickbar-send,.entry:not(.ai) .quickbar-send:hover:not(:disabled){
+  background:var(--spruce);color:var(--on-spruce);border-radius:10px;
+}
+.is-embedded .entry .quickbar-send {align-self:flex-start}
+.composer-tools,.intent-tools,.scan-dialog header,.scan-dialog footer,.day-summary {
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap
+}
+.composer-tools,.intent-tools {padding:0 9px 9px}
+.composer-tools button,.intent-tools button,.scan-dialog .icon,.draft-link,.dock-tabs .export-btn {
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  border:0;border-radius:7px;background:none;color:var(--ink-sub);font-size:12px;padding:5px 6px;
+}
+.composer-tools .spark,.intent-tools button{color:var(--violet)}
+.intent-tools button {background:var(--violet-soft)}
+.composer-tools button:hover,.scan-dialog .icon:hover,.draft-link:hover {background:var(--track)}
+.composer-tools button[aria-pressed=true]{background:var(--mint);color:var(--spruce)}
+.quickbar-footer[hidden]{display:none}
+.quickbar-screen.is-embedded .quickbar-footer {padding:0 12px 9px;gap:4px;flex-wrap:wrap}
+.quickbar-footer-actions {flex-wrap:wrap}
+.is-embedded .quickbar-card > :not(.entry,.composer-tools,.intent-tools,.quickbar-footer){margin:6px 9px;overflow-wrap:anywhere}
+.dock-tabs button.active{color:var(--spruce);border-color:var(--spruce)}
+.dock-tabs .export-btn {margin-left:auto;padding-right:0}
+.day-summary {justify-content:space-between;color:var(--ink-sub);font-size:12px;font-variant-numeric:tabular-nums}
+.day-summary span:last-child {color:var(--spruce)}
+.day-notes .group-head h3 {display:flex;align-items:center;gap:6px}
+.day-notes .count {font-size:11px;color:var(--spruce);background:var(--mint);padding:2px 6px;border-radius:6px}
+.item-check {accent-color:var(--spruce)}
+.note-row {padding:10px 2px;gap:7px}
+.note-row:has(.item-check:checked) strong {color:var(--ink-faint);text-decoration:line-through}
+.note-open-btn strong {font-size:14px;font-weight:500;overflow-wrap:anywhere}
+.note-row-meta {font-size:11px;font-variant-numeric:tabular-nums}
+.note-row .btn,.note-topbar .btn,.resident-card .btn:has(svg) {
+  display:inline-flex;align-items:center;justify-content:center;border:0;background:none;
+  padding:5px;min-height:26px;border-radius:7px;
+}
+.note-topbar .btn:hover,.note-row .btn:hover {background:var(--track)}
+.note-topbar-actions {flex-wrap:nowrap;gap:1px}
+.note-topbar-actions .btn[aria-label="关闭便签"] {order:3;color:var(--ink)}
+.note-topbar-actions .btn[aria-pressed=true] {color:var(--spruce);background:var(--mint)}
+.note-shell {padding:0;background:var(--paper-ivory)}
+.note-shell .note-card {border:0;box-shadow:none;border-radius:0;min-height:100vh;padding:14px}
+.note-shell .note-topbar {cursor:move;border-bottom:1px solid var(--line-soft);padding-bottom:7px}
+.note-shell .note-topbar-left>* {pointer-events:none}
+.note-shell .note-day-tag {padding:0;background:none}
+.note-shell .note-body-input {flex:1;font-size:15px;line-height:1.8}
+.note-shell .save-indicator {font-size:11px}
+.scan-dialog {color:var(--ink);background:var(--surface);width:min(420px,calc(100% - 20px));max-height:94vh;
+  border:1px solid var(--line);padding:16px;border-radius:18px;box-shadow:0 12px 50px #16231b22}
+.scan-dialog::backdrop {background:var(--overlay)}
+.scan-dialog header {color:var(--spruce);margin-bottom:12px}
+.scan-dialog .icon {margin-left:auto}
+.scan-drop {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:100px;
+  border-radius:12px;border:1px dashed var(--line);position:relative;background:var(--bg-panel);color:var(--ink-sub);font-size:12px;padding:12px}
+.scan-drop:focus-within {outline:2px solid var(--focus)}
+.scan-drop input {position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.scan-drop img {max-height:145px;max-width:100%;object-fit:contain}
+.scan-dialog textarea {width:100%;border:1px solid var(--line);border-radius:10px;padding:10px;resize:vertical;line-height:1.65;margin:12px 0 6px;color:inherit;background:var(--surface)}
+.scan-dialog small {color:var(--ink-sub);overflow-wrap:anywhere}
+.scan-dialog footer {justify-content:flex-end;margin-top:16px}
+.scan-dialog .primary {background:var(--spruce);color:var(--on-spruce)}
+.toast,.toast-detail,.toast-message {overflow-wrap:anywhere;user-select:text}
+
+.note-shell .note-attributes{order:9;margin-top:auto;border-top:1px solid var(--line-soft);padding-top:8px}
+.is-embedded .quickbar-footer .quickbar-status:empty {display:none}
+.is-embedded .quickbar-footer-actions {width:100%;justify-content:space-between}
+.main-dock .note-row .btn:has(svg) {opacity:.6}
+.main-dock .note-row .btn:has(svg):hover {opacity:1}
+.quickbar-screen.is-embedded .entry:not(.ai) .quickbar-input {font-size:14px}
+
+.week-day {gap:4px;min-height:48px;justify-content:flex-start;padding-block:6px 3px}
+.week-weekday {font-size:11px}
+.week-date {font-size:14px;font-weight:550;font-variant-numeric:tabular-nums}
+.day-notes .group-head h3 {font-size:13px;color:var(--ink);font-weight:600;justify-content:space-between;width:100%}
+.day-notes .count {font-weight:500;padding:3px 8px}
+.draft-picker {display:grid;gap:12px}
+.draft-choice {display:grid;gap:5px;text-align:left;padding:12px;background:var(--surface-muted);border:1px solid var(--line-soft);border-radius:10px}
+.draft-choice:hover {border-color:var(--spruce)}
+.draft-choice span,.draft-picker small {color:var(--ink-sub);overflow-wrap:anywhere;font-size:12px}
+.note-topbar-actions .btn[aria-label="关闭便签"]:hover {background:var(--mint)}
+
+.entry .control.quick-scan {color:var(--ink-sub);background:transparent}
+.entry .control.quick-scan:hover:not(:disabled) {color:var(--spruce);background:var(--track)}
+.scan-dialog .scan-start {display:flex;align-items:center;justify-content:center;width:100%;gap:6px;margin-bottom:8px;padding:10px}
+.scan-dialog .scan-drop {min-height:58px;padding:8px;font-size:12px}
+.scan-drop > svg {display:none}
+.scan-dialog .scan-drop img {max-height:110px}
+.scan-dialog textarea {height:122px}

@@ -111,6 +111,16 @@ internal sealed class ModelVerificationResult
     public List<ModelIssue> Issues { get; set; } = [];
 }
 
+/// <summary>System.Text.Json source-generation context for manifest.json (trim/AOT safe).</summary>
+[JsonSourceGenerationOptions(
+    PropertyNameCaseInsensitive = true,
+    ReadCommentHandling = JsonCommentHandling.Skip,
+    AllowTrailingCommas = true)]
+[JsonSerializable(typeof(ModelManifest))]
+internal sealed partial class ModelManifestJsonContext : JsonSerializerContext
+{
+}
+
 internal enum ModelStatus
 {
     Ok,
@@ -123,13 +133,6 @@ internal static class ModelVerifier
     public const string ManifestFileName = "manifest.json";
     public const string ExpectedModelSet = "PP-OCRv6Tiny";
     public static readonly string[] RequiredRoles = ["det", "rec", "dict", "cls"];
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        ReadCommentHandling = JsonCommentHandling.Skip,
-        AllowTrailingCommas = true,
-    };
 
     /// <summary>
     /// Loads manifest.json from <paramref name="modelsDir"/> and verifies every listed file's
@@ -154,7 +157,7 @@ internal static class ModelVerifier
         try
         {
             using FileStream fs = File.OpenRead(manifestPath);
-            manifest = JsonSerializer.Deserialize<ModelManifest>(fs, JsonOptions);
+            manifest = JsonSerializer.Deserialize(fs, ModelManifestJsonContext.Default.ModelManifest);
         }
         catch (Exception ex)
         {

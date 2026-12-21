@@ -1,0 +1,10 @@
+{
+  "identifier": "note",
+  "description": "Allow a note to close itself after flushing edits",
+  "windows": [
+    "note-win-*"
+  ],
+  "permissions": [
+    "core:window:allow-destroy"
+  ]
+}

@@ -1,0 +1,439 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, events } from "../ipc/client";
+import { newOperationId, type ReminderView } from "../ipc/types";
+import { formatTime, msToIsoDate, relativeDayLabel, todayIso } from "../lib/format";
+
+export interface ReminderWindowProps {
+  soundEnabled?: boolean;
+  reduceMotion?: boolean;
+  /** 测试注入：自动收起停留毫秒数，默认 15000。 */
+  stayMs?: number;
+}
+
+export function missedDurationLabel(overdueMs: number): string {
+  if (overdueMs >= 3_600_000) {
+    const hours = Math.floor(overdueMs / 3_600_000);
+    const minutes = Math.floor((overdueMs % 3_600_000) / 60_000);
+    return minutes > 0 ? `已错过 ${hours} 小时 ${minutes} 分钟` : `已错过 ${hours} 小时`;
+  }
+  if (overdueMs >= 60_000) return `已错过 ${Math.floor(overdueMs / 60_000)} 分钟`;
+  return "刚刚到期";
+}
+
+export function reminderCardTitle(items: ReminderView[]): string {
+  if (items.length === 0) return "星便签 · 提醒";
+  if (items.length > 1) return `星便签 · ${items.length} 条提醒`;
+  return `星便签 · ${formatTime(items[0]!.remindAt)} 提醒`;
+}
+
+export function reminderSecondaryLine(item: ReminderView): string {
+  const today = todayIso();
+  if (item.item.dueAt) {
+    return `截止 ${relativeDayLabel(msToIsoDate(item.item.dueAt), today)} ${formatTime(item.item.dueAt)}`;
+  }
+  if (item.missed || item.overdueMs > 60_000) return missedDurationLabel(item.overdueMs);
+  return `提醒 ${relativeDayLabel(msToIsoDate(item.remindAt), today)} ${formatTime(item.remindAt)}`;
+}
+
+function BellGlyph() {
+  return (
+    <svg className="reminder-bell" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+      <path
+        fill="var(--reminder-highlight, #FFE095)"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+        d="M10 2.4a5.1 5.1 0 0 0-5.1 5.1v3.1L3.4 13.2a.7.7 0 0 0 .62 1.03h11.96a.7.7 0 0 0 .62-1.03l-1.5-2.6V7.5A5.1 5.1 0 0 0 10 2.4Zm0 15.2a2.1 2.1 0 0 0 2-1.45H8A2.1 2.1 0 0 0 10 17.6Z"
+      />
+    </svg>
+  );
+}
+
+/**
+ * A.1 独立置顶提醒小窗（约 308×140，底部右侧，无焦点显示）。
+ * 内容渲染并可见后回执 → 记为已展示；同一批一张汇总卡只响一次；15 秒无交互收起为「未处理」。
+ */
+export function ReminderWindow({
+  soundEnabled = true,
+  reduceMotion = false,
+  stayMs = 15_000,
+}: ReminderWindowProps) {
+  const [items, setItems] = useState<ReminderView[]>([]);
+  const [expanded, setExpanded] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [showTick, setShowTick] = useState(0);
+  const keysRef = useRef<string[]>([]);
+  const soundedRef = useRef(false);
+  const cycleRef = useRef(0);
+  const remainingRef = useRef(stayMs);
+  const quittingRef = useRef(false);
+
+  const sortedItems = useMemo(
+    () => [...items].sort((a, b) => a.remindAt - b.remindAt || a.key.localeCompare(b.key)),
+    [items],
+  );
+  keysRef.current = sortedItems.map((item) => item.key);
+
+  const hideAndClear = useCallback(() => {
+    setItems([]);
+    setExpanded(false);
+    setPaused(false);
+    remainingRef.current = stayMs;
+    void api.reminderHide().catch(() => undefined);
+  }, [stayMs]);
+
+  const refreshActive = useCallback(async (extraPending = false) => {
+    const keys = keysRef.current;
+    if (keys.length === 0) return;
+    try {
+      const active = await api.reminderActive(keys);
+      let merged = Array.isArray(active) ? active : [];
+      if (extraPending) {
+        const pending = await api.reminderPending().catch(() => [] as ReminderView[]);
+        if (Array.isArray(pending) && pending.length > 0) {
+          const map = new Map(merged.map((item) => [item.key, item]));
+          for (const item of pending) map.set(item.key, item);
+          merged = Array.from(map.values());
+        }
+      }
+      if (merged.length === 0) {
+        if (!quittingRef.current) hideAndClear();
+      } else {
+        setItems(merged);
+      }
+    } catch {
+      // 读取失败保留当前显示，等待下一事件
+    }
+  }, [hideAndClear]);
+
+  const receiveShow = useCallback(async () => {
+    try {
+      const pending = await api.reminderPending();
+      if (!Array.isArray(pending) || pending.length === 0) return;
+      const hadItems = keysRef.current.length > 0;
+      if (!hadItems) {
+        cycleRef.current += 1;
+        soundedRef.current = false;
+        remainingRef.current = stayMs;
+        setExpanded(false);
+        void api.reminderSetExpanded(false).catch(() => undefined);
+      }
+      // 后端重试显示时递增 tick，允许前端重新回执（避免一次 IPC 偶发失败只能等兜底）。
+      setShowTick((tick) => tick + 1);
+      setItems((previous) => {
+        const map = new Map(previous.map((item) => [item.key, item]));
+        for (const item of pending) map.set(item.key, item);
+        return Array.from(map.values());
+      });
+    } catch {
+      // 忽略
+    }
+  }, [stayMs]);
+
+  useEffect(() => {
+    let alive = true;
+    const unlisteners: Array<() => void> = [];
+    const bind = async () => {
+      try {
+        const bindings = await Promise.all([
+          events.onReminderShow(() => {
+            if (alive) void receiveShow();
+          }),
+          events.onReminderChanged(() => {
+            if (alive) void refreshActive(true);
+          }),
+          events.onItemChanged(() => {
+            if (alive) void refreshActive(false);
+          }),
+          events.onNoteChanged(() => {
+            if (alive) void refreshActive(false);
+          }),
+        ]);
+        if (!alive) {
+          bindings.forEach((off) => off());
+          return;
+        }
+        unlisteners.push(...bindings);
+      } catch {
+        // 测试/预览环境无事件总线时忽略
+      }
+    };
+    void bind();
+    // 预创建的隐藏 WebView 可能错过首次 show，恢复可见时从本机队列补读。
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void receiveShow();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", onVisible);
+      unlisteners.forEach((off) => off());
+    };
+  }, [receiveShow, refreshActive]);
+
+  // 回执：等提醒窗内容渲染并可见后才确认送达（pending → displayed）。
+  useEffect(() => {
+    const pending = sortedItems.filter((item) => item.state === "pending");
+    if (pending.length === 0) return undefined;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return undefined;
+    let cancelled = false;
+    const ack = () => {
+      if (cancelled || document.visibilityState === "hidden") return;
+      const keys = pending.map((item) => item.key);
+      void api
+        .reminderAckDisplay(keys)
+        .then((views) => {
+          if (cancelled) return;
+          if (Array.isArray(views) && views.length > 0) {
+            setItems((previous) => {
+              const map = new Map(previous.map((item) => [item.key, item]));
+              for (const view of views) map.set(view.key, view);
+              return Array.from(map.values());
+            });
+          }
+          if (views?.length && !soundedRef.current) {
+            soundedRef.current = true;
+            if (soundEnabled) void api.playReminderSound().catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+    };
+    // 动画帧和定时器各自分配编号，误把帧编号交给 clearTimeout 会取消停留倒计时。
+    if (typeof window.requestAnimationFrame !== "function") {
+      const timer = window.setTimeout(ack, 16);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timer);
+      };
+    }
+    let raf = window.requestAnimationFrame(() => {
+      raf = window.requestAnimationFrame(ack);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+    };
+    // 只在待回执键变化/暂停恢复时触发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sortedItems.map((item) => `${item.key}:${item.state}`).join("|"), showTick, soundEnabled]);
+
+  // 停留 15 秒；悬停或键盘聚焦时暂停并保留剩余时间。
+  useEffect(() => {
+    if (sortedItems.length === 0 || paused) return undefined;
+    const cycle = cycleRef.current;
+    const started = Date.now();
+    const wait = Math.max(50, remainingRef.current);
+    const timer = window.setTimeout(() => {
+      if (cycle !== cycleRef.current) return;
+      remainingRef.current = stayMs;
+      hideAndClear();
+    }, wait);
+    return () => {
+      window.clearTimeout(timer);
+      if (cycle === cycleRef.current) {
+        remainingRef.current = Math.max(0, remainingRef.current - (Date.now() - started));
+      }
+    };
+  }, [sortedItems.length > 0, paused, expanded, hideAndClear, stayMs]);
+
+  const toggleExpanded = () => {
+    const next = !expanded;
+    setExpanded(next);
+    void api.reminderSetExpanded(next).catch(() => undefined);
+  };
+
+  const resolveKey = useCallback(async (key: string, resolution: "dismissed" | "viewed" | "snoozed" | "completed") => {
+    try {
+      await api.reminderResolve(key, resolution);
+    } catch {
+      // 忽略
+    }
+  }, []);
+
+  const dismissAll = async () => {
+    quittingRef.current = true;
+    const keys = keysRef.current;
+    setItems([]);
+    await Promise.all(keys.map((key) => resolveKey(key, "dismissed")));
+    quittingRef.current = false;
+    hideAndClear();
+  };
+
+  const snoozeItems = async (targets: ReminderView[]) => {
+    for (const target of targets) {
+      try {
+        await api.snoozeReminder(newOperationId(), target.item.id, target.item.version, 10);
+        await resolveKey(target.key, "snoozed");
+      } catch {
+        // 版本冲突/已完成：交给刷新校验移除失效弹窗
+      }
+    }
+    await refreshActive(true);
+  };
+
+  const completeItems = async (targets: ReminderView[]) => {
+    for (const target of targets) {
+      try {
+        await api.completeItem(newOperationId(), target.item.id, target.item.version);
+        await resolveKey(target.key, "completed");
+      } catch {
+        // 版本冲突：刷新校验
+      }
+    }
+    await refreshActive(true);
+  };
+
+  const locateItem = async (target: ReminderView) => {
+    try {
+      await api.reminderLocate(target.key);
+      setItems([]);
+      remainingRef.current = stayMs;
+    } catch {
+      await resolveKey(target.key, "viewed");
+      await refreshActive(false);
+    }
+  };
+
+  const primary = sortedItems[0];
+  const total = sortedItems.length;
+  const missedCount = sortedItems.filter((item) => item.missed).length;
+
+  return (
+    <main
+      className={`reminder-window ${reduceMotion ? "reduce-motion" : ""}`}
+      role="dialog"
+      aria-label="到期提醒"
+      onPointerEnter={() => setPaused(true)}
+      onPointerLeave={() => setPaused(false)}
+      onFocusCapture={() => setPaused(true)}
+      onBlurCapture={() => setPaused(false)}
+    >
+      <section className={`reminder-card ${sortedItems.length > 1 && expanded ? "is-expanded" : ""}`}>
+        <header className="reminder-window-head">
+          <span className="reminder-bell-wrap" aria-hidden="true">
+            <BellGlyph />
+          </span>
+          <strong className="reminder-window-title">{reminderCardTitle(sortedItems)}</strong>
+          <button
+            type="button"
+            className="reminder-close"
+            aria-label="关闭提醒"
+            title="关闭本次提示（待办仍未完成）"
+            onClick={() => void dismissAll()}
+          >
+            ×
+          </button>
+        </header>
+
+        {primary ? (
+          <div
+            className="reminder-window-body"
+            role="button"
+            tabIndex={0}
+            aria-label={`定位原条目 ${primary.item.title}`}
+            title="点击定位原条目"
+            onClick={() => void locateItem(primary)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                void locateItem(primary);
+              }
+            }}
+          >
+            {total > 1 ? (
+              <>
+                <p className="reminder-primary-line">
+                  {total} 条提醒{missedCount > 0 ? `（${missedCount} 条已错过）` : ""}
+                </p>
+                <p className="reminder-secondary-line">
+                  {primary.item.title} 等 · 最新 {formatTime(sortedItems[total - 1]!.remindAt)}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="reminder-primary-line">{primary.item.title}</p>
+                <p className="reminder-secondary-line">
+                  {reminderSecondaryLine(primary)}
+                  {primary.missed ? " · 错过的提醒" : ""}
+                </p>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="reminder-window-body is-empty">
+            <p className="reminder-primary-line">正在读取提醒…</p>
+          </div>
+        )}
+
+        {total > 1 ? (
+          <button
+            type="button"
+            className="reminder-expand-btn link-btn"
+            aria-expanded={expanded}
+            onClick={toggleExpanded}
+          >
+            {expanded ? "收起" : `展开 ${total} 条`}
+          </button>
+        ) : null}
+
+        {total > 1 && expanded ? (
+          <ul className="reminder-batch-list" aria-label="本批提醒">
+            {sortedItems.map((entry) => (
+              <li key={entry.key} className="reminder-batch-row" data-testid={`reminder-row-${entry.item.id}`}>
+                <button
+                  type="button"
+                  className="reminder-row-title"
+                  title="定位原条目"
+                  onClick={() => void locateItem(entry)}
+                >
+                  {entry.item.title}
+                </button>
+                <span className="reminder-row-meta">{reminderSecondaryLine(entry)}</span>
+                <span className="reminder-row-actions">
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    aria-label={`稍后提醒 ${entry.item.title}`}
+                    onClick={() => void snoozeItems([entry])}
+                  >
+                    稍后
+                  </button>
+                  <button
+                    type="button"
+                    className="btn tiny primary"
+                    aria-label={`完成 ${entry.item.title}`}
+                    onClick={() => void completeItems([entry])}
+                  >
+                    完成
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        {primary ? (
+          <footer className="reminder-window-foot">
+            <button
+              type="button"
+              className="btn tiny reminder-snooze-btn"
+              title="仅改变下一次提醒，不移动截止时间、日期或完成状态"
+              onClick={() => void snoozeItems(sortedItems)}
+            >
+              10 分钟后提醒
+            </button>
+            <button
+              type="button"
+              className="btn tiny primary reminder-done-btn"
+              onClick={() => void completeItems(sortedItems)}
+            >
+              完成
+            </button>
+          </footer>
+        ) : null}
+      </section>
+    </main>
+  );
+}
+
+export default ReminderWindow;

@@ -1,0 +1,390 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { SettingsDrawer } from "../windows/SettingsDrawer";
+import { installApi, makeOcrHealth, makeSettingsMap } from "./helpers";
+import { TrashModal } from "../components/TrashModal";
+
+function setupSettingsMocks(overrides: Record<string, unknown> = {}) {
+  const backupEntry = {
+    backupDir: "D:\\StellaJot\\backups\\backup-20261220-160000-abcd1234",
+    createdAt: 1_795_000_000_000,
+    schemaVersion: 1,
+    attachmentCount: 3,
+    noteCount: 5,
+    itemCount: 4,
+    totalBytes: 204_800,
+  };
+  const mocks = {
+    getSettings: vi.fn().mockResolvedValue(
+      makeSettingsMap({
+        "ai.mode": "ondemand",
+        "ocr.auto_enabled": true,
+        "schedule.rollover_hour": 4,
+        "schedule.carry_over_enabled": true,
+        "schedule.prep_enabled": false,
+        "window.appearance": "system",
+        "window.reduce_motion": "system",
+      }),
+    ),
+    setSetting: vi.fn().mockImplementation(async (_op: string, key: string, valueJson: string) => ({
+      key,
+      valueJson,
+    })),
+    setAiMode: vi.fn().mockImplementation(async (_op: string, mode: string) => ({
+      key: "ai.mode",
+      valueJson: JSON.stringify(mode),
+    })),
+    ocrHealth: vi.fn().mockResolvedValue(makeOcrHealth({ elapsedMs: 12 })),
+    ocrUnload: vi.fn().mockResolvedValue(true),
+    rebuildSearchIndex: vi.fn().mockResolvedValue(42),
+    listBackups: vi.fn().mockResolvedValue([backupEntry]),
+    createBackup: vi.fn().mockResolvedValue({
+      backupDir: "D:\\StellaJot\\backups\\backup-new",
+      createdAt: 1_795_000_500_000,
+      schemaVersion: 1,
+      attachmentCount: 3,
+      totalBytes: 300_000,
+      retained: 2,
+    }),
+    restoreBackup: vi.fn().mockResolvedValue({
+      restoredFrom: "D:\\StellaJot\\backups\\backup-20261220-160000-abcd1234",
+      targetDataDir: "D:\\RestoreTarget",
+      snapshotDir: "D:\\RestoreTarget\\pre-restore-20261220-161000",
+      schemaVersion: 1,
+      attachmentCount: 3,
+    }),
+    exportMarkdown: vi.fn().mockResolvedValue({
+      exportDir: "D:\\StellaJot-export",
+      notes: 2,
+      attachments: 1,
+      files: 3,
+      includedLocalOnly: false,
+    }),
+    getShortcutStatus: vi.fn().mockResolvedValue({
+      accelerator: "Alt+Space",
+      registered: true,
+      error: null,
+      hint: "默认 Alt+Space 唤起快捷输入",
+    }),
+    restoreWindowsToPrimary: vi.fn().mockResolvedValue([
+      { label: "main-dock", geometry: { monitorId: "primary", x: 100, y: 100, width: 360, height: 780, adjusted: true } },
+      { label: "note-win-1", geometry: { monitorId: "primary", x: 200, y: 120, width: 300, height: 420, adjusted: true } },
+    ]),
+    ...overrides,
+  };
+  installApi(mocks);
+  return mocks;
+}
+
+describe("SettingsDrawer 设置抽屉", () => {
+  it("三档 AI 模式单选调用 setAiMode 并立即通知外层；始终显示私密/仅本地禁止 AI 访问", async () => {
+    const mocks = setupSettingsMocks();
+    const onAiModeChanged = vi.fn();
+    const onSettingsChanged = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <SettingsDrawer
+        open
+        onClose={() => undefined}
+        aiMode="ondemand"
+        onAiModeChanged={onAiModeChanged}
+        onSettingsChanged={onSettingsChanged}
+      />,
+    );
+    await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
+
+    const ondemand = screen.getByRole("radio", { name: "按需模式（推荐）" });
+    const smart = screen.getByRole("radio", { name: "智能模式" });
+    const local = screen.getByRole("radio", { name: "纯本地模式" });
+    expect(ondemand).toBeChecked();
+    expect(screen.getByLabelText("API Key")).toHaveAttribute("type", "password");
+    expect(screen.getByText(/凭据状态：/)).toBeInTheDocument();
+    expect(screen.getByText(/测试连接」仅由你主动点击触发/)).toBeInTheDocument();
+    expect(screen.getByText("私密/仅本地便签禁止 AI 访问")).toBeInTheDocument();
+
+    await user.click(smart);
+    await waitFor(() => expect(mocks.setAiMode).toHaveBeenCalledTimes(1));
+    expect(mocks.setAiMode.mock.calls[0]?.[1]).toBe("smart");
+    expect(onAiModeChanged).toHaveBeenLastCalledWith("smart");
+
+    await user.click(ondemand);
+    await waitFor(() => expect(mocks.setAiMode).toHaveBeenCalledTimes(2));
+    expect(mocks.setAiMode.mock.calls[1]?.[1]).toBe("ondemand");
+
+    await user.click(local);
+    await waitFor(() => expect(mocks.setAiMode).toHaveBeenCalledTimes(3));
+    expect(mocks.setAiMode.mock.calls[2]?.[1]).toBe("local");
+    expect(local).toBeChecked();
+    expect(onAiModeChanged).toHaveBeenLastCalledWith("local");
+    expect(onSettingsChanged).toHaveBeenCalled();
+
+    // 切到纯本地后描述与状态仍可读
+    expect(screen.getByText(/工作界面隐藏 AI 视觉元素与入口/)).toBeInTheDocument();
+  });
+
+  it("OCR 健康诊断展示引擎版本、PP-OCRv6Tiny、models_ok 与耗时；支持释放内存与重建索引", async () => {
+    const mocks = setupSettingsMocks();
+    const user = userEvent.setup();
+    render(<SettingsDrawer open onClose={() => undefined} aiMode="ondemand" />);
+    await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
+
+    await user.click(screen.getByRole("button", { name: "OCR 健康检查" }));
+    await waitFor(() => expect(mocks.ocrHealth).toHaveBeenCalled());
+    const health = await screen.findByLabelText("OCR 健康诊断结果");
+    expect(health).toHaveTextContent("RapidOcrNet 4.2.0");
+    expect(health).toHaveTextContent("PP-OCRv6Tiny");
+    expect(health).toHaveTextContent("pp-ocrv6-tiny");
+    expect(health).toHaveTextContent("models_ok");
+    expect(health).toHaveTextContent("true · 模型就绪");
+    expect(health).toHaveTextContent("12 ms");
+
+    await user.click(screen.getByRole("button", { name: "释放 OCR 内存" }));
+    await waitFor(() => expect(mocks.ocrUnload).toHaveBeenCalled());
+    expect(await screen.findByText("已释放 OCR 内存与子进程模型")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "重建中文检索索引" }));
+    await waitFor(() => expect(mocks.rebuildSearchIndex).toHaveBeenCalled());
+    expect(await screen.findByText("已重建中文检索索引：42 条投影")).toBeInTheDocument();
+  });
+
+  it("日程与 OCR 开关、外观与减少动效设置通过 setSetting 持久化", async () => {
+    const mocks = setupSettingsMocks();
+    const user = userEvent.setup();
+    render(<SettingsDrawer open onClose={() => undefined} aiMode="ondemand" />);
+    await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
+
+    await user.selectOptions(screen.getByLabelText("跨日整理时间"), "5");
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "schedule.rollover_hour", "5"),
+    );
+    await user.click(screen.getByLabelText("将往日未完成带到今天"));
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "schedule.carry_over_enabled",
+        "false",
+      ),
+    );
+    await user.click(screen.getByLabelText("开启提前准备视图"));
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "schedule.prep_enabled",
+        "true",
+      ),
+    );
+    await user.click(screen.getByLabelText("自动离线 OCR"));
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "ocr.auto_enabled",
+        "false",
+      ),
+    );
+    await user.click(screen.getByRole("radio", { name: "暮紫（深色）" }));
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "window.theme",
+        "\"dusk\"",
+      ),
+    );
+    expect(screen.getByRole("radio", { name: "星夜奶黄（默认）" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "松绿" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "雾蓝" })).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("减少动效"), "true");
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "window.reduce_motion",
+        "\"true\"",
+      ),
+    );
+  });
+
+  it("备份列表、创建备份、恢复向导与 Markdown 导出（默认不勾选包含仅本地记录）", async () => {
+    const mocks = setupSettingsMocks();
+    const onOpenTrash = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <SettingsDrawer open onClose={() => undefined} aiMode="ondemand" onOpenTrash={onOpenTrash} />,
+    );
+    await waitFor(() => expect(mocks.listBackups).toHaveBeenCalled());
+
+    const backupList = await screen.findByLabelText("已有备份列表");
+    expect(backupList).toHaveTextContent("backup-20261220-160000-abcd1234");
+    expect(backupList).toHaveTextContent("3 个附件");
+
+    await user.click(screen.getByRole("button", { name: "立即创建备份" }));
+    await waitFor(() => expect(mocks.createBackup).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/已创建一致性备份/)).toHaveTextContent("backup-new");
+    await waitFor(() => expect(mocks.listBackups.mock.calls.length).toBeGreaterThanOrEqual(2));
+
+    // 恢复向导
+    const backupDirInput = screen.getByLabelText("备份目录") as HTMLInputElement;
+    expect(backupDirInput.value).toContain("backup-20261220-160000-abcd1234");
+    fireEvent.change(screen.getByLabelText("恢复目标目录"), {
+      target: { value: "D:\\RestoreTarget" },
+    });
+    await user.click(screen.getByRole("button", { name: "恢复到目标目录" }));
+    await waitFor(() =>
+      expect(mocks.restoreBackup).toHaveBeenCalledWith(
+        "D:\\StellaJot\\backups\\backup-20261220-160000-abcd1234",
+        "D:\\RestoreTarget",
+      ),
+    );
+    expect(await screen.findByText(/恢复自 D:\\StellaJot\\backups/)).toHaveTextContent(
+      "D:\\RestoreTarget\\pre-restore-20261220-161000",
+    );
+
+    // Markdown 导出：默认 includeLocalOnly=false
+    fireEvent.change(screen.getByLabelText("导出目录"), {
+      target: { value: "D:\\StellaJot-export" },
+    });
+    const localCheckbox = screen.getByLabelText("包含仅本地记录") as HTMLInputElement;
+    expect(localCheckbox.checked).toBe(false);
+    await user.click(screen.getByRole("button", { name: "导出 Markdown" }));
+    await waitFor(() =>
+      expect(mocks.exportMarkdown).toHaveBeenCalledWith("D:\\StellaJot-export", false),
+    );
+    expect(await screen.findByText(/已导出 2 条便签/)).toHaveTextContent("包含仅本地记录：否");
+    // 勾选后再次导出传 true
+    await user.click(localCheckbox);
+    expect(localCheckbox.checked).toBe(true);
+    await user.click(screen.getByRole("button", { name: "导出 Markdown" }));
+    await waitFor(() => expect(mocks.exportMarkdown).toHaveBeenCalledTimes(2));
+    expect(mocks.exportMarkdown.mock.calls[1]).toEqual(["D:\\StellaJot-export", true]);
+
+    await user.click(screen.getByRole("button", { name: "打开回收站" }));
+    expect(onOpenTrash).toHaveBeenCalled();
+  });
+
+  it("快捷键冲突在设置中提示用户自定义，并支持恢复所有窗口到主屏", async () => {
+    const mocks = setupSettingsMocks({
+      getShortcutStatus: vi.fn().mockResolvedValue({
+        accelerator: "Alt+Space",
+        registered: false,
+        error: "Alt+Space 注册失败（可能被其他应用占用）：热键已被占用。",
+        hint: "可继续使用托盘菜单「快捷输入」，或自定义快捷键。",
+      }),
+    });
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<SettingsDrawer open onClose={onClose} aiMode="ondemand" />);
+    await waitFor(() => expect(mocks.getShortcutStatus).toHaveBeenCalled());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Alt+Space 注册失败");
+    expect(screen.getByText(/或自定义快捷键/)).toBeInTheDocument();
+    expect(screen.getByText(/未注册/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "恢复所有窗口到主屏" }));
+    await waitFor(() => expect(mocks.restoreWindowsToPrimary).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/已恢复 2 个窗口到可用工作区/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "关闭设置" }));
+    expect(onClose).toHaveBeenCalled();
+  });
+});
+
+describe("TrashModal 回收站", () => {
+  const now = Date.now();
+  const trashEntries = [
+    {
+      targetKind: "note" as const,
+      id: "note-trash",
+      title: "被删除的报价便签",
+      deletedAt: now - 86_400_000,
+      expiresAt: now + 29 * 86_400_000,
+    },
+    {
+      targetKind: "item" as const,
+      id: "item-trash",
+      title: "被删除的待办",
+      deletedAt: now - 2 * 86_400_000,
+      expiresAt: now + 28 * 86_400_000,
+    },
+    {
+      targetKind: "attachment" as const,
+      id: "att-trash",
+      title: "2026/12/shot.png",
+      deletedAt: now - 3 * 86_400_000,
+      expiresAt: now + 27 * 86_400_000,
+    },
+  ];
+
+  function setupTrashMocks(overrides: Record<string, unknown> = {}) {
+    const mocks = {
+      listTrash: vi.fn().mockResolvedValue(trashEntries),
+      restoreFromTrash: vi.fn().mockResolvedValue(undefined),
+      purgeTrash: vi.fn().mockResolvedValue({
+        notes: 1,
+        items: 1,
+        attachments: 1,
+        filesRemoved: 2,
+      }),
+      ...overrides,
+    };
+    installApi(mocks);
+    return mocks;
+  }
+
+  it("列出来源/到期时间，支持单条恢复与清理过期项", async () => {
+    const mocks = setupTrashMocks();
+    const onChanged = vi.fn();
+    const user = userEvent.setup();
+    render(<TrashModal open onClose={() => undefined} onChanged={onChanged} />);
+    await waitFor(() => expect(mocks.listTrash).toHaveBeenCalled());
+
+    expect(await screen.findByText("被删除的报价便签")).toBeInTheDocument();
+    expect(screen.getByText("被删除的待办")).toBeInTheDocument();
+    expect(screen.getAllByText(/剩余 \d+ 天/).length).toBeGreaterThanOrEqual(3);
+    expect(screen.getAllByText("便签").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("待办").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("附件").length).toBeGreaterThanOrEqual(1);
+
+    const noteRow = screen.getByText("被删除的报价便签").closest("li") as HTMLElement;
+    await user.click(within(noteRow).getByRole("button", { name: "恢复" }));
+    await waitFor(() =>
+      expect(mocks.restoreFromTrash).toHaveBeenCalledWith(expect.any(String), "note", "note-trash"),
+    );
+    expect(await screen.findByText(/已恢复便签「被删除的报价便签」/)).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "清理过期项" }));
+    await waitFor(() => expect(mocks.purgeTrash).toHaveBeenCalledTimes(1));
+    expect(mocks.purgeTrash.mock.calls[0]?.[1]).toBe(false);
+    expect(await screen.findByText(/已清理过期项/)).toBeInTheDocument();
+  });
+
+  it("清空回收站带明确数量提示与二次确认，确认后才调用 purgeTrash(op, true)", async () => {
+    const mocks = setupTrashMocks();
+    const user = userEvent.setup();
+    render(<TrashModal open onClose={() => undefined} />);
+    await screen.findByText("被删除的报价便签");
+
+    await user.click(screen.getByRole("button", { name: "清空回收站" }));
+    expect(mocks.purgeTrash).not.toHaveBeenCalled();
+    const confirmDialog = screen.getByRole("alertdialog", { name: "确认清空回收站" });
+    expect(confirmDialog).toHaveTextContent("3");
+    expect(confirmDialog).toHaveTextContent("不可撤销");
+
+    await user.click(within(confirmDialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("alertdialog", { name: "确认清空回收站" })).toBeNull();
+    expect(mocks.purgeTrash).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "清空回收站" }));
+    const secondConfirm = screen.getByRole("alertdialog", { name: "确认清空回收站" });
+    await user.click(within(secondConfirm).getByRole("button", { name: "确认清空" }));
+    await waitFor(() => expect(mocks.purgeTrash).toHaveBeenCalledTimes(1));
+    expect(mocks.purgeTrash.mock.calls[0]?.[1]).toBe(true);
+    expect(await screen.findByText(/已清空回收站 3 项/)).toBeInTheDocument();
+  });
+
+  it("空回收站显示空态且禁用清空按钮", async () => {
+    setupTrashMocks({ listTrash: vi.fn().mockResolvedValue([]) });
+    render(<TrashModal open onClose={() => undefined} />);
+    expect(await screen.findByText(/回收站是空的/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "清空回收站" })).toBeDisabled();
+  });
+});

@@ -12,9 +12,22 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <Version>0.1.0</Version>
-    <InformationalVersion>0.1.0-wp01</InformationalVersion>
+    <InformationalVersion>0.1.0-wp06</InformationalVersion>
     <!-- Keep stdout reserved for the protocol; logs go to stderr. -->
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <!--
+    WP-06 release slimming (measured vs JIT self-contained: 116.9 MB -> 39.6 MB publish dir):
+    Native AOT produces a ~4.6 MB native executable with low cold-start latency; symbols and
+    debug artifacts are stripped. Regular `dotnet build` / `dotnet test` stay unchanged.
+  -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PublishAot>true</PublishAot>
+    <StripSymbols>true</StripSymbols>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
   </PropertyGroup>
 
   <ItemGroup>
@@ -40,6 +53,23 @@
   </Target>
   <Target Name="PruneBundledV5ModelsPublish" AfterTargets="CopyModelsPublish">
     <Delete Files="$(PublishDir)models\v5\ch_PP-OCRv5_mobile_det.onnx;$(PublishDir)models\v5\latin_PP-OCRv5_rec_mobile_infer.onnx;$(PublishDir)models\v5\ppocrv5_latin_dict.txt" />
+  </Target>
+
+  <!--
+    WP-06: drop files that are never needed at runtime (debug symbols, import libraries for the
+    native ONNX/Skia binaries, crash dumpers and debugger/DiaSymReader helpers). The Delete task
+    is a no-op for items that are absent (e.g. Native AOT publish emits none of the runtime debug files).
+  -->
+  <Target Name="PruneUnneededPublishArtifacts" AfterTargets="Publish">
+    <ItemGroup>
+      <StellaJotPublishJunk Include="$(PublishDir)**\*.pdb" />
+      <StellaJotPublishJunk Include="$(PublishDir)**\*.lib" />
+      <StellaJotPublishJunk Include="$(PublishDir)createdump.exe" />
+      <StellaJotPublishJunk Include="$(PublishDir)mscordbi.dll" />
+      <StellaJotPublishJunk Include="$(PublishDir)mscordaccore*.dll" />
+      <StellaJotPublishJunk Include="$(PublishDir)Microsoft.DiaSymReader.Native.amd64.dll" />
+    </ItemGroup>
+    <Delete Files="@(StellaJotPublishJunk)" />
   </Target>
 
 </Project>

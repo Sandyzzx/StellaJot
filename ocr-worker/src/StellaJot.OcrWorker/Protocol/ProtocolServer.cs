@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using StellaJot.OcrWorker.Ocr;
 using SkiaSharp;
@@ -15,12 +14,6 @@ internal sealed class ProtocolServer : IDisposable
 {
     public const int MaxPixelsLimit = 100_000_000;
     public const int MaxTimeoutMs = 120_000;
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        WriteIndented = false,
-    };
 
     private readonly string _attachmentsRoot;
     private readonly int _idleTimeoutSec;
@@ -175,7 +168,7 @@ internal sealed class ProtocolServer : IDisposable
             ModelErrors = errors,
             IdleTimeoutSec = _idleTimeoutSec,
         };
-        return JsonSerializer.Serialize(response, JsonOptions);
+        return JsonSerializer.Serialize(response, ProtocolJsonContext.Default.HealthResponse);
     }
 
     private string HandleOcr(string id, JsonElement root)
@@ -237,7 +230,7 @@ internal sealed class ProtocolServer : IDisposable
                 ElapsedMs = sw.ElapsedMilliseconds,
                 ModelVersion = run.ModelVersion,
             };
-            return JsonSerializer.Serialize(response, JsonOptions);
+            return JsonSerializer.Serialize(response, ProtocolJsonContext.Default.OcrSuccessResponse);
         }
         catch (OcrException ex)
         {
@@ -269,13 +262,13 @@ internal sealed class ProtocolServer : IDisposable
             Loaded = _engine.IsLoaded,
             ElapsedMs = sw.ElapsedMilliseconds,
         };
-        return JsonSerializer.Serialize(response, JsonOptions);
+        return JsonSerializer.Serialize(response, ProtocolJsonContext.Default.UnloadResponse);
     }
 
     private static string HandleShutdown(string id)
     {
         var response = new ShutdownResponse { Id = id };
-        return JsonSerializer.Serialize(response, JsonOptions);
+        return JsonSerializer.Serialize(response, ProtocolJsonContext.Default.ShutdownResponse);
     }
 
     private static OcrRequestOptions ParseOptions(JsonElement root)
@@ -350,7 +343,7 @@ internal sealed class ProtocolServer : IDisposable
             Message = message,
             ElapsedMs = elapsedMs,
         };
-        return JsonSerializer.Serialize(response, JsonOptions);
+        return JsonSerializer.Serialize(response, ProtocolJsonContext.Default.FailureResponse);
     }
 
     private void OnIdleTimer()

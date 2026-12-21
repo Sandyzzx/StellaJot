@@ -1,0 +1,814 @@
+pub mod agent;
+pub mod autostart;
+pub mod commands;
+#[cfg(windows)]
+mod capture;
+pub mod error;
+pub mod ocr;
+pub mod schedule;
+pub mod scheduler;
+pub mod sound;
+pub mod storage;
+pub mod util;
+pub mod window;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::agent::AgentService;
+use crate::error::{ApiError, Result};
+use crate::ocr::{OcrConfig, OcrService};
+use crate::storage::models::DomainEvent;
+use crate::storage::{Database, EventSink};
+use crate::window::ShortcutStatus;
+
+/// 应用共享状态：唯一写入口的 SQLite 存储 + OCR 宿主服务 + 全局快捷键状态 + 助手服务。
+///
+/// 所有 Tauri command 通过 `State<'_, Arc<AppState>>` 访问；数据库内部为
+/// 单个串行写连接（`Mutex<Connection>`），OCR 子进程由独立互斥量串行驱动。
+/// 后台线程（OCR 消费、每日自动备份、到期提醒）共享同一 `Arc<Database>`。
+pub struct AppState {
+    pub db: Arc<Database>,
+    pub ocr: Arc<OcrService>,
+    pub shortcut: Mutex<ShortcutStatus>,
+    /// 隐身个人助手内核：系统凭据库 + 门控/预算 + DeepSeek 兼容客户端。
+    pub agent: Arc<AgentService>,
+    /// 非阻塞唤醒后台 OCR 消费线程的通道（容量 1，写满即合并信号）。
+    ocr_kick: SyncSender<()>,
+    /// 非阻塞唤醒提醒调度线程（写事务提交后、醒来/恢复时重新计算最近提醒）。
+    pub reminder_kick: SyncSender<()>,
+    /// 启动时移交给提醒线程的唤醒接收端。
+    reminder_rx: Mutex<Option<Receiver<()>>>,
+    /// 进程退出标记：提醒调度线程据此结束循环。
+    pub shutdown: AtomicBool,
+}
+
+impl AppState {
+    /// 打开（必要时迁移）数据库、执行启动自检与温和回收站清理，并启动后台调度线程：
+    /// - OCR 队列后台消费（`ocr.auto_enabled=true` 时新附件入队后非阻塞识别）；
+    /// - 每日首次持久化变更后的自动一致性备份；
+    /// - 到期提醒检查（每 10 秒，用户提醒独立于助手静默时段）。
+    pub fn initialize(
+        data_dir: PathBuf,
+        ocr_exe: PathBuf,
+        ocr_models_dir: Option<PathBuf>,
+    ) -> Result<Self> {
+        std::fs::create_dir_all(&data_dir)?;
+        let db = Arc::new(Database::open(data_dir.join("stellajot.db"), &data_dir)?);
+        // 启动自检：中断的 OCR 作业回到 queued、agent 作业标记 interrupted、清理 .tmp 与孤立文件。
+        let _report = db.reconcile_on_startup()?;
+        // 温和的回收站到期清理：只清理超过 data.trash_retention_days 的记录，失败不阻塞启动。
+        if let Err(error) = scheduler::purge_expired_trash_on_startup(&db) {
+            eprintln!("[StellaJot] 启动回收站到期清理失败：{error}");
+        }
+        let ocr = Arc::new(OcrService::new(OcrConfig {
+            exe_path: ocr_exe,
+            models_dir: ocr_models_dir,
+            attachments_root: data_dir.join("attachments"),
+            idle_timeout_sec: 90,
+        }));
+        let agent = Arc::new(AgentService::production());
+
+        // 后台 OCR 消费线程：入队后非阻塞识别；写回成功后按智能模式授权挂接自动分拣。
+        let (ocr_kick, ocr_rx) = sync_channel::<()>(1);
+        {
+            let db = db.clone();
+            let ocr = ocr.clone();
+            std::thread::Builder::new()
+                .name("stellajot-ocr-worker".to_string())
+                .spawn(move || {
+                    while ocr_rx.recv().is_ok() {
+                        while ocr_rx.try_recv().is_ok() {}
+                        // 阶段 A：OCR 结果仅供用户校对插入；未插入前不派生任何模型请求。
+                        match ocr.run_pending(&db, 8) {
+                            Ok(_) => {}
+                            Err(error) => {
+                                eprintln!("[StellaJot] 后台 OCR 消费失败：{error}");
+                            }
+                        }
+                    }
+                })
+                .map_err(|error| ApiError::internal(format!("启动 OCR 后台线程失败：{error}")))?;
+        }
+
+        // 后台每日自动备份线程：写事务提交后仅 try_send 非阻塞通知，绝不阻塞主写入。
+        let (backup_tx, backup_rx) = sync_channel::<()>(1);
+        {
+            let db = db.clone();
+            std::thread::Builder::new()
+                .name("stellajot-auto-backup".to_string())
+                .spawn(move || {
+                    while backup_rx.recv().is_ok() {
+                        while backup_rx.try_recv().is_ok() {}
+                        let now = util::now_ms();
+                        match scheduler::maybe_run_daily_auto_backup(&db, now) {
+                            Ok(scheduler::AutoBackupOutcome::Failed { day, error }) => {
+                                eprintln!("[StellaJot] {day} 自动备份失败：{error}");
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                eprintln!("[StellaJot] 自动备份调度异常：{error}");
+                            }
+                        }
+                    }
+                })
+                .map_err(|error| ApiError::internal(format!("启动自动备份线程失败：{error}")))?;
+        }
+        let (reminder_kick, reminder_rx) = sync_channel::<()>(1);
+        let kick_for_hook = reminder_kick.clone();
+        db.set_after_write_hook(Arc::new(move || {
+            let _ = backup_tx.try_send(());
+            let _ = kick_for_hook.try_send(());
+        }));
+
+        Ok(Self {
+            db,
+            ocr,
+            shortcut: Mutex::new(ShortcutStatus::default()),
+            agent,
+            ocr_kick,
+            reminder_kick,
+            reminder_rx: Mutex::new(Some(reminder_rx)),
+            shutdown: AtomicBool::new(false),
+        })
+    }
+
+    /// 非阻塞唤醒后台 OCR 消费线程（通道满时合并为一次唤醒）。
+    pub fn kick_ocr(&self) {
+        let _ = self.ocr_kick.try_send(());
+    }
+}
+
+/// 把领域事件以极简载荷 `{id, version, kind}` 广播给前端窗口；仅在事务提交后调用。
+struct TauriEventSink {
+    app: AppHandle,
+}
+
+impl EventSink for TauriEventSink {
+    fn emit(&self, event: DomainEvent) {
+        let payload = event.payload();
+        let _ = self.app.emit(event.name.event_name(), payload);
+    }
+}
+
+fn resolve_data_dir(app: &AppHandle) -> Result<PathBuf> {
+    if let Ok(custom) = std::env::var("STELLAJOT_DATA_DIR") {
+        if !custom.trim().is_empty() { return Ok(PathBuf::from(custom)); }
+    }
+    let legacy = app.path().app_data_dir().map_err(|e|ApiError::internal(e.to_string()))?;
+    let exe=std::env::current_exe()?;
+    let dir=exe.parent().ok_or_else(||ApiError::internal("无法确定程序目录"))?;
+    storage::portable::select(dir,&legacy)
+}
+
+fn sidecar_file_name() -> &'static str {
+    if cfg!(windows) {
+        "stellajot-ocr.exe"
+    } else {
+        "stellajot-ocr"
+    }
+}
+
+/// 生成 OCR 子进程候选路径（按优先级）：
+/// 资源目录 `ocr/` 与 `resources/ocr/` → 可执行文件同级 `ocr/`、`resources/ocr/`、
+/// 开发态 `src-tauri/resources/ocr/` → 仓库 `ocr-worker/publish/win-x64/`（开发态兜底）。
+fn ocr_exe_candidates(
+    resource_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Vec<PathBuf> {
+    let exe_name = sidecar_file_name();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(resource_dir) = resource_dir {
+        candidates.push(resource_dir.join("ocr").join(exe_name));
+        candidates.push(resource_dir.join("resources").join("ocr").join(exe_name));
+        candidates.push(
+            resource_dir
+                .join("ocr-worker")
+                .join("publish")
+                .join("win-x64")
+                .join(exe_name),
+        );
+    }
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join("ocr").join(exe_name));
+        candidates.push(dir.join("resources").join("ocr").join(exe_name));
+        candidates.push(
+            dir.join("ocr-worker")
+                .join("publish")
+                .join("win-x64")
+                .join(exe_name),
+        );
+        // 开发态：src-tauri/target/debug → 仓库根，以及 src-tauri/resources/ocr。
+        candidates.push(
+            dir.join("..")
+                .join("..")
+                .join("..")
+                .join("ocr-worker")
+                .join("publish")
+                .join("win-x64")
+                .join(exe_name),
+        );
+        candidates.push(
+            dir.join("..")
+                .join("..")
+                .join("resources")
+                .join("ocr")
+                .join(exe_name),
+        );
+    }
+    if let Some(cwd) = cwd {
+        candidates.push(cwd.join("ocr").join(exe_name));
+        candidates.push(cwd.join("resources").join("ocr").join(exe_name));
+        candidates.push(
+            cwd.join("ocr-worker")
+                .join("publish")
+                .join("win-x64")
+                .join(exe_name),
+        );
+        candidates.push(
+            cwd.join("src-tauri")
+                .join("resources")
+                .join("ocr")
+                .join(exe_name),
+        );
+        candidates.push(
+            cwd.join("..")
+                .join("ocr-worker")
+                .join("publish")
+                .join("win-x64")
+                .join(exe_name),
+        );
+    }
+    candidates
+}
+
+/// 解析 OCR 子进程与模型目录。
+///
+/// 优先级：环境变量 `STELLAJOT_OCR_EXE` / `STELLAJOT_OCR_MODELS_DIR` →
+/// 资源目录 `ocr/` 或 `resources/ocr/` → 可执行文件同级 `ocr/` 或 `resources/ocr/` →
+/// 仓库 `ocr-worker/publish/win-x64/`（开发态）。
+fn resolve_ocr_paths(app: &AppHandle) -> (PathBuf, Option<PathBuf>) {
+    let env_models = std::env::var("STELLAJOT_OCR_MODELS_DIR")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from);
+
+    let models_for = |exe: &PathBuf| -> Option<PathBuf> {
+        if env_models.is_some() {
+            return env_models.clone();
+        }
+        let sibling = exe.parent()?.join("models");
+        sibling.is_dir().then_some(sibling)
+    };
+
+    if let Ok(exe) = std::env::var("STELLAJOT_OCR_EXE") {
+        if !exe.trim().is_empty() {
+            let exe = PathBuf::from(exe);
+            let models = models_for(&exe);
+            return (exe, models);
+        }
+    }
+
+    let resource_dir = app.path().resource_dir().ok();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|current| current.parent().map(Path::to_path_buf));
+    let cwd = std::env::current_dir().ok();
+    let candidates = ocr_exe_candidates(
+        resource_dir.as_deref(),
+        exe_dir.as_deref(),
+        cwd.as_deref(),
+    );
+
+    let exe = candidates
+        .iter()
+        .find(|path| path.is_file())
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(sidecar_file_name()));
+    let models = models_for(&exe);
+    (exe, models)
+}
+
+
+#[cfg(windows)]
+mod single_instance {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::Arc;
+    use tauri::{AppHandle, Manager};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+    };
+    use crate::AppState;
+
+    const EVENT_NAME: &str = "Local\\StellaJot.ShowMainDock";
+
+    fn wide(value: &str) -> Vec<u16> {
+        OsStr::new(value)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    /// 第二实例启动时通知已有实例展开并聚焦主面板。
+    pub fn signal_existing_instance() {
+        let name = wide(EVENT_NAME);
+        unsafe {
+            let handle = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+            if !handle.is_null() {
+                let _ = SetEvent(handle);
+                CloseHandle(handle);
+            }
+        }
+    }
+
+    /// 第一实例监听二次启动信号；再次点击程序图标即展开已有窗口，不新增托盘图标。
+    pub fn spawn_listener(app: AppHandle) {
+        let name = wide(EVENT_NAME);
+        let handle: HANDLE = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
+        if handle.is_null() {
+            return;
+        }
+        let raw_handle = handle as usize;
+        let _ = std::thread::Builder::new()
+            .name("stellajot-single-instance".to_string())
+            .spawn(move || loop {
+                let event_handle = raw_handle as HANDLE;
+                let wait = unsafe { WaitForSingleObject(event_handle, 500) };
+                if wait == WAIT_OBJECT_0 {
+                    let _ = crate::window::show_main_dock(&app);
+                } else if wait != WAIT_TIMEOUT {
+                    break;
+                }
+                let shutdown = app
+                    .try_state::<Arc<AppState>>()
+                    .map(|state| state.shutdown.load(std::sync::atomic::Ordering::SeqCst))
+                    .unwrap_or(true);
+                if shutdown {
+                    break;
+                }
+            });
+        // 事件句柄随进程退出由系统回收。
+    }
+}
+
+#[cfg(not(windows))]
+mod single_instance {
+    use tauri::AppHandle;
+    pub fn signal_existing_instance() {}
+    pub fn spawn_listener(_app: AppHandle) {}
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        let _ = window::toggle_quick_bar(app);
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let data_dir = resolve_data_dir(&handle)?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                std::fs::create_dir_all(&data_dir)?;
+                let lock=std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+                    .share_mode(0).open(data_dir.join(".instance-lock"));
+                match lock {
+                    Ok(file)=>{ app.manage(file); }
+                    Err(e) if e.raw_os_error()==Some(32)=>{
+                        single_instance::signal_existing_instance();
+                        app.handle().exit(0);
+                        return Ok(())
+                    }
+                    Err(e)=>return Err(e.into()),
+                }
+            }
+            let (exe, models) = resolve_ocr_paths(&handle);
+            let state = Arc::new(AppState::initialize(data_dir, exe, models)?);
+            state
+                .db
+                .set_event_sink(Arc::new(TauriEventSink { app: handle.clone() }));
+            app.manage(state.clone());
+
+            // 单实例二次启动信号：再次打开程序时展开并聚焦已有主面板。
+            single_instance::spawn_listener(handle.clone());
+            // 登录启动（--autostart）静默显示右侧拉手；手动启动展开主面板。
+            let launched_from_autostart = autostart::launched_from_autostart();
+            if let Err(error) = window::setup_main_dock(&handle, launched_from_autostart) {
+                eprintln!("[StellaJot] 主面板右侧停靠失败：{error}");
+            }
+            // 单一系统托盘图标：任何初始化失败只记录日志，不阻塞启动。
+            if let Err(error) = window::setup_tray(&handle) {
+                eprintln!("[StellaJot] 系统托盘初始化失败：{error}");
+            }
+            // 预创建隐藏快捷输入浮窗与独立提醒窗，失败时按需重试创建。
+            if let Err(error) = window::ensure_quick_bar(&handle) {
+                eprintln!("[StellaJot] 预创建快捷输入窗口失败：{error}");
+            }
+            if let Err(error) = window::ensure_reminder_window(&handle) {
+                eprintln!("[StellaJot] 预创建提醒窗口失败：{error}");
+            }
+            // 注册默认 Alt+Space；冲突时记录状态供设置页提示，绝不阻塞启动。
+            let shortcut_status = window::register_quick_bar_shortcut(&handle);
+            if let Ok(mut guard) = state.shortcut.lock() {
+                *guard = shortcut_status;
+            }
+            // 多屏/DPI 变化后窗口恢复：按窗口状态或当前显示器限幅安全区域。
+            let _ = window::restore_windows_to_primary(&handle);
+            // A.1 提醒全链路：扫描入队 → 显示（不抢焦点）→ 可见回执后才记为已展示。
+            // 运行时按最近到期时刻唤醒并保留 5 秒低频补查；锁屏隐藏正文，解锁/睡眠恢复后补查并合并错过提醒。
+            {
+                let reminder_state = state.clone();
+                let reminder_handle = handle.clone();
+                let reminder_rx = state
+                    .reminder_rx
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                if let Some(reminder_rx) = reminder_rx {
+                    if let Err(error) = std::thread::Builder::new()
+                        .name("stellajot-reminders".to_string())
+                        .spawn(move || {
+                            let db = reminder_state.db.clone();
+                            let mut awaiting_keys: Vec<String> = Vec::new();
+                            let mut attempts: u32 = 0;
+                            let mut last_attempt = std::time::Instant::now();
+                            let mut was_locked = false;
+                            loop {
+                                if reminder_state.shutdown.load(Ordering::SeqCst) {
+                                    break;
+                                }
+                                let now = util::now_ms();
+                                if let Err(error) = scheduler::check_due_reminders(&db, now) {
+                                    eprintln!("[StellaJot] 到期提醒扫描失败：{error}");
+                                }
+                                let locked = window::session_is_locked();
+                                if locked {
+                                    if !was_locked {
+                                        let _ = window::hide_reminder_window(&reminder_handle);
+                                        let _ = reminder_handle.emit("reminder:changed", ());
+                                    }
+                                    was_locked = true;
+                                    awaiting_keys.clear();
+                                    attempts = 0;
+                                    let _ = reminder_rx.recv_timeout(Duration::from_millis(500));
+                                    while reminder_rx.try_recv().is_ok() {}
+                                    continue;
+                                }
+                                if was_locked {
+                                    was_locked = false;
+                                    let _ = reminder_handle.emit("reminder:changed", ());
+                                }
+                                match scheduler::pending_reminders(&db, now) {
+                                    Ok(pending) if !pending.is_empty() => {
+                                        let keys: Vec<String> = pending.iter().map(|view| view.key.clone()).collect();
+                                        if awaiting_keys != keys {
+                                            awaiting_keys = keys.clone();
+                                            attempts = 0;
+                                            last_attempt = std::time::Instant::now() - Duration::from_secs(10);
+                                        }
+                                        // 两种渠道均不可用时降低重试频率，新到期的提醒仍立即触发。
+                                        if attempts > 3 && last_attempt.elapsed() >= Duration::from_secs(30) {
+                                            attempts = 0;
+                                        }
+                                        let retry_due = attempts == 0
+                                            || (attempts <= 3 && last_attempt.elapsed() >= Duration::from_millis(700));
+                                        if retry_due {
+                                            if attempts >= 3 {
+                                                let result = scheduler::deliver_reminders_fallback(
+                                                    &db, &keys, util::now_ms(), |count| {
+                                                        let title = format!("星便签 · {count} 条提醒");
+                                                        let body = if count > 1 {
+                                                            format!("{count} 条提醒待处理，点开星便签查看")
+                                                        } else {
+                                                            "有一条提醒到期，点开星便签查看".to_string()
+                                                        };
+                                                        window::show_system_notification(&reminder_handle, &title, &body)
+                                                    },
+                                                );
+                                                if matches!(result, Ok(true)) {
+                                                    let _ = window::hide_reminder_window(&reminder_handle);
+                                                    let _ = reminder_handle.emit("reminder:changed", ());
+                                                    awaiting_keys.clear();
+                                                    attempts = 0;
+                                                } else {
+                                                    if let Some(view) = pending.first() {
+                                                        scheduler::record_reminder_diagnostic(
+                                                            &db, "failure", &view.key, view.remind_at,
+                                                            "fallback_failed", Some(if result.is_err() {
+                                                                "FALLBACK_RECORD_FAILED"
+                                                            } else { "NOTIFICATION_UNAVAILABLE" }),
+                                                        );
+                                                    }
+                                                    attempts = 4;
+                                                    last_attempt = std::time::Instant::now();
+                                                }
+                                            } else {
+                                                attempts += 1;
+                                                last_attempt = std::time::Instant::now();
+                                                match window::show_reminder_window(
+                                                    &reminder_handle,
+                                                    window::reminder_window_expanded(),
+                                                ) {
+                                                    Ok(_) => {
+                                                        if let Some(view) = pending.first() {
+                                                            scheduler::record_reminder_diagnostic(
+                                                                &db, "display", &view.key, view.remind_at,
+                                                                "shown", None,
+                                                            );
+                                                        }
+                                                        let _ = reminder_handle.emit("reminder:show", &pending);
+                                                    }
+                                                    Err(error) => {
+                                                        if let Some(view) = pending.first() {
+                                                            scheduler::record_reminder_diagnostic(
+                                                                &db, "failure", &view.key, view.remind_at,
+                                                                "show_failed", Some("WINDOW_CREATE_FAILED"),
+                                                            );
+                                                        }
+                                                        eprintln!("[StellaJot] 显示提醒窗失败（将短暂重试）：{error}");
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Ok(_) => {
+                                        awaiting_keys.clear();
+                                        attempts = 0;
+                                        if let Ok(unhandled) = scheduler::unhandled_reminders(&db, now) {
+                                            if unhandled.is_empty() {
+                                                let _ = window::hide_reminder_window(&reminder_handle);
+                                            }
+                                        }
+                                    }
+                                    Err(error) => {
+                                        eprintln!("[StellaJot] 读取待展示提醒失败：{error}");
+                                    }
+                                }
+                                let wait_ms = if attempts > 3 {
+                                    1000
+                                } else if !awaiting_keys.is_empty() {
+                                    120
+                                } else {
+                                    let current = util::now_ms();
+                                    scheduler::next_reminder_due_ms(&db)
+                                        .ok()
+                                        .flatten()
+                                        .map(|due| (due - current).clamp(60, 5000) as u64)
+                                        .unwrap_or(5000)
+                                };
+                                let _ = reminder_rx.recv_timeout(Duration::from_millis(wait_ms));
+                                while reminder_rx.try_recv().is_ok() {}
+                            }
+                        })
+                    {
+                        eprintln!("[StellaJot] 启动提醒调度线程失败：{error}");
+                    }
+                }
+            }
+            // 空闲收边看门狗：每 100ms 检查一次，立即（0 秒）模式在离开应用后 200ms 内收起；
+            // 延迟模式保持 10/30/60 秒与仅手动；每秒做一次多屏可见性自愈。
+            {
+                let idle_handle = handle.clone();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("stellajot-dock-idle".to_string())
+                    .spawn(move || {
+                        let mut tick: u32 = 0;
+                        loop {
+                            let shutdown = idle_handle
+                                .try_state::<Arc<AppState>>()
+                                .map(|state| state.shutdown.load(Ordering::SeqCst))
+                                .unwrap_or(true);
+                            if shutdown {
+                                break;
+                            }
+                            let _ = window::maybe_auto_collapse_dock(&idle_handle);
+                            if tick % 10 == 0 {
+                                let _ = window::ensure_windows_visible(&idle_handle);
+                            }
+                            tick = tick.wrapping_add(1);
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                    })
+                {
+                    eprintln!("[StellaJot] 启动空闲收边线程失败：{error}");
+                }
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            window::handle_window_event(window, event);
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_bootstrap,
+            commands::export_today,
+            commands::export_day,
+            commands::list_day_notes,
+            commands::ocr_scratch,
+            commands::capture_region,
+            commands::dock_move_handle,
+            commands::data_location,
+            commands::get_settings,
+            commands::set_setting,
+            commands::set_ai_mode,
+            commands::reconcile_on_startup,
+            commands::create_note,
+            commands::get_note,
+            commands::list_notes,
+            commands::update_note,
+            commands::delete_note,
+            commands::create_item,
+            commands::get_item,
+            commands::list_items,
+            commands::update_item,
+            commands::complete_item,
+            commands::defer_item,
+            commands::delete_item,
+            commands::query_today_view,
+            commands::save_draft,
+            commands::get_draft,
+            commands::delete_draft,
+            commands::commit_draft_to_note,
+            commands::add_attachment,
+            commands::list_attachments,
+            commands::update_ocr_text,
+            commands::trigger_ocr,
+            commands::run_ocr_jobs,
+            commands::ocr_health,
+            commands::ocr_unload,
+            commands::search,
+            commands::rebuild_search_index,
+            commands::list_proposals,
+            commands::create_proposal,
+            commands::accept_proposal,
+            commands::ignore_proposal,
+            commands::get_batch_for_operation,
+            commands::undo_batch,
+            commands::list_trash,
+            commands::restore_from_trash,
+            commands::purge_trash,
+            commands::create_backup,
+            commands::restore_backup,
+            commands::export_markdown,
+            commands::parse_time,
+            commands::add_attachment_bytes,
+            commands::read_attachment_preview,
+            commands::list_backups,
+            commands::save_window_state,
+            commands::get_window_state,
+            commands::list_window_states,
+            commands::toggle_quick_bar,
+            commands::hide_quick_bar,
+            commands::open_note_window,
+            commands::set_window_always_on_top,
+            commands::restore_windows_to_primary,
+            commands::get_shortcut_status,
+            commands::get_ai_config_status,
+            commands::save_ai_config,
+            commands::clear_ai_key,
+            commands::verify_ai_connection,
+            commands::preview_outbound_scope,
+            commands::agent_triage,
+            commands::agent_recall,
+            commands::agent_prep,
+            commands::agent_polish,
+            commands::agent_run_command,
+            commands::cancel_agent_request,
+            commands::adopt_triage_candidates,
+            commands::get_assistant_pauses,
+            commands::resume_assistant_suggestions,
+            // 第一阶段：临时多轮对话、本地受限工具与待确认写入提案
+            commands::agent_chat,
+            commands::confirm_assistant_action,
+            commands::cancel_assistant_action,
+            commands::refresh_assistant_action,
+            // WP-05 收尾：提醒处置/检查与快捷浮窗自适应高度
+            commands::snooze_reminder,
+            commands::check_due_reminders,
+            commands::resize_quick_bar,
+            // WP-06：主面板右侧停靠/缩边/隐藏到托盘 + 模型列表获取
+            commands::hide_main_dock,
+            commands::dock_collapse_right,
+            commands::dock_expand_right,
+            commands::toggle_dock_collapsed,
+            commands::get_dock_collapsed,
+            commands::list_ai_models,
+            // v1.3 阶段 A：草稿列表、编辑草稿原子提交、单附件删除、空闲守卫、登录启动、浮窗变换
+            commands::list_drafts,
+            commands::commit_draft_to_note_update,
+            commands::delete_attachment,
+            commands::dock_report_activity,
+            commands::get_autostart_status,
+            commands::set_autostart,
+            commands::quick_bar_transform_start,
+            commands::set_quick_bar_auto_height,
+            // A.1：版本、提醒独立小窗全链路、短音效与推荐宽度恢复
+            commands::get_app_version,
+            commands::reminder_pending,
+            commands::reminder_active,
+            commands::reminder_unhandled,
+            commands::reminder_ack_display,
+            commands::reminder_resolve,
+            commands::reminder_locate,
+            commands::reminder_hide,
+            commands::reminder_set_expanded,
+            commands::play_reminder_sound,
+            commands::reset_dock_width,
+        ])
+        .build(tauri::generate_context!())
+        .expect("构建 StellaJot 失败")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
+                    state.shutdown.store(true, Ordering::SeqCst);
+                    state.ocr.shutdown();
+                }
+            }
+        });
+}
+
+/// 供测试与诊断使用的轻量 API 错误构造器（避免测试重复依赖）。
+pub fn not_found(message: impl Into<String>) -> ApiError {
+    ApiError::not_found(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ocr_candidates_cover_resource_and_exe_relative_layouts() {        let resource = Path::new("/res");
+        let exe_dir = Path::new("/app");
+        let cwd = Path::new("/work");
+        let candidates = ocr_exe_candidates(Some(resource), Some(exe_dir), Some(cwd));
+        let expected = [
+            resource.join("ocr").join(sidecar_file_name()),
+            resource.join("resources").join("ocr").join(sidecar_file_name()),
+            exe_dir.join("ocr").join(sidecar_file_name()),
+            exe_dir.join("resources").join("ocr").join(sidecar_file_name()),
+            exe_dir
+                .join("..")
+                .join("..")
+                .join("resources")
+                .join("ocr")
+                .join(sidecar_file_name()),
+            cwd.join("resources").join("ocr").join(sidecar_file_name()),
+            cwd.join("src-tauri")
+                .join("resources")
+                .join("ocr")
+                .join(sidecar_file_name()),
+            cwd.join("ocr-worker")
+                .join("publish")
+                .join("win-x64")
+                .join(sidecar_file_name()),
+        ];
+        for path in expected {
+            assert!(
+                candidates.contains(&path),
+                "候选路径应包含 {}：{:?}",
+                path.display(),
+                candidates
+            );
+        }
+        // 资源目录布局必须排在最前：`$RESOURCE/ocr/` 与 `$RESOURCE/resources/ocr/`。
+        assert_eq!(
+            candidates[0],
+            resource.join("ocr").join(sidecar_file_name())
+        );
+        assert_eq!(
+            candidates[1],
+            resource.join("resources").join("ocr").join(sidecar_file_name())
+        );
+    }
+
+    #[test]
+    fn build_version_is_derived_from_git_commit_count() {
+        let info = commands::get_app_version();
+        let suffix = info
+            .base_version
+            .strip_prefix("0.1.")
+            .expect("版本号必须为 0.1.x");
+        assert_eq!(suffix.parse::<u64>().unwrap(), info.commit_count);
+        assert!(info.commit_count >= 1);
+        assert!(info.version == info.base_version || info.version == format!("{}-dev", info.base_version));
+        assert_eq!(info.version.ends_with("-dev"), info.dirty);
+        assert!(info.display.contains(&info.base_version));
+        assert!(info.display.contains(&info.commit));
+        if info.dirty {
+            assert!(info.display.contains("开发版"));
+        }
+    }
+}
