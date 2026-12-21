@@ -197,12 +197,13 @@ describe("v1.3 阶段 A：设置（登录启动 / 空闲收边 / 颜色）", () 
     expect(mismatch.setAutostart.mock.calls[0]?.[1]).toBe(true);
   });
 
-  it("空闲自动收边提供 立即（0 秒）/ 10 秒 / 30 秒 / 1 分钟 / 仅手动并持久化（旧 0 仅手动兼容）", async () => {
+  it("离开星便签后收起提供 立即（0 秒）/ 10 秒 / 30 秒 / 1 分钟 / 仅手动并持久化（旧 0 仅手动兼容）", async () => {
     const user = userEvent.setup();
     const mocks = drawerMocks();
     render(<SettingsDrawer open onClose={() => undefined} />);
-    const select = await screen.findByLabelText("空闲自动收边");
+    const select = await screen.findByLabelText("离开星便签后收起");
     expect(select).toHaveValue("30");
+    expect(screen.getByText("离开星便签 30 秒后收起，期间回来会取消计时。")).toBeInTheDocument();
     expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "立即（0 秒）",
       "10 秒",
@@ -218,6 +219,7 @@ describe("v1.3 阶段 A：设置（登录启动 / 空闲收边 / 颜色）", () 
         "\"manual\"",
       ),
     );
+    expect(screen.getByText("点击右上角收起按钮，或按 Esc 逐层退出。")).toBeInTheDocument();
     await user.selectOptions(select, "instant");
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(
@@ -226,7 +228,11 @@ describe("v1.3 阶段 A：设置（登录启动 / 空闲收边 / 颜色）", () 
         "\"instant\"",
       ),
     );
+    expect(
+      screen.getByText("点到其他应用或桌面就收起，未写完的内容会留在草稿中。"),
+    ).toBeInTheDocument();
     await user.selectOptions(select, "10");
+    expect(screen.getByText("离开星便签 10 秒后收起，期间回来会取消计时。")).toBeInTheDocument();
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "app.idle_collapse_sec", "10"),
     );
@@ -259,9 +265,13 @@ describe("v1.3 阶段 A：设置（登录启动 / 空闲收边 / 颜色）", () 
         "\"tag\"",
       ),
     );
-    // 拖动排序：把第一项拖到第二项之后
+    // 拖动排序只从拖动柄开始，避免在名称输入框选文字时误排序
     const rows = within(list).getAllByRole("listitem");
-    fireEvent.dragStart(rows[0]!);
+    expect(rows[0]).not.toHaveAttribute("draggable");
+    expect(rows[0]!.querySelector(".color-id-hint")).toBeNull();
+    const handles = within(list).getAllByTitle("拖动排序");
+    expect(handles).toHaveLength(4);
+    fireEvent.dragStart(handles[0]!);
     fireEvent.dragOver(rows[1]!);
     fireEvent.drop(rows[1]!);
     await waitFor(() => {

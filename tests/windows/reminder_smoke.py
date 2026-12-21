@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 
 def visible_windows(pid):
@@ -56,12 +56,22 @@ def run(exe, root):
     env = dict(os.environ, STELLAJOT_DATA_DIR=str(data),
                WEBVIEW2_USER_DATA_FOLDER=str(root / "WebView2"))
 
+    def ready(proc):
+        # SQLite creates the file before migrations commit. A startup window
+        # alone is also insufficient to identify the initialized dock.
+        if not db.is_file() or "星便签 StellaJot" not in visible_windows(proc.pid).values():
+            return False
+        try:
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as conn:
+                return conn.execute("PRAGMA user_version").fetchone()[0] >= 4
+        except sqlite3.OperationalError:
+            return False
+
     @contextmanager
     def launch():
         with subprocess.Popen([str(exe), "--autostart"], cwd=root, env=env) as proc:
             try:
-                wait_for(proc, lambda: db.exists() and visible_windows(proc.pid),
-                         20, "No window or isolated database")
+                wait_for(proc, lambda: ready(proc), 20, "Dock or reminder schema not ready")
                 yield proc
             finally:
                 if proc.poll() is None:
@@ -80,19 +90,20 @@ def run(exe, root):
 
     with launch():
         pass  # Let the app create its own current schema before seeding.
-    now = time.time_ns() // 1_000_000
-    due = now + 9000
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("INSERT OR REPLACE INTO settings(key,value_json) VALUES "
                      "('reminders.sound_enabled','false')")
-        conn.executemany(
-            "INSERT INTO items(id,kind,title,plan_day,due_at,remind_at,tz,created_at,updated_at) "
-            "VALUES (?,'todo',?,date('now','localtime'),?,?,'Asia/Shanghai',?,?)",
-            [(f"smoke-{i}", f"样例事项 {i}", due + 600000, due, now, now) for i in range(3)],
-        )
-    conn.close()
 
     with launch() as proc:
+        # Start the countdown after cold startup, allowing a scheduler poll.
+        now = time.time_ns() // 1_000_000
+        due = now + 9000
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.executemany(
+                "INSERT INTO items(id,kind,title,plan_day,due_at,remind_at,tz,created_at,updated_at) "
+                "VALUES (?,'todo',?,date('now','localtime'),?,?,'Asia/Shanghai',?,?)",
+                [(f"smoke-{i}", f"样例事项 {i}", due + 600000, due, now, now) for i in range(3)],
+            )
         time.sleep(max(0, due / 1000 - time.time() - 1))
         foreground = user.GetForegroundWindow()
         windows = wait_for(proc, lambda: popups(proc), 4, "No reminder popup")

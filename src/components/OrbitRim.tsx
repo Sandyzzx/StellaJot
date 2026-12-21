@@ -80,7 +80,7 @@ export function OrbitRim({
       data-orbit-state={active ? "ai" : "idle"}
       data-orbit-paused={showArc ? "false" : "true"}
     >
-      <rect className="orbit-edge" />
+      {active ? <rect className="orbit-edge" /> : null}
       {showArc ? (
         <g className="orbit-arc">
           {ORBIT_LAYERS.map((layer, index) => {

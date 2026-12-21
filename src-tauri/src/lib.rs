@@ -579,8 +579,8 @@ pub fn run() {
                     }
                 }
             }
-            // 空闲收边看门狗：每 100ms 检查一次，立即（0 秒）模式在离开应用后 200ms 内收起；
-            // 延迟模式保持 10/30/60 秒与仅手动；每秒做一次多屏可见性自愈。
+            // 离开收边看门狗：每 50ms 复核前台归属、临时操作令牌与离开时长；
+            // 失焦线程在 60ms 内短复核，立即模式从外部点击到开始收边不超过 200ms；每秒做一次多屏可见性自愈。
             {
                 let idle_handle = handle.clone();
                 if let Err(error) = std::thread::Builder::new()
@@ -596,11 +596,11 @@ pub fn run() {
                                 break;
                             }
                             let _ = window::maybe_auto_collapse_dock(&idle_handle);
-                            if tick % 10 == 0 {
+                            if tick % 20 == 0 {
                                 let _ = window::ensure_windows_visible(&idle_handle);
                             }
                             tick = tick.wrapping_add(1);
-                            std::thread::sleep(Duration::from_millis(100));
+                            std::thread::sleep(Duration::from_millis(50));
                         }
                     })
                 {
@@ -620,6 +620,10 @@ pub fn run() {
             commands::ocr_scratch,
             commands::capture_region,
             commands::dock_move_handle,
+            commands::dock_cancel_handle_move,
+            commands::dock_defer_begin,
+            commands::dock_defer_end,
+            commands::dock_collapse_ack,
             commands::data_location,
             commands::get_settings,
             commands::set_setting,

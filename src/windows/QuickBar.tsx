@@ -25,6 +25,7 @@ import {
   TriageCandidateList,
 } from "../components/AgentParts";
 import { OrbitRim } from "../components/OrbitRim";
+import { Tip } from "../components/Tooltip";
 import { ToastBanner } from "../components/ToastBanner";
 import { useToast } from "../hooks/useToast";
 import { api, events } from "../ipc/client";
@@ -61,10 +62,10 @@ import {
   readFileAsDataUrl,
   undoOperation,
 } from "../lib/errors";
-import { formatDateTime, formatTime, localDateTimeMs, msToIsoDate, relativeDayLabel, todayIso } from "../lib/format";
+import { formatDateTime, formatTime, localDateTimeMs, msToIsoDate, relativeDayLabel, todayIso, weekdayLabel } from "../lib/format";
 import { detectTypedCommand } from "../lib/commands";
 import { NONE_COLOR, defaultColorConfig, type ColorConfig } from "../lib/colors";
-import { reportDockActivity } from "../lib/dock";
+import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { clearEmergencyDraft, loadEmergencyDraft, saveEmergencyDraft } from "../lib/emergencyDraft";
 import { toolbarDensity, useElementWidth } from "../lib/useContainerWidth";
 
@@ -85,6 +86,12 @@ export interface QuickBarProps {
   colorConfig?: ColorConfig;
   /** 草稿或附件数量变化时通知外层刷新底部草稿入口。 */
   onDraftChanged?: () => void;
+  /** 主面板收边时输入框被隐藏但保持挂载：只收起临时菜单，保留草稿与助手现场。 */
+  suspended?: boolean;
+  /** 正文区是否有内容/AI 态变化时通知外层，决定卡片反馈留在输入框还是来源处。 */
+  onTextPresenceChange?: (hasText: boolean, aiActive: boolean) => void;
+  /** 草稿刷盘成功/失败时通知外层清理或保留「草稿未保存」提示。 */
+  onDraftStatusChange?: (savedOk: boolean) => void;
   cardFeedback?: { message: string; undo: () => void | Promise<void> };
 }
 
@@ -286,7 +293,10 @@ export function QuickBar({
   defaultDay,
   onTaskSaved,
   colorConfig,
+  suspended = false,
   onDraftChanged,
+  onTextPresenceChange,
+  onDraftStatusChange,
   cardFeedback,
 }: QuickBarProps) {
   const colors = colorConfig ?? defaultColorConfig();
@@ -359,6 +369,23 @@ export function QuickBar({
   const insertUndoTimerRef = useRef<number | null>(null);
   const screenshotBusyRef = useRef(false);
   const onDraftChangedRef = useRef(onDraftChanged);
+  const onTextPresenceChangeRef = useRef(onTextPresenceChange);
+  const onDraftStatusChangeRef = useRef(onDraftStatusChange);
+  const compositionDeferRef = useRef<DockDeferHandle | null>(null);
+  const screenshotDeferRef = useRef<DockDeferHandle | null>(null);
+  const fileDialogReleaseRef = useRef<(() => void) | null>(null);
+  const draggingDeferRef = useRef<DockDeferHandle | null>(null);
+  const suspendedRef = useRef(suspended);
+  suspendedRef.current = suspended;
+  useEffect(() => {
+    if (!suspended) return;
+    setDateOpen(false);
+    setReminderOpen(false);
+    setTodoDateOpen(false);
+    setTodoTimeOpen(false);
+    compositionDeferRef.current?.end();
+    compositionDeferRef.current = null;
+  }, [suspended]);
   const uploadDataUrlRef = useRef<(dataUrl: string, name: string, replaceKey?: string) => Promise<void>>(async () => undefined);
   const lastQuickBarHeightRef = useRef(0);
   const textRef = useRef("");
@@ -405,6 +432,8 @@ export function QuickBar({
   colorRef.current = color;
   draftOwnerRef.current = draftOwner;
   onDraftChangedRef.current = onDraftChanged;
+  onTextPresenceChangeRef.current = onTextPresenceChange;
+  onDraftStatusChangeRef.current = onDraftStatusChange;
   onHiddenRef.current = onHidden;
   onSavedRef.current = onSaved;
   onOpenSourceRef.current = onOpenSource;
@@ -567,6 +596,56 @@ export function QuickBar({
     return next;
   }, []);
 
+  const clearSavedFeedbackTimers = useCallback(() => {
+    if (savedFeedbackTimerRef.current !== null) {
+      window.clearTimeout(savedFeedbackTimerRef.current);
+      savedFeedbackTimerRef.current = null;
+    }
+    if (autoCollapseTimerRef.current !== null) {
+      window.clearTimeout(autoCollapseTimerRef.current);
+      autoCollapseTimerRef.current = null;
+    }
+  }, []);
+
+  // 连续输入优先：组词开始、输入、粘贴、添加附件或进入助手时，短暂反馈立即让位。
+  const dismissTransientFeedback = useCallback(() => {
+    clearSavedFeedbackTimers();
+    savedFeedbackRef.current = null;
+    setSavedFeedback(null);
+    if (insertUndoTimerRef.current !== null) {
+      window.clearTimeout(insertUndoTimerRef.current);
+      insertUndoTimerRef.current = null;
+    }
+    setInsertUndo(null);
+  }, [clearSavedFeedbackTimers]);
+
+  const dismissSavedFeedback = useCallback(() => {
+    clearSavedFeedbackTimers();
+    savedFeedbackRef.current = null;
+    setSavedFeedback(null);
+  }, [clearSavedFeedbackTimers]);
+
+  const startComposingDefer = useCallback(() => {
+    if (!compositionDeferRef.current) {
+      compositionDeferRef.current = beginDockDefer("composing");
+    }
+  }, []);
+
+  const endComposingDefer = useCallback(() => {
+    compositionDeferRef.current?.end();
+    compositionDeferRef.current = null;
+  }, []);
+
+  const releaseFileDialogDefer = useCallback(() => {
+    const release = fileDialogReleaseRef.current;
+    fileDialogReleaseRef.current = null;
+    release?.();
+  }, []);
+
+  useEffect(() => {
+    onTextPresenceChangeRef.current?.(text !== "" || attachments.length > 0, aiActive);
+  }, [text, attachments.length, aiActive]);
+
   const currentContextJson = useCallback(
     (commandActive: boolean) =>
       buildContext(commandActive, aiModeRef.current, todoRef.current, {
@@ -626,12 +705,14 @@ export function QuickBar({
           setError(null);
           setRecovered(false);
           onDraftChangedRef.current?.();
+          onDraftStatusChangeRef.current?.(true);
         } catch (err) {
           draftFailedRef.current = true;
           // 落草稿失败时保住当前输入：本机应急暂存 + 停留原位提示重试。
           saveEmergencyDraft(ownerKey, body, contextJson, localOnlyRef.current || Boolean(draftRef.current?.localOnly));
           setSaveState("error");
           setError(`草稿保存失败，原文已保留在本机暂存：${errorText(err)}`);
+          onDraftStatusChangeRef.current?.(false);
         }
       });
       return task;
@@ -679,6 +760,7 @@ export function QuickBar({
       if (activeRef.current) return;
       const snapshot: PreEntrySnapshot = { text: preEntryText, todo: todoRef.current };
       preEntryRef.current = snapshot;
+      dismissTransientFeedback();
       clearTimers();
       // 先把进入前的普通草稿保存在本机（若原本有正文），对话内容之后不再写入草稿。
       if (preEntryText.trim() !== "") {
@@ -1558,7 +1640,7 @@ export function QuickBar({
         }),
       );
       if (draftRef.current?.id !== draftId || read !== attachmentRead.current) return;
-      if (views.length > 0) reportDockActivity({ hasContent: true });
+
       setAttachments((previous) => {
         const previousById = new Map(previous.map((item) => [item.key, item]));
         const merged = views.map((view) => {
@@ -1635,7 +1717,7 @@ export function QuickBar({
       }
       setRecovered(markRecovered);
       lastCursorRef.current = { start: existing.body.length, end: existing.body.length };
-      reportDockActivity({ hasContent: existing.body.trim().length > 0 });
+
       const restoreActive = !existing.localOnly && Boolean(context.commandActive) && aiModeRef.current !== "local";
       activeRef.current = restoreActive;
       setActive(restoreActive);
@@ -1733,7 +1815,6 @@ export function QuickBar({
       chatFailureRef.current = null;
       setChatFailure(null);
       suppressAutoRef.current = false;
-      reportDockActivity({ hasContent: false });
     },
     [clearTimers],
   );
@@ -1873,14 +1954,35 @@ export function QuickBar({
     };
   }, [loadOwnerDraft]);
 
-  // 主面板收边前广播立即落盘草稿
+  // 主面板收起前广播立即落盘草稿；收集者等待所有任务并据返回值确认是否可收边。
   useEffect(() => {
-    const onFlush = () => {
-      void flushRef.current();
+    const onFlush = (event: Event) => {
+      const detail = (event as CustomEvent<{ tasks?: Array<Promise<boolean>> }>).detail;
+      let settle: (ok: boolean) => void = () => undefined;
+      const done = new Promise<boolean>((resolve) => {
+        settle = resolve;
+      });
+      const task = (async () => {
+        try {
+          clearTimers();
+          await persistDraft(false);
+          return !draftFailedRef.current;
+        } catch {
+          return false;
+        }
+      })().then((ok) => {
+        settle(ok);
+        return ok;
+      });
+      if (detail && Array.isArray(detail.tasks)) {
+        detail.tasks.push(done);
+      } else {
+        void task;
+      }
     };
     window.addEventListener("stellajot:flush", onFlush);
     return () => window.removeEventListener("stellajot:flush", onFlush);
-  }, []);
+  }, [clearTimers, persistDraft]);
 
   // 停止输入 500ms 防抖刷盘；持续输入最长每 1.5s 刷盘一次；IME 组合态期间不写盘
   useEffect(() => {
@@ -1938,14 +2040,22 @@ export function QuickBar({
     };
   }, [refreshAttachments]);
 
-  // 失焦/卸载立即刷盘，避免关闭浮窗丢失草稿
+  // 失焦/卸载立即刷盘，避免关闭浮窗丢失草稿；同时释放本窗口所有临时操作保护。
   useEffect(() => {
     return () => {
       clearTimers();
       if (savedFeedbackTimerRef.current !== null) window.clearTimeout(savedFeedbackTimerRef.current);
       if (autoCollapseTimerRef.current !== null) window.clearTimeout(autoCollapseTimerRef.current);
       if (insertUndoTimerRef.current !== null) window.clearTimeout(insertUndoTimerRef.current);
-      reportDockActivity({ editing: false, composing: false, blocking: false });
+      compositionDeferRef.current?.end();
+      compositionDeferRef.current = null;
+      screenshotDeferRef.current?.end();
+      screenshotDeferRef.current = null;
+      draggingDeferRef.current?.end();
+      draggingDeferRef.current = null;
+      const release = fileDialogReleaseRef.current;
+      fileDialogReleaseRef.current = null;
+      release?.();
       void flushRef.current();
     };
   }, [clearTimers]);
@@ -1995,6 +2105,7 @@ export function QuickBar({
   }, [text, aiActive, active]);
 
   const insertTextAtCursor = useCallback((insertion: string) => {
+    dismissSavedFeedback();
     const current = textRef.current;
     const max = current.length;
     const cursor = lastCursorRef.current;
@@ -2056,6 +2167,7 @@ export function QuickBar({
 
   const uploadDataUrl = useCallback(
     async (dataUrl: string, name: string, replaceKey?: string) => {
+      dismissTransientFeedback();
       uploading.current++;
       const tempKey = replaceKey ?? `pending-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       if (replaceKey) {
@@ -2119,6 +2231,7 @@ export function QuickBar({
 
   const uploadFiles = useCallback(
     async (files: File[]) => {
+      dismissTransientFeedback();
       uploading.current++;
       try {
         for (const file of files) {
@@ -2145,7 +2258,9 @@ export function QuickBar({
     screenshotBusyRef.current = true;
     setDateOpen(false);
     setReminderOpen(false);
-    reportDockActivity({ blocking: true, menuOpen: false });
+    screenshotDeferRef.current?.end();
+    const screenshotDefer = beginDockDefer("screenshot");
+    screenshotDeferRef.current = screenshotDefer;
     try {
       const dataUrl = await api.captureRegion();
       if (dataUrl) {
@@ -2158,7 +2273,8 @@ export function QuickBar({
       setError(`截图失败：${errorText(err)}`);
     } finally {
       screenshotBusyRef.current = false;
-      reportDockActivity({ blocking: false });
+      screenshotDefer.end();
+      if (screenshotDeferRef.current === screenshotDefer) screenshotDeferRef.current = null;
       requestAnimationFrame(() => textareaRef.current?.focus());
     }
   }, []);
@@ -2218,21 +2334,8 @@ export function QuickBar({
     const inputType = native?.inputType;
     userInteractedRef.current = true;
     setRecovered(false);
-    // 新输入开始时让位：清除「已保存 撤销」反馈，避免覆盖/粘住用户正在写的字。
-    if (savedFeedbackRef.current || savedFeedbackTimerRef.current !== null) {
-      clearSavedFeedbackTimers();
-      savedFeedbackRef.current = null;
-      setSavedFeedback(null);
-    }
-    if (autoCollapseTimerRef.current !== null) {
-      window.clearTimeout(autoCollapseTimerRef.current);
-      autoCollapseTimerRef.current = null;
-    }
-    reportDockActivity({
-      activity: true,
-      editing: true,
-      hasContent: value.trim().length > 0 || attachmentsRef.current.length > 0,
-    });
+    // 新输入开始时让位：清除「已保存 撤销」/插入撤销反馈，避免覆盖/粘住用户正在写的字。
+    dismissTransientFeedback();
     const composing = composingRef.current || Boolean(native?.isComposing);
     const typed =
       !inputType || inputType === "insertText" || inputType === "insertCompositionText";
@@ -2280,13 +2383,14 @@ export function QuickBar({
   const handleCompositionStart = () => {
     composingRef.current = true;
     compositionStartValueRef.current = textRef.current;
+    dismissTransientFeedback();
+    startComposingDefer();
     clearTimers();
-    reportDockActivity({ composing: true, editing: true });
   };
 
   const handleCompositionEnd = (event: { currentTarget: HTMLTextAreaElement }) => {
     composingRef.current = false;
-    reportDockActivity({ composing: false, activity: true, editing: true });
+    endComposingDefer();
     const value = event.currentTarget.value;
     const previous = compositionStartValueRef.current;
     if (
@@ -2344,7 +2448,7 @@ export function QuickBar({
         return;
       }
       clearTimers();
-      reportDockActivity({ editing: false });
+      endComposingDefer();
       void persistDraft(false).then(() => {
         // 落草稿失败时保持浮窗打开并显示错误，不把未保存的输入收走。
         if (draftFailedRef.current) return;
@@ -2392,6 +2496,7 @@ export function QuickBar({
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (composingRef.current) return;
+    dismissTransientFeedback();
     const files = extractImageFiles(event.clipboardData);
     if (files.length > 0) {
       event.preventDefault();
@@ -2441,21 +2546,24 @@ export function QuickBar({
     textareaRef.current?.focus();
   };
 
-  const clearSavedFeedbackTimers = () => {
-    if (savedFeedbackTimerRef.current !== null) {
-      window.clearTimeout(savedFeedbackTimerRef.current);
-      savedFeedbackTimerRef.current = null;
-    }
-    if (autoCollapseTimerRef.current !== null) {
-      window.clearTimeout(autoCollapseTimerRef.current);
-      autoCollapseTimerRef.current = null;
-    }
-  };
-
   const showSavedFeedback = (feedback: SavedFeedback) => {
-    clearSavedFeedbackTimers();
+    dismissTransientFeedback();
     savedFeedbackRef.current = feedback;
     setSavedFeedback(feedback);
+    // 光标留在起点，占位字在反馈期间隐藏（.has-saved-feedback）。
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        const element = textareaRef.current;
+        if (!element || activeRef.current) return;
+        try {
+          element.focus({ preventScroll: true });
+          element.setSelectionRange(0, 0);
+        } catch {
+          // 忽略焦点/选区不可用
+        }
+        lastCursorRef.current = { start: 0, end: 0 };
+      });
+    }
     savedFeedbackTimerRef.current = window.setTimeout(() => {
       savedFeedbackTimerRef.current = null;
       savedFeedbackRef.current = null;
@@ -2465,7 +2573,6 @@ export function QuickBar({
       autoCollapseTimerRef.current = window.setTimeout(() => {
         autoCollapseTimerRef.current = null;
         if (textRef.current.trim() === "" && attachmentsRef.current.length === 0) {
-          reportDockActivity({ editing: false });
           void flushRef.current().finally(() => {
             void api.hideQuickBar().catch(() => undefined);
             onHiddenRef.current?.();
@@ -2571,7 +2678,6 @@ export function QuickBar({
     busyRef.current = true;
     setBusy(true);
     clearTimers();
-    reportDockActivity({ editing: false, activity: true });
     try {
       await saveChainRef.current.catch(() => undefined);
       const currentDraft = draftRef.current;
@@ -3125,7 +3231,7 @@ export function QuickBar({
   // 助手态下窗口内任意元素聚焦时按 Esc 都能返回普通输入（textarea 自身由 onKeyDown 处理）。
   useEffect(() => {
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || suspendedRef.current) return;
       if (!activeRef.current || aiModeRef.current === "local") return;
       const target = event.target as HTMLElement | null;
       if (target && target.classList.contains("quickbar-input")) return;
@@ -3147,14 +3253,11 @@ export function QuickBar({
     return () => window.removeEventListener("keydown", onWindowKeyDown);
   }, [cancelAgent, cancelChatTurn, exitAssistant]);
 
-  useEffect(() => {
-    reportDockActivity({ menuOpen: dateOpen || reminderOpen || todoDateOpen || todoTimeOpen });
-  }, [dateOpen, reminderOpen, todoDateOpen, todoTimeOpen]);
-
   // 焦点在日期/时间/提醒面板内时按 Esc 也只收起当前弹层，不退出或隐藏整个浮窗。
   useEffect(() => {
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (suspendedRef.current) return;
       if (activeRef.current) return;
       if (!(dateOpen || reminderOpen || todoDateOpen || todoTimeOpen)) return;
       event.preventDefault();
@@ -3169,12 +3272,17 @@ export function QuickBar({
   }, [dateOpen, reminderOpen, todoDateOpen, todoTimeOpen]);
 
   const startTransform = (mode: "move" | "resize", direction: string) => {
-    reportDockActivity({ dragging: true, activity: true });
+    draggingDeferRef.current?.end();
+    const dragDefer = beginDockDefer("dragging");
+    draggingDeferRef.current = dragDefer;
     void api
       .quickBarTransformStart(mode, direction)
       .catch(() => undefined)
       .finally(() => {
-        window.setTimeout(() => reportDockActivity({ dragging: false }), 120);
+        window.setTimeout(() => {
+          dragDefer.end();
+          if (draggingDeferRef.current === dragDefer) draggingDeferRef.current = null;
+        }, 120);
       });
   };
 
@@ -3191,12 +3299,16 @@ export function QuickBar({
   const openLocalImagePicker = () => {
     setDateOpen(false);
     setReminderOpen(false);
-    reportDockActivity({ blocking: true, menuOpen: false });
+    releaseFileDialogDefer();
+    const fileDefer = beginDockDefer("file_dialog");
     const release = () => {
-      reportDockActivity({ blocking: false });
-      window.removeEventListener("focus", release);
+      fileDefer.end();
+      window.removeEventListener("focus", onWindowFocus);
+      if (fileDialogReleaseRef.current === release) fileDialogReleaseRef.current = null;
     };
-    window.addEventListener("focus", release, { once: true });
+    const onWindowFocus = () => release();
+    fileDialogReleaseRef.current = release;
+    window.addEventListener("focus", onWindowFocus, { once: true });
     fileInputRef.current?.click();
   };
 
@@ -3335,7 +3447,9 @@ export function QuickBar({
       <div className="quickbar-card">
         <div
           className={`entry ${aiActive ? "ai" : ""} ${entryBusy ? "busy" : ""} ${
-            (cardFeedback || (savedFeedback && !aiActive)) && text === "" ? "has-saved-feedback" : ""
+            !aiActive && (insertUndo || cardFeedback || savedFeedback) && text === ""
+              ? "has-saved-feedback"
+              : ""
           }`}
           data-ai-active={aiActive ? "true" : "false"}
           onDrop={handleDrop}
@@ -3375,11 +3489,8 @@ export function QuickBar({
             onPaste={handlePaste}
             onCompositionStart={handleCompositionStart}
             onCompositionEnd={handleCompositionEnd}
-            onFocus={() => {
-              reportDockActivity({ activity: true, editing: true });
-            }}
             onBlur={() => {
-              reportDockActivity({ editing: false });
+              endComposingDefer();
               void flushRef.current();
             }}
           />
@@ -3394,14 +3505,21 @@ export function QuickBar({
               <SendIcon />
             </button>
           ) : null}
-          {!aiActive && text === "" && cardFeedback ? (
+          {!aiActive && insertUndo ? (
+            <div className="saved-feedback in-place insert-feedback-inline" role="status">
+              <span>已插入识别文字</span>
+              <button type="button" className="link-btn" onClick={undoInsert}>
+                撤销插入
+              </button>
+            </div>
+          ) : !aiActive && text === "" && attachments.length === 0 && cardFeedback ? (
             <div className="saved-feedback in-place" role="status">
               <span>{cardFeedback.message}</span>
               <button type="button" className="link-btn" onClick={() => void cardFeedback.undo()}>
                 撤销
               </button>
             </div>
-          ) : !aiActive && text === "" && savedFeedback ? (
+          ) : !aiActive && text === "" && attachments.length === 0 && savedFeedback ? (
             <div className="saved-feedback in-place" role="status">
               <span>已保存</span>
               <button type="button" className="link-btn" onClick={() => void undoNewSave()}>
@@ -3418,49 +3536,49 @@ export function QuickBar({
             role="toolbar"
             aria-label="输入工具"
           >
-            <button
-              type="button"
-              className="tool todo-toggle"
-              aria-label={todo ? "记便签" : "加待办"}
-              aria-pressed={todo}
-              title={todo ? "切回普通便签" : "把当前内容标为待办"}
-              data-tip={todo ? "切回普通便签" : "把当前内容标为待办"}
-              onClick={() => {
-                setTodo(!todo);
-                if (!todo) {
-                  setTodoDay(entryDayRef.current || todayIso());
-                  setReminderOpen(false);
-                }
-                textareaRef.current?.focus();
-              }}
-            >
-              <Icon name="check" />
-              {density === "wide" ? <span className="tool-label">{todo ? "待办 ✓" : "待办"}</span> : null}
-            </button>
+            <Tip text={density === "wide" ? null : todo ? "切回便签" : "加待办"}>
+              <button
+                type="button"
+                className="tool todo-toggle"
+                aria-label={todo ? "记便签" : "加待办"}
+                aria-pressed={todo}
+                onClick={() => {
+                  setTodo(!todo);
+                  if (!todo) {
+                    setTodoDay(entryDayRef.current || todayIso());
+                    setReminderOpen(false);
+                  }
+                  textareaRef.current?.focus();
+                }}
+              >
+                <Icon name="check" />
+                {density === "wide" ? <span className="tool-label">{todo ? "待办 ✓" : "待办"}</span> : null}
+              </button>
+            </Tip>
             <div className="shot-split">
-              <button
-                type="button"
-                className="tool shot-main"
-                title="截图（输入 /. 截图）"
-                aria-label="截图"
-                data-tip="输入 /. 截图"
-                disabled={entryBusy || !hydrated}
-                onClick={() => void startScreenshot()}
-              >
-                <Icon name="scan" />
-                {density === "wide" ? <span className="tool-label">截图</span> : null}
-              </button>
-              <button
-                type="button"
-                className="tool shot-caret"
-                title="选择本地图片"
-                aria-label="选择本地图片"
-                data-tip="选择本地图片"
-                disabled={entryBusy || !hydrated}
-                onClick={openLocalImagePicker}
-              >
-                ▾
-              </button>
+              <Tip text={density === "wide" ? "输入 /." : "截图 · /."}>
+                <button
+                  type="button"
+                  className="tool shot-main"
+                  aria-label="截图"
+                  disabled={entryBusy || !hydrated}
+                  onClick={() => void startScreenshot()}
+                >
+                  <Icon name="scan" />
+                  {density === "wide" ? <span className="tool-label">截图</span> : null}
+                </button>
+              </Tip>
+              <Tip text="选择本地图片">
+                <button
+                  type="button"
+                  className="tool shot-caret"
+                  aria-label="选择本地图片"
+                  disabled={entryBusy || !hydrated}
+                  onClick={openLocalImagePicker}
+                >
+                  ▾
+                </button>
+              </Tip>
             </div>
             <ColorPicker
               color={color}
@@ -3474,54 +3592,54 @@ export function QuickBar({
             <span className="tools-spacer" aria-hidden="true" />
             <div className="tools-right">
               <div className="inline-pop-wrap">
-                <button
-                  type="button"
-                  className="tool day-btn"
-                  aria-label="保存日期"
-                  title={`保存到 ${entryDay}（${dayLabelText}）`}
-                  data-tip={`保存到 ${dayLabelText}`}
-                  aria-expanded={dateOpen}
-                  onClick={() => {
-                    setDateOpen((open) => !open);
-                    setReminderOpen(false);
-                    setTodoDateOpen(false);
-                    setTodoTimeOpen(false);
-                  }}
-                >
-                  {density === "wide" ? (
-                    <span className="day-label">{dayLabelText}</span>
-                  ) : (
-                    <CalendarGlyph />
-                  )}
-                </button>
+                <Tip text={`保存到 ${entryDay}（${weekdayLabel(entryDay)}）`}>
+                  <button
+                    type="button"
+                    className="tool day-btn"
+                    aria-label="保存日期"
+                    aria-expanded={dateOpen}
+                    onClick={() => {
+                      setDateOpen((open) => !open);
+                      setReminderOpen(false);
+                      setTodoDateOpen(false);
+                      setTodoTimeOpen(false);
+                    }}
+                  >
+                    {density === "wide" ? (
+                      <span className="day-label">{dayLabelText}</span>
+                    ) : (
+                      <CalendarGlyph />
+                    )}
+                  </button>
+                </Tip>
               </div>
               {aiMode !== "local" ? (
+                <Tip text={density === "wide" ? "输入 //" : "唤醒助手 · //"}>
+                  <button
+                    type="button"
+                    className="tool spark assistant-star"
+                    aria-label="✦ 助手"
+                    onClick={() => {
+                      if (!activeRef.current) enterAssistant(textRef.current);
+                      textareaRef.current?.focus();
+                    }}
+                  >
+                    <StarIcon />
+                    {density === "wide" ? <span className="tool-label">助手</span> : null}
+                  </button>
+                </Tip>
+              ) : null}
+              <Tip text={todo ? "添加待办 · Enter" : "保存便签 · Enter"}>
                 <button
                   type="button"
-                  className="tool spark assistant-star"
-                  aria-label="✦ 助手"
-                  title="输入 // 唤醒 AI"
-                  data-tip="输入 // 唤醒 AI"
-                  onClick={() => {
-                    if (!activeRef.current) enterAssistant(textRef.current);
-                    textareaRef.current?.focus();
-                  }}
+                  className="tool save-btn"
+                  aria-label={todo ? "添加待办" : "保存便签"}
+                  disabled={entryBusy || agent.kind === "preview"}
+                  onClick={handleSubmitClick}
                 >
-                  <StarIcon />
-                  {density === "wide" ? <span className="tool-label">助手</span> : null}
+                  <SendIcon />
                 </button>
-              ) : null}
-              <button
-                type="button"
-                className="tool save-btn"
-                aria-label={todo ? "添加待办" : "保存便签"}
-                title={`${todo ? "添加待办" : "保存便签"}（Enter）`}
-                data-tip={`${todo ? "添加待办" : "保存便签"}（Enter）`}
-                disabled={entryBusy || agent.kind === "preview"}
-                onClick={handleSubmitClick}
-              >
-                <SendIcon />
-              </button>
+              </Tip>
             </div>
           </div>
         ) : null}
@@ -3801,19 +3919,12 @@ export function QuickBar({
           aria-label="上传本地图片"
           accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
           onChange={(event) => {
+            releaseFileDialogDefer();
             const files = Array.from(event.target.files ?? []);
             event.target.value = "";
             if (files.length > 0) void uploadFiles(files);
           }}
         />
-        {insertUndo ? (
-          <div className="insert-feedback" role="status">
-            <span>已插入识别文字</span>
-            <button type="button" className="link-btn" onClick={undoInsert}>
-              撤销插入
-            </button>
-          </div>
-        ) : null}
         {aiActive && agent.kind==="idle" && turns.length===0 && !chatBusy && <div className="intent-tools">
           {["润色这句话","翻译这段话","分拣这段话","找上周的记录","导出今日便签 md"].map(label=>
             <button key={label} type="button" disabled={!!text && !label.match(/^(润色|翻译|分拣)/)} onClick={()=>{

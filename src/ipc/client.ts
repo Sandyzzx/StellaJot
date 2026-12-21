@@ -25,6 +25,8 @@ import type {
   CreateNoteInput,
   CreateProposalInput,
   DockActivityInput,
+  DockCollapseRequest,
+  DockDeferKind,
   DockGuardSnapshot,
   DomainEventName,
   Draft,
@@ -117,7 +119,15 @@ const tauriApi = {
   exportDay: (day: string) => call<{path:string; count:number; skipped:number}>("export_day", { day }),
   listDayNotes: (day:string) => call<Note[]>("list_day_notes",{day}),
   captureRegion: () => call<string|null>("capture_region"),
-  dockMoveHandle: (offset:number,finish:boolean) => call<void>("dock_move_handle",{offset,finish}),
+  dockMoveHandle: (offset:number,finish:boolean,pointerY?:number,gestureId?:string) =>
+    call<void>("dock_move_handle",{offset,finish,pointerY,gestureId}),
+  dockCancelHandleMove: (gestureId?:string) =>
+    call<void>("dock_cancel_handle_move",{gestureId}),
+  dockDeferBegin: (kind: DockDeferKind, token: string) =>
+    call<void>("dock_defer_begin",{kind,token}),
+  dockDeferEnd: (token: string) => call<void>("dock_defer_end",{token}),
+  dockCollapseAck: (requestId: number, ok: boolean) =>
+    call<boolean>("dock_collapse_ack",{requestId,ok}),
   ocrScratch: (base64Data:string) => call<string>("ocr_scratch",{base64Data}),
   dataLocation: () => call<string>("data_location"),
   bootstrap: () => call<Bootstrap>("get_bootstrap"),
@@ -472,4 +482,8 @@ export const events = {
     activeSubscriber<ReminderLocatePayload>("reminder:locate", handler),
   onDockCollapsed: (handler: EventHandler<boolean>) =>
     activeSubscriber<boolean>("dock:collapsed", handler),
+  onDockCollapsePrepare: (handler: EventHandler<DockCollapseRequest>) =>
+    activeSubscriber<DockCollapseRequest>("dock:collapse-prepare", handler),
+  onDockCollapseCancelled: (handler: EventHandler<DockCollapseRequest>) =>
+    activeSubscriber<DockCollapseRequest>("dock:collapse-cancelled", handler),
 };

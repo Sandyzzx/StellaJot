@@ -83,9 +83,11 @@ StellaJot/
 
 ```powershell
 # 1) 安装前端依赖
-pnpm.cmd install
+pnpm.cmd install --frozen-lockfile
 
-# 2) 准备离线 OCR 资源（校验 manifest 后复制到 src-tauri/resources/ocr）
+# 2) 首次检出或 OCR 更新后，在仓库根目录发布 Windows x64 自包含程序，再准备 Tauri 资源
+dotnet publish ocr-worker/src/StellaJot.OcrWorker/StellaJot.OcrWorker.csproj -c Release -r win-x64 --self-contained true -o ocr-worker/publish/win-x64
+if ($LASTEXITCODE -ne 0) { throw "OCR 发布失败" }
 powershell -ExecutionPolicy Bypass -File scripts\prepare-release-ocr.ps1
 
 # 3) 开发态启动桌面应用
@@ -118,6 +120,14 @@ WP-05 历史基线（2026-12-20）：.NET **78** 项、前端 Vitest **67** 项�
 ---
 
 ## 打包发布
+
+Windows 便携包使用完整 Git 历史计算版本。先完成上面的依赖安装与 OCR 发布，再执行以下命令。脚本会单独构建、核对程序版本和模型，输出到 `portable/`，已有同名包时停止。工作区有未提交改动时，版本附加 `-dev`。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package-portable.ps1
+```
+
+如需单独编译主程序或生成安装包，可在完成 OCR 发布后运行以下命令。
 
 ```powershell
 # 1) 准备离线 OCR 资源（stellajot-ocr.exe + models/ -> src-tauri/resources/ocr）

@@ -2,9 +2,11 @@ import { Icon, exportMessage } from "../components/Tools";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { PrepCard } from "../components/AgentParts";
@@ -12,6 +14,7 @@ import { InlineNoteEditor } from "../components/InlineNoteEditor";
 import { SearchPanel } from "../components/SearchPanel";
 import { ToastBanner } from "../components/ToastBanner";
 import { TrashModal } from "../components/TrashModal";
+import { hideActiveTooltip } from "../components/Tooltip";
 import { useToast } from "../hooks/useToast";
 import { api, events, IpcError } from "../ipc/client";
 import {
@@ -53,7 +56,7 @@ import {
   type ColorConfig,
   type ColorDef,
 } from "../lib/colors";
-import { reportDockActivity } from "../lib/dock";
+import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { QuickBar } from "./QuickBar";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { ReminderPicker } from "../components/ReminderPicker";
@@ -471,8 +474,35 @@ export function MainDock({
   const [composerKey, setComposerKey] = useState(0);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
 
-  const drag = useRef<{ id: number; y: number; offset: number; moved: boolean } | null>(null);
+  const drag = useRef<{
+    pointerId: number;
+    gestureId: string;
+    startScreenY: number;
+    lastScreenY: number;
+    offset: number;
+    moved: boolean;
+    defer: DockDeferHandle;
+    element: HTMLElement;
+  } | null>(null);
   const suppressClick = useRef(false);
+  const bodyRef = useRef<HTMLElement | null>(null);
+  const scrollPosRef = useRef(0);
+  const composerHasTextRef = useRef(false);
+  const composerAiRef = useRef(false);
+  const [composerHasText, setComposerHasText] = useState(false);
+  const [toastConsumedId, setToastConsumedId] = useState<number | null>(null);
+  const [collapseNotice, setCollapseNotice] = useState<{
+    kind: "draft_error";
+    requestId: number | null;
+  } | null>(null);
+  const cancelledCollapseIdsRef = useRef<Set<number>>(new Set());
+  const lastFocusRef = useRef<HTMLElement | null>(null);
+  const rememberFocus = useCallback(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !active.closest(".main-dock.is-collapsed")) {
+      lastFocusRef.current = active;
+    }
+  }, []);
   const [todayView, setTodayView] = useState<TodayView | null>(null);
   const [notes, setNotes] = useState<Note[]>([]);
   const [items, setItems] = useState<Item[]>([]);
@@ -513,33 +543,6 @@ export function MainDock({
     };
   }, []);
 
-  // 空闲收边守卫：任何手动交互都刷新活动时间；菜单/弹层展开时暂停计时。
-  useEffect(() => {
-    const onActivity = () => reportDockActivity({ activity: true });
-    window.addEventListener("pointerdown", onActivity, true);
-    window.addEventListener("keydown", onActivity, true);
-    window.addEventListener("wheel", onActivity, { capture: true, passive: true });
-    return () => {
-      window.removeEventListener("pointerdown", onActivity, true);
-      window.removeEventListener("keydown", onActivity, true);
-      window.removeEventListener("wheel", onActivity, true);
-    };
-  }, []);
-
-  useEffect(() => {
-    reportDockActivity({
-      menuOpen:
-        settingsOpen ||
-        draftsOpen ||
-        trashOpen ||
-        Boolean(moreMenuId) ||
-        Boolean(previewModal) ||
-        Boolean(deferOpenId) ||
-        Boolean(focusedItem) ||
-        Boolean(reminderEditId),
-    });
-  }, [settingsOpen, draftsOpen, trashOpen, moreMenuId, previewModal, deferOpenId, focusedItem, reminderEditId]);
-
   // 同步原生右侧缩边状态与 `dock:collapsed` 事件；缩边时页面背景透明露出拉手。
   useEffect(() => {
     let alive = true;
@@ -552,7 +555,13 @@ export function MainDock({
     let unlisten: (() => void) | null = null;
     void events
       .onDockCollapsed((collapsed) => {
-        if (alive) setDockCollapsed(Boolean(collapsed));
+        if (!alive) return;
+        const next = Boolean(collapsed);
+        if (next) {
+          rememberFocus();
+          scrollPosRef.current = bodyRef.current?.scrollTop ?? scrollPosRef.current;
+        }
+        setDockCollapsed(next);
       })
       .then((fn) => {
         if (alive) unlisten = fn;
@@ -563,7 +572,7 @@ export function MainDock({
       alive = false;
       unlisten?.();
     };
-  }, []);
+  }, [rememberFocus]);
 
   useEffect(() => {
     if (dockCollapsed) {
@@ -584,18 +593,52 @@ export function MainDock({
     setEditingCursor(null);
   }, [selectedDay]);
 
+  /** 收集输入框与卡片原位编辑的草稿刷盘结果；任一失败都不得收边。 */
+  const flushComposers = useCallback(async (): Promise<boolean> => {
+    const detail: { tasks: Array<Promise<boolean>> } = { tasks: [] };
+    window.dispatchEvent(new CustomEvent("stellajot:flush", { detail }));
+    if (detail.tasks.length === 0) return true;
+    const results = await Promise.allSettled(detail.tasks);
+    return results.every((result) => result.status === "fulfilled" && result.value === true);
+  }, []);
+
   const handleCollapseRight = useCallback(async () => {
+    const ok = await flushComposers();
+    if (!aliveRef.current) return;
+    if (!ok) {
+      setCollapseNotice({ kind: "draft_error", requestId: null });
+      return;
+    }
+    setCollapseNotice(null);
+    rememberFocus();
+    scrollPosRef.current = bodyRef.current?.scrollTop ?? scrollPosRef.current;
     try {
-      window.dispatchEvent(new Event("stellajot:flush"));
       await api.dockCollapseRight();
       if (aliveRef.current) setDockCollapsed(true);
     } catch (err) {
       if (aliveRef.current) show("收起到右侧失败", { tone: "error", detail: errorText(err) });
     }
-  }, [show]);
+  }, [flushComposers, rememberFocus, show]);
+
+  const retryCollapseAfterDraftFailure = useCallback(async () => {
+    const ok = await flushComposers();
+    if (!aliveRef.current) return;
+    if (!ok) {
+      setCollapseNotice({ kind: "draft_error", requestId: null });
+      return;
+    }
+    setCollapseNotice(null);
+    rememberFocus();
+    scrollPosRef.current = bodyRef.current?.scrollTop ?? scrollPosRef.current;
+    try {
+      await api.dockCollapseRight();
+      if (aliveRef.current) setDockCollapsed(true);
+    } catch (err) {
+      if (aliveRef.current) show("收起到右侧失败", { tone: "error", detail: errorText(err) });
+    }
+  }, [flushComposers, rememberFocus, show]);
 
   const handleExpandRight = useCallback(async () => {
-    reportDockActivity({ activity: true });
     try {
       await api.dockExpandRight();
       if (aliveRef.current) setDockCollapsed(false);
@@ -603,6 +646,280 @@ export function MainDock({
       if (aliveRef.current) show("展开主面板失败", { tone: "error", detail: errorText(err) });
     }
   }, [show]);
+
+  const handleComposerPresence = useCallback((hasText: boolean, aiActive: boolean) => {
+    composerHasTextRef.current = hasText;
+    composerAiRef.current = aiActive;
+    setComposerHasText((previous) => (previous === hasText ? previous : hasText));
+  }, []);
+
+  const handleDraftStatusChange = useCallback((savedOk: boolean) => {
+    if (savedOk) {
+      setCollapseNotice((current) => (current ? null : current));
+    }
+  }, []);
+
+  // 收起前草稿确认：后端发出 dock:collapse-prepare → 前端刷盘 → 回复 ack；返回应用则旧请求作废。
+  useEffect(() => {
+    let alive = true;
+    let unlistenPrepare: (() => void) | null = null;
+    let unlistenCancel: (() => void) | null = null;
+    void events
+      .onDockCollapsePrepare((payload) => {
+        const requestId = payload?.requestId;
+        if (!alive || typeof requestId !== "number") return;
+        void (async () => {
+          let ok = false;
+          try {
+            ok = await flushComposers();
+          } catch {
+            ok = false;
+          }
+          if (!alive) return;
+          // 写入过程中用户已返回：旧收起请求作废，不显示失败提示也不再确认收边。
+          if (cancelledCollapseIdsRef.current.has(requestId)) {
+            cancelledCollapseIdsRef.current.delete(requestId);
+            return;
+          }
+          if (ok) setCollapseNotice(null);
+          else setCollapseNotice({ kind: "draft_error", requestId });
+          try {
+            await api.dockCollapseAck(requestId, ok);
+          } catch {
+            // 旧后端/测试环境缺少确认命令时忽略
+          }
+        })();
+      })
+      .then((fn) => {
+        if (alive) unlistenPrepare = fn;
+        else fn();
+      })
+      .catch(() => undefined);
+    void events
+      .onDockCollapseCancelled((payload) => {
+        if (!alive) return;
+        const requestId = payload?.requestId;
+        if (typeof requestId === "number") cancelledCollapseIdsRef.current.add(requestId);
+        setCollapseNotice((current) =>
+          current && (current.requestId === requestId || current.requestId === null)
+            ? null
+            : current,
+        );
+      })
+      .then((fn) => {
+        if (alive) unlistenCancel = fn;
+        else fn();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      unlistenPrepare?.();
+      unlistenCancel?.();
+    };
+  }, [flushComposers]);
+
+  // 拉手手势：只接受从拉手开始的主键按压；松开/取消/失焦/丢失捕获/视图切换都结束并释放保护。
+  const cancelHandleDrag = useCallback((suppressClickAfter = false) => {
+    const state = drag.current;
+    if (!state) return;
+    drag.current = null;
+    state.defer.end();
+    if (suppressClickAfter || state.moved) suppressClick.current = true;
+    try {
+      if (state.element.hasPointerCapture?.(state.pointerId)) {
+        state.element.releasePointerCapture(state.pointerId);
+      }
+    } catch {
+      // 忽略捕获释放失败
+    }
+    if (state.moved) {
+      try {
+        void Promise.resolve(api.dockCancelHandleMove(state.gestureId)).catch(() => undefined);
+      } catch {
+        // 忽略
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onBlur = () => cancelHandleDrag(true);
+    const onVisibility = () => {
+      if (document.hidden) cancelHandleDrag(true);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") cancelHandleDrag(true);
+    };
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("keydown", onKeyDown, true);
+      cancelHandleDrag(false);
+    };
+  }, [cancelHandleDrag]);
+
+  const onHandlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    if (drag.current) cancelHandleDrag(true);
+    suppressClick.current = false;
+    const defer = beginDockDefer("dragging");
+    drag.current = {
+      pointerId: event.pointerId,
+      gestureId: defer.token,
+      startScreenY: event.screenY,
+      lastScreenY: event.screenY,
+      offset: event.clientY,
+      moved: false,
+      defer,
+      element: event.currentTarget,
+    };
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // 忽略捕获失败
+    }
+  };
+
+  const onHandlePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const state = drag.current;
+    if (!state || state.pointerId !== event.pointerId || !event.isPrimary) return;
+    // 左键必须仍按下；否则立即取消并回到原位，绝不悬停跟随。
+    if ((event.buttons & 1) === 0) {
+      cancelHandleDrag(true);
+      return;
+    }
+    state.lastScreenY = event.screenY;
+    if (!state.moved) {
+      if (Math.abs(event.screenY - state.startScreenY) < 5) return;
+      state.moved = true;
+      suppressClick.current = true;
+    }
+    try {
+      void Promise.resolve(
+        api.dockMoveHandle(state.offset, false, event.screenY, state.gestureId),
+      ).catch(() => undefined);
+    } catch {
+      // 忽略
+    }
+  };
+
+  const onHandlePointerUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const state = drag.current;
+    if (!state || state.pointerId !== event.pointerId) return;
+    drag.current = null;
+    state.defer.end();
+    try {
+      if (state.element.hasPointerCapture?.(state.pointerId)) {
+        state.element.releasePointerCapture(state.pointerId);
+      }
+    } catch {
+      // 忽略
+    }
+    if (!state.moved) return;
+    suppressClick.current = true;
+    const finalY = Number.isFinite(event.screenY) ? event.screenY : state.lastScreenY;
+    try {
+      void Promise.resolve(
+        api.dockMoveHandle(state.offset, true, finalY, state.gestureId),
+      ).catch((err) => show("位置保存失败", { tone: "error", detail: errorText(err) }));
+    } catch (err) {
+      show("位置保存失败", { tone: "error", detail: errorText(err) });
+    }
+  };
+
+  const onHandlePointerCancel = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const state = drag.current;
+    if (!state || state.pointerId !== event.pointerId) return;
+    cancelHandleDrag(true);
+  };
+
+  const onHandleLostPointerCapture = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const state = drag.current;
+    if (!state || state.pointerId !== event.pointerId) return;
+    cancelHandleDrag(true);
+  };
+
+  const onHandleClick = () => {
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      return;
+    }
+    if (drag.current) return;
+    void handleExpandRight();
+  };
+
+  // 收边时普通临时菜单收起，设置页、日期、滚动位置与正在编辑的现场保留。
+  useEffect(() => {
+    if (!dockCollapsed) return undefined;
+    hideActiveTooltip();
+    cancelHandleDrag(true);
+    setMoreMenuId(null);
+    setDeferOpenId(null);
+    setPreviewModal(null);
+    setReminderEditId(null);
+    setFocusedItem(null);
+    setUnhandledOpen(false);
+    setDraftsOpen(false);
+    setTrashOpen(false);
+    setCollapseNotice(null);
+    return undefined;
+  }, [dockCollapsed, cancelHandleDrag]);
+
+  useEffect(() => {
+    if (dockCollapsed) return undefined;
+    const timer = window.setTimeout(() => {
+      if (bodyRef.current) bodyRef.current.scrollTop = scrollPosRef.current;
+      const target = lastFocusRef.current;
+      lastFocusRef.current = null;
+      if (target && target.isConnected) {
+        try {
+          target.focus({ preventScroll: true });
+        } catch {
+          // 忽略不可聚焦元素
+        }
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [dockCollapsed]);
+
+  // 仅手动模式：焦点不在输入框/编辑器/设置/弹层时，Esc 也可收起侧栏（逐层退出）。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (dockCollapsed || settingsOpen || draftsOpen || trashOpen || previewModal || focusedItem) return;
+      if (editingNoteId) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input,textarea,select,[contenteditable='true']")) return;
+      void handleCollapseRight();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    dockCollapsed,
+    settingsOpen,
+    draftsOpen,
+    trashOpen,
+    previewModal,
+    focusedItem,
+    editingNoteId,
+    handleCollapseRight,
+  ]);
+
+  // 卡片操作反馈：正文为空时由输入框右侧承接，正文已有内容时留在来源处。
+  useLayoutEffect(() => {
+    if (!toast) {
+      setToastConsumedId(null);
+      return;
+    }
+    const undoable = toast.tone === "success" && toast.action?.label === "撤销";
+    if (viewMode === "main" && undoable && !composerHasTextRef.current && !composerAiRef.current) {
+      setToastConsumedId(toast.id);
+    } else {
+      setToastConsumedId(null);
+    }
+  }, [toast, viewMode]);
 
   const requestSeq = useRef(0);
   const exporting = useRef(false);
@@ -1497,6 +1814,8 @@ export function MainDock({
                 onClose={closeEditor}
                 onChanged={() => refresh(true)}
                 onDraftChanged={() => void refreshDrafts()}
+                onDraftStatusChange={handleDraftStatusChange}
+                suspended={dockCollapsed}
                 onSaved={(updated, operationId, options) => {
                   closeEditor();
                   void refresh(true);
@@ -1940,11 +2259,16 @@ export function MainDock({
     );
   };
 
-  const cardFeedback = viewMode === "main" && toast?.tone === "success" && toast.action?.label === "撤销"
-    ? { message: toast.message, undo: toast.action.onClick }
-    : undefined;
-  if (dockCollapsed) {
-    return (
+  const toastConsumed = Boolean(toast && toastConsumedId === toast.id);
+  const cardFeedback =
+    viewMode === "main" &&
+    toastConsumed &&
+    toast?.tone === "success" &&
+    toast.action?.label === "撤销" &&
+    !composerHasText
+      ? { message: toast.message, undo: toast.action.onClick }
+      : undefined;
+  const collapsedView = dockCollapsed ? (
       <div
         className="main-dock is-collapsed"
         data-collapsed="true"
@@ -1956,44 +2280,12 @@ export function MainDock({
           className="dock-edge-handle"
           aria-label="展开主面板"
           title="单击展开 · 上下拖动调整位置"
-          onPointerDown={(e) => {
-            if (e.button !== 0 || !e.isPrimary) return;
-            suppressClick.current = false;
-            drag.current = { id: e.pointerId, y: e.screenY, offset: e.clientY, moved: false };
-            e.currentTarget.setPointerCapture?.(e.pointerId);
-            reportDockActivity({ activity: true, dragging: true });
-          }}
-          onPointerMove={(e) => {
-            const d = drag.current;
-            if (!d || d.id !== e.pointerId || (!d.moved && Math.abs(e.screenY - d.y) < 5)) return;
-            d.moved = true;
-            suppressClick.current = true;
-            void api.dockMoveHandle(d.offset, false).catch(() => undefined);
-          }}
-          onPointerUp={(e) => {
-            const d = drag.current;
-            if (!d || d.id !== e.pointerId || !d.moved) return;
-            drag.current = null;
-            suppressClick.current = true;
-            reportDockActivity({ dragging: false });
-            void api.dockMoveHandle(d.offset, true).catch((err) =>
-              show("位置保存失败", { tone: "error", detail: errorText(err) }),
-            );
-          }}
-          onLostPointerCapture={(e) => {
-            const d = drag.current;
-            if (!d || d.id !== e.pointerId || !d.moved) return;
-            drag.current = null;
-            suppressClick.current = true;
-            reportDockActivity({ dragging: false });
-            void api.dockMoveHandle(d.offset, true).catch((err) =>
-              show("位置保存失败", { tone: "error", detail: errorText(err) }),
-            );
-          }}
-          onClick={() => {
-            if (!suppressClick.current) void handleExpandRight();
-            suppressClick.current = false;
-          }}
+          onPointerDown={onHandlePointerDown}
+          onPointerMove={onHandlePointerMove}
+          onPointerUp={onHandlePointerUp}
+          onPointerCancel={onHandlePointerCancel}
+          onLostPointerCapture={onHandleLostPointerCapture}
+          onClick={onHandleClick}
         >
           <span aria-hidden="true" />
           {reminders.length > 0 ? (
@@ -2011,11 +2303,30 @@ export function MainDock({
           </div>
         ) : null}
       </div>
-    );
-  }
+  ) : null;
 
   return (
-    <div className="main-dock" data-ai-mode={aiMode} data-collapsed="false">
+    <>
+      {collapsedView}
+      <div
+        className="main-dock"
+        data-ai-mode={aiMode}
+        data-collapsed={dockCollapsed ? "true" : "false"}
+        hidden={dockCollapsed}
+        aria-hidden={dockCollapsed ? true : undefined}
+      >
+      {collapseNotice ? (
+        <div className="dock-draft-notice inline-error" role="alert">
+          <span>草稿未保存</span>
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => void retryCollapseAfterDraftFailure()}
+          >
+            重试
+          </button>
+        </div>
+      ) : null}
       <header className="dock-top" data-tauri-drag-region>
         <div className="dock-top-left" data-tauri-drag-region>
           <span className="brand-star" aria-hidden="true" data-tauri-drag-region>
@@ -2201,6 +2512,7 @@ export function MainDock({
             <QuickBar
               key={`${selectedDay}-${composerKey}`}
               embedded
+              suspended={dockCollapsed}
               aiMode={aiMode}
               reduceMotion={reduceMotion}
               orbitSeconds={orbitSeconds}
@@ -2210,10 +2522,21 @@ export function MainDock({
               onSaved={() => void refresh(true)}
               cardFeedback={cardFeedback}
               onDraftChanged={() => void refreshDrafts()}
+              onTextPresenceChange={handleComposerPresence}
+              onDraftStatusChange={handleDraftStatusChange}
+              onHidden={() => void handleCollapseRight()}
               onOpenSource={(entry) => void handleQuickSource(entry)}
             />
           </section>
-          <main className="dock-body">{renderMainList()}</main>
+          <main
+            ref={bodyRef}
+            className="dock-body"
+            onScroll={(event) => {
+              scrollPosRef.current = event.currentTarget.scrollTop;
+            }}
+          >
+            {renderMainList()}
+          </main>
         </>
       )}
 
@@ -2351,6 +2674,7 @@ export function MainDock({
 
       <SettingsDrawer
         open={settingsOpen}
+        suspended={dockCollapsed}
         settings={settingsEntries}
         onClose={() => {
           setSettingsOpen(false);
@@ -2379,12 +2703,13 @@ export function MainDock({
         onChanged={() => void refresh(true)}
       />
 
-      {toast && !cardFeedback ? (
+      {toast && !toastConsumed && !dockCollapsed ? (
         <div className="toast-wrap dock-toast">
           <ToastBanner toast={toast} onDismiss={dismiss} />
         </div>
       ) : null}
-    </div>
+      </div>
+    </>
   );
 }
 

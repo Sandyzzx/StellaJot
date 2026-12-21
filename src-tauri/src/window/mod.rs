@@ -508,6 +508,14 @@ fn persist_window_geometry(app: &AppHandle, label: &str) -> Result<()> {
         .or_else(|| existing.as_ref().map(|row| row.monitor_id.clone()));
     let geometry = logical_geometry_of(&window, monitor_id);
     let geometry_json = serde_json::to_string(&geometry)?;
+    // 失焦和收边前都会到这里。位置未变时无需在草稿写入前后再提交相同的窗口状态。
+    if label == "main-dock"
+        && existing.as_ref().is_some_and(|row| {
+            row.monitor_id == geometry.monitor_id && row.geometry_json == geometry_json
+        })
+    {
+        return Ok(());
+    }
     let view_json = existing
         .as_ref()
         .map(|row| row.view_json.clone())
@@ -528,21 +536,26 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             api.prevent_close();
             let _ = dock_collapse_right(window.app_handle());
         }
+        tauri::WindowEvent::Focused(true) => {
+            // 任何星便签窗口重新获得焦点都算返回应用：取消失去计时与旧收起请求。
+            dock_on_foreground_gained(window.app_handle());
+        }
         tauri::WindowEvent::Focused(false) => {
+            // 从失焦开始复核，让保存窗口位置的耗时与焦点交接等待重叠。
+            dock_note_leave_observed(now_ms());
+            let app = window.app_handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(FOCUS_SETTLE_MS as u64));
+                let _ = maybe_auto_collapse_dock(&app);
+            });
             if label == "quick-bar" {
                 let _ = persist_quick_bar_geometry(window.app_handle(), None);
-            } else if label == "main-dock" {
-                let _ = persist_window_geometry(window.app_handle(), &label);
-                // 立即收边：失焦后短暂等待焦点落定（同应用其他窗口/菜单/文件选择器可能接管焦点），
-                // 再由统一判定在 200ms 内决定是否收起，不吞掉用户点击。
-                let app = window.app_handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(30));
-                    let _ = maybe_auto_collapse_dock(&app);
-                });
             } else {
                 let _ = persist_window_geometry(window.app_handle(), &label);
             }
+        }
+        tauri::WindowEvent::Destroyed => {
+            dock_on_window_destroyed(window.app_handle(), &label);
         }
         tauri::WindowEvent::ScaleFactorChanged { .. } => {
             if matches!(label.as_str(), "quick-bar" | "main-dock") {
@@ -598,16 +611,129 @@ pub struct DockActivityInput {
     pub has_content: Option<bool>,
 }
 
-#[derive(Debug, Clone)]
-struct DockGuardState {
-    last_activity_ms: i64,
-    interacted: bool,
-    editing: bool,
-    composing: bool,
-    dragging: bool,
-    menu_open: bool,
-    blocking: bool,
-    has_content: bool,
+/// 仅真实临时操作会推迟收边；普通编辑、菜单、设置页与已有正文都不再暂停离开判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockDeferKind {
+    Composing,
+    FileDialog,
+    Screenshot,
+    Dragging,
+}
+
+impl DockDeferKind {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "composing" => Some(Self::Composing),
+            "file_dialog" => Some(Self::FileDialog),
+            "screenshot" => Some(Self::Screenshot),
+            "dragging" => Some(Self::Dragging),
+            _ => None,
+        }
+    }
+}
+
+/// 失焦后短暂复核窗口归属，避免把星便签内部焦点交接误判成离开应用。
+pub const FOCUS_SETTLE_MS: i64 = 60;
+/// 手动展开后等待系统激活窗口的宽限；避免刚弹出就被立即收边。
+pub const MANUAL_ACTIVATE_GRACE_MS: i64 = 600;
+/// 等待前端写草稿确认的最长时间；超时后允许重新请求，绝不无确认强行收边。
+pub const COLLAPSE_ACK_TIMEOUT_MS: i64 = 5000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingCollapse {
+    id: u64,
+    requested_at: i64,
+}
+
+#[derive(Debug, Default)]
+struct DockRuntime {
+    /// 按窗口标签保存各自的操作令牌（token -> 操作类型），旧 token 不会影响新的操作。
+    defers: HashMap<String, HashMap<String, DockDeferKind>>,
+    pending_away_since: Option<i64>,
+    away_since: Option<i64>,
+    activation_pending_since: Option<i64>,
+    pending_collapse: Option<PendingCollapse>,
+    suppress_retry: bool,
+    next_request_id: u64,
+}
+
+impl DockRuntime {
+    fn begin_defer(&mut self, label: &str, kind: DockDeferKind, token: &str) {
+        if token.is_empty() || label.is_empty() {
+            return;
+        }
+        self.defers
+            .entry(label.to_string())
+            .or_default()
+            .insert(token.to_string(), kind);
+    }
+
+    fn end_defer(&mut self, label: &str, token: &str) -> bool {
+        let Some(map) = self.defers.get_mut(label) else {
+            return false;
+        };
+        let removed = map.remove(token).is_some();
+        if map.is_empty() {
+            self.defers.remove(label);
+        }
+        removed
+    }
+
+    fn forget_window(&mut self, label: &str) {
+        self.defers.remove(label);
+    }
+
+    fn has_defers(&self) -> bool {
+        self.defers.values().any(|map| !map.is_empty())
+    }
+
+    fn handle_drag_active(&self, token: &str) -> bool {
+        self.defers.get("main-dock").and_then(|ops| ops.get(token))
+            == Some(&DockDeferKind::Dragging)
+    }
+
+    fn active_defer_count(&self) -> usize {
+        self.defers.values().map(HashMap::len).sum()
+    }
+
+    fn has_kind(&self, kind: DockDeferKind) -> bool {
+        self.defers
+            .values()
+            .any(|map| map.values().any(|value| *value == kind))
+    }
+
+    fn reset_tracking(&mut self) {
+        self.pending_away_since = None;
+        self.away_since = None;
+        self.activation_pending_since = None;
+        self.pending_collapse = None;
+        self.suppress_retry = false;
+    }
+
+    fn on_foreground_gained(&mut self) -> Option<u64> {
+        self.pending_away_since = None;
+        self.away_since = None;
+        self.activation_pending_since = None;
+        self.suppress_retry = false;
+        self.pending_collapse.take().map(|pending| pending.id)
+    }
+
+    fn note_leave_observed(&mut self, now: i64) {
+        if self.activation_pending_since.is_none() {
+            self.pending_away_since.get_or_insert(now);
+        }
+    }
+}
+
+fn dock_runtime() -> &'static Mutex<DockRuntime> {
+    static RUNTIME: OnceLock<Mutex<DockRuntime>> = OnceLock::new();
+    RUNTIME.get_or_init(|| Mutex::new(DockRuntime::default()))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CollapseEventPayload {
+    request_id: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -621,94 +747,142 @@ pub struct DockGuardSnapshot {
     pub menu_open: bool,
     pub blocking: bool,
     pub has_content: bool,
+    pub deferred: bool,
+    pub active_defers: usize,
 }
 
 impl DockGuardSnapshot {
     pub fn paused(&self) -> bool {
-        self.editing || self.composing || self.dragging || self.menu_open || self.blocking
+        self.deferred
     }
 }
 
-fn dock_guard() -> &'static Mutex<DockGuardState> {
-    static GUARD: OnceLock<Mutex<DockGuardState>> = OnceLock::new();
-    GUARD.get_or_init(|| {
-        Mutex::new(DockGuardState {
-            last_activity_ms: now_ms(),
-            interacted: false,
-            editing: false,
-            composing: false,
-            dragging: false,
-            menu_open: false,
-            blocking: false,
-            has_content: false,
-        })
-    })
-}
-
-fn snapshot_guard(state: &DockGuardState) -> DockGuardSnapshot {
+fn snapshot_runtime(runtime: &DockRuntime) -> DockGuardSnapshot {
+    let composing = runtime.has_kind(DockDeferKind::Composing);
+    let dragging = runtime.has_kind(DockDeferKind::Dragging);
+    let file_dialog = runtime.has_kind(DockDeferKind::FileDialog);
+    let screenshot = runtime.has_kind(DockDeferKind::Screenshot);
+    let active_defers = runtime.active_defer_count();
     DockGuardSnapshot {
-        last_activity_ms: state.last_activity_ms,
-        interacted: state.interacted,
-        editing: state.editing,
-        composing: state.composing,
-        dragging: state.dragging,
-        menu_open: state.menu_open,
-        blocking: state.blocking,
-        has_content: state.has_content,
+        last_activity_ms: now_ms(),
+        interacted: false,
+        // 旧版 editing/menu/hasContent 标记已废止：只保留诊断用的真实临时操作状态。
+        editing: false,
+        composing,
+        dragging,
+        menu_open: false,
+        blocking: file_dialog || screenshot,
+        has_content: false,
+        deferred: active_defers > 0,
+        active_defers,
     }
 }
 
 pub fn dock_guard_snapshot() -> DockGuardSnapshot {
-    let guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    snapshot_guard(&guard)
+    let runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    snapshot_runtime(&runtime)
 }
 
-/// 前端上报交互/编辑/组词/拖动/菜单/截图等状态；任何 activity=true 都刷新空闲计时。
-pub fn dock_report_activity(input: DockActivityInput) -> DockGuardSnapshot {
-    let mut guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if input.activity.unwrap_or(false) {
-        guard.last_activity_ms = now_ms();
-        guard.interacted = true;
+/// 旧版活动上报仅保留接口兼容：绝不把编辑/菜单/内容/阻塞标记写入收边判定，避免旧 IPC 卡死。
+pub fn dock_report_activity(_input: DockActivityInput) -> DockGuardSnapshot {
+    dock_guard_snapshot()
+}
+
+pub fn dock_defer_begin(label: &str, kind: &str, token: &str) {
+    let Some(kind) = DockDeferKind::parse(kind) else {
+        return;
+    };
+    let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    runtime.begin_defer(label, kind, token);
+}
+
+pub fn dock_defer_end(label: &str, token: &str) -> bool {
+    let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    runtime.end_defer(label, token)
+}
+
+/// 后端自身发起的临时操作（框选截图、快捷窗拖动）的 RAII 保护，结束/取消/线程退出自动释放。
+pub struct DockDeferGuard {
+    label: String,
+    token: String,
+}
+
+impl Drop for DockDeferGuard {
+    fn drop(&mut self) {
+        dock_defer_end(&self.label, &self.token);
     }
-    if let Some(value) = input.editing { guard.editing = value; }
-    if let Some(value) = input.composing { guard.composing = value; }
-    if let Some(value) = input.dragging { guard.dragging = value; }
-    if let Some(value) = input.menu_open { guard.menu_open = value; }
-    if let Some(value) = input.blocking { guard.blocking = value; }
-    if let Some(value) = input.has_content { guard.has_content = value; }
-    snapshot_guard(&guard)
 }
 
-pub fn dock_set_blocking(blocking: bool) {
-    let mut guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.blocking = blocking;
-    if blocking {
-        guard.last_activity_ms = now_ms();
+pub fn begin_system_defer(kind: &str, token: &str) -> DockDeferGuard {
+    let unique = format!("{token}-{}", uuid::Uuid::new_v4());
+    dock_defer_begin("__system__", kind, &unique);
+    DockDeferGuard {
+        label: "__system__".to_string(),
+        token: unique,
     }
 }
 
-/// 窗口显示/手动启动时重置守卫：空白窗口即使仍有系统初始焦点，也会在超时后收边。
-pub fn dock_guard_on_show(interacted: bool) {
-    let mut guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.last_activity_ms = now_ms();
-    guard.interacted = interacted;
-    guard.editing = false;
-    guard.composing = false;
-    guard.dragging = false;
-    guard.menu_open = false;
-    guard.blocking = false;
-    guard.has_content = false;
+/// 星便签任一窗口获得焦点：取消离开计时和未完成的收起请求。
+pub fn dock_on_foreground_gained(app: &AppHandle) {
+    let cancelled = {
+        let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        runtime.on_foreground_gained()
+    };
+    if let Some(request_id) = cancelled {
+        let _ = app.emit("dock:collapse-cancelled", CollapseEventPayload { request_id });
+    }
+}
+
+/// 主面板或其他应用窗口失焦时记录离开观察起点，由随后短复核确认。
+pub fn dock_note_leave_observed(now: i64) {
+    let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    runtime.note_leave_observed(now);
+}
+
+/// 手动展开/显示时重置跟踪并等待窗口获得激活，防止刚展开就被立即收起。
+pub fn dock_on_manual_expand() {
+    let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    runtime.reset_tracking();
+    runtime.forget_window("main-dock");
+    runtime.activation_pending_since = Some(now_ms());
+}
+
+/// 窗口显示/启动时重置跟踪；不再保留“空白窗口有焦点也自动收起”的例外。
+pub fn dock_guard_on_show(_interacted: bool) {
+    let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    runtime.reset_tracking();
+    runtime.forget_window("main-dock");
 }
 
 fn dock_guard_on_collapse() {
-    let mut guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.last_activity_ms = now_ms();
-    guard.editing = false;
-    guard.composing = false;
-    guard.dragging = false;
-    guard.menu_open = false;
-    guard.blocking = false;
-    guard.has_content = false;
+    let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    runtime.reset_tracking();
+    // 只释放主面板自己的临时操作；快捷浮窗/独立便签窗的操作令牌继续各自有效。
+    runtime.forget_window("main-dock");
+    *handle_gesture().lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// 窗口销毁时释放归属于该窗口的临时操作，随后重新核对前台。
+pub fn dock_on_window_destroyed(app: &AppHandle, label: &str) {
+    let cancelled = {
+        let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        runtime.forget_window(label);
+        if label == "main-dock" {
+            let cancelled = runtime.pending_collapse.take().map(|pending| pending.id);
+            runtime.reset_tracking();
+            cancelled
+        } else {
+            None
+        }
+    };
+    if let Some(request_id) = cancelled {
+        let _ = app.emit("dock:collapse-cancelled", CollapseEventPayload { request_id });
+    }
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(FOCUS_SETTLE_MS as u64 + 10));
+        let _ = maybe_auto_collapse_dock(&app_handle);
+    });
 }
 
 /// 空闲自动收边模式：A.1 新增「立即（0 秒）」独立值；旧数字 0 与 "manual" 只表示仅手动。
@@ -766,58 +940,82 @@ fn app_has_focused_window(app: &AppHandle) -> bool {
         .any(|window| window.is_focused().unwrap_or(false))
 }
 
-/// 立即收边纯判定：未暂停且没有任何星便签窗口处于焦点（点击桌面/其他应用或 Alt+Tab 切走）。
-pub fn should_collapse_on_app_leave(snapshot: &DockGuardSnapshot, any_app_window_focused: bool) -> bool {
-    !snapshot.paused() && !any_app_window_focused
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoCollapseOutcome {
+    Idle,
+    Cancelled(u64),
+    Request(u64),
 }
 
-/// 纯判定函数：鼠标不在窗口内、连续无交互达到超时、且（已失焦或从未交互的空白窗口）。
-pub fn should_auto_collapse_idle(
-    snapshot: &DockGuardSnapshot,
-    now_ms: i64,
-    timeout_ms: i64,
-    window_focused: bool,
-    pointer_inside: bool,
-) -> bool {
-    if timeout_ms <= 0 || pointer_inside || snapshot.paused() {
-        return false;
+/// 纯状态机：只看前台归属、真实临时操作与离开时长；与鼠标位置和输入框内容无关。
+fn evaluate_auto_collapse(
+    runtime: &mut DockRuntime,
+    mode: IdleCollapseMode,
+    now: i64,
+    focused: bool,
+    deferred: bool,
+) -> AutoCollapseOutcome {
+    if focused {
+        let cancelled = runtime.on_foreground_gained();
+        return cancelled
+            .map(AutoCollapseOutcome::Cancelled)
+            .unwrap_or(AutoCollapseOutcome::Idle);
     }
-    if snapshot.has_content {
-        // 有内容时仍遵守“失焦 + 鼠标离开”条件；聚焦编辑不会收起。
-        if window_focused {
-            return false;
+    if deferred {
+        runtime.pending_away_since = None;
+        runtime.away_since = None;
+        if let Some(pending) = runtime.pending_collapse.take() {
+            return AutoCollapseOutcome::Cancelled(pending.id);
         }
+        return AutoCollapseOutcome::Idle;
     }
-    let elapsed = now_ms.saturating_sub(snapshot.last_activity_ms);
-    if elapsed < timeout_ms {
-        return false;
+    if mode == IdleCollapseMode::Manual {
+        let cancelled = runtime.pending_collapse.take().map(|pending| pending.id);
+        runtime.reset_tracking();
+        return cancelled
+            .map(AutoCollapseOutcome::Cancelled)
+            .unwrap_or(AutoCollapseOutcome::Idle);
     }
-    if !window_focused {
-        return true;
+    if let Some(since) = runtime.activation_pending_since {
+        if now.saturating_sub(since) < MANUAL_ACTIVATE_GRACE_MS {
+            return AutoCollapseOutcome::Idle;
+        }
+        runtime.activation_pending_since = None;
+        runtime.pending_away_since.get_or_insert(now);
     }
-    // 手动启动后从未操作过的空白窗口：即使系统初始焦点仍在窗口也收起。
-    !snapshot.interacted && !snapshot.has_content
+    if runtime.away_since.is_none() {
+        let pending_away = *runtime.pending_away_since.get_or_insert(now);
+        if now.saturating_sub(pending_away) < FOCUS_SETTLE_MS {
+            return AutoCollapseOutcome::Idle;
+        }
+        runtime.pending_away_since = None;
+        runtime.away_since = Some(now);
+    }
+    let away_since = runtime.away_since.unwrap_or(now);
+    let due = match mode {
+        IdleCollapseMode::Instant => true,
+        IdleCollapseMode::Delayed(timeout) => now.saturating_sub(away_since) >= timeout,
+        IdleCollapseMode::Manual => false,
+    };
+    if !due || runtime.suppress_retry {
+        return AutoCollapseOutcome::Idle;
+    }
+    if let Some(pending) = &runtime.pending_collapse {
+        if now.saturating_sub(pending.requested_at) < COLLAPSE_ACK_TIMEOUT_MS {
+            return AutoCollapseOutcome::Idle;
+        }
+        runtime.pending_collapse = None;
+    }
+    runtime.next_request_id = runtime.next_request_id.saturating_add(1);
+    let request_id = runtime.next_request_id;
+    runtime.pending_collapse = Some(PendingCollapse {
+        id: request_id,
+        requested_at: now,
+    });
+    AutoCollapseOutcome::Request(request_id)
 }
 
-fn pointer_inside_window(app: &AppHandle, window: &WebviewWindow) -> bool {
-    let Ok(cursor) = app.cursor_position() else {
-        return false;
-    };
-    let Ok(position) = window.outer_position() else {
-        return false;
-    };
-    let Ok(size) = window.outer_size() else {
-        return false;
-    };
-    let x = cursor.x as f64;
-    let y = cursor.y as f64;
-    x >= position.x as f64
-        && x < (position.x + size.width as i32) as f64
-        && y >= position.y as f64
-        && y < (position.y + size.height as i32) as f64
-}
-
-/// 后台空闲看门狗调用：满足条件时将主面板收成右侧拉手。
+/// 后台空闲看门狗与失焦复核调用：满足条件时先请求前端确认草稿落盘，再执行收边。
 pub fn maybe_auto_collapse_dock(app: &AppHandle) -> bool {
     let Some(window) = app.get_webview_window("main-dock") else {
         return false;
@@ -829,37 +1027,79 @@ pub fn maybe_auto_collapse_dock(app: &AppHandle) -> bool {
         return false;
     };
     let mode = idle_collapse_mode(&state.db);
-    let snapshot = dock_guard_snapshot();
-    let focused = window.is_focused().unwrap_or(false);
-    match mode {
-        IdleCollapseMode::Manual => false,
-        IdleCollapseMode::Instant => {
-            // 立即收边：离开应用（无任何星便签窗口聚焦）且未处于编辑/组词/拖动/菜单/截图/文件选择等内部交互。
-            // 鼠标移出但仍在输入、窗口仍聚焦时不会收起；不拦截点击本身。
-            if should_collapse_on_app_leave(&snapshot, app_has_focused_window(app)) {
-                if dock_collapse_right(app).is_ok() {
-                    return true;
-                }
-            }
+    let focused = app_has_focused_window(app);
+    let now = now_ms();
+    let outcome = {
+        let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let deferred = runtime.has_defers();
+        evaluate_auto_collapse(&mut runtime, mode, now, focused, deferred)
+    };
+    match outcome {
+        AutoCollapseOutcome::Idle => false,
+        AutoCollapseOutcome::Cancelled(request_id) => {
+            let _ = app.emit("dock:collapse-cancelled", CollapseEventPayload { request_id });
             false
         }
-        IdleCollapseMode::Delayed(timeout) => {
-            let pointer_inside = pointer_inside_window(app, &window);
-            // 已交互/有内容的窗口在聚焦期间暂停计时，失焦（且鼠标在外）后重新计算完整超时；
-            // 从未交互的空白窗口即使在手动态保持初始焦点，也照常计时并自动收边。
-            let pause_while_focused = focused && (snapshot.interacted || snapshot.has_content);
-            if snapshot.paused() || pointer_inside || pause_while_focused {
-                let mut guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard.last_activity_ms = now_ms();
-                return false;
-            }
-            if should_auto_collapse_idle(&snapshot, now_ms(), timeout, focused, pointer_inside) {
-                if dock_collapse_right(app).is_ok() {
-                    return true;
-                }
-            }
+        AutoCollapseOutcome::Request(request_id) => {
+            let _ = app.emit("dock:collapse-prepare", CollapseEventPayload { request_id });
             false
         }
+    }
+}
+
+/// 前端完成草稿刷盘后确认：只有请求仍是最新且已离开星便签时才真正收边。
+pub fn dock_collapse_ack(app: &AppHandle, request_id: u64, ok: bool) -> Result<bool> {
+    let Some(window) = app.get_webview_window("main-dock") else {
+        return Ok(false);
+    };
+    if !ok {
+        let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if runtime
+            .pending_collapse
+            .as_ref()
+            .map(|pending| pending.id == request_id)
+            .unwrap_or(false)
+        {
+            runtime.pending_collapse = None;
+            runtime.suppress_retry = true;
+        }
+        return Ok(false);
+    }
+    let focused = app_has_focused_window(app);
+    let mode_allows = app
+        .try_state::<Arc<AppState>>()
+        .map(|state| !matches!(idle_collapse_mode(&state.db), IdleCollapseMode::Manual))
+        .unwrap_or(false);
+    let visible = window.is_visible().unwrap_or(false);
+    let collapsed = window_is_collapsed(&window);
+    let proceed = {
+        let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let matches = runtime
+            .pending_collapse
+            .as_ref()
+            .map(|pending| pending.id == request_id)
+            .unwrap_or(false);
+        if !matches {
+            return Ok(false);
+        }
+        runtime.pending_collapse = None;
+        let still_left = !focused && !runtime.has_defers();
+        if !still_left || !mode_allows || !visible || collapsed {
+            runtime.pending_away_since = None;
+            runtime.away_since = None;
+            false
+        } else {
+            runtime.activation_pending_since = None;
+            true
+        }
+    };
+    if !proceed {
+        let _ = app.emit("dock:collapse-cancelled", CollapseEventPayload { request_id });
+        return Ok(false);
+    }
+    match dock_collapse_right(app) {
+        Ok(()) => Ok(true),
+        Err(error) => Err(error),
     }
 }
 
@@ -1019,9 +1259,45 @@ pub fn dock_collapse_right(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
-// The pointer offset is local to the handle. Query the OS cursor in physical
-// pixels so moving the window never feeds back into the next drag delta.
-pub fn dock_move_handle(app: &AppHandle, offset: f64, finish: bool) -> Result<()> {
+#[derive(Debug, Clone)]
+struct HandleGestureState {
+    id: String,
+    start_y: f64,
+    /// 已收尾/已取消的手势保留为墓碑，丢弃同一手势迟到的移动/收尾 IPC，直到下一个新手势出现。
+    finished: bool,
+}
+
+fn handle_gesture() -> &'static Mutex<Option<HandleGestureState>> {
+    static GESTURE: OnceLock<Mutex<Option<HandleGestureState>>> = OnceLock::new();
+    GESTURE.get_or_init(|| Mutex::new(None))
+}
+
+/// 由指针屏幕逻辑纵坐标计算拉手窗口顶部位置与位置比例；优先使用手势快照，松手后不再重算鼠标位置。
+fn handle_y_from_pointer(
+    area: &WorkArea,
+    rect: &DockRect,
+    pointer_logical_y: f64,
+    offset: f64,
+) -> (f64, f64) {
+    let travel = (area.height - rect.height).max(0.0);
+    let local = (pointer_logical_y - area.y - offset.clamp(0.0, rect.height)).clamp(0.0, travel);
+    let fraction = if travel > 0.0 {
+        (local / travel).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (area.y + local, fraction)
+}
+
+// The pointer offset is local to the handle. Live moves and the final release use the
+// pointer snapshot carried by the gesture request; only legacy callers fall back to the OS cursor.
+pub fn dock_move_handle(
+    app: &AppHandle,
+    offset: f64,
+    finish: bool,
+    pointer_y: Option<f64>,
+    gesture_id: Option<&str>,
+) -> Result<()> {
     if !MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) || !offset.is_finite() {
         return Ok(());
     }
@@ -1029,27 +1305,117 @@ pub fn dock_move_handle(app: &AppHandle, offset: f64, finish: bool) -> Result<()
         .ok_or_else(|| ApiError::not_found("主面板窗口尚未创建"))?;
     let (monitor_id, area) = current_monitor_info(&window)?;
     let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
-    let cursor = app.cursor_position().map_err(|e| ApiError::internal(e.to_string()))?;
+    let pointer_logical_y = match pointer_y.filter(|value| value.is_finite()) {
+        Some(value) => value,
+        None => {
+            let cursor = app.cursor_position().map_err(|e| ApiError::internal(e.to_string()))?;
+            cursor.y as f64 / scale
+        }
+    };
     let rect = dock_collapsed_rect(&area);
+    let (target_y, fraction) = handle_y_from_pointer(&area, &rect, pointer_logical_y, offset);
     let travel = (area.height - rect.height).max(0.0);
-    let y = (cursor.y / scale - area.y - offset.clamp(0.0, rect.height)).clamp(0.0, travel);
-    window.set_position(LogicalPosition::new(rect.x, area.y + y))
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    if finish && travel > 0.0 {
-        let fraction = (y / travel).clamp(0.0, 1.0);
-        update_window_view(app, "main-dock", |view| {
-            let positions = view
-                .entry("handlePositions".to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            if !positions.is_object() {
-                *positions = serde_json::json!({});
-            }
-            positions[&monitor_id] = serde_json::json!(fraction);
-            view.insert("handleY".to_string(), serde_json::json!(fraction));
-            view.insert("handleMonitorId".to_string(), serde_json::json!(monitor_id));
-        })?;
-        dock_report_activity(DockActivityInput { activity: Some(true), ..Default::default() });
+    // 只有仍按下的主面板拉手能发起移动。松手后的收尾另按已记录的手势核对。
+    if let (false, Some(id)) = (finish, gesture_id) {
+        let runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !runtime.handle_drag_active(id) {
+            return Ok(());
+        }
     }
+    let mut guard = handle_gesture().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(id) = gesture_id {
+        match (&*guard, finish) {
+            // 同一手势已取消/已收尾：迟到的移动或收尾 IPC 一律忽略，不重算、不二次保存。
+            (Some(state), _) if state.id == id && state.finished => return Ok(()),
+            (Some(state), true) if state.id != id => return Ok(()),
+            (Some(state), false) if state.id != id => {
+                // 本次按压开始，替换上一轮记录。
+                let current_y = window
+                    .outer_position()
+                    .ok()
+                    .map(|position| position.y as f64 / scale)
+                    .unwrap_or(target_y);
+                *guard = Some(HandleGestureState {
+                    id: id.to_string(),
+                    start_y: current_y,
+                    finished: false,
+                });
+            }
+            (None, false) => {
+                let current_y = window
+                    .outer_position()
+                    .ok()
+                    .map(|position| position.y as f64 / scale)
+                    .unwrap_or(target_y);
+                *guard = Some(HandleGestureState {
+                    id: id.to_string(),
+                    start_y: current_y,
+                    finished: false,
+                });
+            }
+            // 未经过任何移动记录的收尾请求（例如已取消手势的迟到 IPC）一律忽略。
+            (None, true) => return Ok(()),
+            _ => {}
+        }
+    }
+    window.set_position(LogicalPosition::new(rect.x, target_y))
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    if finish {
+        if let Some(state) = guard.as_mut() {
+            if gesture_id.map(|id| !state.finished && state.id == id).unwrap_or(true) {
+                state.finished = true;
+            }
+        }
+        if gesture_id.is_none() {
+            *guard = None;
+        }
+        if travel > 0.0 {
+            update_window_view(app, "main-dock", |view| {
+                let positions = view
+                    .entry("handlePositions".to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if !positions.is_object() {
+                    *positions = serde_json::json!({});
+                }
+                positions[&monitor_id] = serde_json::json!(fraction);
+                view.insert("handleY".to_string(), serde_json::json!(fraction));
+                view.insert("handleMonitorId".to_string(), serde_json::json!(monitor_id));
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// 取消/丢失捕获/失焦时结束拉手拖动并回到手势开始前的位置，不保存新位置。
+pub fn dock_cancel_handle_move(app: &AppHandle, gesture_id: Option<&str>) -> Result<()> {
+    let mut guard = handle_gesture().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(state) = guard.clone() else {
+        return Ok(());
+    };
+    if let Some(id) = gesture_id {
+        if state.id != id {
+            return Ok(());
+        }
+    }
+    if state.finished {
+        return Ok(());
+    }
+    if let Some(current) = guard.as_mut() {
+        current.finished = true;
+    }
+    if !MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let window = app
+        .get_webview_window("main-dock")
+        .ok_or_else(|| ApiError::not_found("主面板窗口尚未创建"))?;
+    let (_, area) = current_monitor_info(&window)?;
+    let rect = dock_collapsed_rect(&area);
+    let max_y = area.y + (area.height - rect.height).max(0.0);
+    let restored_y = state.start_y.clamp(area.y, max_y);
+    window
+        .set_position(LogicalPosition::new(rect.x, restored_y))
+        .map_err(|e| ApiError::internal(e.to_string()))?;
     Ok(())
 }
 
@@ -1111,10 +1477,7 @@ fn dock_expand_right_with_width(app: &AppHandle, preferred_width: Option<f64>) -
     let _ = window.unminimize();
     let _ = window.set_focus();
     MAIN_DOCK_COLLAPSED.store(false, Ordering::SeqCst);
-    {
-        let mut guard = dock_guard().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.last_activity_ms = now_ms();
-    }
+    dock_on_manual_expand();
     let _ = app.emit("dock:collapsed", false);
     let _ = persist_window_geometry(app, "main-dock");
     reposition_reminder_if_visible(app);
@@ -1196,7 +1559,7 @@ pub fn setup_main_dock(app: &AppHandle, autostart: bool) -> Result<()> {
     } else {
         let _ = window.show();
         let _ = window.set_focus();
-        dock_guard_on_show(false);
+        dock_on_manual_expand();
     }
     Ok(())
 }
@@ -1204,6 +1567,7 @@ pub fn setup_main_dock(app: &AppHandle, autostart: bool) -> Result<()> {
 /// 隐藏主面板到托盘（保留展开几何与草稿；可由托盘或 `show_main_dock` 恢复）。
 pub fn hide_main_dock(app: &AppHandle) -> Result<()> {
     if let Some(window) = app.get_webview_window("main-dock") {
+        dock_guard_on_show(false);
         if !window_is_collapsed(&window) {
             let _ = persist_window_geometry(app, "main-dock");
         }
@@ -1246,9 +1610,10 @@ pub fn show_main_dock(app: &AppHandle) -> Result<()> {
             created
         }
     };
-    dock_guard_on_show(false);
     if window_is_collapsed(&window) || MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) {
         dock_expand_right(app)?;
+    } else {
+        dock_on_manual_expand();
     }
     let _ = window.set_always_on_top(true);
     let _ = window.unminimize();
@@ -1520,12 +1885,13 @@ pub fn quick_bar_transform_start(app: &AppHandle, mode: &str, direction: &str) -
             scale,
         });
     }
-    dock_set_blocking(true);
+    let dock_defer = begin_system_defer("dragging", "quickbar-transform");
     let handle = app.clone();
     let was_resize = mode == "resize";
     std::thread::Builder::new()
         .name("stellajot-quickbar-transform".to_string())
         .spawn(move || {
+            let _dock_defer = dock_defer;
             let started = Instant::now();
             let mut moved = false;
             loop {
@@ -1566,13 +1932,11 @@ pub fn quick_bar_transform_start(app: &AppHandle, mode: &str, direction: &str) -
             }
             let auto_height = if was_resize && moved { Some(false) } else { None };
             let _ = persist_quick_bar_geometry(&handle, auto_height);
-            dock_set_blocking(false);
             QUICK_BAR_TRANSFORM_BUSY.store(false, Ordering::SeqCst);
             let _ = handle.emit("quickbar:transformed", was_resize);
         })
         .map_err(|error| {
             QUICK_BAR_TRANSFORM_BUSY.store(false, Ordering::SeqCst);
-            dock_set_blocking(false);
             {
                 let mut guard = transform_busy().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 *guard = None;
@@ -2666,48 +3030,84 @@ mod tests {
     }
 
     #[test]
-    fn idle_guard_respects_timeout_focus_pointer_and_pause_flags() {
-        let mut snapshot = DockGuardSnapshot {
-            last_activity_ms: 1_000,
-            interacted: false,
-            editing: false,
-            composing: false,
-            dragging: false,
-            menu_open: false,
-            blocking: false,
-            has_content: false,
-        };
-        // 手动启动后从未操作过的空白窗口：即使系统初始焦点仍在窗口，30 秒后也收起。
-        assert!(!should_auto_collapse_idle(&snapshot, 30_999, 30_000, true, false));
-        assert!(should_auto_collapse_idle(&snapshot, 31_000, 30_000, true, false));
-        // 鼠标进入窗口不收起；失焦时到点收起。
-        assert!(!should_auto_collapse_idle(&snapshot, 40_000, 30_000, true, true));
-        assert!(should_auto_collapse_idle(&snapshot, 40_000, 30_000, false, false));
-        // 用户已交互且仍聚焦：不收起。
-        snapshot.interacted = true;
-        assert!(!should_auto_collapse_idle(&snapshot, 40_000, 30_000, true, false));
-        // 有内容时聚焦不收起，失焦且鼠标在外仍可收起。
-        snapshot.has_content = true;
-        assert!(!should_auto_collapse_idle(&snapshot, 40_000, 30_000, true, false));
-        assert!(should_auto_collapse_idle(&snapshot, 40_000, 30_000, false, false));
-        // 编辑/组词/拖动/菜单/阻塞期间暂停计时。
-        for flag in 0..5 {
-            let mut paused = snapshot.clone();
-            paused.interacted = false;
-            paused.has_content = false;
-            match flag {
-                0 => paused.editing = true,
-                1 => paused.composing = true,
-                2 => paused.dragging = true,
-                3 => paused.menu_open = true,
-                _ => paused.blocking = true,
-            }
-            assert!(paused.paused());
-            assert!(!should_auto_collapse_idle(&paused, 60_000, 30_000, false, false));
-        }
-        // 仅手动（timeout=0）永不自动收起。
-        assert!(!should_auto_collapse_idle(&snapshot, 999_999, 0, false, false));
-        // 空闲超时可读取设置：10/30/60/0。
+    fn auto_collapse_waits_for_settle_and_never_collapses_while_any_app_window_focused() {
+        let mut runtime = DockRuntime::default();
+        runtime.note_leave_observed(1_000);
+        // 失焦后 60ms 内只复核，不立即收起，避免把内部焦点交接当成离开。
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 1_030, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        // 聚焦期间空白窗口也不再自动收起（取消旧例外）。
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 5_000, true, false),
+            AutoCollapseOutcome::Idle
+        );
+        assert_eq!(runtime.pending_away_since, None);
+        // 重新离开：从短复核确认后立即请求收边，120ms 内完成判定（<=200ms）。
+        runtime.note_leave_observed(6_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 6_060, false, false),
+            AutoCollapseOutcome::Request(1)
+        );
+        // 未确认前不重复请求。
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 6_100, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        // 返回应用时取消未完成请求并清空跟踪。
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 6_120, true, false),
+            AutoCollapseOutcome::Cancelled(1)
+        );
+        assert_eq!(runtime.pending_collapse, None);
+        assert_eq!(runtime.away_since, None);
+    }
+
+    #[test]
+    fn delayed_collapse_counts_from_confirmed_leave_ignores_pointer_and_restarts_after_return() {
+        let mut runtime = DockRuntime::default();
+        runtime.note_leave_observed(1_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Delayed(10_000), 1_060, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        // 从确认离开的时刻（1060）起算完整 10 秒；鼠标停在侧栏上也不重置倒计时。
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Delayed(10_000), 11_059, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Delayed(10_000), 11_060, false, false),
+            AutoCollapseOutcome::Request(1)
+        );
+        // 倒计时内返回：取消并清空；下次离开重新计完整 10 秒。
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Delayed(10_000), 12_000, true, false),
+            AutoCollapseOutcome::Cancelled(1)
+        );
+        assert_eq!(runtime.away_since, None);
+        runtime.note_leave_observed(20_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Delayed(10_000), 20_060, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Delayed(10_000), 25_000, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Delayed(10_000), 30_060, false, false),
+            AutoCollapseOutcome::Request(2)
+        );
+        // 仅手动永不自动收起。
+        let mut manual = DockRuntime::default();
+        manual.note_leave_observed(0);
+        assert_eq!(
+            evaluate_auto_collapse(&mut manual, IdleCollapseMode::Manual, 999_999, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        // 读取设置：默认 30 秒，10/30/60 与旧 0 兼容。
         let dir = tempdir().unwrap();
         let db = Database::open(dir.path().join("t.db"), dir.path()).unwrap();
         assert_eq!(idle_collapse_timeout_ms(&db), 30_000);
@@ -2715,6 +3115,187 @@ mod tests {
         assert_eq!(idle_collapse_timeout_ms(&db), 10_000);
         db.set_setting("s2", "app.idle_collapse_sec", "\"manual\"").unwrap();
         assert_eq!(idle_collapse_timeout_ms(&db), 0);
+        db.set_setting("s3", "app.idle_collapse_sec", "0").unwrap();
+        assert_eq!(idle_collapse_mode(&db), IdleCollapseMode::Manual);
+        db.set_setting("s4", "app.idle_collapse_sec", "60").unwrap();
+        assert_eq!(idle_collapse_timeout_ms(&db), 60_000);
+    }
+
+    #[test]
+    fn released_handle_cannot_resume_during_a_different_drag() {
+        let mut runtime = DockRuntime::default();
+        runtime.begin_defer("main-dock", DockDeferKind::Dragging, "old");
+        assert!(runtime.handle_drag_active("old"));
+        runtime.end_defer("main-dock", "old");
+        runtime.begin_defer("main-dock", DockDeferKind::Dragging, "new");
+        runtime.begin_defer("quick-bar", DockDeferKind::Dragging, "other");
+        assert!(!runtime.handle_drag_active("old"));
+        assert!(!runtime.handle_drag_active("other"));
+        assert!(runtime.handle_drag_active("new"));
+    }
+
+    #[test]
+    fn real_temporary_operations_defer_collapse_per_window_and_token_without_stale_locks() {
+        let mut runtime = DockRuntime::default();
+        runtime.begin_defer("main-dock", DockDeferKind::Composing, "compose-1");
+        runtime.begin_defer("main-dock", DockDeferKind::FileDialog, "file-1");
+        runtime.begin_defer("quick-bar", DockDeferKind::Dragging, "drag-qb");
+        assert!(runtime.has_defers());
+        assert_eq!(runtime.active_defer_count(), 3);
+        assert!(runtime.has_kind(DockDeferKind::Composing));
+        assert!(runtime.has_kind(DockDeferKind::FileDialog));
+        assert!(runtime.has_kind(DockDeferKind::Dragging));
+        assert!(!runtime.has_kind(DockDeferKind::Screenshot));
+
+        // 延后/推迟期间不开始离开计时，也不发出收边请求。
+        runtime.note_leave_observed(1_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 2_000, false, true),
+            AutoCollapseOutcome::Idle
+        );
+        assert_eq!(runtime.pending_away_since, None);
+        assert_eq!(runtime.away_since, None);
+
+        // 旧令牌/重复结束不会释放新的操作；按窗口分别记录。
+        assert!(!runtime.end_defer("main-dock", "compose-old"));
+        assert!(runtime.end_defer("main-dock", "compose-1"));
+        assert!(runtime.has_defers());
+        // 窗口销毁只释放该窗口的操作，不影响其它窗口。
+        runtime.forget_window("quick-bar");
+        assert_eq!(runtime.active_defer_count(), 1);
+        assert!(runtime.has_kind(DockDeferKind::FileDialog));
+        assert!(runtime.end_defer("main-dock", "file-1"));
+        assert!(!runtime.has_defers());
+        // 重复结束无副作用。
+        assert!(!runtime.end_defer("main-dock", "file-1"));
+        // 释放后重新核对：从释放后的观察点重新经过短复核。
+        runtime.note_leave_observed(5_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 5_030, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 5_060, false, false),
+            AutoCollapseOutcome::Request(1)
+        );
+        // 仅重组词不会写旧 editing/menu/hasContent 阻塞标记。
+        let snapshot = snapshot_runtime(&runtime);
+        assert!(!snapshot.editing && !snapshot.menu_open && !snapshot.has_content);
+        assert!(!snapshot.paused());
+    }
+
+    #[test]
+    fn manual_expand_activation_grace_and_deferred_retry_prevent_immediate_recollapse() {
+        let mut runtime = DockRuntime::default();
+        runtime.activation_pending_since = Some(10_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 10_300, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        // 窗口在宽限内激活：清除等待标记，随后离开才正常开始计时。
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 10_320, true, false),
+            AutoCollapseOutcome::Idle
+        );
+        assert_eq!(runtime.activation_pending_since, None);
+        // 宽限过期仍未激活时才进入离开观察。
+        runtime.activation_pending_since = Some(20_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 21_000, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 21_060, false, false),
+            AutoCollapseOutcome::Request(1)
+        );
+        // 草稿写入失败抑制自动重复请求，直到返回应用/显式重试。
+        runtime.pending_collapse = None;
+        runtime.suppress_retry = true;
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 22_000, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        assert_eq!(runtime.pending_collapse, None);
+        evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 22_100, true, false);
+        assert!(!runtime.suppress_retry);
+        // 请求超时后允许重新请求，避免旧 IPC 永久卡死。
+        runtime.note_leave_observed(30_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 30_060, false, false),
+            AutoCollapseOutcome::Request(2)
+        );
+        assert_eq!(
+            evaluate_auto_collapse(
+                &mut runtime,
+                IdleCollapseMode::Instant,
+                30_060 + COLLAPSE_ACK_TIMEOUT_MS,
+                false,
+                false
+            ),
+            AutoCollapseOutcome::Request(3)
+        );
+    }
+
+    #[test]
+    fn legacy_activity_report_is_ignored_and_never_blocks_collapse() {
+        // 旧前端/旧 IPC 上报 editing/menu/blocking/hasContent 等标记不再影响收边判定。
+        let snapshot = dock_report_activity(DockActivityInput {
+            activity: Some(true),
+            editing: Some(true),
+            composing: Some(true),
+            dragging: Some(true),
+            menu_open: Some(true),
+            blocking: Some(true),
+            has_content: Some(true),
+        });
+        assert!(!snapshot.paused());
+        assert_eq!(snapshot.active_defers, 0);
+        assert!(!snapshot.editing && !snapshot.menu_open && !snapshot.has_content);
+        // 临时操作开始后已有收边请求被取消；结束后重新从当前时刻核对前台。
+        let mut runtime = DockRuntime::default();
+        runtime.note_leave_observed(1_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 1_060, false, false),
+            AutoCollapseOutcome::Request(1)
+        );
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 1_080, false, true),
+            AutoCollapseOutcome::Cancelled(1)
+        );
+        runtime.note_leave_observed(2_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 2_060, false, false),
+            AutoCollapseOutcome::Request(2)
+        );
+        // 手动切换为仅手动时取消未确认请求。
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Manual, 2_100, false, false),
+            AutoCollapseOutcome::Cancelled(2)
+        );
+        assert_eq!(runtime.pending_collapse, None);
+    }
+
+    #[test]
+    fn handle_drag_target_uses_pointer_snapshot_and_clamps_to_work_area() {
+        let area = WorkArea { x: 0.0, y: 0.0, width: 1920.0, height: 1040.0 };
+        let rect = dock_collapsed_rect(&area);
+        // 指针逻辑 y=600、抓取偏移 24 → 窗口顶部 576，比例 576/(1040-96)=0.61017。
+        let (y, fraction) = handle_y_from_pointer(&area, &rect, 600.0, 24.0);
+        assert!((y - 576.0).abs() < 1e-9);
+        assert!((fraction - 576.0 / 944.0).abs() < 1e-9);
+        // 拖出屏幕上下边界时夹在工作区内，不丢失 12×96 拉手尺寸。
+        let (top, top_fraction) = handle_y_from_pointer(&area, &rect, -500.0, 24.0);
+        assert_eq!(top, 0.0);
+        assert_eq!(top_fraction, 0.0);
+        let (bottom, bottom_fraction) = handle_y_from_pointer(&area, &rect, 5_000.0, 24.0);
+        assert_eq!(bottom, 1040.0 - 96.0);
+        assert_eq!(bottom_fraction, 1.0);
+        // 副屏负 y 工作区同样正确。
+        let left = WorkArea { x: -1920.0, y: -200.0, width: 1600.0, height: 900.0 };
+        let left_rect = dock_collapsed_rect(&left);
+        let (left_y, left_fraction) = handle_y_from_pointer(&left, &left_rect, 100.0, 10.0);
+        assert_eq!(left_y, 90.0);
+        assert_eq!(left_fraction, (90.0 - (-200.0)) / (900.0 - 96.0));
     }
 
     #[test]
@@ -2824,29 +3405,16 @@ mod tests {
         db.set_setting("i4", "app.idle_collapse_sec", "\"10\"").unwrap();
         assert_eq!(idle_collapse_mode(&db), IdleCollapseMode::Delayed(10_000));
 
-        // 立即收边：离开应用（无星便签窗口聚焦）且未处于内部交互/编辑/截图等状态。
-        let mut snapshot = DockGuardSnapshot {
-            last_activity_ms: 1,
-            interacted: true,
-            editing: false,
-            composing: false,
-            dragging: false,
-            menu_open: false,
-            blocking: false,
-            has_content: true,
-        };
-        assert!(!should_collapse_on_app_leave(&snapshot, true));
-        assert!(should_collapse_on_app_leave(&snapshot, false));
-        snapshot.editing = true;
-        assert!(!should_collapse_on_app_leave(&snapshot, false));
-        snapshot.editing = false;
-        snapshot.blocking = true;
-        assert!(!should_collapse_on_app_leave(&snapshot, false));
-        snapshot.blocking = false;
-        snapshot.menu_open = true;
-        assert!(!should_collapse_on_app_leave(&snapshot, false));
-        snapshot.menu_open = false;
-        snapshot.composing = true;
-        assert!(!should_collapse_on_app_leave(&snapshot, false));
+        // 旧编辑/菜单/阻塞/内容标记不再阻止离开：只有真实临时操作令牌才推迟收边。
+        let idle = DockRuntime::default();
+        let snapshot = snapshot_runtime(&idle);
+        assert!(!snapshot.paused());
+        assert!(!snapshot.editing && !snapshot.menu_open && !snapshot.has_content && !snapshot.blocking);
+        let mut composing = DockRuntime::default();
+        composing.begin_defer("main-dock", DockDeferKind::Composing, "ime-1");
+        let snapshot = snapshot_runtime(&composing);
+        assert!(snapshot.paused());
+        assert!(snapshot.composing);
+        assert!(!snapshot.dragging && !snapshot.blocking);
     }
 }

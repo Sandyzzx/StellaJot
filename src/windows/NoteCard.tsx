@@ -54,7 +54,7 @@ import {
   undoOperation,
 } from "../lib/errors";
 import { formatDateTime } from "../lib/format";
-import { reportDockActivity } from "../lib/dock";
+import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { defaultColorConfig, resolveColorDef, type ColorConfig } from "../lib/colors";
 import { ColorPicker } from "../components/ColorPicker";
 
@@ -217,6 +217,9 @@ export function NoteCard({
   const aiModeRef = useRef(aiMode);
   const dirtyRef = useRef(false);
   const composingRef = useRef(false);
+  const compositionDeferRef = useRef<DockDeferHandle | null>(null);
+  const screenshotDeferRef = useRef<DockDeferHandle | null>(null);
+  const fileDialogReleaseRef = useRef<(() => void) | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const maxTimerRef = useRef<number | null>(null);
   const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -676,6 +679,13 @@ export function NoteCard({
   useEffect(() => {
     return () => {
       clearTimers();
+      compositionDeferRef.current?.end();
+      compositionDeferRef.current = null;
+      screenshotDeferRef.current?.end();
+      screenshotDeferRef.current = null;
+      const releaseFile = fileDialogReleaseRef.current;
+      fileDialogReleaseRef.current = null;
+      releaseFile?.();
       const currentNote = noteRef.current;
       if (currentNote && dirtyRef.current && !conflictRef.current) {
         const draft = draftRef.current;
@@ -725,6 +735,9 @@ export function NoteCard({
     return ()=>{void listener.then(off=>off())};
   },[standalone,closeCard]);
   const flushOnBlur = () => {
+    composingRef.current = false;
+    compositionDeferRef.current?.end();
+    compositionDeferRef.current = null;
     if (conflictRef.current) return;
     const last = lastSavedRef.current;
     if (last && last.title === titleRef.current && last.body === bodyRef.current) return;
@@ -1396,7 +1409,9 @@ export function NoteCard({
   );
 
   const startNoteScreenshot = useCallback(async () => {
-    reportDockActivity({ blocking: true });
+    screenshotDeferRef.current?.end();
+    const screenshotDefer = beginDockDefer("screenshot");
+    screenshotDeferRef.current = screenshotDefer;
     try {
       const dataUrl = await api.captureRegion();
       if (dataUrl) {
@@ -1408,7 +1423,8 @@ export function NoteCard({
     } catch (err) {
       show("截图失败", { tone: "error", detail: errorText(err) });
     } finally {
-      reportDockActivity({ blocking: false });
+      screenshotDefer.end();
+      if (screenshotDeferRef.current === screenshotDefer) screenshotDeferRef.current = null;
     }
   }, [show, uploadDataUrlToNote]);
 
@@ -1801,10 +1817,15 @@ export function NoteCard({
           onBlur={flushOnBlur}
           onCompositionStart={() => {
             composingRef.current = true;
+            if (!compositionDeferRef.current) {
+              compositionDeferRef.current = beginDockDefer("composing");
+            }
             clearTimers();
           }}
           onCompositionEnd={() => {
             composingRef.current = false;
+            compositionDeferRef.current?.end();
+            compositionDeferRef.current = null;
             setComposeTick((tick) => tick + 1);
           }}
         />
@@ -1963,12 +1984,18 @@ export function NoteCard({
             aria-label="选择本地图片"
             title="选择本地图片"
             onClick={() => {
-              reportDockActivity({ blocking: true, menuOpen: false });
+              const previousRelease = fileDialogReleaseRef.current;
+              fileDialogReleaseRef.current = null;
+              previousRelease?.();
+              const fileDefer = beginDockDefer("file_dialog");
               const release = () => {
-                reportDockActivity({ blocking: false });
-                window.removeEventListener("focus", release);
+                fileDefer.end();
+                window.removeEventListener("focus", onWindowFocus);
+                if (fileDialogReleaseRef.current === release) fileDialogReleaseRef.current = null;
               };
-              window.addEventListener("focus", release, { once: true });
+              const onWindowFocus = () => release();
+              fileDialogReleaseRef.current = release;
+              window.addEventListener("focus", onWindowFocus, { once: true });
               noteFileInputRef.current?.click();
             }}
           >
@@ -1983,6 +2010,9 @@ export function NoteCard({
           className="visually-hidden"
           aria-label="上传本地图片"
           onChange={(event) => {
+            const releaseFile = fileDialogReleaseRef.current;
+            fileDialogReleaseRef.current = null;
+            releaseFile?.();
             const files = Array.from(event.target.files ?? []);
             event.target.value = "";
             if (files.length > 0) void uploadFiles(files);

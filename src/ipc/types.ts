@@ -457,6 +457,15 @@ export interface DockGuardSnapshot {
   menuOpen: boolean;
   blocking: boolean;
   hasContent: boolean;
+  deferred?: boolean;
+  activeDefers?: number;
+}
+
+/** 只有真实临时操作会推迟离开收边；普通编辑/菜单/设置页不阻止离开。 */
+export type DockDeferKind = "composing" | "file_dialog" | "screenshot" | "dragging";
+
+export interface DockCollapseRequest {
+  requestId: number;
 }
 
 export interface AutostartStatus {
@@ -542,7 +551,9 @@ export type DomainEventName =
   | "reminder:changed"
   | "reminder:show"
   | "reminder:locate"
-  | "dock:collapsed";
+  | "dock:collapsed"
+  | "dock:collapse-prepare"
+  | "dock:collapse-cancelled";
 
 /** 到期/错过的本地提醒（`check_due_reminders` 返回与 `reminder:due` 事件载荷元素）。 */
 export interface DueReminder {

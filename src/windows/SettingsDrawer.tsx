@@ -24,6 +24,8 @@ import { formatBytes, formatDateTime } from "../lib/format";
 
 export interface SettingsDrawerProps {
   open: boolean;
+  /** 主面板收边隐藏时保持挂载但暂停全局 Esc 关闭等交互。 */
+  suspended?: boolean;
   onClose: () => void;
   settings?: SettingEntry[];
   aiMode?: AiMode;
@@ -73,6 +75,7 @@ function asAiMode(value: unknown): AiMode {
 
 export function SettingsDrawer({
   open,
+  suspended = false,
   onClose,
   settings,
   aiMode,
@@ -212,7 +215,7 @@ export function SettingsDrawer({
   }, [open]);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || suspended) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
@@ -221,7 +224,7 @@ export function SettingsDrawer({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, onClose]);
+  }, [open, suspended, onClose]);
 
   if (!open) return null;
 
@@ -675,6 +678,12 @@ export function SettingsDrawer({
       : idleSetting === "manual" || Number(idleSetting ?? 30) <= 0
         ? "manual"
         : String(Number(idleSetting ?? 30));
+  const idleDescription =
+    idleValue === "instant"
+      ? "点到其他应用或桌面就收起，未写完的内容会留在草稿中。"
+      : idleValue === "manual"
+        ? "点击右上角收起按钮，或按 Esc 逐层退出。"
+        : `离开星便签 ${idleValue === "60" ? "1 分钟" : `${idleValue} 秒`}后收起，期间回来会取消计时。`;
   const storedTheme = String(map["window.theme"] ?? "");
   const currentTheme =
     storedTheme === "starry" || storedTheme === "pine" || storedTheme === "mist" || storedTheme === "dusk"
@@ -813,9 +822,9 @@ export function SettingsDrawer({
               {autostartNote ?? autostart?.message ?? "开启后登录时静默出现右侧拉手；手动启动或再次点击程序图标会展开已有窗口。"}
             </p>
             <label className="field-row">
-              <span>空闲自动收边</span>
+              <span>离开星便签后收起</span>
               <select
-                aria-label="空闲自动收边"
+                aria-label="离开星便签后收起"
                 value={idleValue}
                 onChange={(event) =>
                   void updateSetting(
@@ -835,9 +844,8 @@ export function SettingsDrawer({
                 <option value="manual">仅手动</option>
               </select>
             </label>
-            <p className="field-hint">
-              默认 30 秒：鼠标离开且窗口失去焦点后连续无交互才收起；「立即（0 秒）」在点桌面/Alt+Tab
-              离开应用后 200 ms 内开始收边，输入中或打开设置、日期面板、文件选择器、截图与提醒窗时不误收。旧版 0 / 仅手动仍表示仅手动。
+            <p className="field-hint" role="status">
+              {idleDescription}
             </p>
             <div className="button-row">
               <button type="button" className="btn tiny" onClick={() => void resetDockWidth()}>
@@ -885,17 +893,13 @@ export function SettingsDrawer({
               </select>
             </label>
             <p className="field-hint">
-              每种颜色可命名并拖动排序；标签引用稳定的颜色 ID，改名全局生效，不把标签写进正文。仅显示颜色时，悬停、键盘聚焦与读屏仍可读到名称。
+              每种颜色可命名并拖动左侧拖动柄排序；标签引用稳定的颜色 ID，改名全局生效，不把标签写进正文。仅显示颜色时，悬停、键盘聚焦与读屏仍可读到名称。
             </p>
             <ul className="color-settings-list" aria-label="颜色列表">
               {colorPalette.map((item, index) => (
                 <li
                   key={item.id}
                   className="color-settings-row"
-                  draggable
-                  onDragStart={() => {
-                    dragColorIndex.current = index;
-                  }}
                   onDragOver={(event) => event.preventDefault()}
                   onDrop={(event) => {
                     event.preventDefault();
@@ -903,7 +907,27 @@ export function SettingsDrawer({
                   }}
                   data-color-id={item.id}
                 >
-                  <span className="color-drag-handle" aria-hidden="true" title="拖动排序">
+                  <span
+                    className="color-drag-handle"
+                    aria-hidden="true"
+                    title="拖动排序"
+                    draggable
+                    onDragStart={(event) => {
+                      dragColorIndex.current = index;
+                      event.stopPropagation();
+                      if (event.dataTransfer) {
+                        event.dataTransfer.effectAllowed = "move";
+                        try {
+                          event.dataTransfer.setData("text/plain", item.id);
+                        } catch {
+                          // 测试环境无 dataTransfer 时忽略
+                        }
+                      }
+                    }}
+                    onDragEnd={() => {
+                      dragColorIndex.current = null;
+                    }}
+                  >
                     ⋮⋮
                   </span>
                   <span className="color-dot" style={{ background: item.hex }} aria-hidden="true" />
@@ -916,7 +940,6 @@ export function SettingsDrawer({
                       if (event.key === "Enter") event.currentTarget.blur();
                     }}
                   />
-                  <span className="color-id-hint">#{item.name || item.id}</span>
                   <div className="color-order-buttons">
                     <button
                       type="button"
@@ -1080,16 +1103,17 @@ export function SettingsDrawer({
                   value={providerPreset}
                   onChange={(event) => applyProviderPreset(event.target.value)}
                 >
-                  <option value="deepseek">DeepSeek 官方（api.deepseek.com）</option>
-                  <option value="opencode-go">OpenCode Go（opencode.ai/zen/go/v1）</option>
+                  <option value="deepseek">DeepSeek 官方</option>
+                  <option value="opencode-go">OpenCode Go</option>
                   <option value="custom">自定义 OpenAI 兼容</option>
                 </select>
               </label>
               <p className="field-hint">
-                快捷预设：DeepSeek 官方 / OpenCode Go / 自定义 OpenAI 兼容；OpenCode Go 会自动附加
-                x-opencode-session 标记，支持 /zen/go/v1 与 /inference/go/openai/v1 等地址。
+                {providerPreset === "opencode-go"
+                  ? "OpenCode Go 会自动附加 x-opencode-session 标记，支持 /zen/go/v1 与 /inference/go/openai/v1 等地址。"
+                  : "选择预设后会自动填入服务地址，也可以手动修改。"}
               </p>
-              <label className="field-row">
+              <label className="field-row field-row-stack">
                 <span>Base URL</span>
                 <input
                   aria-label="Base URL"
@@ -1103,26 +1127,29 @@ export function SettingsDrawer({
                 />
               </label>
               <div className="model-field">
-                <label className="field-row">
-                  <span>模型名</span>
-                  <input
-                    aria-label="模型名"
-                    placeholder="deepseek-flash"
-                    value={aiModel}
-                    onChange={(event) => setAiModel(event.target.value)}
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="btn tiny"
-                  disabled={aiBusy || modelsBusy || !aiBaseUrl.trim() || !hasUsableKey}
-                  onClick={() => void handleListAiModels()}
-                >
-                  {modelsBusy ? "获取中…" : "获取模型列表"}
-                </button>
+                <div className="model-field-head">
+                  <label className="field-label" htmlFor="ai-model-name">
+                    模型名
+                  </label>
+                  <button
+                    type="button"
+                    className="btn tiny model-list-btn"
+                    disabled={aiBusy || modelsBusy || !aiBaseUrl.trim() || !hasUsableKey}
+                    onClick={() => void handleListAiModels()}
+                  >
+                    {modelsBusy ? "获取中…" : "获取模型列表"}
+                  </button>
+                </div>
+                <input
+                  id="ai-model-name"
+                  aria-label="模型名"
+                  placeholder="deepseek-flash"
+                  value={aiModel}
+                  onChange={(event) => setAiModel(event.target.value)}
+                />
               </div>
               {modelOptions.length > 0 ? (
-                <label className="field-row">
+                <label className="field-row field-row-stack">
                   <span>可选模型</span>
                   <select
                     aria-label="可用模型"
@@ -1146,18 +1173,14 @@ export function SettingsDrawer({
                   {modelsNote.text}
                 </p>
               ) : null}
-              <label className="field-row">
+              <label className="field-row field-row-stack">
                 <span>API Key（仅写入系统凭据库）</span>
                 <input
                   type="password"
                   aria-label="API Key"
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder={
-                    aiConfigured
-                      ? `已保存 ${aiMaskedKey}；输入新 Key 可替换`
-                      : "输入 API Key（不会回显，也不写入 SQLite）"
-                  }
+                  placeholder={aiConfigured ? "输入新 Key 可替换" : "输入 API Key"}
                   value={aiKeyInput}
                   onChange={(event) => setAiKeyInput(event.target.value)}
                 />
@@ -1377,7 +1400,7 @@ export function SettingsDrawer({
               <p className="field-hint">
                 恢复只接受非活动数据目录（不能覆盖正在使用的目录）；恢复完成后需重启并在下次启动前切换数据目录。
               </p>
-              <label className="field-row">
+              <label className="field-row field-row-stack">
                 <span>备份目录</span>
                 <input
                   aria-label="备份目录"
@@ -1386,7 +1409,7 @@ export function SettingsDrawer({
                   onChange={(event) => setBackupDir(event.target.value)}
                 />
               </label>
-              <label className="field-row">
+              <label className="field-row field-row-stack">
                 <span>恢复目标目录</span>
                 <input
                   aria-label="恢复目标目录"
@@ -1418,7 +1441,7 @@ export function SettingsDrawer({
               <p className="field-hint warn-text">
                 导出为明文 Markdown 与相对路径附件；勾选「包含仅本地记录」会把仅本地内容也写出，存在外泄风险。
               </p>
-              <label className="field-row">
+              <label className="field-row field-row-stack">
                 <span>导出目录</span>
                 <input
                   aria-label="导出目录"

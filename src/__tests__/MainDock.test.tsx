@@ -88,7 +88,11 @@ function setupMocks(overrides: Record<string, unknown> = {}) {
     getDockCollapsed: vi.fn().mockResolvedValue(false),
     dockCollapseRight: vi.fn().mockResolvedValue(undefined),
     dockMoveHandle: vi.fn().mockResolvedValue(undefined),
+    dockCancelHandleMove: vi.fn().mockResolvedValue(undefined),
     dockExpandRight: vi.fn().mockResolvedValue(undefined),
+    dockDeferBegin: vi.fn().mockResolvedValue(undefined),
+    dockDeferEnd: vi.fn().mockResolvedValue(undefined),
+    dockCollapseAck: vi.fn().mockResolvedValue(false),
     dockReportActivity: vi.fn().mockResolvedValue({}),
     hideMainDock: vi.fn().mockResolvedValue(undefined),
     exportToday: vi.fn().mockResolvedValue({ path: "today.md", count: 1, skipped: 0 }),
@@ -590,7 +594,7 @@ describe("MainDock v1.3 阶段 A", () => {
     expect(await screen.findByLabelText("快捷输入")).toBeInTheDocument();
   });
 
-  it("缩边拉手点击展开，拖动超过 5px 才移动且不误触展开，位置记忆后释放", async () => {
+  it("缩边拉手点击展开；超过 5px 且左键仍按下才拖动，松手保存一次并释放保护", async () => {
     const { mocks } = setupMocks();
     const user = userEvent.setup();
     render(<MainDock aiMode="local" />);
@@ -602,21 +606,39 @@ describe("MainDock v1.3 阶段 A", () => {
     expect(document.documentElement).toHaveAttribute("data-dock-collapsed", "true");
     const handle = screen.getByRole("button", { name: "展开主面板" });
     (handle as HTMLElement & { setPointerCapture: (id: number) => void }).setPointerCapture = vi.fn();
-    const pointer = (type: string, screenY: number) => {
-      const event = new MouseEvent(type, { bubbles: true, button: 0, clientY: 12, screenY });
+    (handle as HTMLElement & { hasPointerCapture: (id: number) => boolean }).hasPointerCapture = vi.fn(() => false);
+    (handle as HTMLElement & { releasePointerCapture: (id: number) => void }).releasePointerCapture = vi.fn();
+    const pointer = (type: string, screenY: number, buttons = 1) => {
+      const event = new MouseEvent(type, { bubbles: true, button: 0, buttons, clientY: 12, screenY });
       Object.defineProperties(event, {
         pointerId: { value: 7 },
         isPrimary: { value: true },
       });
       fireEvent(handle, event);
     };
+    // 未按下左键仅移动：绝不移动窗口
+    pointer("pointermove", 260, 0);
+    expect(mocks.dockMoveHandle).not.toHaveBeenCalled();
     pointer("pointerdown", 200);
+    expect(mocks.dockDeferBegin).toHaveBeenCalledWith("dragging", expect.any(String));
     pointer("pointermove", 203);
     expect(mocks.dockMoveHandle).not.toHaveBeenCalled();
     pointer("pointermove", 220);
-    await waitFor(() => expect(mocks.dockMoveHandle).toHaveBeenCalledWith(12, false));
-    pointer("lostpointercapture", 220);
-    await waitFor(() => expect(mocks.dockMoveHandle).toHaveBeenLastCalledWith(12, true));
+    await waitFor(() =>
+      expect(mocks.dockMoveHandle).toHaveBeenCalledWith(12, false, 220, expect.any(String)),
+    );
+    const gestureId = mocks.dockMoveHandle.mock.calls[0]?.[3];
+    pointer("pointerup", 226, 0);
+    await waitFor(() =>
+      expect(mocks.dockMoveHandle).toHaveBeenLastCalledWith(12, true, 226, gestureId),
+    );
+    expect(mocks.dockDeferEnd).toHaveBeenCalledWith(expect.any(String));
+    // 松手后的丢失捕获/迟到事件不得再次保存
+    pointer("lostpointercapture", 220, 0);
+    await Promise.resolve();
+    expect(
+      mocks.dockMoveHandle.mock.calls.filter((call) => call[1] === true),
+    ).toHaveLength(1);
     fireEvent.click(handle, { detail: 1 });
     expect(mocks.dockExpandRight).not.toHaveBeenCalled();
 
@@ -626,7 +648,7 @@ describe("MainDock v1.3 阶段 A", () => {
     expect(document.documentElement).not.toHaveAttribute("data-dock-collapsed");
   });
 
-  it("订阅领域事件与 dock:collapsed，并上报空闲收边交互", async () => {
+  it("订阅领域事件与收起确认事件，普通点击不再上报阻塞守卫", async () => {
     const { mocks } = setupMocks();
     const handlers = new Map<string, Array<(payload: unknown) => void>>();
     setEventSubscriber(async (event, handler) => {
@@ -639,6 +661,8 @@ describe("MainDock v1.3 阶段 A", () => {
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalledTimes(1));
     await waitFor(() => {
       expect(Array.from(handlers.keys()).sort()).toEqual([
+        "dock:collapse-cancelled",
+        "dock:collapse-prepare",
         "dock:collapsed",
         "item:changed",
         "note:changed",
@@ -665,11 +689,8 @@ describe("MainDock v1.3 阶段 A", () => {
     });
     await waitFor(() => expect(mocks.todayView.mock.calls.length).toBeGreaterThan(before));
     fireEvent.pointerDown(document.body);
-    await waitFor(() =>
-      expect(mocks.dockReportActivity).toHaveBeenCalledWith(
-        expect.objectContaining({ activity: true }),
-      ),
-    );
+    await Promise.resolve();
+    expect(mocks.dockReportActivity).not.toHaveBeenCalled();
   });
 
   it("中文搜索点击便签命中直接原位打开编辑，不再弹出旧详情页", async () => {

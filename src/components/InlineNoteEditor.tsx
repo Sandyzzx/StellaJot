@@ -15,7 +15,7 @@ import {
 } from "../lib/colors";
 import { errorText, extractImageFiles, isIpcCode, parseJsonSafe, readFileAsDataUrl } from "../lib/errors";
 import { clipboardImageName } from "../lib/errors";
-import { reportDockActivity } from "../lib/dock";
+import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { clearEmergencyDraft, loadEmergencyDraft, saveEmergencyDraft } from "../lib/emergencyDraft";
 import { relativeDayLabel, todayIso } from "../lib/format";
 import { toolbarDensity, useElementWidth } from "../lib/useContainerWidth";
@@ -31,6 +31,9 @@ export interface InlineNoteEditorProps {
   onClose: () => void;
   onChanged: () => void | Promise<void>;
   onDraftChanged?: () => void;
+  onDraftStatusChange?: (savedOk: boolean) => void;
+  /** 主面板收边隐藏时只收起临时弹层，保留正文、光标与草稿现场。 */
+  suspended?: boolean;
   onSaved: (note: Note, operationId: string, options?: { overwrite?: boolean }) => void;
   onDeleteUndo?: (operationId: string) => void;
 }
@@ -84,6 +87,8 @@ export function InlineNoteEditor({
   onClose,
   onChanged,
   onDraftChanged,
+  onDraftStatusChange,
+  suspended = false,
   onSaved,
   onDeleteUndo,
 }: InlineNoteEditorProps) {
@@ -130,6 +135,13 @@ export function InlineNoteEditor({
   const screenshotActiveRef = useRef(false);
   const filePickerActiveRef = useRef(false);
   const uploadingRef = useRef(0);
+  const compositionDeferRef = useRef<DockDeferHandle | null>(null);
+  const screenshotDeferRef = useRef<DockDeferHandle | null>(null);
+  const fileDialogReleaseRef = useRef<(() => void) | null>(null);
+  const onDraftChangedRef = useRef(onDraftChanged);
+  const onDraftStatusChangeRef = useRef(onDraftStatusChange);
+  onDraftChangedRef.current = onDraftChanged;
+  onDraftStatusChangeRef.current = onDraftStatusChange;
 
   bodyRef.current = body;
   colorRef.current = color;
@@ -292,7 +304,8 @@ export function InlineNoteEditor({
           flushFailedRef.current = false;
           clearEmergencyDraft(ownerKey);
           setError(null);
-          onDraftChanged?.();
+          onDraftChangedRef.current?.();
+          onDraftStatusChangeRef.current?.(true);
           return saved;
         } catch (err) {
           flushFailedRef.current = true;
@@ -303,12 +316,61 @@ export function InlineNoteEditor({
             baseNoteRef.current.localOnly,
           );
           setError(`草稿保存失败，当前输入已暂存本机并保留：${errorText(err)}`);
+          onDraftStatusChangeRef.current?.(false);
           return draftRef.current;
         }
       });
     },
-    [contextJson, hydrated, onDraftChanged, ownerKey, runChain],
+    [contextJson, hydrated, ownerKey, runChain],
   );
+
+  const releaseFileDialogDefer = useCallback(() => {
+    const release = fileDialogReleaseRef.current;
+    fileDialogReleaseRef.current = null;
+    release?.();
+  }, []);
+
+  // 收边前草稿确认：向主面板收集器回报本次原位编辑是否已落盘。
+  useEffect(() => {
+    const onFlush = (event: Event) => {
+      const detail = (event as CustomEvent<{ tasks?: Array<Promise<boolean>> }>).detail;
+      let settle: (ok: boolean) => void = () => undefined;
+      const done = new Promise<boolean>((resolve) => {
+        settle = resolve;
+      });
+      const task = (async () => {
+        if (!hydrated) return true;
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        const dirty =
+          bodyRef.current !== baseNoteRef.current.body ||
+          colorRef.current !== (baseNoteRef.current.color || NONE_COLOR) ||
+          dayRef.current !== (baseNoteRef.current.day ?? "") ||
+          pendingRef.current.length > 0;
+        if (!draftRef.current && !dirty) return true;
+        await flushDraft(false);
+        return !flushFailedRef.current;
+      })().then(
+        (ok) => {
+          settle(ok);
+          return ok;
+        },
+        () => {
+          settle(false);
+          return false;
+        },
+      );
+      if (detail && Array.isArray(detail.tasks)) {
+        detail.tasks.push(done);
+      } else {
+        void task;
+      }
+    };
+    window.addEventListener("stellajot:flush", onFlush);
+    return () => window.removeEventListener("stellajot:flush", onFlush);
+  }, [flushDraft, hydrated]);
 
   // 停笔 500ms 保存草稿；切卡/卸载时立即落盘
   useEffect(() => {
@@ -332,16 +394,24 @@ export function InlineNoteEditor({
     };
   }, [body, color, day, hydrated, pendingItems.length, flushDraft]);
 
-  // 卸载（切换卡片/收边）时刷盘，除非已保存/放弃
+  // 仅在真正卸载（切换卡片/收边）时刷盘，避免正常重渲染触发清理循环
+  const flushDraftRef = useRef(flushDraft);
+  flushDraftRef.current = flushDraft;
   useEffect(() => {
     return () => {
       if (insertTimerRef.current !== null) window.clearTimeout(insertTimerRef.current);
       if (!closedRef.current && !savedRef.current) {
-        void flushDraft(false).finally(() => onDraftChanged?.());
+        void flushDraftRef.current(false).finally(() => onDraftChangedRef.current?.());
       }
-      reportDockActivity({ editing: false, composing: false, blocking: false, menuOpen: false });
+      compositionDeferRef.current?.end();
+      compositionDeferRef.current = null;
+      screenshotDeferRef.current?.end();
+      screenshotDeferRef.current = null;
+      const releaseFile = fileDialogReleaseRef.current;
+      fileDialogReleaseRef.current = null;
+      releaseFile?.();
     };
-  }, [flushDraft, onDraftChanged]);
+  }, []);
 
   const ensureDraft = useCallback(async (): Promise<Draft> => {
     const existing = draftRef.current;
@@ -443,7 +513,9 @@ export function InlineNoteEditor({
     screenshotActiveRef.current = true;
     setMenuOpen(false);
     setDateOpen(false);
-    reportDockActivity({ blocking: true });
+    screenshotDeferRef.current?.end();
+    const screenshotDefer = beginDockDefer("screenshot");
+    screenshotDeferRef.current = screenshotDefer;
     try {
       const dataUrl = await api.captureRegion();
       if (dataUrl) {
@@ -457,7 +529,8 @@ export function InlineNoteEditor({
     } finally {
       screenshotActiveRef.current = false;
       setBusyImage(false);
-      reportDockActivity({ blocking: false });
+      screenshotDefer.end();
+      if (screenshotDeferRef.current === screenshotDefer) screenshotDeferRef.current = null;
       requestAnimationFrame(() => textareaRef.current?.focus());
     }
   }, [busyImage, uploadInlineDataUrl]);
@@ -529,7 +602,6 @@ export function InlineNoteEditor({
     }
     savingRef.current = true;
     setSaving(true);
-    reportDockActivity({ editing: false, activity: true });
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -576,7 +648,8 @@ export function InlineNoteEditor({
       clearEmergencyDraft(ownerKey);
       setDraft(null);
       setConflict(null);
-      onDraftChanged?.();
+      onDraftChangedRef.current?.();
+      onDraftStatusChangeRef.current?.(true);
       onSaved(updated, opId);
     } catch (err) {
       if (isIpcCode(err, "VERSION_CONFLICT")) {
@@ -860,8 +933,13 @@ export function InlineNoteEditor({
   );
 
   useEffect(() => {
-    reportDockActivity({ menuOpen, editing: hydrated, hasContent: body.trim().length > 0 });
-  }, [menuOpen, hydrated, body]);
+    if (!suspended) return;
+    setMenuOpen(false);
+    setDateOpen(false);
+    composingRef.current = false;
+    compositionDeferRef.current?.end();
+    compositionDeferRef.current = null;
+  }, [suspended]);
 
   const hasAttachments = items.length > 0;
 
@@ -941,7 +1019,6 @@ export function InlineNoteEditor({
           bodyRef.current = value;
           setBody(value);
           setInsertUndo(null);
-          reportDockActivity({ activity: true, editing: true, hasContent: value.trim().length > 0 });
           lastCursorRef.current = {
             start: event.target.selectionStart ?? value.length,
             end: event.target.selectionEnd ?? value.length,
@@ -951,17 +1028,21 @@ export function InlineNoteEditor({
         onKeyUp={(event) => rememberCursor(event.currentTarget)}
         onClick={(event) => rememberCursor(event.currentTarget)}
         onSelect={(event) => rememberCursor(event.currentTarget)}
-        onFocus={() => reportDockActivity({ activity: true, editing: true })}
         onCompositionStart={() => {
           composingRef.current = true;
-          reportDockActivity({ composing: true, editing: true });
+          if (!compositionDeferRef.current) {
+            compositionDeferRef.current = beginDockDefer("composing");
+          }
         }}
         onCompositionEnd={() => {
           composingRef.current = false;
-          reportDockActivity({ composing: false, activity: true, editing: true });
+          compositionDeferRef.current?.end();
+          compositionDeferRef.current = null;
         }}
         onBlur={() => {
-          reportDockActivity({ editing: false, composing: false });
+          composingRef.current = false;
+          compositionDeferRef.current?.end();
+          compositionDeferRef.current = null;
           void flushDraft(false);
         }}
       />
@@ -1004,13 +1085,17 @@ export function InlineNoteEditor({
               setMenuOpen(false);
               setDateOpen(false);
               filePickerActiveRef.current = true;
-              reportDockActivity({ blocking: true, menuOpen: false });
+              releaseFileDialogDefer();
+              const fileDefer = beginDockDefer("file_dialog");
               const release = () => {
+                fileDefer.end();
                 filePickerActiveRef.current = false;
-                reportDockActivity({ blocking: false });
-                window.removeEventListener("focus", release);
+                window.removeEventListener("focus", onWindowFocus);
+                if (fileDialogReleaseRef.current === release) fileDialogReleaseRef.current = null;
               };
-              window.addEventListener("focus", release, { once: true });
+              const onWindowFocus = () => release();
+              fileDialogReleaseRef.current = release;
+              window.addEventListener("focus", onWindowFocus, { once: true });
               fileInputRef.current?.click();
             }}
           >
@@ -1120,6 +1205,7 @@ export function InlineNoteEditor({
           aria-label="上传本地图片"
           accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
           onChange={(event) => {
+            releaseFileDialogDefer();
             const files = Array.from(event.target.files ?? []);
             event.target.value = "";
             if (files.length > 0) void uploadFiles(files);

@@ -190,11 +190,20 @@ describe("A.1 快捷窗与首页统一输入", () => {
     clickSpy.mockRestore();
     await user.click(screen.getByRole("button", { name: "截图" }));
     await waitFor(() => expect(mocks.captureRegion).toHaveBeenCalledTimes(1));
-    // 助手星标带「输入 // 唤醒 AI」提示
+    // A.2：同一控件只保留单一自绘提示，不再同时挂原生 title/data-tip；键盘聚焦立即可见
     const star = screen.getByRole("button", { name: "✦ 助手" });
-    expect(star).toHaveAttribute("title", "输入 // 唤醒 AI");
-    expect(star).toHaveAttribute("data-tip", "输入 // 唤醒 AI");
-    expect(screen.getByRole("button", { name: "截图" })).toHaveAttribute("data-tip", "输入 /. 截图");
+    expect(star).not.toHaveAttribute("title");
+    expect(star).not.toHaveAttribute("data-tip");
+    fireEvent.focus(star);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("输入 //");
+    fireEvent.blur(star);
+    const shot = screen.getByRole("button", { name: "截图" });
+    expect(shot).not.toHaveAttribute("title");
+    expect(shot).not.toHaveAttribute("data-tip");
+    fireEvent.focus(shot);
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("输入 /.");
+    fireEvent.blur(shot);
   });
 
   it("无色 + 四种标签色全部常显、随设置排序、选中外环、长名称用 title/读屏", async () => {
@@ -224,10 +233,14 @@ describe("A.1 快捷窗与首页统一输入", () => {
       "颜色 薄荷绿（#薄荷绿）",
       "颜色 雾蓝（#雾蓝）",
     ]);
-    expect(buttons[1]).toHaveAttribute(
-      "title",
+    expect(buttons[1]).not.toHaveAttribute("title");
+    expect(buttons[1]).not.toHaveAttribute("data-tip");
+    fireEvent.focus(buttons[1]!);
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(
       "#很长很长的自定义标签名称用来核对提示",
     );
+    fireEvent.blur(buttons[1]!);
     // 长名称不进入工具行文本
     expect(picker.textContent).toBe("");
     expect(buttons[0]).toHaveClass("selected");
@@ -778,7 +791,8 @@ describe("A.1 设置顶栏、四主题、提醒音效、版本与推荐宽度", 
     expect(document.querySelector(".settings-drawer .drawer-head .settings-version")).toHaveTextContent("v0.1.7-dev");
     expect(screen.getByRole("button", { name: "关闭设置" })).toHaveClass("settings-close");
     // 旧数字 0 显示为仅手动（不会误显示为立即）
-    expect(screen.getByLabelText("空闲自动收边")).toHaveValue("manual");
+    expect(screen.getByLabelText("离开星便签后收起")).toHaveValue("manual");
+    expect(screen.getByText("点击右上角收起按钮，或按 Esc 逐层退出。")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "星夜奶黄（默认）" })).toBeChecked();
     for (const name of ["松绿", "雾蓝", "暮紫（深色）"]) {
       expect(screen.getByRole("radio", { name })).toBeInTheDocument();

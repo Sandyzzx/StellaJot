@@ -115,7 +115,8 @@ pub async fn capture_region(app: AppHandle, window: tauri::WebviewWindow) -> Res
                 .filter(|(label, w)| label.starts_with("note-win-") && w.is_visible().unwrap_or(false))
                 .map(|(_, w)| w)
                 .collect();
-            crate::window::dock_set_blocking(true);
+            // 截图期间由 RAII 保护推迟自动收边，结束/异常退出自动释放。
+            let _dock_defer = crate::window::begin_system_defer("screenshot", "capture-region");
             // 截图期间临时隐藏主面板/拉手、快捷浮窗、提醒窗与独立便签窗，避免遮挡选区。
             if let Some(w) = &main_dock { let _ = w.hide(); }
             if let Some(w) = &quick_bar { let _ = w.hide(); }
@@ -143,7 +144,7 @@ pub async fn capture_region(app: AppHandle, window: tauri::WebviewWindow) -> Res
                 let _ = window.show();
                 let _ = window.set_focus();
             }
-            crate::window::dock_set_blocking(false);
+            drop(_dock_defer);
             result
         }).await.map_err(|e| ApiError::internal(e.to_string()))?
     }
@@ -152,8 +153,19 @@ pub async fn capture_region(app: AppHandle, window: tauri::WebviewWindow) -> Res
 }
 
 #[tauri::command]
-pub fn dock_move_handle(app: AppHandle, offset: f64, finish: bool) -> Result<()> {
-    crate::window::dock_move_handle(&app, offset, finish)
+pub fn dock_move_handle(
+    app: AppHandle,
+    offset: f64,
+    finish: bool,
+    pointer_y: Option<f64>,
+    gesture_id: Option<String>,
+) -> Result<()> {
+    crate::window::dock_move_handle(&app, offset, finish, pointer_y, gesture_id.as_deref())
+}
+
+#[tauri::command]
+pub fn dock_cancel_handle_move(app: AppHandle, gesture_id: Option<String>) -> Result<()> {
+    crate::window::dock_cancel_handle_move(&app, gesture_id.as_deref())
 }
 
 #[tauri::command]
@@ -1174,10 +1186,37 @@ pub fn get_dock_collapsed(app: AppHandle) -> Result<bool> {
     Ok(crate::window::dock_is_collapsed(&app))
 }
 
-/// 前端上报空闲收边守卫状态（交互/编辑/IME/拖动/菜单/阻塞/是否有内容）。
+/// 旧版活动上报接口（兼容保留）：仅忽略普通编辑/菜单/内容标记，不再参与收边判定。
 #[tauri::command]
 pub fn dock_report_activity(input: DockActivityInput) -> crate::window::DockGuardSnapshot {
     crate::window::dock_report_activity(input)
+}
+
+/// 开始一个按窗口、按令牌记录的真实临时操作（输入法组词/文件选择/截图/拖动）。
+#[tauri::command]
+pub fn dock_defer_begin(window: tauri::WebviewWindow, kind: String, token: String) -> Result<()> {
+    crate::window::dock_defer_begin(window.label(), &kind, &token);
+    Ok(())
+}
+
+/// 结束对应令牌的临时操作；旧/重复令牌不会影响较新的操作，随后重新核对前台。
+#[tauri::command]
+pub fn dock_defer_end(app: AppHandle, window: tauri::WebviewWindow, token: String) -> Result<()> {
+    crate::window::dock_defer_end(window.label(), &token);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(
+            crate::window::FOCUS_SETTLE_MS as u64 + 10,
+        ));
+        let _ = crate::window::maybe_auto_collapse_dock(&handle);
+    });
+    Ok(())
+}
+
+/// 前端完成草稿确认后回复自动收边请求；返回是否真正执行了收边。
+#[tauri::command]
+pub fn dock_collapse_ack(app: AppHandle, request_id: u64, ok: bool) -> Result<bool> {
+    crate::window::dock_collapse_ack(&app, request_id, ok)
 }
 
 /// 登录 Windows 时启动：读取实际注册表项与当前程序路径，返回便携路径失效信息。
