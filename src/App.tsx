@@ -140,6 +140,15 @@ export default function App() {
     reminderSoundSetting === "false" ||
     reminderSoundSetting === 0
   );
+  const completionSoundSetting = readSetting<unknown>(
+    settings,
+    "reminders.complete_sound_enabled",
+    false,
+  );
+  const completionSoundEnabled =
+    completionSoundSetting === true ||
+    completionSoundSetting === "true" ||
+    completionSoundSetting === 1;
 
   const colorConfig = useMemo(() => parseColorConfig(settings), [settings]);
 
@@ -180,7 +189,11 @@ export default function App() {
   if (route.kind === "reminder") {
     return (
       <div className="app-shell reminder-shell">
-        <ReminderWindow soundEnabled={reminderSoundEnabled} reduceMotion={reduceMotion} />
+        <ReminderWindow
+          soundEnabled={reminderSoundEnabled}
+          completionSoundEnabled={completionSoundEnabled}
+          reduceMotion={reduceMotion}
+        />
       </div>
     );
   }
@@ -207,6 +220,7 @@ export default function App() {
         aiMode={aiMode}
         reduceMotion={reduceMotion}
         orbitSeconds={orbitSeconds}
+        completionSoundEnabled={completionSoundEnabled}
         onAiModeChanged={updateAiModeLocal}
         onSettingsChanged={(entries) => setSettings(entries)}
       />

@@ -883,6 +883,46 @@ mod tests {
     }
 
     #[test]
+    fn quick_reminder_cross_day_is_persisted_and_fires_only_once_after_restart() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("quick-cross-day.db");
+        let db = Database::open(&db_path, dir.path()).unwrap();
+        let remind_at = db
+            .local_ms_for_test("2026-12-22", Some("12:00"), "Asia/Shanghai")
+            .unwrap();
+        let item = db
+            .create_item(
+                "quick-cross-day",
+                crate::storage::models::CreateItemInput {
+                    kind: crate::storage::models::ItemKind::Todo,
+                    title: "快捷上午提醒跨日".into(),
+                    plan_day: Some("2026-12-22".into()),
+                    original_day: Some("2026-12-22".into()),
+                    remind_at: Some(remind_at),
+                    tz: "Asia/Shanghai".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(item.remind_at, Some(remind_at));
+        assert!(check_due_reminders(&db, remind_at - 60_000).unwrap().is_empty());
+        assert_eq!(check_due_reminders(&db, remind_at).unwrap().len(), 1);
+        let pending = pending_reminders(&db, remind_at).unwrap();
+        assert_eq!(pending.len(), 1);
+        let key = pending[0].key.clone();
+        // 跨日/重启后仍以 (事项, 提醒时刻) 去重，只能触发一次。
+        drop(db);
+        let db = Database::open(&db_path, dir.path()).unwrap();
+        assert!(check_due_reminders(&db, remind_at + 86_400_000).unwrap().is_empty());
+        assert_eq!(pending_reminders(&db, remind_at + 86_400_000).unwrap().len(), 1);
+        let acked = ack_reminders_display(&db, &[key.clone()], remind_at + 10_000).unwrap();
+        assert_eq!(acked.len(), 1);
+        assert!(resolve_reminder_event(&db, &key, "dismissed").unwrap());
+        assert!(check_due_reminders(&db, remind_at + 2 * 86_400_000).unwrap().is_empty());
+        assert!(unhandled_reminders(&db, remind_at + 2 * 86_400_000).unwrap().is_empty());
+    }
+
+    #[test]
     fn reminder_revalidation_relative_offset_fallback_and_custom_absolute() {
         let dir = tempdir().unwrap();
         let db = Database::open(dir.path().join("rel.db"), dir.path()).unwrap();

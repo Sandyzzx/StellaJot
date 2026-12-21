@@ -1345,8 +1345,10 @@ describe("MainDock 待办「✦ 帮我准备」（含独立待办）", () => {
     installApi(mocks);
     const user = userEvent.setup();
     render(<MainDock aiMode="ondemand" />);
-    const prepButton = await screen.findByRole("button", { name: "帮我准备 独立待办：确认报价单" });
-    expect(prepButton).toHaveTextContent("✦ 帮我准备");
+    const prepTrigger = await screen.findByRole("button", { name: "更多 独立待办：确认报价单" });
+    await user.click(prepTrigger);
+    const prepButton = await screen.findByRole("menuitem", { name: "帮我准备" });
+    expect(prepButton).toHaveTextContent("帮我准备");
     await user.click(prepButton);
 
     await waitFor(() => expect(mocks.agentPrep).toHaveBeenCalledTimes(1));

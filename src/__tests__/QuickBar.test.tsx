@@ -209,7 +209,7 @@ describe("QuickBar 快捷输入（三档 AI 模式 / 靛紫流光 / 防误触）
 
     await user.type(input, "//");
     expect(screen.getByTestId("quickbar-star")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "按原文输入" }));
+    await user.click(screen.getByRole("button", { name: "保留 //" }));
     expect(input.value).toBe("//");
     expect(document.querySelector(".entry")?.getAttribute("data-ai-active")).toBe("false");
     await user.type(input, " 注释");

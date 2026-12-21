@@ -1,7 +1,7 @@
 import {Icon, isTodayExport, exportMessage} from "../components/Tools";
 import { ComposerAttachments } from "../components/ComposerAttachments";
 import { ColorPicker } from "../components/ColorPicker";
-import { ReminderPicker } from "../components/ReminderPicker";
+import { ReminderPicker, type ReminderPickerValue } from "../components/ReminderPicker";
 import {
   useCallback,
   useEffect,
@@ -63,6 +63,14 @@ import {
   undoOperation,
 } from "../lib/errors";
 import { formatDateTime, formatTime, localDateTimeMs, msToIsoDate, relativeDayLabel, todayIso, weekdayLabel } from "../lib/format";
+import {
+  QUICK_REMINDER_PRESETS,
+  formatReminderLabel,
+  matchQuickReminder,
+  quickReminderAt,
+  quickReminderPastHint,
+  type QuickReminderKind,
+} from "../lib/reminders";
 import { detectTypedCommand } from "../lib/commands";
 import { NONE_COLOR, defaultColorConfig, type ColorConfig } from "../lib/colors";
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
@@ -209,6 +217,14 @@ function candidateSummary(candidate: ParsedCandidate): string {
   return [kind, date, time, due, remind].filter(Boolean).join(" · ");
 }
 
+const ASSISTANT_SUGGESTIONS: ReadonlyArray<{ key: string; short: string; label: string }> = [
+  { key: "polish", short: "润色", label: "润色这句话" },
+  { key: "translate", short: "翻译", label: "翻译这段话" },
+  { key: "triage", short: "分拣", label: "分拣这段话" },
+  { key: "recall", short: "找记录", label: "找上周的记录" },
+  { key: "export", short: "导出", label: "导出今日便签 md" },
+];
+
 function CalendarGlyph() {
   return (
     <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true" focusable="false">
@@ -226,7 +242,9 @@ function buildContext(
     color?: string;
     day?: string;
     todoDay?: string;
+    todoDueAt?: number | null;
     todoTime?: string;
+    todoQuick?: QuickReminderKind | null;
     todoRemind?: boolean;
     todoRemindAt?: number | null;
     todoRemindOffsetMin?: number | null;
@@ -239,7 +257,10 @@ function buildContext(
     color: extra.color ?? NONE_COLOR,
     day: extra.day ?? "",
     todoDay: extra.todoDay ?? "",
-    todoTime: extra.todoTime ?? "",
+    todoDueAt: extra.todoDueAt ?? null,
+    // 兼容旧版读取：保留 HH:mm 文本；新版以 todoDueAt 绝对时刻为准。
+    todoTime: extra.todoTime ?? (extra.todoDueAt ? formatTime(extra.todoDueAt) : ""),
+    todoQuick: extra.todoQuick ?? null,
     todoRemind: Boolean(extra.todoRemind),
     todoRemindAt: extra.todoRemindAt ?? null,
     todoRemindOffsetMin: extra.todoRemindOffsetMin ?? null,
@@ -267,11 +288,21 @@ interface SavedFeedback {
     color: string;
     todo: boolean;
     todoDay: string;
-    todoTime: string;
+    todoDueAt: number | null;
+    todoQuick: QuickReminderKind | null;
     todoRemind: boolean;
     todoRemindAt: number | null;
     todoRemindOffsetMin: number | null;
   };
+}
+
+type SubmitPlainOptions = { allowPastReminderAt?: number };
+interface QuickLateConfirm {
+  kind: QuickReminderKind;
+  at: number;
+}
+interface TimeBoundary {
+  remindAt: number;
 }
 
 interface InsertUndoState {
@@ -306,15 +337,18 @@ export function QuickBar({
   const draftOwner = ownerOverride ?? `new:${embedded ? "dock" : "quick"}:${entryDay || "none"}`;
   const [todo, setTodo] = useState(false);
   const [todoDay, setTodoDay] = useState(initialDay || todayIso());
-  const [todoTime, setTodoTime] = useState("");
+  const [todoDueAt, setTodoDueAt] = useState<number | null>(null);
+  const [todoQuick, setTodoQuick] = useState<QuickReminderKind | null>(null);
   const [todoRemind, setTodoRemind] = useState(false);
   const [todoRemindAt, setTodoRemindAt] = useState<number | null>(null);
   const [todoRemindOffsetMin, setTodoRemindOffsetMin] = useState<number | null>(null);
   const [color, setColor] = useState(NONE_COLOR);
   const [dateOpen, setDateOpen] = useState(false);
-  const [reminderOpen, setReminderOpen] = useState(false);
-  const [todoDateOpen, setTodoDateOpen] = useState(false);
-  const [todoTimeOpen, setTodoTimeOpen] = useState(false);
+  const [todoCustomOpen, setTodoCustomOpen] = useState(false);
+  const [quickLateConfirm, setQuickLateConfirm] = useState<QuickLateConfirm | null>(null);
+  const [timeBoundary, setTimeBoundary] = useState<TimeBoundary | null>(null);
+  const [reminderNotice, setReminderNotice] = useState<string | null>(null);
+  const [assistantMoreOpen, setAssistantMoreOpen] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState<SavedFeedback | null>(null);
   const [insertUndo, setInsertUndo] = useState<InsertUndoState | null>(null);
   const [recovered, setRecovered] = useState(false);
@@ -354,9 +388,11 @@ export function QuickBar({
   const density = toolbarDensity(measuredToolsWidth);
   const entryDayRef = useRef(entryDay);
   const todoDayRef = useRef(todoDay);
-  const todoTimeRef = useRef(todoTime);
+  const todoDueAtRef = useRef(todoDueAt);
+  const todoQuickRef = useRef(todoQuick);
   const todoRemindRef = useRef(todoRemind);
   const todoRemindAtRef = useRef(todoRemindAt);
+  const immediateReminderRef = useRef<number | null>(null);
   const todoRemindOffsetMinRef = useRef(todoRemindOffsetMin);
   const colorRef = useRef(color);
   const draftOwnerRef = useRef(draftOwner);
@@ -380,9 +416,10 @@ export function QuickBar({
   useEffect(() => {
     if (!suspended) return;
     setDateOpen(false);
-    setReminderOpen(false);
-    setTodoDateOpen(false);
-    setTodoTimeOpen(false);
+    setTodoCustomOpen(false);
+    setQuickLateConfirm(null);
+    setTimeBoundary(null);
+    setAssistantMoreOpen(false);
     compositionDeferRef.current?.end();
     compositionDeferRef.current = null;
   }, [suspended]);
@@ -425,7 +462,8 @@ export function QuickBar({
   attachmentsRef.current = attachments;
   entryDayRef.current = entryDay;
   todoDayRef.current = todoDay;
-  todoTimeRef.current = todoTime;
+  todoDueAtRef.current = todoDueAt;
+  todoQuickRef.current = todoQuick;
   todoRemindRef.current = todoRemind;
   todoRemindAtRef.current = todoRemindAt;
   todoRemindOffsetMinRef.current = todoRemindOffsetMin;
@@ -652,7 +690,8 @@ export function QuickBar({
         color: colorRef.current,
         day: entryDayRef.current,
         todoDay: todoDayRef.current,
-        todoTime: todoTimeRef.current,
+        todoDueAt: todoDueAtRef.current,
+        todoQuick: todoQuickRef.current,
         todoRemind: todoRemindRef.current,
         todoRemindAt: todoRemindAtRef.current,
         todoRemindOffsetMin: todoRemindOffsetMinRef.current,
@@ -1675,7 +1714,9 @@ export function QuickBar({
         color?: string;
         day?: string;
         todoDay?: string;
+        todoDueAt?: number | null;
         todoTime?: string;
+        todoQuick?: QuickReminderKind | null;
         todoRemind?: boolean;
         todoRemindAt?: number | null;
         todoRemindOffsetMin?: number | null;
@@ -1692,15 +1733,21 @@ export function QuickBar({
           todoDayRef.current = context.day;
         }
       }
+      let restoredTodoDay = context.todoDay || context.day || entryDayRef.current;
       if (typeof context.todoDay === "string") {
         const nextTodoDay = context.todoDay || context.day || entryDayRef.current;
+        restoredTodoDay = nextTodoDay;
         setTodoDay(nextTodoDay);
         todoDayRef.current = nextTodoDay;
       }
-      if (typeof context.todoTime === "string") {
-        setTodoTime(context.todoTime);
-        todoTimeRef.current = context.todoTime;
-      }
+      const restoredDue =
+        typeof context.todoDueAt === "number"
+          ? context.todoDueAt
+          : typeof context.todoTime === "string" && context.todoTime
+            ? localDateTimeMs(restoredTodoDay, context.todoTime)
+            : null;
+      setTodoDueAt(restoredDue);
+      todoDueAtRef.current = restoredDue;
       if (typeof context.todoRemind === "boolean") {
         const explicitRemindAt =
           typeof context.todoRemindAt === "number" ? context.todoRemindAt : null;
@@ -1714,6 +1761,14 @@ export function QuickBar({
         todoRemindAtRef.current = explicitRemindAt;
         setTodoRemindOffsetMin(explicitOffset);
         todoRemindOffsetMinRef.current = explicitOffset;
+        const restoredQuick =
+          hasExplicitRemind && explicitRemindAt !== null
+            ? context.todoQuick === "morning" || context.todoQuick === "afternoon"
+              ? context.todoQuick
+              : null
+            : null;
+        setTodoQuick(restoredQuick);
+        todoQuickRef.current = restoredQuick;
       }
       setRecovered(markRecovered);
       lastCursorRef.current = { start: existing.body.length, end: existing.body.length };
@@ -1746,7 +1801,9 @@ export function QuickBar({
       color?: string;
       day?: string;
       todoDay?: string;
+      todoDueAt?: number | null;
       todoTime?: string;
+      todoQuick?: QuickReminderKind | null;
       todoRemind?: boolean;
       todoRemindAt?: number | null;
       todoRemindOffsetMin?: number | null;
@@ -1754,14 +1811,40 @@ export function QuickBar({
     setTodo(Boolean(context.todo));
     if (typeof context.color === "string" && context.color) setColor(context.color);
     if (typeof context.day === "string" && context.day) setEntryDay(context.day);
-    if (typeof context.todoDay === "string" && context.todoDay) setTodoDay(context.todoDay);
-    if (typeof context.todoTime === "string") setTodoTime(context.todoTime);
+    const nextTodoDay =
+      typeof context.todoDay === "string" && context.todoDay
+        ? context.todoDay
+        : context.day || entryDayRef.current;
+    setTodoDay(nextTodoDay);
+    todoDayRef.current = nextTodoDay;
+    const restoredDue =
+      typeof context.todoDueAt === "number"
+        ? context.todoDueAt
+        : typeof context.todoTime === "string" && context.todoTime
+          ? localDateTimeMs(nextTodoDay, context.todoTime)
+          : null;
+    setTodoDueAt(restoredDue);
+    todoDueAtRef.current = restoredDue;
     const hasExplicitRemind =
       Boolean(context.todoRemind) &&
       (typeof context.todoRemindAt === "number" || typeof context.todoRemindOffsetMin === "number");
+    const restoredRemindAt = typeof context.todoRemindAt === "number" ? context.todoRemindAt : null;
+    const restoredOffset =
+      typeof context.todoRemindOffsetMin === "number" ? context.todoRemindOffsetMin : null;
     setTodoRemind(hasExplicitRemind);
-    setTodoRemindAt(typeof context.todoRemindAt === "number" ? context.todoRemindAt : null);
-    setTodoRemindOffsetMin(typeof context.todoRemindOffsetMin === "number" ? context.todoRemindOffsetMin : null);
+    todoRemindRef.current = hasExplicitRemind;
+    setTodoRemindAt(restoredRemindAt);
+    todoRemindAtRef.current = restoredRemindAt;
+    setTodoRemindOffsetMin(restoredOffset);
+    todoRemindOffsetMinRef.current = restoredOffset;
+    const restoredQuick =
+      hasExplicitRemind && restoredRemindAt !== null
+        ? context.todoQuick === "morning" || context.todoQuick === "afternoon"
+          ? context.todoQuick
+          : null
+        : null;
+    setTodoQuick(restoredQuick);
+    todoQuickRef.current = restoredQuick;
     lastSavedRef.current = { body: "", contextJson: "" };
     setSaveState("error");
     setError("上次草稿未能落盘，已从本机暂存恢复当前输入，请检查后重试保存草稿");
@@ -1786,14 +1869,23 @@ export function QuickBar({
       setTodo(false);
       setColor(NONE_COLOR);
       setTodoDay(day);
-      setTodoTime("");
+      todoDayRef.current = day;
+      setTodoDueAt(null);
+      todoDueAtRef.current = null;
+      setTodoQuick(null);
+      todoQuickRef.current = null;
       setTodoRemind(false);
+      todoRemindRef.current = false;
       setTodoRemindAt(null);
+      todoRemindAtRef.current = null;
       setTodoRemindOffsetMin(null);
+      todoRemindOffsetMinRef.current = null;
       setDateOpen(false);
-      setReminderOpen(false);
-      setTodoDateOpen(false);
-      setTodoTimeOpen(false);
+      setTodoCustomOpen(false);
+      setQuickLateConfirm(null);
+      setTimeBoundary(null);
+      setReminderNotice(null);
+      setAssistantMoreOpen(false);
       setParse(null);
       setRecovered(false);
       setSaveState("idle");
@@ -1866,6 +1958,8 @@ export function QuickBar({
           color: NONE_COLOR,
           day: nextDay,
           todoDay: nextDay,
+          todoDueAt: null,
+          todoQuick: null,
         }),
       };
       try {
@@ -1992,7 +2086,8 @@ export function QuickBar({
       color,
       day: entryDay,
       todoDay,
-      todoTime,
+      todoDueAt,
+      todoQuick,
       todoRemind,
       todoRemindAt,
       todoRemindOffsetMin,
@@ -2017,7 +2112,7 @@ export function QuickBar({
         saveTimerRef.current = null;
       }
     };
-  }, [text, todo, active, aiMode, hydrated, attachments.length, composeTick, color, entryDay, todoDay, todoTime, todoRemind, todoRemindAt, todoRemindOffsetMin]);
+  }, [text, todo, active, aiMode, hydrated, attachments.length, composeTick, color, entryDay, todoDay, todoDueAt, todoQuick, todoRemind, todoRemindAt, todoRemindOffsetMin]);
 
   // OCR 完成/删除等事件后刷新当前草稿附件（绑定附件 ID 与版本，迟到结果不会写入其它便签）
   useEffect(() => {
@@ -2257,7 +2352,8 @@ export function QuickBar({
     if (screenshotBusyRef.current) return;
     screenshotBusyRef.current = true;
     setDateOpen(false);
-    setReminderOpen(false);
+    setTodoCustomOpen(false);
+    setQuickLateConfirm(null);
     screenshotDeferRef.current?.end();
     const screenshotDefer = beginDockDefer("screenshot");
     screenshotDeferRef.current = screenshotDefer;
@@ -2334,6 +2430,8 @@ export function QuickBar({
     const inputType = native?.inputType;
     userInteractedRef.current = true;
     setRecovered(false);
+    if (timeBoundary) setTimeBoundary(null);
+    if (quickLateConfirm) setQuickLateConfirm(null);
     // 新输入开始时让位：清除「已保存 撤销」/插入撤销反馈，避免覆盖/粘住用户正在写的字。
     dismissTransientFeedback();
     const composing = composingRef.current || Boolean(native?.isComposing);
@@ -2417,17 +2515,24 @@ export function QuickBar({
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const native = event.nativeEvent;
     // IME 铁律：组合态/兼容键值 229 期间不提交、不退出、不识别命令
-    if (composingRef.current || native.isComposing || event.keyCode === 229) {
+    if (
+      composingRef.current ||
+      native.isComposing ||
+      event.keyCode === 229 ||
+      event.key === "Process"
+    ) {
       return;
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      // Esc 先收起当前展开的日期/提醒/时间面板，再处理助手/收起窗口。
-      if (!activeRef.current && (dateOpen || reminderOpen || todoDateOpen || todoTimeOpen)) {
+      // Esc 先收起当前展开的日期/自定义提醒/确认浮层，再处理助手/收起窗口。
+      if (
+        !activeRef.current &&
+        (dateOpen || todoCustomOpen || quickLateConfirm !== null)
+      ) {
         setDateOpen(false);
-        setReminderOpen(false);
-        setTodoDateOpen(false);
-        setTodoTimeOpen(false);
+        setTodoCustomOpen(false);
+        setQuickLateConfirm(null);
         textareaRef.current?.focus();
         return;
       }
@@ -2435,6 +2540,11 @@ export function QuickBar({
       // 处理中 Esc 取消当前请求，原文保留。
       if (phase.kind === "processing") {
         cancelAgent(phase.requestId);
+        return;
+      }
+      // 范围核对条属于浮层：先收起核对条、保留助手现场，不直接退出助手。
+      if (phase.kind === "preview") {
+        setAgentBoth({ kind: "idle" });
         return;
       }
       const processingTurn = turnsRef.current.find((turn) => turn.status === "processing");
@@ -2471,26 +2581,13 @@ export function QuickBar({
       exitAssistant(true);
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter") {
+      // Shift+Enter 一律换行，不拦截默认行为。
+      if (event.shiftKey) return;
       event.preventDefault();
+      // 长按、处理中、输入法组合由统一提交入口拒绝重复提交。
       if (event.repeat) return;
-      if (busyRef.current || chatBusy) return;
-      if (aiModeRef.current !== "local" && activeRef.current) {
-        const phase = agentRef.current;
-        const hasAttachment = attachmentsRef.current.some(
-          (item) => item.status === "saved" && item.attachment,
-        );
-        if (!textRef.current.trim() && !hasAttachment) return; // 空指令 Enter 不发送
-        if (phase.kind === "processing" || phase.kind === "preview" || agentPreparingRef.current) {
-          return; // 处理中/待核对禁止重复提交
-        }
-        if (phase.kind === "result" || phase.kind === "error") {
-          updateAgent(() => ({ kind: "idle" }));
-        }
-        void submitAgentCommandRef.current?.();
-        return;
-      }
-      void submitPlain();
+      submitEntry();
     }
   };
 
@@ -2540,6 +2637,8 @@ export function QuickBar({
         color: NONE_COLOR,
         day: entryDayRef.current,
         todoDay: entryDayRef.current,
+        todoDueAt: null,
+        todoQuick: null,
       }),
     };
     onDraftChangedRef.current?.();
@@ -2611,10 +2710,17 @@ export function QuickBar({
           setColor(feedback.snapshot.color || NONE_COLOR);
           setTodo(Boolean(feedback.snapshot.todo));
           setTodoDay(feedback.snapshot.todoDay || entryDayRef.current);
-          setTodoTime(feedback.snapshot.todoTime || "");
+          todoDayRef.current = feedback.snapshot.todoDay || entryDayRef.current;
+          setTodoDueAt(feedback.snapshot.todoDueAt ?? null);
+          todoDueAtRef.current = feedback.snapshot.todoDueAt ?? null;
+          setTodoQuick(feedback.snapshot.todoQuick ?? null);
+          todoQuickRef.current = feedback.snapshot.todoQuick ?? null;
           setTodoRemind(Boolean(feedback.snapshot.todoRemind));
+          todoRemindRef.current = Boolean(feedback.snapshot.todoRemind);
           setTodoRemindAt(feedback.snapshot.todoRemindAt ?? null);
+          todoRemindAtRef.current = feedback.snapshot.todoRemindAt ?? null;
           setTodoRemindOffsetMin(feedback.snapshot.todoRemindOffsetMin ?? null);
+          todoRemindOffsetMinRef.current = feedback.snapshot.todoRemindOffsetMin ?? null;
           textRef.current = feedback.snapshot.body;
           setText(feedback.snapshot.body);
           lastCheckedValueRef.current = feedback.snapshot.body;
@@ -2640,8 +2746,7 @@ export function QuickBar({
   };
 
   const resolveTodoReminder = () => {
-    const planDay = todoDayRef.current || entryDayRef.current || todayIso();
-    const dueAt = todoTimeRef.current ? localDateTimeMs(planDay, todoTimeRef.current) : null;
+    const dueAt = todoDueAtRef.current;
     if (!todoRemindRef.current) {
       return { dueAt, remindAt: null as number | null, remindOffsetMin: null as number | null };
     }
@@ -2655,7 +2760,7 @@ export function QuickBar({
     return { dueAt, remindAt: todoRemindAtRef.current, remindOffsetMin: null as number | null };
   };
 
-  const submitPlain = async (candidate?: ParsedCandidate) => {
+  const submitPlain = async (candidate?: ParsedCandidate, options?: SubmitPlainOptions) => {
     if (busyRef.current) return;
     const raw = textRef.current;
     if (uploading.current || attachmentsRef.current.some(a => a.status !== "saved")) {
@@ -2665,16 +2770,29 @@ export function QuickBar({
     if (!raw.trim() && attachmentsRef.current.length === 0 && !candidate) return;
     const plannedReminder = resolveTodoReminder();
     if (
+      todoRef.current && !candidate && plannedReminder.remindAt !== null &&
+      plannedReminder.remindAt === immediateReminderRef.current
+    ) {
+      // A custom “now” choice applies at submission, even after more typing.
+      plannedReminder.remindAt = Date.now();
+      options = { allowPastReminderAt: plannedReminder.remindAt };
+    }
+    if (
       todoRef.current &&
       !candidate &&
       plannedReminder.remindAt !== null &&
-      plannedReminder.remindAt <= Date.now()
+      plannedReminder.remindAt <= Date.now() &&
+      options?.allowPastReminderAt !== plannedReminder.remindAt
     ) {
-      // 禁止静默写入过去的时间：要求明确选择「现在提醒 / 重新选择 / 不提醒」。
-      setReminderOpen(true);
-      setError("提醒时间已经过去，请选择「现在提醒」「重新选择」或「不提醒」");
+      // 禁止静默写入过去的时间：保留正文，要求明确选择「现在提醒 / 重新选择 / 不提醒」。
+      setTodoCustomOpen(false);
+      setQuickLateConfirm(null);
+      setReminderNotice(null);
+      setTimeBoundary({ remindAt: plannedReminder.remindAt });
       return;
     }
+    setTimeBoundary(null);
+    setReminderNotice(null);
     busyRef.current = true;
     setBusy(true);
     clearTimers();
@@ -2691,12 +2809,14 @@ export function QuickBar({
         color: saveColor,
         todo,
         todoDay: todoDayRef.current || day,
-        todoTime: todoTimeRef.current,
+        todoDueAt: todoDueAtRef.current,
+        todoQuick: todoQuickRef.current,
         todoRemind: todoRemindRef.current,
         todoRemindAt: todoRemindAtRef.current,
         todoRemindOffsetMin: todoRemindOffsetMinRef.current,
       };
       const finishReset = () => {
+        immediateReminderRef.current = null;
         clearEmergencyDraft(ownerKeyAtSave);
         resetComposerState(day);
         setOwnerOverride(null);
@@ -2746,7 +2866,7 @@ export function QuickBar({
         candidate = {
           kind: "todo",
           day: planDay,
-          time: todoTimeRef.current || null,
+          time: todoDueAtRef.current ? formatTime(todoDueAtRef.current) : null,
           startsAt: null,
           dueAt: plannedReminder.dueAt,
           remindAt: plannedReminder.remindAt,
@@ -2861,14 +2981,15 @@ export function QuickBar({
   const submitPlainRef = useRef(submitPlain);
   submitPlainRef.current = submitPlain;
 
-  const handleSubmitClick = () => {
-    if (busy || agentProcessing || chatBusy) return;
-    if (aiMode !== "local" && active) {
+  /** 按钮与物理键盘共用的唯一提交入口（普通保存 / 待办添加 / 助手发送）。 */
+  const submitEntry = () => {
+    if (busyRef.current || chatBusy) return;
+    if (aiModeRef.current !== "local" && activeRef.current) {
       const phase = agentRef.current;
-      const hasAttachment = attachments.some(
+      const hasAttachment = attachmentsRef.current.some(
         (item) => item.status === "saved" && item.attachment,
       );
-      if (!text.trim() && !hasAttachment) return;
+      if (!textRef.current.trim() && !hasAttachment) return;
       if (phase.kind === "processing" || phase.kind === "preview" || agentPreparingRef.current) {
         return;
       }
@@ -2880,6 +3001,8 @@ export function QuickBar({
     }
     void submitPlainRef.current();
   };
+  const submitEntryRef = useRef(submitEntry);
+  submitEntryRef.current = submitEntry;
 
   const latestParse = !aiActive && !active ? parse : null;
   const hasDraftSurface = Boolean(draft) || text !== "" || attachments.length > 0;
@@ -3259,17 +3382,16 @@ export function QuickBar({
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (suspendedRef.current) return;
       if (activeRef.current) return;
-      if (!(dateOpen || reminderOpen || todoDateOpen || todoTimeOpen)) return;
+      if (!(dateOpen || todoCustomOpen || quickLateConfirm !== null)) return;
       event.preventDefault();
       setDateOpen(false);
-      setReminderOpen(false);
-      setTodoDateOpen(false);
-      setTodoTimeOpen(false);
+      setTodoCustomOpen(false);
+      setQuickLateConfirm(null);
       textareaRef.current?.focus();
     };
     window.addEventListener("keydown", onWindowKeyDown);
     return () => window.removeEventListener("keydown", onWindowKeyDown);
-  }, [dateOpen, reminderOpen, todoDateOpen, todoTimeOpen]);
+  }, [dateOpen, todoCustomOpen, quickLateConfirm]);
 
   const startTransform = (mode: "move" | "resize", direction: string) => {
     draggingDeferRef.current?.end();
@@ -3298,7 +3420,9 @@ export function QuickBar({
 
   const openLocalImagePicker = () => {
     setDateOpen(false);
-    setReminderOpen(false);
+    setTodoCustomOpen(false);
+    setQuickLateConfirm(null);
+    setAssistantMoreOpen(false);
     releaseFileDialogDefer();
     const fileDefer = beginDockDefer("file_dialog");
     const release = () => {
@@ -3315,7 +3439,7 @@ export function QuickBar({
   const dayLabelText = relativeDayLabel(entryDay || todayIso());
   const todayRef = todayIso();
   const todoPlanDay = todoDay || todayRef;
-  const todoDueAt = todoTime ? localDateTimeMs(todoPlanDay, todoTime) : null;
+  const todoToolActive = todo && !aiActive;
   const todoEffectiveRemindAt = !todoRemind
     ? null
     : todoRemindOffsetMin !== null
@@ -3323,79 +3447,254 @@ export function QuickBar({
         ? todoDueAt + todoRemindOffsetMin * 60_000
         : null
       : todoRemindAt;
-  const todoReminderSummary =
-    todoEffectiveRemindAt !== null
-      ? `${relativeDayLabel(msToIsoDate(todoEffectiveRemindAt), todayRef)} ${formatTime(todoEffectiveRemindAt)} 提醒${
-          todoDueAt !== null
-            ? ` · ${relativeDayLabel(msToIsoDate(todoDueAt), todayRef)} ${formatTime(todoDueAt)} 截止`
-            : ""
-        }`
-      : "";
-  const todoReminderButtonLabel =
-    todoEffectiveRemindAt !== null ? `提醒 ${formatTime(todoEffectiveRemindAt)}` : "＋提醒";
-  const todoToolActive = todo && !aiActive;
+  const todoReminderSummary = todoEffectiveRemindAt !== null
+    ? `${relativeDayLabel(msToIsoDate(todoEffectiveRemindAt), todayRef)} ${formatReminderLabel(todoEffectiveRemindAt, todayRef)} 提醒${
+        todoDueAt !== null
+          ? ` · ${relativeDayLabel(msToIsoDate(todoDueAt), todayRef)} ${formatTime(todoDueAt)} 截止`
+          : ""
+      }`
+    : "";
+
+  const clearTodoReminder = () => {
+    immediateReminderRef.current = null;
+    setTodoRemind(false);
+    todoRemindRef.current = false;
+    setTodoRemindAt(null);
+    todoRemindAtRef.current = null;
+    setTodoRemindOffsetMin(null);
+    todoRemindOffsetMinRef.current = null;
+    setTodoQuick(null);
+    todoQuickRef.current = null;
+  };
+
+  const applyQuickReminder = (kind: QuickReminderKind, at: number) => {
+    immediateReminderRef.current = null;
+    setTodoRemind(true);
+    todoRemindRef.current = true;
+    setTodoRemindAt(at);
+    todoRemindAtRef.current = at;
+    setTodoRemindOffsetMin(null);
+    todoRemindOffsetMinRef.current = null;
+    setTodoQuick(kind);
+    todoQuickRef.current = kind;
+    setQuickLateConfirm(null);
+    setReminderNotice(null);
+    setTimeBoundary(null);
+    setTodoCustomOpen(false);
+  };
+
+  const handleQuickReminderClick = (kind: QuickReminderKind) => {
+    const at = quickReminderAt(todoPlanDay, kind);
+    if (at === null || at <= Date.now()) return;
+    setReminderNotice(null);
+    setTimeBoundary(null);
+    const selected =
+      todoQuick === kind && todoRemind && todoRemindOffsetMin === null && todoRemindAt === at;
+    if (selected) {
+      clearTodoReminder();
+      setQuickLateConfirm(null);
+      setTodoCustomOpen(false);
+      return;
+    }
+    if (todoDueAt !== null && at > todoDueAt) {
+      setQuickLateConfirm({ kind, at });
+      return;
+    }
+    applyQuickReminder(kind, at);
+  };
+
+  const handleTodoDayChange = (nextDay: string) => {
+    if (!nextDay) return;
+    setDateOpen(false);
+    setTodoCustomOpen(false);
+    setQuickLateConfirm(null);
+    setTimeBoundary(null);
+    setReminderNotice(null);
+    setTodoDay(nextDay);
+    todoDayRef.current = nextDay;
+    if (todoQuickRef.current && todoRemindRef.current && todoRemindOffsetMinRef.current === null) {
+      const nextAt = quickReminderAt(nextDay, todoQuickRef.current);
+      if (nextAt !== null && nextAt > Date.now()) {
+        setTodoRemindAt(nextAt);
+        todoRemindAtRef.current = nextAt;
+      } else {
+        clearTodoReminder();
+        setReminderNotice("所选快捷提醒在新日期已过，请重新选择或不提醒");
+      }
+    }
+  };
+
+  const handleTodoReminderChange = (next: ReminderPickerValue) => {
+    immediateReminderRef.current = next.immediate ? next.remindAt : null;
+    setTimeBoundary(null);
+    setQuickLateConfirm(null);
+    setReminderNotice(null);
+    let due = todoDueAtRef.current;
+    if (next.dueAt !== undefined) {
+      due = next.dueAt;
+      setTodoDueAt(due);
+      todoDueAtRef.current = due;
+    }
+    if (next.remindAt === null) {
+      clearTodoReminder();
+    } else {
+      const at =
+        next.remindOffsetMin !== null && due !== null
+          ? due + next.remindOffsetMin * 60_000
+          : next.remindAt;
+      setTodoRemind(true);
+      todoRemindRef.current = true;
+      setTodoRemindOffsetMin(next.remindOffsetMin);
+      todoRemindOffsetMinRef.current = next.remindOffsetMin;
+      setTodoRemindAt(at);
+      todoRemindAtRef.current = at;
+      // Only a deliberately selected preset follows the plan day. A custom
+      // 12:00/18:00 is absolute, even if it happens to equal a preset.
+      const quick = todoQuickRef.current &&
+        matchQuickReminder(todoDayRef.current, at, next.remindOffsetMin) === todoQuickRef.current
+        ? todoQuickRef.current : null;
+      setTodoQuick(quick);
+      todoQuickRef.current = quick;
+    }
+    setTodoCustomOpen(false);
+  };
+
+  const resolveBoundaryNow = () => {
+    const now = Date.now();
+    setTodoRemind(true);
+    todoRemindRef.current = true;
+    setTodoRemindAt(now);
+    todoRemindAtRef.current = now;
+    setTodoRemindOffsetMin(null);
+    todoRemindOffsetMinRef.current = null;
+    setTodoQuick(null);
+    todoQuickRef.current = null;
+    setTimeBoundary(null);
+    setReminderNotice(null);
+    setTodoCustomOpen(false);
+    void submitPlainRef.current(undefined, { allowPastReminderAt: now });
+  };
+
+  const resolveBoundaryNone = () => {
+    clearTodoReminder();
+    setTimeBoundary(null);
+    setReminderNotice(null);
+    setTodoCustomOpen(false);
+    void submitPlainRef.current();
+  };
+
+  const resolveBoundaryRechoose = () => {
+    setTimeBoundary(null);
+    setTodoCustomOpen(true);
+  };
+
+  const applyAssistantSuggestion = (label: string) => {
+    const current = textRef.current;
+    const next = /^(润色|翻译|分拣)/.test(label)
+      ? `${label.replace(/这句话|这段话/, "")}：${current.replace(
+          /^(润色这句话|翻译这段话|分拣这段话)：/,
+          "",
+        )}`
+      : label;
+    textRef.current = next;
+    setText(next);
+    lastCheckedValueRef.current = next;
+    setRecovered(false);
+    if (agentRef.current.kind === "result" || agentRef.current.kind === "error") {
+      agentSeqRef.current += 1;
+      setAgentBoth({ kind: "idle" });
+    }
+    setAssistantMoreOpen(false);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const quickPastHints = todoToolActive
+    ? QUICK_REMINDER_PRESETS.map((preset) => ({
+        kind: preset.kind,
+        hint: quickReminderPastHint(todoPlanDay, preset.kind, todayRef, Date.now()),
+      })).filter((entry) => entry.hint !== null)
+    : [];
+
   const todoPanel = todoToolActive ? (
-    <div className="todo-row" role="group" aria-label="待办时间与提醒">
-      <div className="inline-pop-wrap">
-        <button
-          type="button"
-          className="todo-chip"
-          aria-label="待办日期"
-          title={`计划日 ${todoPlanDay}`}
-          aria-expanded={todoDateOpen}
-          onClick={() => {
-            setTodoDateOpen((open) => !open);
-            setTodoTimeOpen(false);
-            setReminderOpen(false);
-          }}
-        >
-          {relativeDayLabel(todoPlanDay, todayRef)}
-        </button>
-      </div>
-      <div className="inline-pop-wrap">
-        <button
-          type="button"
-          className={`todo-chip ${todoTime ? "is-set" : ""}`}
-          aria-label="待办时间"
-          title="截止时间（可选）"
-          aria-expanded={todoTimeOpen}
-          onClick={() => {
-            setTodoTimeOpen((open) => !open);
-            setTodoDateOpen(false);
-            setReminderOpen(false);
-          }}
-        >
-          {todoTime ? `截止 ${todoTime}` : "截止时间"}
-        </button>
-      </div>
-      <div className="inline-pop-wrap">
-        <button
-          type="button"
-          className={`todo-chip reminder-trigger ${todoEffectiveRemindAt !== null ? "is-set" : ""}`}
-          aria-label="添加提醒"
-          aria-expanded={reminderOpen}
-          title={todoReminderSummary || "选择提醒时刻"}
-          onClick={() => {
-            setReminderOpen((open) => !open);
-            setTodoDateOpen(false);
-            setTodoTimeOpen(false);
-          }}
-        >
-          {todoReminderButtonLabel}
-        </button>
-      </div>
-      {todoReminderSummary ? (
-        <span className="todo-reminder-summary" title={todoReminderSummary}>
-          {todoReminderSummary}
-        </span>
-      ) : null}
+    <div className="todo-row reminder-quick-row" role="group" aria-label="待办提醒">
+      {QUICK_REMINDER_PRESETS.map((preset) => {
+        const at = quickReminderAt(todoPlanDay, preset.kind);
+        const past = at !== null && at <= Date.now();
+        const selected =
+          todoQuick === preset.kind && at !== null && todoRemind && todoRemindOffsetMin === null && todoRemindAt === at;
+        const hint = quickReminderPastHint(todoPlanDay, preset.kind, todayRef, Date.now());
+        return (
+          <button
+            key={preset.kind}
+            type="button"
+            className={`todo-chip reminder-quick-chip ${selected ? "is-set active" : ""} ${
+              past ? "is-past" : ""
+            }`}
+            aria-label={preset.label}
+            aria-pressed={selected}
+            disabled={past}
+            title={hint ?? `设为${relativeDayLabel(todoPlanDay, todayRef)} ${preset.label}提醒`}
+            onClick={() => handleQuickReminderClick(preset.kind)}
+          >
+            {selected ? (
+              <span className="reminder-check" aria-hidden="true">
+                ✓
+              </span>
+            ) : null}
+            {preset.label}
+          </button>
+        );
+      })}
+      <button
+        type="button"
+        className={`todo-chip reminder-custom-trigger ${
+          todoRemind && todoQuick === null ? "is-set" : ""
+        }`}
+        aria-expanded={todoCustomOpen}
+        title={todoReminderSummary || "自定义提醒日期与时刻"}
+        onClick={() => {
+          setDateOpen(false);
+          setQuickLateConfirm(null);
+          setTimeBoundary(null);
+          setTodoCustomOpen((open) => !open);
+        }}
+      >
+        自定义
+      </button>
     </div>
   ) : null;
+
+  const submitButton = (
+    <Tip
+      text={
+        aiActive
+          ? "发送 · Enter"
+          : todo
+            ? "添加待办 · Enter"
+            : "保存便签 · Enter"
+      }
+    >
+      <button
+        type="button"
+        className="tool save-btn quickbar-submit"
+        aria-label={aiActive ? "发送" : todo ? "添加待办" : "保存便签"}
+        disabled={entryBusy || agent.kind === "preview"}
+        onClick={() => submitEntryRef.current?.()}
+      >
+        <SendIcon />
+      </button>
+    </Tip>
+  );
+
+  const assistantVisibleSuggestions =
+    density === "wide" ? ASSISTANT_SUGGESTIONS : ASSISTANT_SUGGESTIONS.slice(0, 2);
+  const assistantExtraSuggestions = ASSISTANT_SUGGESTIONS.slice(2);
 
   return (
     <div
       ref={screenRef}
       className={`quickbar-screen ${embedded ? "is-embedded" : "is-floating"}`}
+      data-reduce-motion={reduceMotion ? "true" : "false"}
       onPointerDown={(event) => {
         if (embedded || event.button !== 0 || !event.isPrimary) return;
         const target = event.target as HTMLElement | null;
@@ -3494,17 +3793,6 @@ export function QuickBar({
               void flushRef.current();
             }}
           />
-          {aiActive ? (
-            <button
-              type="button"
-              className="control quickbar-send"
-              aria-label="提交 AI 指令"
-              disabled={entryBusy || agent.kind === "preview"}
-              onClick={handleSubmitClick}
-            >
-              <SendIcon />
-            </button>
-          ) : null}
           {!aiActive && insertUndo ? (
             <div className="saved-feedback in-place insert-feedback-inline" role="status">
               <span>已插入识别文字</span>
@@ -3529,215 +3817,287 @@ export function QuickBar({
           ) : null}
         </div>
 
-        {!aiActive ? (
-          <div
-            ref={toolsRef}
-            className={`composer-tools density-${density}`}
-            role="toolbar"
-            aria-label="输入工具"
-          >
-            <Tip text={density === "wide" ? null : todo ? "切回便签" : "加待办"}>
-              <button
-                type="button"
-                className="tool todo-toggle"
-                aria-label={todo ? "记便签" : "加待办"}
-                aria-pressed={todo}
-                onClick={() => {
-                  setTodo(!todo);
-                  if (!todo) {
-                    setTodoDay(entryDayRef.current || todayIso());
-                    setReminderOpen(false);
-                  }
-                  textareaRef.current?.focus();
-                }}
-              >
-                <Icon name="check" />
-                {density === "wide" ? <span className="tool-label">{todo ? "待办 ✓" : "待办"}</span> : null}
-              </button>
-            </Tip>
-            <div className="shot-split">
-              <Tip text={density === "wide" ? "输入 /." : "截图 · /."}>
+        {/* 保持同一个 DOM 节点，让 ResizeObserver 在切换助手后继续测量当前工具栏。 */}
+        <div
+          ref={toolsRef}
+          className={`composer-tools ${aiActive ? "assistant-tools " : ""}density-${density}`}
+          role="toolbar"
+          aria-label={aiActive ? "助手工具栏" : "输入工具"}
+        >
+          {aiActive ? (
+            <div className="assistant-suggestions" role="group" aria-label="快捷建议">
+              {assistantVisibleSuggestions.map((suggestion) => (
                 <button
+                  key={suggestion.key}
                   type="button"
-                  className="tool shot-main"
-                  aria-label="截图"
-                  disabled={entryBusy || !hydrated}
-                  onClick={() => void startScreenshot()}
+                  className="tool assistant-suggestion"
+                  title={suggestion.label}
+                  onClick={() => applyAssistantSuggestion(suggestion.label)}
                 >
-                  <Icon name="scan" />
-                  {density === "wide" ? <span className="tool-label">截图</span> : null}
+                  {suggestion.short}
                 </button>
-              </Tip>
-              <Tip text="选择本地图片">
-                <button
-                  type="button"
-                  className="tool shot-caret"
-                  aria-label="选择本地图片"
-                  disabled={entryBusy || !hydrated}
-                  onClick={openLocalImagePicker}
-                >
-                  ▾
-                </button>
-              </Tip>
-            </div>
-            <ColorPicker
-              color={color}
-              colors={colors.colors}
-              display={colors.display}
-              onChange={(next) => {
-                setColor(next);
-                textareaRef.current?.focus();
-              }}
-            />
-            <span className="tools-spacer" aria-hidden="true" />
-            <div className="tools-right">
-              <div className="inline-pop-wrap">
-                <Tip text={`保存到 ${entryDay}（${weekdayLabel(entryDay)}）`}>
+              ))}
+              {density !== "wide" ? (
+                <div className="assistant-more-wrap">
                   <button
                     type="button"
-                    className="tool day-btn"
-                    aria-label="保存日期"
-                    aria-expanded={dateOpen}
-                    onClick={() => {
-                      setDateOpen((open) => !open);
-                      setReminderOpen(false);
-                      setTodoDateOpen(false);
-                      setTodoTimeOpen(false);
-                    }}
+                    className="tool assistant-more-btn"
+                    aria-haspopup="menu"
+                    aria-expanded={assistantMoreOpen}
+                    onClick={() => setAssistantMoreOpen((open) => !open)}
                   >
-                    {density === "wide" ? (
-                      <span className="day-label">{dayLabelText}</span>
-                    ) : (
-                      <CalendarGlyph />
-                    )}
+                    更多
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <>
+              <Tip text={density === "wide" ? null : todo ? "切回便签" : "加待办"}>
+                <button
+                  type="button"
+                  className="tool todo-toggle"
+                  aria-label={todo ? "记便签" : "加待办"}
+                  aria-pressed={todo}
+                  onClick={() => {
+                    const nextTodo = !todo;
+                    setTodo(nextTodo);
+                    setDateOpen(false);
+                    setTodoCustomOpen(false);
+                    setQuickLateConfirm(null);
+                    setTimeBoundary(null);
+                    setReminderNotice(null);
+                    if (nextTodo) {
+                      setTodoDay(entryDayRef.current || todayIso());
+                    } else {
+                      // 退出待办恢复普通便签原来的归属日；未保存的待办专用时间不混入普通便签。
+                      setTodoDay(entryDayRef.current || todayIso());
+                      todoDayRef.current = entryDayRef.current || todayIso();
+                      setTodoDueAt(null);
+                      todoDueAtRef.current = null;
+                      clearTodoReminder();
+                    }
+                    textareaRef.current?.focus();
+                  }}
+                >
+                  <Icon name="check" />
+                  {density === "wide" ? <span className="tool-label">{todo ? "待办 ✓" : "待办"}</span> : null}
+                </button>
+              </Tip>
+              <div className="shot-split">
+                <Tip text={density === "wide" ? "输入 /." : "截图 · /."}>
+                  <button
+                    type="button"
+                    className="tool shot-main"
+                    aria-label="截图"
+                    disabled={entryBusy || !hydrated}
+                    onClick={() => void startScreenshot()}
+                  >
+                    <Icon name="scan" />
+                    {density === "wide" ? <span className="tool-label">截图</span> : null}
+                  </button>
+                </Tip>
+                <Tip text="选择本地图片">
+                  <button
+                    type="button"
+                    className="tool shot-caret"
+                    aria-label="选择本地图片"
+                    disabled={entryBusy || !hydrated}
+                    onClick={openLocalImagePicker}
+                  >
+                    ▾
                   </button>
                 </Tip>
               </div>
-              {aiMode !== "local" ? (
-                <Tip text={density === "wide" ? "输入 //" : "唤醒助手 · //"}>
-                  <button
-                    type="button"
-                    className="tool spark assistant-star"
-                    aria-label="✦ 助手"
-                    onClick={() => {
-                      if (!activeRef.current) enterAssistant(textRef.current);
-                      textareaRef.current?.focus();
-                    }}
+              <ColorPicker
+                color={color}
+                colors={colors.colors}
+                display={colors.display}
+                onChange={(next) => {
+                  setColor(next);
+                  textareaRef.current?.focus();
+                }}
+              />
+            </>
+          )}
+          <span className="tools-spacer" aria-hidden="true" />
+          <div className="tools-right">
+            {!aiActive ? (
+              <>
+                <div className="inline-pop-wrap">
+                  <Tip
+                    text={
+                      todo
+                        ? `计划日 ${todoPlanDay}（${weekdayLabel(todoPlanDay)}）`
+                        : `保存到 ${entryDay}（${weekdayLabel(entryDay)}）`
+                    }
                   >
-                    <StarIcon />
-                    {density === "wide" ? <span className="tool-label">助手</span> : null}
-                  </button>
-                </Tip>
-              ) : null}
-              <Tip text={todo ? "添加待办 · Enter" : "保存便签 · Enter"}>
-                <button
-                  type="button"
-                  className="tool save-btn"
-                  aria-label={todo ? "添加待办" : "保存便签"}
-                  disabled={entryBusy || agent.kind === "preview"}
-                  onClick={handleSubmitClick}
-                >
-                  <SendIcon />
-                </button>
-              </Tip>
-            </div>
+                    <button
+                      type="button"
+                      className="tool day-btn"
+                      aria-label={todo ? "计划日期" : "保存日期"}
+                      aria-expanded={dateOpen}
+                      onClick={() => {
+                        setDateOpen((open) => !open);
+                        setTodoCustomOpen(false);
+                        setQuickLateConfirm(null);
+                      }}
+                    >
+                      {density === "wide" ? (
+                        <span className="day-label">
+                          {todo ? relativeDayLabel(todoPlanDay, todayRef) : dayLabelText}
+                        </span>
+                      ) : (
+                        <CalendarGlyph />
+                      )}
+                    </button>
+                  </Tip>
+                </div>
+                {aiMode !== "local" ? (
+                  <Tip text={density === "wide" ? "输入 //" : "唤醒助手 · //"}>
+                    <button
+                      type="button"
+                      className="tool spark assistant-star"
+                      aria-label="✦ 助手"
+                      onClick={() => {
+                        setDateOpen(false);
+                        setTodoCustomOpen(false);
+                        setQuickLateConfirm(null);
+                        if (!activeRef.current) enterAssistant(textRef.current);
+                        textareaRef.current?.focus();
+                      }}
+                    >
+                      <StarIcon />
+                      {density === "wide" ? <span className="tool-label">助手</span> : null}
+                    </button>
+                  </Tip>
+                ) : null}
+              </>
+            ) : null}
+            {submitButton}
+          </div>
+        </div>
+        {aiActive && density !== "wide" && assistantMoreOpen ? (
+          <div className="assistant-more-row" role="menu" aria-label="更多快捷建议">
+            {assistantExtraSuggestions.map((suggestion) => (
+              <button
+                key={suggestion.key}
+                type="button"
+                role="menuitem"
+                title={suggestion.label}
+                onClick={() => applyAssistantSuggestion(suggestion.label)}
+              >
+                {suggestion.short}
+              </button>
+            ))}
           </div>
         ) : null}
 
         {todoPanel}
+        {todoToolActive && quickPastHints.length > 0 ? (
+          <div className="reminder-past-hints">
+            {quickPastHints.map((entry) => (
+              <span key={entry.kind} className="reminder-quick-hint">
+                {entry.hint}
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {todoToolActive && quickLateConfirm ? (
+          <div className="reminder-late-confirm" role="alert">
+            <p>
+              所选提醒 {formatTime(quickLateConfirm.at)} 晚于已有截止时间
+              {todoDueAt !== null ? ` ${formatTime(todoDueAt)}` : ""}，仍要设置并替换原提醒吗？
+            </p>
+            <div className="reminder-past-actions">
+              <button
+                type="button"
+                className="btn tiny primary"
+                onClick={() => applyQuickReminder(quickLateConfirm.kind, quickLateConfirm.at)}
+              >
+                仍要设置
+              </button>
+              <button
+                type="button"
+                className="btn tiny"
+                onClick={() => setQuickLateConfirm(null)}
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {todoToolActive && reminderNotice ? (
+          <p className="reminder-notice" role="status">
+            {reminderNotice}
+          </p>
+        ) : null}
+        {todoToolActive && timeBoundary ? (
+          <div className="reminder-boundary" role="alert">
+            <p>
+              所选提醒 {formatTime(timeBoundary.remindAt)} 已过去。原文已保留，请选择处理方式：
+            </p>
+            <div className="reminder-past-actions">
+              <button type="button" className="btn tiny primary" onClick={resolveBoundaryNow}>
+                现在提醒
+              </button>
+              <button type="button" className="btn tiny" onClick={resolveBoundaryRechoose}>
+                重新选择
+              </button>
+              <button type="button" className="btn tiny" onClick={resolveBoundaryNone}>
+                不提醒
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {todoToolActive && todoCustomOpen ? (
+          <div className="popover-row reminder-row">
+            <ReminderPicker
+              key={`todo-custom-${todoPlanDay}`}
+              customOnly
+              allowClearDue
+              planDay={todoPlanDay}
+              candidateDay={todoPlanDay}
+              dueAt={todoDueAt}
+              remindAt={todoEffectiveRemindAt}
+              remindOffsetMin={todoRemind ? todoRemindOffsetMin : null}
+              onChange={handleTodoReminderChange}
+              onClose={() => setTodoCustomOpen(false)}
+            />
+          </div>
+        ) : null}
         {!aiActive && dateOpen ? (
-          <div className="popover-row date-panel" role="dialog" aria-label="保存日期面板">
+          <div
+            className="popover-row date-panel"
+            role="dialog"
+            aria-label={todo ? "计划日期面板" : "保存日期面板"}
+          >
             <input
               type="date"
-              aria-label="选择保存日期"
-              value={entryDay}
+              aria-label={todo ? "选择计划日期" : "选择保存日期"}
+              value={todo ? todoPlanDay : entryDay}
               onChange={(event) => {
-                setDateOpen(false);
-                void switchDay(event.target.value);
+                if (todo) {
+                  handleTodoDayChange(event.target.value);
+                } else {
+                  setDateOpen(false);
+                  void switchDay(event.target.value);
+                }
               }}
             />
             <button
               type="button"
               className="link-btn"
               onClick={() => {
-                setDateOpen(false);
-                void switchDay(todayIso());
+                if (todo) handleTodoDayChange(todayRef);
+                else {
+                  setDateOpen(false);
+                  void switchDay(todayIso());
+                }
               }}
             >
               今天
             </button>
-          </div>
-        ) : null}
-        {todoToolActive && todoDateOpen ? (
-          <div className="popover-row date-panel" role="dialog" aria-label="待办日期面板">
-            <input
-              type="date"
-              aria-label="选择待办日期"
-              value={todoDay}
-              onChange={(event) => {
-                setTodoDay(event.target.value);
-                setTodoDateOpen(false);
-              }}
-            />
-          </div>
-        ) : null}
-        {todoToolActive && todoTimeOpen ? (
-          <div className="popover-row time-panel" role="dialog" aria-label="选择截止时间">
-            <input
-              type="time"
-              aria-label="选择待办时间"
-              value={todoTime}
-              onChange={(event) => {
-                const value = event.target.value;
-                setTodoTime(value);
-                if (!value && todoRemindOffsetMin !== null) {
-                  setTodoRemind(false);
-                  setTodoRemindOffsetMin(null);
-                  setTodoRemindAt(null);
-                }
-              }}
-            />
-            {todoTime ? (
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() => {
-                  setTodoTime("");
-                  if (todoRemindOffsetMin !== null) {
-                    setTodoRemind(false);
-                    setTodoRemindOffsetMin(null);
-                    setTodoRemindAt(null);
-                  }
-                }}
-              >
-                清除
-              </button>
-            ) : null}
-            <button type="button" className="btn tiny primary" onClick={() => setTodoTimeOpen(false)}>
-              完成
-            </button>
-          </div>
-        ) : null}
-        {todoToolActive && reminderOpen ? (
-          <div className="popover-row reminder-row">
-            <ReminderPicker
-              planDay={todoPlanDay}
-              dueAt={todoDueAt}
-              remindAt={todoEffectiveRemindAt}
-              remindOffsetMin={todoRemind ? todoRemindOffsetMin : null}
-              onChange={(next) => {
-                if (next.remindAt === null) {
-                  setTodoRemind(false);
-                  setTodoRemindAt(null);
-                  setTodoRemindOffsetMin(null);
-                } else {
-                  setTodoRemind(true);
-                  setTodoRemindAt(next.remindAt);
-                  setTodoRemindOffsetMin(next.remindOffsetMin);
-                }
-              }}
-              onClose={() => setReminderOpen(false)}
-            />
           </div>
         ) : null}
 
@@ -3925,13 +4285,6 @@ export function QuickBar({
             if (files.length > 0) void uploadFiles(files);
           }}
         />
-        {aiActive && agent.kind==="idle" && turns.length===0 && !chatBusy && <div className="intent-tools">
-          {["润色这句话","翻译这段话","分拣这段话","找上周的记录","导出今日便签 md"].map(label=>
-            <button key={label} type="button" disabled={!!text && !label.match(/^(润色|翻译|分拣)/)} onClick={()=>{
-              const next=/^(润色|翻译|分拣)/.test(label)?label.replace(/这句话|这段话/,"")+"："+textRef.current.replace(/^(润色这句话|翻译这段话|分拣这段话)：/,""):label;
-              textRef.current=next;setText(next);textareaRef.current?.focus();
-            }}>{label}</button>)}
-        </div>}
         <div className="quickbar-footer" hidden={!aiActive && !hasDraftSurface}>
           <span className="quickbar-status" role="status" aria-live="polite">
             {aiActive ? statusText : recovered ? "已恢复草稿" : ""}
@@ -3942,9 +4295,10 @@ export function QuickBar({
                 <button
                   type="button"
                   className="link-btn"
-                  aria-label="按原文输入" title="保留开头的 //，作为普通文字记录" disabled={entryBusy}
+                  aria-label="保留 //" title="把 // 前缀与当前文字带回普通输入，不直接保存便签" disabled={entryBusy}
                   onClick={() => {
-                    const restored = `//${textRef.current}`;
+                    const current = textRef.current;
+                    const restored = current.startsWith("//") ? current : `//${current}`;
                     exitAssistant(false, restored, true);
                   }}
                 >
@@ -3953,12 +4307,14 @@ export function QuickBar({
                 <button
                   type="button"
                   className="link-btn"
-                  title="退出助手并保留输入框当前文字（Esc 会恢复进入前草稿）"
+                  aria-label="退出 AI" title="只把当前文字带回普通输入（去掉 // 前缀），不恢复进入前草稿也不直接保存"
                   onClick={() => {
-                    exitAssistant(!textRef.current && !!preEntryRef.current, textRef.current, false);
+                    const current = textRef.current;
+                    const restored = current.replace(/^\/\/ ?/, "");
+                    exitAssistant(false, restored, true);
                   }}
                 >
-                  退出 AI（去掉 //）
+                  退出 AI
                 </button>
               </>
             ) : null}

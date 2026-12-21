@@ -24,6 +24,7 @@ import {
   type Draft,
   type DueReminder,
   type Item,
+  type ItemPatch,
   type Note,
   type PrepResult,
   type RecallEntry,
@@ -57,15 +58,24 @@ import {
   type ColorDef,
 } from "../lib/colors";
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
+import {
+  COMPLETION_SOUND_COALESCE_MS,
+  cardDeadlineLabel,
+  carryoverDateBadge,
+  carryoverDescription,
+  formatReminderLabel,
+} from "../lib/reminders";
 import { QuickBar } from "./QuickBar";
 import { SettingsDrawer } from "./SettingsDrawer";
-import { ReminderPicker } from "../components/ReminderPicker";
+import { ReminderPicker, type ReminderPickerValue } from "../components/ReminderPicker";
 
 export interface MainDockProps {
   aiMode?: AiMode;
   reduceMotion?: boolean;
   orbitSeconds?: number;
   initialDay?: string;
+  /** A.3c「完成音效」：默认关闭，独立于提醒音效；减少动效时声音仍遵循此开关。 */
+  completionSoundEnabled?: boolean;
   onAiModeChanged?: (mode: AiMode) => void;
   onSettingsChanged?: (entries: SettingEntry[]) => void;
 }
@@ -93,6 +103,49 @@ export function mergeDueReminders(
 /** 去标题后的卡片显示文本：取正文首个非空行；旧数据仍已在迁移时并入正文。 */
 function noteDisplayTitle(note: Note): string {
   return firstLine(note.body) || (note.coverId ? "图片便签" : "空白便签");
+}
+
+interface DaySummary {
+  total: number;
+  completed: number;
+  allDone: boolean;
+}
+
+/** 与列表渲染同一口径的当日计数（用于主动完成后的全部完成庆祝判定）。 */
+function summarizeDay(
+  notes: Note[],
+  items: Item[],
+  view: TodayView | null,
+  selectedDay: string,
+  today: string,
+): DaySummary {
+  const notesForDay = notes.filter(
+    (note) => note.day === selectedDay && note.deletedAt == null,
+  );
+  let tasks: Item[];
+  if (selectedDay === today && view) {
+    const scheduled = [
+      ...view.events,
+      ...view.dueToday,
+      ...view.planned,
+      ...view.completedToday,
+    ].map((entry) => entry.item);
+    tasks = [...new Map(scheduled.map((item) => [item.id, item])).values()];
+  } else {
+    tasks = items.filter(
+      (item) =>
+        item.deletedAt == null &&
+        (item.planDay === selectedDay ||
+          item.dueDay === selectedDay ||
+          (item.startsAt !== null && msToIsoDate(item.startsAt) === selectedDay) ||
+          (item.completedAt !== null && msToIsoDate(item.completedAt) === selectedDay)),
+    );
+  }
+  const completedNotes = notesForDay.filter((note) => note.completedAt != null).length;
+  const completedTasks = tasks.filter((task) => task.status === "done").length;
+  const total = notesForDay.length + tasks.length;
+  const completed = completedNotes + completedTasks;
+  return { total, completed, allDone: total > 0 && completed === total };
 }
 
 // 只在卡片靠近可视区时读取原图，避免整天的图片同时进入 WebView。
@@ -146,36 +199,46 @@ function monthDayLabel(day: string): string {
   return `${date.getMonth() + 1}月${date.getDate()}日 ${weekdayLabel(day)}`;
 }
 
-function carryoverText(entry: TodayItem, variant: string): string | null {
-  const shouldShow = entry.isCarryover || entry.overdueDays > 0 || variant === "past";
-  if (!shouldShow) return null;
-  const day = entry.originalPlanDay ?? entry.item.planDay ?? "—";
-  return `原计划 ${day} · 逾期 ${Math.max(0, entry.overdueDays)} 天`;
+function BellGlyph({ filled }: { filled: boolean }) {
+  return (
+    <svg
+      className={`a3-bell-glyph ${filled ? "is-filled" : "is-hollow"}`}
+      width="14"
+      height="14"
+      viewBox="0 0 20 20"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="M10 2.6a4.9 4.9 0 0 0-4.9 4.9v3L3.7 12.9a.7.7 0 0 0 .62 1.03h11.36a.7.7 0 0 0 .62-1.03L14.9 10.5v-3A4.9 4.9 0 0 0 10 2.6Zm0 14.7a1.9 1.9 0 0 0 1.8-1.3H8.2A1.9 1.9 0 0 0 10 17.3Z"
+        fill={filled ? "currentColor" : "none"}
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
 }
 
-function itemMeta(entry: TodayItem, variant: string): string {
-  const item = entry.item;
-  const parts: string[] = [];
-  if (item.kind === "event") {
-    const start = formatTime(item.startsAt);
-    const end = item.endsAt ? `–${formatTime(item.endsAt)}` : "";
-    if (start) parts.push(`固定事件 ${start}${end}`);
-  }
-  if (variant === "due" || item.dueAt || item.dueDay) {
-    if (item.dueAt !== null) parts.push(`截止 ${formatDateTime(item.dueAt)}`);
-    else if (item.dueDay) parts.push(`截止 ${item.dueDay}`);
-  }
-  if (variant === "prep" && item.dueDay && item.dueAt === null) {
-    parts.push(`提前准备 · 截止 ${item.dueDay}`);
-  }
-  if (item.planDay && (variant === "planned" || variant === "today")) {
-    parts.push(`计划 ${item.planDay}`);
-  }
-  if (item.remindAt !== null) parts.push(`提醒 ${formatDateTime(item.remindAt)}`);
-  if (item.status === "done" && item.completedAt !== null) {
-    parts.push(`完成于 ${formatDateTime(item.completedAt)}`);
-  }
-  return parts.join(" · ");
+function RescheduleGlyph() {
+  return (
+    <svg
+      className="a3-schedule-glyph"
+      width="14"
+      height="14"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect x="3.2" y="4.6" width="13.6" height="12.2" rx="2.2" />
+      <path d="M3.2 8.3h13.6M7 3v3M13 3v3M7.2 12.8h5.6M10.8 10.8l2 2-2 2" />
+    </svg>
+  );
 }
 
 function SearchGlyph() {
@@ -267,175 +330,11 @@ function ColorMark({
 interface TodayGroupProps {
   title: string;
   items: TodayItem[];
-  variant: string;
-  collapsible?: boolean;
-  deferOpenId: string | null;
-  deferDay: string;
-  busyId: string | null;
-  onComplete: (entry: TodayItem) => void;
-  onDeferClick: (item: Item) => void;
-  onDeferDayChange: (value: string) => void;
-  onConfirmDefer: (item: Item) => void;
-  onCancelDefer: () => void;
-  onDelete: (item: Item) => void;
-  aiMode: AiMode;
-  prepBusyId: string | null;
-  onPrep: (item: Item) => void;
-  renderPrep: (item: Item) => ReactNode;
-  reminderOpenId?: string | null;
-  onReminderClick?: (item: Item) => void;
-  renderReminder?: (item: Item) => ReactNode;
+  renderItem: (entry: TodayItem, variant: string, index: number) => ReactNode;
 }
 
-function TodayGroup({
-  title,
-  items,
-  variant,
-  collapsible = false,
-  deferOpenId,
-  deferDay,
-  busyId,
-  onComplete,
-  onDeferClick,
-  onDeferDayChange,
-  onConfirmDefer,
-  onCancelDefer,
-  onDelete,
-  aiMode,
-  prepBusyId,
-  onPrep,
-  renderPrep,
-  reminderOpenId = null,
-  onReminderClick,
-  renderReminder,
-}: TodayGroupProps) {
+function TodayGroup({ title, items, renderItem }: TodayGroupProps) {
   if (items.length === 0) return null;
-  const list = (
-    <ul className="item-list">
-      {items.map((entry) => {
-        const item = entry.item;
-        const done = item.status === "done" || variant === "completed";
-        const carry = carryoverText(entry, variant);
-        const meta = itemMeta(entry, variant);
-        const busy = busyId === item.id;
-        return (
-          <li
-            key={item.id}
-            className={`today-item ${entry.isCarryover ? "is-carryover" : ""} ${done ? "is-done" : ""}`}
-            data-carryover={entry.isCarryover || entry.overdueDays > 0 ? "true" : "false"}
-          >
-            <div className="item-row">
-              <input
-                type="checkbox"
-                className="item-check"
-                aria-label={`完成 ${item.title}`}
-                checked={done}
-                disabled={done || busy}
-                onChange={() => onComplete(entry)}
-              />
-              <div className="item-main">
-                <span className="item-title">{item.title}</span>
-                <span className="item-meta">
-                  {carry ? <span className="carryover-meta">{carry}</span> : null}
-                  {carry && meta ? " · " : ""}
-                  {variant === "completed" ? meta : meta.replace(/ · 提醒 [^·]+/, "")}
-                </span>
-                {!done && variant !== "completed" && item.kind === "todo" && onReminderClick ? (
-                  <button
-                    type="button"
-                    className={`reminder-edit-btn ${item.remindAt !== null ? "is-set" : ""}`}
-                    aria-label={`修改提醒 ${item.title}`}
-                    aria-expanded={reminderOpenId === item.id}
-                    title={item.remindAt ? `下一次提醒 ${formatDateTime(item.remindAt)}` : "设置下一次提醒"}
-                    disabled={busy}
-                    onClick={() => onReminderClick(item)}
-                  >
-                    <span aria-hidden="true">🔔</span>
-                    {item.remindAt !== null ? formatDateTime(item.remindAt) : "添加提醒"}
-                  </button>
-                ) : null}
-              </div>
-              {!done && variant !== "completed" ? (
-                <div className="item-actions">
-                  {aiMode !== "local" && item.kind === "todo" ? (
-                    <button
-                      type="button"
-                      className="btn tiny ai-btn"
-                      aria-label={`帮我准备 ${item.title}`}
-                      disabled={busy || prepBusyId === item.id}
-                      onClick={() => onPrep(item)}
-                    >
-                      {prepBusyId === item.id ? "准备中…" : "✦ 帮我准备"}
-                    </button>
-                  ) : null}
-                  {item.kind === "todo" ? (
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      aria-label={`改期 ${item.title}`}
-                      disabled={busy}
-                      onClick={() => onDeferClick(item)}
-                    >
-                      改期
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="btn tiny danger"
-                    aria-label={`删除 ${item.title}`}
-                    disabled={busy}
-                    onClick={() => onDelete(item)}
-                  >
-                    删除
-                  </button>
-                </div>
-              ) : null}
-            </div>
-            {renderPrep(item)}
-            {reminderOpenId === item.id && renderReminder ? (
-              <div className="item-reminder-editor">{renderReminder(item)}</div>
-            ) : null}
-            {deferOpenId === item.id ? (
-              <div className="defer-editor">
-                <p className="defer-hint">仅调整计划日，不改变截止时间</p>
-                <div className="defer-controls">
-                  <input
-                    type="date"
-                    aria-label="新的计划日"
-                    value={deferDay}
-                    onChange={(event) => onDeferDayChange(event.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="btn tiny primary"
-                    disabled={busy || !deferDay}
-                    onClick={() => onConfirmDefer(item)}
-                  >
-                    确认改期
-                  </button>
-                  <button type="button" className="btn tiny" onClick={onCancelDefer}>
-                    取消
-                  </button>
-                </div>
-              </div>
-            ) : null}
-          </li>
-        );
-      })}
-    </ul>
-  );
-
-  if (collapsible) {
-    return (
-      <details className="today-group is-completed" aria-label={title}>
-        <summary>
-          {title} <span className="count">{items.length}</span>
-        </summary>
-        {list}
-      </details>
-    );
-  }
-
   return (
     <section className="today-group" aria-label={title}>
       <header className="group-head">
@@ -443,16 +342,41 @@ function TodayGroup({
           {title} <span className="count">{items.length}</span>
         </h3>
       </header>
-      {list}
+      <ul className="item-list">
+        {items.map((entry, index) => renderItem(entry, title, index))}
+      </ul>
     </section>
   );
 }
+type CompletionPhase = "strike" | "collapse";
+
+type DepartingCard =
+  | {
+      kind: "note";
+      key: string;
+      itemId: string;
+      opId: string;
+      phase: CompletionPhase;
+      note: Note;
+      index: number;
+    }
+  | {
+      kind: "item";
+      key: string;
+      itemId: string;
+      opId: string;
+      phase: CompletionPhase;
+      entry: TodayItem;
+      group: string;
+      index: number;
+    };
 
 export function MainDock({
   aiMode = "local",
   reduceMotion = false,
   orbitSeconds = 6,
   initialDay,
+  completionSoundEnabled = false,
   onAiModeChanged,
   onSettingsChanged,
 }: MainDockProps) {
@@ -512,7 +436,10 @@ export function MainDock({
   const [previewModal, setPreviewModal] = useState<AttachmentPreview | null>(null);
   const [deferOpenId, setDeferOpenId] = useState<string | null>(null);
   const [deferDay, setDeferDay] = useState(() => addDays(todayIso(), 1));
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
+  const [pressingKeys, setPressingKeys] = useState<Set<string>>(() => new Set());
+  const [departingCards, setDepartingCards] = useState<DepartingCard[]>([]);
+  const [celebration, setCelebration] = useState<{ key: string } | null>(null);
   const [prepByItem, setPrepByItem] = useState<Record<string, PrepResult>>({});
   const [prepBusyId, setPrepBusyId] = useState<string | null>(null);
   const [prepCollapsed, setPrepCollapsed] = useState<Record<string, boolean>>({});
@@ -535,13 +462,174 @@ export function MainDock({
   const autoPrepAttemptedRef = useRef<Set<string>>(new Set());
   const { toast, show, dismiss } = useToast(5000);
   const aliveRef = useRef(true);
+  const busyKeysRef = useRef<Set<string>>(new Set());
+  const departingTimersRef = useRef<Map<string, number[]>>(new Map());
+  const celebrationTimerRef = useRef<number | null>(null);
+  const celebratingRef = useRef(false);
+  const completionSoundRef = useRef(completionSoundEnabled);
+  completionSoundRef.current = completionSoundEnabled;
+  const lastCompletionSoundAtRef = useRef(0);
+  const seenCompletionOpsRef = useRef<Set<string>>(new Set());
+  const selectedDayRef = useRef(selectedDay);
+  selectedDayRef.current = selectedDay;
+  const statsRef = useRef<DaySummary & { selectedDay: string }>({
+    total: 0,
+    completed: 0,
+    allDone: false,
+    selectedDay,
+  });
+
+  const markBusy = useCallback((key: string, busy: boolean) => {
+    const next = new Set(busyKeysRef.current);
+    if (busy) next.add(key);
+    else next.delete(key);
+    busyKeysRef.current = next;
+    setBusyKeys(next);
+  }, []);
+
+  const markPressing = useCallback((key: string, pressing: boolean) => {
+    setPressingKeys((previous) => {
+      if (pressing) {
+        if (previous.has(key)) return previous;
+        const next = new Set(previous);
+        next.add(key);
+        return next;
+      }
+      if (!previous.has(key)) return previous;
+      const next = new Set(previous);
+      next.delete(key);
+      return next;
+    });
+  }, []);
+
+  const clearDepartingTimers = useCallback(() => {
+    for (const timers of departingTimersRef.current.values()) {
+      for (const timer of timers) window.clearTimeout(timer);
+    }
+    departingTimersRef.current.clear();
+    seenCompletionOpsRef.current.clear();
+  }, []);
+
+  const clearCelebration = useCallback(() => {
+    if (celebrationTimerRef.current !== null) {
+      window.clearTimeout(celebrationTimerRef.current);
+      celebrationTimerRef.current = null;
+    }
+    celebratingRef.current = false;
+    setCelebration(null);
+  }, []);
+
+  /** 撤销、重开、切换日期或卸载时取消所有未完成动画与纸屑（不影响已保存数据）。 */
+  const clearAllCompletionEffects = useCallback(() => {
+    clearDepartingTimers();
+    setDepartingCards([]);
+    setPressingKeys(new Set());
+    clearCelebration();
+  }, [clearCelebration, clearDepartingTimers]);
+
+  const cancelDepartingForItem = useCallback((kind: "note" | "item", id: string) => {
+    const prefix = `${kind}:${id}:`;
+    setDepartingCards((previous) => {
+      const kept: DepartingCard[] = [];
+      for (const card of previous) {
+        const same = card.kind === kind && card.itemId === id;
+        if (same) {
+          const timers = departingTimersRef.current.get(card.key);
+          if (timers) timers.forEach((timer) => window.clearTimeout(timer));
+          departingTimersRef.current.delete(card.key);
+          seenCompletionOpsRef.current.delete(`${prefix}${card.opId}`);
+        } else {
+          kept.push(card);
+        }
+      }
+      return kept.length === previous.length ? previous : kept;
+    });
+  }, []);
+
+  const removeDeparting = useCallback((key: string) => {
+    setDepartingCards((previous) => previous.filter((card) => card.key !== key));
+    departingTimersRef.current.delete(key);
+  }, []);
+
+  const scheduleDeparture = useCallback(
+    (card: DepartingCard) => {
+      const timers = [
+        window.setTimeout(() => {
+          setDepartingCards((previous) =>
+            previous.map((entry) =>
+              entry.key === card.key ? { ...entry, phase: "collapse" } : entry,
+            ),
+          );
+        }, 160),
+        window.setTimeout(() => {
+          seenCompletionOpsRef.current.delete(card.key);
+          removeDeparting(card.key);
+        }, 320),
+      ];
+      departingTimersRef.current.set(card.key, timers);
+    },
+    [removeDeparting],
+  );
+
+  const maybePlayCompletionSound = useCallback(() => {
+    if (!completionSoundRef.current) return;
+    const now = Date.now();
+    if (now - lastCompletionSoundAtRef.current < COMPLETION_SOUND_COALESCE_MS) return;
+    lastCompletionSoundAtRef.current = now;
+    try {
+      if (typeof api.playCompletionSound === "function") {
+        void Promise.resolve(api.playCompletionSound()).catch(() => undefined);
+      }
+    } catch {
+      // 无音频设备/测试环境无该命令时静默忽略
+    }
+  }, []);
+
+  const celebrateAllDone = useCallback(
+    (opId: string, summary: DaySummary, selectedDayAtFetch: string) => {
+      if (reduceMotion) return;
+      if (selectedDayAtFetch !== selectedDayRef.current) return;
+      if (!summary.allDone || summary.total <= 0) return;
+      if (celebratingRef.current) return;
+      celebratingRef.current = true;
+      setCelebration({ key: `celebrate-${opId}` });
+      if (celebrationTimerRef.current !== null) {
+        window.clearTimeout(celebrationTimerRef.current);
+      }
+      celebrationTimerRef.current = window.setTimeout(() => {
+        celebrationTimerRef.current = null;
+        celebratingRef.current = false;
+        setCelebration(null);
+      }, 500);
+    },
+    [reduceMotion],
+  );
+
+  useLayoutEffect(() => {
+    if (typeof document === "undefined") return;
+    for (const element of document.querySelectorAll<HTMLElement>(
+      ".a3-card.is-completing.phase-strike",
+    )) {
+      if (!element.style.getPropertyValue("--depart-height")) {
+        const height = element.getBoundingClientRect().height;
+        if (Number.isFinite(height) && height > 0) {
+          element.style.setProperty("--depart-height", `${Math.ceil(height)}px`);
+        }
+      }
+    }
+  }, [departingCards]);
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      clearDepartingTimers();
+      if (celebrationTimerRef.current !== null) {
+        window.clearTimeout(celebrationTimerRef.current);
+        celebrationTimerRef.current = null;
+      }
     };
-  }, []);
+  }, [clearDepartingTimers]);
 
   // 同步原生右侧缩边状态与 `dock:collapsed` 事件；缩边时页面背景透明露出拉手。
   useEffect(() => {
@@ -591,7 +679,9 @@ export function MainDock({
     setEditingNoteId(null);
     setEditingSnapshot(null);
     setEditingCursor(null);
-  }, [selectedDay]);
+    setReminderEditId(null);
+    clearAllCompletionEffects();
+  }, [selectedDay, clearAllCompletionEffects]);
 
   /** 收集输入框与卡片原位编辑的草稿刷盘结果；任一失败都不得收边。 */
   const flushComposers = useCallback(async (): Promise<boolean> => {
@@ -986,8 +1076,11 @@ export function MainDock({
   }, []);
 
   const refresh = useCallback(
-    async (silent = false) => {
+    async (
+      silent = false,
+    ): Promise<(DaySummary & { selectedDay: string }) | null> => {
       const seq = ++requestSeq.current;
+      const dayAtFetch = selectedDay;
       void refreshSettings();
       void refreshDrafts();
       try {
@@ -995,17 +1088,27 @@ export function MainDock({
           api.listNotes(500, 0, true),
           loadScheduleItems(),
           api.todayView(),
-          api.listDayNotes(selectedDay).catch(() => null),
+          api.listDayNotes(dayAtFetch).catch(() => null),
         ]);
-        if (!aliveRef.current || seq !== requestSeq.current) return;
-        setNotes(exactDay ? [...exactDay, ...noteList.filter((n) => n.day !== selectedDay)] : noteList);
+        const mergedNotes = exactDay
+          ? [...exactDay, ...noteList.filter((note) => note.day !== dayAtFetch)]
+          : noteList;
+        const todayNow = todayIso();
+        const summary = summarizeDay(mergedNotes, itemList, view, dayAtFetch, todayNow);
+        if (!aliveRef.current) return null;
+        if (seq !== requestSeq.current) {
+          return { ...summary, selectedDay: dayAtFetch };
+        }
+        setNotes(mergedNotes);
         setItems(itemList);
         setTodayView(view);
-        setToday(todayIso());
+        setToday(todayNow);
         setError(null);
+        return { ...summary, selectedDay: dayAtFetch };
       } catch (err) {
-        if (!aliveRef.current) return;
+        if (!aliveRef.current) return null;
         if (!silent) setError(`加载主面板失败：${errorText(err)}`);
+        return null;
       } finally {
         if (aliveRef.current) setLoading(false);
       }
@@ -1187,6 +1290,12 @@ export function MainDock({
   );
   const completedCount = completedNotes.length + completedTasks.length;
   const totalCount = notesForDay.length + tasks.length;
+  statsRef.current = {
+    total: totalCount,
+    completed: completedCount,
+    allDone: totalCount > 0 && completedCount === totalCount,
+    selectedDay,
+  };
   const completedEntries = useMemo(() => {
     const entries: Array<
       | { kind: "note"; at: number; note: Note }
@@ -1206,6 +1315,8 @@ export function MainDock({
     (operationId: string, onSuccess?: () => void) => ({
       label: "撤销",
       onClick: async () => {
+        // 撤销先取消未完成划线/收拢/纸屑，再恢复服务端原排序与颜色；不播放奖励。
+        clearAllCompletionEffects();
         try {
           await undoOperation(operationId);
           dismiss();
@@ -1225,7 +1336,7 @@ export function MainDock({
         }
       },
     }),
-    [dismiss, refresh, show],
+    [clearAllCompletionEffects, dismiss, refresh, show],
   );
 
   const goToday = () => {
@@ -1250,19 +1361,72 @@ export function MainDock({
     setEditingCursor(null);
   };
 
-  const handleCompleteNote = async (note: Note, done: boolean) => {
-    if (busyId) return;
-    setBusyId(note.id);
+  const handleCompleteNote = async (note: Note, done: boolean, index = 0) => {
+    const key = `note:${note.id}`;
+    if (busyKeysRef.current.has(key)) return;
+    markBusy(key, true);
+    const opId = newOperationId();
+    if (!done) {
+      // 重开：取消未完成划线/收拢/纸屑，恢复服务端原排序与颜色；不播放奖励。
+      cancelDepartingForItem("note", note.id);
+      clearCelebration();
+      try {
+        await api.updateNote(opId, note.id, note.version, { done: false });
+        await refresh(true);
+        show("已重新打开", {
+          tone: "success",
+          durationMs: 5000,
+          action: undoAction(opId),
+        });
+      } catch (err) {
+        cancelDepartingForItem("note", note.id);
+        show("重新打开失败", { tone: "error", detail: errorText(err) });
+        if (err instanceof IpcError && err.code === "VERSION_CONFLICT") await refresh(true);
+      } finally {
+        markBusy(key, false);
+      }
+      return;
+    }
+    const before = { ...statsRef.current };
+    markPressing(key, true);
     try {
-      const opId = newOperationId();
-      await api.updateNote(opId, note.id, note.version, { done });
-      await refresh(true);
-      show(done ? "已完成" : "已重新打开", {
+      await api.updateNote(opId, note.id, note.version, { done: true });
+      const after = await refresh(true);
+      if (!reduceMotion && selectedDayRef.current === selectedDay) {
+        cancelDepartingForItem("note", note.id);
+        const seenKey = `note:${note.id}:${opId}`;
+        if (!seenCompletionOpsRef.current.has(seenKey)) {
+          seenCompletionOpsRef.current.add(seenKey);
+          const card: DepartingCard = {
+            kind: "note",
+            key: seenKey,
+            itemId: note.id,
+            opId,
+            phase: "strike",
+            note,
+            index,
+          };
+          setDepartingCards((previous) => [
+            ...previous.filter(
+              (entry) => !(entry.kind === "note" && entry.itemId === note.id),
+            ),
+            card,
+          ]);
+          scheduleDeparture(card);
+        }
+      }
+      if (after && !before.allDone && after.allDone) {
+        celebrateAllDone(opId, after, after.selectedDay);
+      }
+      maybePlayCompletionSound();
+      show("已完成", {
         tone: "success",
         durationMs: 5000,
         action: undoAction(opId),
       });
     } catch (err) {
+      // 写入失败：保留原卡与正文、不划线/不响铃/不庆祝，提示原因。
+      cancelDepartingForItem("note", note.id);
       if (err instanceof IpcError && err.code === "VERSION_CONFLICT") {
         show("更新失败：便签已被修改", { tone: "error", detail: errorText(err) });
         await refresh(true);
@@ -1270,14 +1434,17 @@ export function MainDock({
         show("更新失败", { tone: "error", detail: errorText(err) });
       }
     } finally {
-      setBusyId(null);
+      markPressing(key, false);
+      markBusy(key, false);
     }
   };
 
   const handleDeleteNote = async (note: Note) => {
-    if (busyId) return;
-    setBusyId(note.id);
+    const key = `note:${note.id}`;
+    if (busyKeysRef.current.has(key)) return;
+    markBusy(key, true);
     setMoreMenuId(null);
+    cancelDepartingForItem("note", note.id);
     try {
       const opId = newOperationId();
       await api.deleteNote(opId, note.id, note.version);
@@ -1294,20 +1461,53 @@ export function MainDock({
       show("删除失败", { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT") || isIpcCode(err, "NOT_FOUND")) await refresh(true);
     } finally {
-      setBusyId(null);
+      markBusy(key, false);
     }
   };
 
-  const handleComplete = async (entry: TodayItem) => {
+  const handleComplete = async (entry: TodayItem, group = "planned", index = 0) => {
     const item = entry.item;
-    if (busyId) return;
-    setBusyId(item.id);
+    const key = `item:${item.id}`;
+    if (busyKeysRef.current.has(key)) return;
+    markBusy(key, true);
+    markPressing(key, true);
+    const before = { ...statsRef.current };
+    const opId = newOperationId();
     try {
-      const opId = newOperationId();
       await api.completeItem(opId, item.id, item.version);
-      await refresh(true);
+      const after = await refresh(true);
+      if (!reduceMotion && selectedDayRef.current === selectedDay) {
+        cancelDepartingForItem("item", item.id);
+        const seenKey = `item:${item.id}:${opId}`;
+        if (!seenCompletionOpsRef.current.has(seenKey)) {
+          seenCompletionOpsRef.current.add(seenKey);
+          const card: DepartingCard = {
+            kind: "item",
+            key: seenKey,
+            itemId: item.id,
+            opId,
+            phase: "strike",
+            entry,
+            group,
+            index,
+          };
+          setDepartingCards((previous) => [
+            ...previous.filter(
+              (previousCard) =>
+                !(previousCard.kind === "item" && previousCard.itemId === item.id),
+            ),
+            card,
+          ]);
+          scheduleDeparture(card);
+        }
+      }
+      if (after && !before.allDone && after.allDone) {
+        celebrateAllDone(opId, after, after.selectedDay);
+      }
+      maybePlayCompletionSound();
       show("已完成", { tone: "success", durationMs: 5000, action: undoAction(opId) });
     } catch (err) {
+      cancelDepartingForItem("item", item.id);
       if (err instanceof IpcError && err.code === "VERSION_CONFLICT") {
         show("完成失败：条目已被修改", { tone: "error", detail: errorText(err) });
         await refresh(true);
@@ -1315,13 +1515,17 @@ export function MainDock({
         show("完成失败", { tone: "error", detail: errorText(err) });
       }
     } finally {
-      setBusyId(null);
+      markPressing(key, false);
+      markBusy(key, false);
     }
   };
 
   const handleReopenTask = async (item: Item) => {
-    if (busyId) return;
-    setBusyId(item.id);
+    const key = `item:${item.id}`;
+    if (busyKeysRef.current.has(key)) return;
+    cancelDepartingForItem("item", item.id);
+    clearCelebration();
+    markBusy(key, true);
     try {
       const opId = newOperationId();
       await api.updateItem(opId, item.id, item.version, { status: "open" });
@@ -1331,7 +1535,7 @@ export function MainDock({
       show("重新打开失败", { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
     } finally {
-      setBusyId(null);
+      markBusy(key, false);
     }
   };
 
@@ -1341,8 +1545,9 @@ export function MainDock({
   };
 
   const handleConfirmDefer = async (item: Item) => {
-    if (!deferDay || busyId) return;
-    setBusyId(item.id);
+    const key = `item:${item.id}`;
+    if (!deferDay || busyKeysRef.current.has(key)) return;
+    markBusy(key, true);
     try {
       const opId = newOperationId();
       await api.deferItem(opId, item.id, item.version, deferDay);
@@ -1356,13 +1561,15 @@ export function MainDock({
       show("改期失败", { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
     } finally {
-      setBusyId(null);
+      markBusy(key, false);
     }
   };
 
   const handleDeleteItem = async (item: Item) => {
-    if (busyId) return;
-    setBusyId(item.id);
+    const key = `item:${item.id}`;
+    if (busyKeysRef.current.has(key)) return;
+    markBusy(key, true);
+    cancelDepartingForItem("item", item.id);
     try {
       const opId = newOperationId();
       await api.deleteItem(opId, item.id, item.version);
@@ -1372,7 +1579,7 @@ export function MainDock({
       show("删除失败", { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
     } finally {
-      setBusyId(null);
+      markBusy(key, false);
     }
   };
 
@@ -1422,18 +1629,24 @@ export function MainDock({
     }
   };
 
-  const applyItemReminder = async (
-    item: Item,
-    next: { remindAt: number | null; remindOffsetMin: number | null },
-  ) => {
-    const patch =
-      next.remindAt === null
-        ? { clearRemindAt: true, clearRemindOffset: true }
-        : next.remindOffsetMin !== null && item.dueAt !== null
-          ? { remindAt: next.remindAt, remindOffsetMin: next.remindOffsetMin }
-          : { remindAt: next.remindAt, clearRemindOffset: true };
-    if (busyId) return;
-    setBusyId(item.id);
+  const applyItemReminder = async (item: Item, next: ReminderPickerValue) => {
+    const key = `item:${item.id}`;
+    if (busyKeysRef.current.has(key)) return;
+    const patch: ItemPatch = {};
+    if (next.dueAt !== undefined && next.dueAt !== item.dueAt && next.dueAt !== null) {
+      patch.dueAt = next.dueAt;
+    }
+    if (next.remindAt === null) {
+      patch.clearRemindAt = true;
+      patch.clearRemindOffset = true;
+    } else if (next.remindOffsetMin !== null && (next.dueAt ?? item.dueAt) !== null) {
+      patch.remindAt = next.remindAt;
+      patch.remindOffsetMin = next.remindOffsetMin;
+    } else {
+      patch.remindAt = next.remindAt;
+      patch.clearRemindOffset = true;
+    }
+    markBusy(key, true);
     try {
       await api.updateItem(newOperationId(), item.id, item.version, patch);
       setReminderEditId(null);
@@ -1443,7 +1656,7 @@ export function MainDock({
       show("更新提醒失败", { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
     } finally {
-      setBusyId(null);
+      markBusy(key, false);
     }
   };
 
@@ -1778,32 +1991,49 @@ export function MainDock({
     }, 5000);
   };
 
-  const renderNoteCard = (note: Note) => {
-    const editing = editingNoteId === note.id && editingSnapshot?.id === note.id;
+  const renderNoteCard = (
+    note: Note,
+    index = 0,
+    ghost?: Extract<DepartingCard, { kind: "note" }>,
+  ) => {
+    const editing = !ghost && editingNoteId === note.id && editingSnapshot?.id === note.id;
     const title = noteDisplayTitle(note);
-    const isCompleted = note.completedAt != null;
+    const isCompleted = note.completedAt != null || Boolean(ghost);
+    const busy = busyKeys.has(`note:${note.id}`);
+    const pressing = pressingKeys.has(`note:${note.id}`);
     const hasDraft = draftList.some((draft) => draft.ownerKey === `edit:${note.id}`);
-    const savedFeedback = inlineSaved?.noteId === note.id ? inlineSaved : null;
+    const savedFeedback = !ghost && inlineSaved?.noteId === note.id ? inlineSaved : null;
+    const displayBody = note.body.trim()
+      ? note.body
+      : note.coverId
+        ? "图片便签"
+        : "（空白便签）";
     return (
       <li
-        key={note.id}
-        className={`note-card paper-${note.color} ${editing ? "is-editing" : ""} ${isCompleted ? "is-completed" : ""}`}
+        key={ghost ? ghost.key : note.id}
+        className={`note-card a3-card paper-${note.color} ${editing ? "is-editing" : ""} ${
+          isCompleted ? "is-completed" : ""
+        } ${ghost ? `is-completing phase-${ghost.phase}` : ""}`}
         data-paper={note.color}
-        style={{ "--note-tint": resolveColorDef(note.color, colorConfig.colors)?.hex ?? "transparent" } as React.CSSProperties}
         data-note-id={note.id}
+        data-completing={ghost ? ghost.phase : undefined}
+        style={{ "--note-tint": resolveColorDef(note.color, colorConfig.colors)?.hex ?? "transparent" } as React.CSSProperties}
       >
-        <div className="note-card-row">
+        <div className="a3-card-head note-card-row">
           <input
             type="checkbox"
-            className="item-check note-check"
+            className="item-check note-check a3-check"
             aria-label={`${isCompleted ? "重新打开" : "完成"}便签 ${title}`}
-            checked={isCompleted}
-            disabled={busyId === note.id || editing}
+            checked={isCompleted || pressing}
+            disabled={Boolean(ghost) || busy || editing}
             onClick={(event) => event.stopPropagation()}
-            onChange={(event) => void handleCompleteNote(note, event.target.checked)}
+            onChange={(event) => {
+              if (ghost) return;
+              void handleCompleteNote(note, event.target.checked, index);
+            }}
           />
           {editing && editingSnapshot ? (
-            <div className="note-card-main is-editing-main">
+            <div className="a3-card-main note-card-main is-editing-main">
               <InlineNoteEditor
                 key={note.id}
                 note={editingSnapshot}
@@ -1812,7 +2042,9 @@ export function MainDock({
                 aiMode={aiMode}
                 initialCursor={editingCursor}
                 onClose={closeEditor}
-                onChanged={() => refresh(true)}
+                onChanged={() => {
+                  void refresh(true);
+                }}
                 onDraftChanged={() => void refreshDrafts()}
                 onDraftStatusChange={handleDraftStatusChange}
                 suspended={dockCollapsed}
@@ -1842,103 +2074,357 @@ export function MainDock({
               />
             </div>
           ) : (
-            <>
-              <div
-                className="note-card-main"
-                role="button"
-                tabIndex={0}
-                aria-label={`编辑便签 ${title}`}
-                onClick={(event) => {
-                  const selection = window.getSelection?.()?.toString() ?? "";
-                  if (selection.trim().length > 0) return;
-                  const target = event.target as HTMLElement;
-                  if (target.closest("button,input,a,img,.composer-attachments")) return;
-                  const bodyElement = event.currentTarget.querySelector(".note-body-text");
-                  const offset = bodyElement
-                    ? CaretOffsetFromPoint(bodyElement as HTMLElement, event.clientX, event.clientY)
-                    : null;
-                  openEditor(note, offset);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    openEditor(note, null);
-                  }
-                }}
-              >
-                <p className="note-body-text">{note.body.trim() ? note.body : note.coverId ? "图片便签" : "（空白便签）"}</p>
-                {savedFeedback ? (
-                  <div className="note-card-meta card-saved-feedback" role="status">
-                    <span>{savedFeedback.message}</span>
-                    <button
-                      type="button"
-                      className="link-btn"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setInlineSaved(null);
-                        if (inlineSavedTimerRef.current !== null) {
-                          window.clearTimeout(inlineSavedTimerRef.current);
-                          inlineSavedTimerRef.current = null;
-                        }
-                        void Promise.resolve(undoAction(savedFeedback.opId).onClick());
-                      }}
-                    >
-                      撤销
-                    </button>
-                  </div>
-                ) : (
-                  <div className="note-card-meta">
-                    <ColorMark color={note.color} colors={colorConfig.colors} display={colorConfig.display} />
-                    <span className="note-time">{formatTime(note.createdAt)}</span>
-                    {hasDraft ? <span className="draft-tag">草稿</span> : null}
-                    {note.localOnly ? <span className="local-only-tag">仅本地</span> : null}
-                    {note.legacyResident ? <span className="legacy-tag">原常驻</span> : null}
-                  </div>
-                )}
-              </div>
-              {note.coverId ? (
+            <div
+              className="a3-card-main note-card-main"
+              role={ghost ? undefined : "button"}
+              tabIndex={ghost ? undefined : 0}
+              aria-label={ghost ? undefined : `编辑便签 ${title}`}
+              onClick={
+                ghost
+                  ? undefined
+                  : (event) => {
+                      const selection = window.getSelection?.()?.toString() ?? "";
+                      if (selection.trim().length > 0) return;
+                      const target = event.target as HTMLElement;
+                      if (target.closest("button,input,a,img,.composer-attachments")) return;
+                      const bodyElement = event.currentTarget.querySelector(".note-body-text");
+                      const offset = bodyElement
+                        ? CaretOffsetFromPoint(bodyElement as HTMLElement, event.clientX, event.clientY)
+                        : null;
+                      openEditor(note, offset);
+                    }
+              }
+              onKeyDown={
+                ghost
+                  ? undefined
+                  : (event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        openEditor(note, null);
+                      }
+                    }
+              }
+            >
+              <p className="a3-card-body note-body-text">
+                {ghost ? <span className="strike-text">{displayBody}</span> : displayBody}
+              </p>
+              {note.coverId && !ghost ? (
                 <NoteCover key={note.coverId} id={note.coverId} onOpen={setPreviewModal} />
               ) : null}
-              <div className="note-card-actions">
+            </div>
+          )}
+          {!editing ? (
+            <div className="a3-card-more note-card-actions">
+              <button
+                type="button"
+                className="icon-btn note-more-btn a3-more-btn"
+                aria-label={`更多 ${title}`}
+                aria-haspopup="menu"
+                aria-expanded={!ghost && moreMenuId === note.id}
+                disabled={Boolean(ghost)}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (ghost) return;
+                  setMoreMenuId((current) => (current === note.id ? null : note.id));
+                }}
+              >
+                ⋯
+              </button>
+              {!ghost && moreMenuId === note.id ? (
+                <div className="note-more-menu a3-more-menu" role="menu" aria-label={`便签操作 ${title}`}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuId(null);
+                      void openStandalone(note.id);
+                    }}
+                  >
+                    在独立窗口打开
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="danger"
+                    onClick={() => {
+                      setMoreMenuId(null);
+                      void handleDeleteNote(note);
+                    }}
+                  >
+                    删除
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {!editing ? (
+          <div className="a3-card-foot" onClick={(event) => event.stopPropagation()}>
+            <div className="a3-card-foot-left">
+              {savedFeedback ? (
+                <div className="card-saved-feedback" role="status">
+                  <span>{savedFeedback.message}</span>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setInlineSaved(null);
+                      if (inlineSavedTimerRef.current !== null) {
+                        window.clearTimeout(inlineSavedTimerRef.current);
+                        inlineSavedTimerRef.current = null;
+                      }
+                      void Promise.resolve(undoAction(savedFeedback.opId).onClick());
+                    }}
+                  >
+                    撤销
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <ColorMark color={note.color} colors={colorConfig.colors} display={colorConfig.display} />
+                  <span className="note-time a3-time">{formatTime(note.createdAt)}</span>
+                  {hasDraft ? <span className="draft-tag">草稿</span> : null}
+                  {note.localOnly ? <span className="local-only-tag">仅本地</span> : null}
+                  {note.legacyResident ? <span className="legacy-tag">原常驻</span> : null}
+                </>
+              )}
+            </div>
+          </div>
+        ) : null}
+      </li>
+    );
+  };
+
+  const renderTaskCard = (
+    entry: TodayItem,
+    group: string,
+    index: number,
+    ghost?: Extract<DepartingCard, { kind: "item" }>,
+  ) => {
+    const item = entry.item;
+    const completedGroup = group === "completed";
+    const isDone = completedGroup || item.status === "done" || Boolean(ghost);
+    const busy = busyKeys.has(`item:${item.id}`);
+    const pressing = pressingKeys.has(`item:${item.id}`);
+    const linkedNoteColor = item.noteId
+      ? notes.find((note) => note.id === item.noteId)?.color ?? NONE_COLOR
+      : NONE_COLOR;
+    const deadline =
+      item.dueAt !== null || item.dueDay !== null
+        ? cardDeadlineLabel(item.dueAt, item.dueDay, today, Date.now())
+        : null;
+    const isOverdue = !isDone && Boolean(deadline?.overdue);
+    const carryover = entry.isCarryover && item.kind === "todo";
+    const carryDescription = carryover
+      ? carryoverDescription(
+          item.createdAt,
+          entry.originalPlanDay ?? item.originalDay ?? item.planDay,
+        )
+      : null;
+    const carryBadge = carryover ? carryoverDateBadge(item.createdAt, today) : null;
+    const reminderText = formatReminderLabel(item.remindAt, today);
+    const showPendingOperations = !isDone && !ghost;
+    const showReminder = showPendingOperations && item.kind === "todo";
+    const showReschedule = showPendingOperations && item.kind === "todo";
+    const moreOpen = !ghost && moreMenuId === item.id;
+    return (
+      <li
+        key={ghost ? `departing-${ghost.key}` : item.id}
+        className={`today-item a3-card a3-task-card ${
+          entry.isCarryover ? "is-carryover" : ""
+        } ${isDone ? "is-done is-completed" : ""} ${isOverdue ? "is-overdue" : ""} ${
+          completedGroup ? "completed-task-row" : ""
+        } ${ghost ? `is-completing phase-${ghost.phase}` : ""}`}
+        data-carryover={entry.isCarryover ? "true" : "false"}
+        data-item-id={item.id}
+        data-completing={ghost ? ghost.phase : undefined}
+      >
+        <div className="a3-card-head item-row">
+          <input
+            type="checkbox"
+            className="item-check a3-check"
+            aria-label={`${isDone ? "重新打开" : "完成"} ${item.title}`}
+            checked={isDone || pressing}
+            disabled={Boolean(ghost) || busy}
+            onClick={(event) => event.stopPropagation()}
+            onChange={() => {
+              if (ghost) return;
+              if (isDone) void handleReopenTask(item);
+              else void handleComplete(entry, group, index);
+            }}
+          />
+          <div className="a3-card-main item-main">
+            <p className="a3-card-body item-title">
+              {ghost ? <span className="strike-text">{item.title}</span> : item.title}
+            </p>
+          </div>
+          <div className="a3-card-more">
+            <button
+              type="button"
+              className="icon-btn note-more-btn a3-more-btn"
+              aria-label={`更多 ${item.title}`}
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              disabled={Boolean(ghost)}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (ghost) return;
+                setMoreMenuId((current) => (current === item.id ? null : item.id));
+              }}
+            >
+              ⋯
+            </button>
+            {moreOpen ? (
+              <div className="note-more-menu a3-more-menu" role="menu" aria-label={`待办操作 ${item.title}`}>
+                {showPendingOperations && item.kind === "todo" && aiMode !== "local" ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ai-btn"
+                    disabled={prepBusyId === item.id}
+                    onClick={() => {
+                      setMoreMenuId(null);
+                      void handlePrep(item);
+                    }}
+                  >
+                    {prepBusyId === item.id ? "准备中…" : "帮我准备"}
+                  </button>
+                ) : null}
+                {showPendingOperations && item.kind === "todo" ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuId(null);
+                      handleDeferClick(item);
+                    }}
+                  >
+                    改期
+                  </button>
+                ) : null}
                 <button
                   type="button"
-                  className="icon-btn note-more-btn"
-                  aria-label={`更多 ${title}`}
-                  aria-haspopup="menu"
-                  aria-expanded={moreMenuId === note.id}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setMoreMenuId((current) => (current === note.id ? null : note.id));
+                  role="menuitem"
+                  className="danger"
+                  onClick={() => {
+                    setMoreMenuId(null);
+                    void handleDeleteItem(item);
                   }}
                 >
-                  ⋯
+                  删除
                 </button>
-                {moreMenuId === note.id ? (
-                  <div className="note-more-menu" role="menu" aria-label={`便签操作 ${title}`}>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuId(null);
-                        void openStandalone(note.id);
-                      }}
-                    >
-                      在独立窗口打开
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="danger"
-                      onClick={() => void handleDeleteNote(note)}
-                    >
-                      删除
-                    </button>
-                  </div>
-                ) : null}
               </div>
-            </>
-          )}
+            ) : null}
+          </div>
         </div>
+        <div className="a3-card-foot" onClick={(event) => event.stopPropagation()}>
+          <div className="a3-card-foot-left">
+            <ColorMark
+              color={linkedNoteColor}
+              colors={colorConfig.colors}
+              display={colorConfig.display}
+            />
+            {carryover && carryBadge ? (
+              <span
+                className="carryover-badge mono"
+                role="img"
+                aria-label={carryDescription ?? carryBadge}
+                title={carryDescription ?? undefined}
+              >
+                {carryBadge}
+              </span>
+            ) : (
+              <span className="a3-time">{formatTime(item.createdAt)}</span>
+            )}
+            {deadline ? (
+              <span
+                className={`a3-deadline ${isOverdue ? "is-overdue" : ""}`}
+                title={deadline.text}
+                aria-label={deadline.text}
+              >
+                {item.dueAt !== null && deadline.datePart ? (
+                  <span className="a3-deadline-date">{deadline.datePart}</span>
+                ) : null}
+                <span className="a3-deadline-tail">
+                  {item.dueAt !== null && deadline.datePart
+                    ? `截止 ${formatTime(item.dueAt)}`
+                    : deadline.text}
+                </span>
+              </span>
+            ) : null}
+            {isOverdue ? <span className="overdue-tag">逾期</span> : null}
+            {isDone ? (
+              <span className="a3-done-meta">
+                完成于 {formatTime(item.completedAt ?? item.updatedAt)}
+              </span>
+            ) : null}
+            {item.localOnly ? <span className="local-only-tag">仅本地</span> : null}
+          </div>
+          {showReminder || showReschedule ? (
+            <div className="a3-card-foot-right">
+              {showReminder ? (
+                <button
+                  type="button"
+                  className={`reminder-edit-btn a3-bell-btn ${item.remindAt !== null ? "is-set" : ""}`}
+                  aria-label={`修改提醒 ${item.title}`}
+                  aria-expanded={reminderEditId === item.id}
+                  title={item.remindAt !== null ? `下一次提醒 ${formatDateTime(item.remindAt)}` : "添加提醒"}
+                  disabled={busy}
+                  onClick={() => toggleReminderEditor(item)}
+                >
+                  <BellGlyph filled={item.remindAt !== null} />
+                  {item.remindAt !== null ? (
+                    <span className="a3-reminder-time">{reminderText}</span>
+                  ) : (
+                    <span className="a3-action-label a3-empty-reminder-label">添加提醒</span>
+                  )}
+                </button>
+              ) : null}
+              {showReschedule ? (
+                <button
+                  type="button"
+                  className="a3-reschedule-btn"
+                  aria-label={`改期 ${item.title}`}
+                  title="改期（仅调整计划日，不改变截止时间）"
+                  disabled={busy}
+                  onClick={() => handleDeferClick(item)}
+                >
+                  <RescheduleGlyph />
+                  <span className="a3-action-label a3-reschedule-label">改期</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {!ghost && reminderEditId === item.id && showReminder ? (
+          <div className="item-reminder-editor">{reminderEditorFor(item, entry)}</div>
+        ) : null}
+        {!ghost && !isDone ? renderPrepForItem(item) : null}
+        {!ghost && !isDone && deferOpenId === item.id ? (
+          <div className="defer-editor">
+            <p className="defer-hint">仅调整计划日，不改变截止时间</p>
+            <div className="defer-controls">
+              <input
+                type="date"
+                aria-label="新的计划日"
+                value={deferDay}
+                onChange={(event) => setDeferDay(event.target.value)}
+              />
+              <button
+                type="button"
+                className="btn tiny primary"
+                disabled={busy || !deferDay}
+                onClick={() => void handleConfirmDefer(item)}
+              >
+                确认改期
+              </button>
+              <button type="button" className="btn tiny" onClick={() => setDeferOpenId(null)}>
+                取消
+              </button>
+            </div>
+          </div>
+        ) : null}
       </li>
     );
   };
@@ -1947,136 +2433,149 @@ export function MainDock({
     setReminderEditId((current) => (current === item.id ? null : item.id));
   };
 
-  const reminderEditorFor = (item: Item) => (
-    <ReminderPicker
-      planDay={item.planDay ?? selectedDay}
-      dueAt={item.dueAt}
-      remindAt={item.remindAt}
-      remindOffsetMin={item.remindOffsetMin ?? null}
-      onChange={(next) => void applyItemReminder(item, next)}
-      onClose={() => setReminderEditId(null)}
+  const reminderEditorFor = (item: Item, entry?: TodayItem) => {
+    const planDay = item.planDay ?? selectedDay;
+    const actualToday = todayIso();
+    const candidateDay = entry?.isCarryover
+      ? planDay < actualToday
+        ? actualToday
+        : planDay
+      : undefined;
+    return (
+      <ReminderPicker
+        planDay={planDay}
+        candidateDay={candidateDay}
+        dueAt={item.dueAt}
+        dueDay={item.dueDay}
+        remindAt={item.remindAt}
+        remindOffsetMin={item.remindOffsetMin ?? null}
+        allowDueEdit={item.dueDay === null}
+        onChange={(next) => void applyItemReminder(item, next)}
+        onClose={() => setReminderEditId(null)}
+      />
+    );
+  };
+  const withDepartingItems = (group: string, base: TodayItem[]): TodayItem[] => {
+    const ghosts = departingCards.filter(
+      (card): card is Extract<DepartingCard, { kind: "item" }> =>
+        card.kind === "item" && card.group === group,
+    );
+    if (ghosts.length === 0) return base;
+    const list = base.filter(
+      (entry) => !ghosts.some((ghost) => ghost.itemId === entry.item.id),
+    );
+    for (const ghost of ghosts) {
+      const at = Math.max(0, Math.min(ghost.index, list.length));
+      list.splice(at, 0, ghost.entry);
+    }
+    return list;
+  };
+
+  const renderTaskGroup = (group: string, title: string, items: TodayItem[]) => (
+    <TodayGroup
+      title={title}
+      items={withDepartingItems(group, items)}
+      renderItem={(entry, _title, index) => {
+        const card = departingCards.find(
+          (candidate) =>
+            candidate.kind === "item" &&
+            candidate.itemId === entry.item.id &&
+            candidate.group === group,
+        );
+        const ghost = card?.kind === "item" ? card : undefined;
+        return renderTaskCard(entry, group, index, ghost);
+      }}
     />
   );
 
   const renderTodayPanel = (view: TodayView) => (
     <div className="today-panel">
-      <TodayGroup
-        title="固定事件"
-        items={view.events.filter((entry) => entry.item.status !== "done")}
-        variant="events"
-        deferOpenId={deferOpenId}
-        deferDay={deferDay}
-        busyId={busyId}
-        onComplete={(entry) => void handleComplete(entry)}
-        onDeferClick={handleDeferClick}
-        onDeferDayChange={setDeferDay}
-        onConfirmDefer={(item) => void handleConfirmDefer(item)}
-        onCancelDefer={() => setDeferOpenId(null)}
-        onDelete={(item) => void handleDeleteItem(item)}
-        aiMode={aiMode}
-        prepBusyId={prepBusyId}
-        onPrep={(item) => void handlePrep(item)}
-        renderPrep={renderPrepForItem}
-        reminderOpenId={reminderEditId}
-        onReminderClick={toggleReminderEditor}
-        renderReminder={reminderEditorFor}
-      />
-      <TodayGroup
-        title="今日截止"
-        items={view.dueToday.filter((entry) => entry.item.status !== "done")}
-        variant="due"
-        deferOpenId={deferOpenId}
-        deferDay={deferDay}
-        busyId={busyId}
-        onComplete={(entry) => void handleComplete(entry)}
-        onDeferClick={handleDeferClick}
-        onDeferDayChange={setDeferDay}
-        onConfirmDefer={(item) => void handleConfirmDefer(item)}
-        onCancelDefer={() => setDeferOpenId(null)}
-        onDelete={(item) => void handleDeleteItem(item)}
-        aiMode={aiMode}
-        prepBusyId={prepBusyId}
-        onPrep={(item) => void handlePrep(item)}
-        renderPrep={renderPrepForItem}
-        reminderOpenId={reminderEditId}
-        onReminderClick={toggleReminderEditor}
-        renderReminder={reminderEditorFor}
-      />
-      <TodayGroup
-        title="今日计划"
-        items={view.planned.filter((entry) => entry.item.status !== "done")}
-        variant="planned"
-        deferOpenId={deferOpenId}
-        deferDay={deferDay}
-        busyId={busyId}
-        onComplete={(entry) => void handleComplete(entry)}
-        onDeferClick={handleDeferClick}
-        onDeferDayChange={setDeferDay}
-        onConfirmDefer={(item) => void handleConfirmDefer(item)}
-        onCancelDefer={() => setDeferOpenId(null)}
-        onDelete={(item) => void handleDeleteItem(item)}
-        aiMode={aiMode}
-        prepBusyId={prepBusyId}
-        onPrep={(item) => void handlePrep(item)}
-        renderPrep={renderPrepForItem}
-        reminderOpenId={reminderEditId}
-        onReminderClick={toggleReminderEditor}
-        renderReminder={reminderEditorFor}
-      />
-      <TodayGroup
-        title="提前准备"
-        items={view.prep.filter((entry) => entry.item.status !== "done")}
-        variant="prep"
-        deferOpenId={deferOpenId}
-        deferDay={deferDay}
-        busyId={busyId}
-        onComplete={(entry) => void handleComplete(entry)}
-        onDeferClick={handleDeferClick}
-        onDeferDayChange={setDeferDay}
-        onConfirmDefer={(item) => void handleConfirmDefer(item)}
-        onCancelDefer={() => setDeferOpenId(null)}
-        onDelete={(item) => void handleDeleteItem(item)}
-        aiMode={aiMode}
-        prepBusyId={prepBusyId}
-        onPrep={(item) => void handlePrep(item)}
-        renderPrep={renderPrepForItem}
-        reminderOpenId={reminderEditId}
-        onReminderClick={toggleReminderEditor}
-        renderReminder={reminderEditorFor}
-      />
-      <TodayGroup
-        title="往日未完成"
-        items={view.pastIncomplete.filter((entry) => entry.item.status !== "done")}
-        variant="past"
-        deferOpenId={deferOpenId}
-        deferDay={deferDay}
-        busyId={busyId}
-        onComplete={(entry) => void handleComplete(entry)}
-        onDeferClick={handleDeferClick}
-        onDeferDayChange={setDeferDay}
-        onConfirmDefer={(item) => void handleConfirmDefer(item)}
-        onCancelDefer={() => setDeferOpenId(null)}
-        onDelete={(item) => void handleDeleteItem(item)}
-        aiMode={aiMode}
-        prepBusyId={prepBusyId}
-        onPrep={(item) => void handlePrep(item)}
-        renderPrep={renderPrepForItem}
-        reminderOpenId={reminderEditId}
-        onReminderClick={toggleReminderEditor}
-        renderReminder={reminderEditorFor}
-      />
+      {renderTaskGroup(
+        "events",
+        "固定事件",
+        view.events.filter((entry) => entry.item.status !== "done"),
+      )}
+      {renderTaskGroup(
+        "due",
+        "今日截止",
+        view.dueToday.filter((entry) => entry.item.status !== "done"),
+      )}
+      {renderTaskGroup(
+        "planned",
+        "今日计划",
+        view.planned.filter((entry) => entry.item.status !== "done"),
+      )}
+      {renderTaskGroup(
+        "prep",
+        "提前准备",
+        view.prep.filter((entry) => entry.item.status !== "done"),
+      )}
+      {renderTaskGroup(
+        "past",
+        "往日未完成",
+        view.pastIncomplete.filter((entry) => entry.item.status !== "done"),
+      )}
     </div>
   );
 
   const renderMainList = () => {
     const title = selectedDay === today ? "今日便签" : "当日便签";
+    const allDone = totalCount > 0 && completedCount === totalCount;
+    const showCelebration = Boolean(celebration) && allDone && !reduceMotion;
+    const activeNoteCards = (() => {
+      const ghosts = departingCards.filter(
+        (card): card is Extract<DepartingCard, { kind: "note" }> => card.kind === "note",
+      );
+      const entries: Array<{
+        note: Note;
+        ghost?: Extract<DepartingCard, { kind: "note" }>;
+      }> = activeNotes
+        .filter((note) => !ghosts.some((ghost) => ghost.itemId === note.id))
+        .map((note) => ({ note }));
+      for (const ghost of ghosts) {
+        if (entries.some((entry) => entry.note.id === ghost.itemId)) continue;
+        const at = Math.max(0, Math.min(ghost.index, entries.length));
+        entries.splice(at, 0, { note: ghost.note, ghost });
+      }
+      return entries.map((entry, index) => ({ ...entry, index }));
+    })();
+    const historyGroupItems = withDepartingItems(
+      "history",
+      activeTasks.map((item) => ({
+        item,
+        isCarryover: false,
+        originalPlanDay: item.planDay,
+        overdueDays: 0,
+      })),
+    );
     return (
       <div className="schedule-view">
-        <header className="notes-head">
+        <header className="notes-head" data-celebrating={showCelebration ? "true" : "false"}>
           <h3>
             {title}
-            <span className="count">
-              已完成 {completedCount} / {totalCount}
+            <span className="count-wrap">
+              <span
+                className={`count ${allDone ? "is-all-done" : ""} ${
+                  showCelebration ? "is-celebrating" : ""
+                }`}
+                data-all-done={allDone ? "true" : "false"}
+              >
+                已完成 {completedCount} / {totalCount}
+              </span>
+              {showCelebration ? (
+                <span
+                  className="count-confetti"
+                  aria-hidden="true"
+                  data-testid="completion-confetti"
+                >
+                  {[0, 1, 2, 3, 4, 5, 6, 7].map((index) => (
+                    <i
+                      key={index}
+                      style={{ "--i": index } as React.CSSProperties}
+                    />
+                  ))}
+                </span>
+              ) : null}
             </span>
           </h3>
           <div className="notes-head-actions">
@@ -2114,12 +2613,14 @@ export function MainDock({
         ) : null}
 
         <section className="day-notes" aria-label={title}>
-          {notesForDay.length === 0 ? (
-            <p className="empty-hint">这一天还没有便签</p>
-          ) : activeNotes.length > 0 ? (
+          {activeNoteCards.length > 0 ? (
             <ul className="note-list">
-              {activeNotes.map((note) => renderNoteCard(note))}
+              {activeNoteCards.map((entry) =>
+                renderNoteCard(entry.note, entry.index, entry.ghost),
+              )}
             </ul>
+          ) : notesForDay.length === 0 ? (
+            <p className="empty-hint">这一天还没有便签</p>
           ) : null}
         </section>
 
@@ -2136,41 +2637,20 @@ export function MainDock({
                 当日日程与完成历史 <span className="count">{dayHistoryItems.length}</span>
               </h3>
             </header>
-            {activeTasks.length === 0 ? (
+            {historyGroupItems.length === 0 ? (
               <p className="empty-hint">这一天没有计划、截止或完成记录。</p>
             ) : (
               <ul className="item-list">
-                {activeTasks.map((item) => (
-                  <li key={item.id} className="today-item">
-                    <div className="item-row">
-                      <span className={`kind-badge kind-${item.kind}`}>
-                        {item.kind === "event" ? "固定事件" : "待办"}
-                      </span>
-                      <div className="item-main">
-                        <span className="item-title">{item.title}</span>
-                        <span className="item-meta">
-                          {item.status === "done" ? "已完成" : "未完成"}
-                          {item.planDay ? ` · 计划 ${item.planDay}` : ""}
-                          {item.dueDay ? ` · 截止 ${item.dueDay}` : ""}
-                        </span>
-                      </div>
-                      {aiMode !== "local" && item.kind === "todo" && item.status !== "done" ? (
-                        <div className="item-actions">
-                          <button
-                            type="button"
-                            className="btn tiny ai-btn"
-                            aria-label={`帮我准备 ${item.title}`}
-                            disabled={prepBusyId === item.id}
-                            onClick={() => void handlePrep(item)}
-                          >
-                            {prepBusyId === item.id ? "准备中…" : "✦ 帮我准备"}
-                          </button>
-                        </div>
-                      ) : null}
-                    </div>
-                    {renderPrepForItem(item)}
-                  </li>
-                ))}
+                {historyGroupItems.map((entry, index) => {
+                  const card = departingCards.find(
+                    (candidate) =>
+                      candidate.kind === "item" &&
+                      candidate.itemId === entry.item.id &&
+                      candidate.group === "history",
+                  );
+                  const ghost = card?.kind === "item" ? card : undefined;
+                  return renderTaskCard(entry, "history", index, ghost);
+                })}
               </ul>
             )}
           </section>
@@ -2178,52 +2658,41 @@ export function MainDock({
 
         {completedEntries.length > 0 ? (
           <details
-            className="completed-box today-group is-completed"
+            className={`completed-box today-group is-completed ${
+              allDone ? "is-all-done" : ""
+            }`}
             aria-label="已完成盒子"
             open={completedOpen}
             onToggle={(event) => setCompletedOpen(event.currentTarget.open)}
           >
             <summary>
               <span aria-hidden="true">{completedOpen ? "⌄" : "›"}</span>
-              <span>{completedCount === totalCount
-                ? (selectedDay === today ? "今天" : "当日") + "已完成 " + completedCount + " / " + totalCount
-                : "已完成"}</span>
-              {completedCount !== totalCount && <span className="count">{completedEntries.length} 条</span>}
+              <span>
+                {allDone
+                  ? (selectedDay === today ? "今天" : "当日") +
+                    "已完成 " +
+                    completedCount +
+                    " / " +
+                    totalCount
+                  : "已完成"}
+              </span>
+              {!allDone && <span className="count">{completedEntries.length} 条</span>}
             </summary>
             <ul className="note-list completed-list">
-              {completedEntries.map((entry) =>
+              {completedEntries.map((entry, index) =>
                 entry.kind === "note" ? (
-                  renderNoteCard(entry.note)
+                  renderNoteCard(entry.note, index)
                 ) : (
-                  <li key={entry.item.id} className="today-item is-done completed-task-row">
-                    <div className="item-row">
-                      <input
-                        type="checkbox"
-                        className="item-check"
-                        aria-label={`重新打开 ${entry.item.title}`}
-                        checked
-                        disabled={busyId === entry.item.id}
-                        onChange={() => void handleReopenTask(entry.item)}
-                      />
-                      <div className="item-main">
-                        <span className="item-title">{entry.item.title}</span>
-                        <span className="item-meta">
-                          完成于 {formatDateTime(entry.item.completedAt)}
-                        </span>
-                      </div>
-                      <div className="item-actions">
-                        <button
-                          type="button"
-                          className="btn tiny danger"
-                          aria-label={`删除 ${entry.item.title}`}
-                          disabled={busyId === entry.item.id}
-                          onClick={() => void handleDeleteItem(entry.item)}
-                        >
-                          删除
-                        </button>
-                      </div>
-                    </div>
-                  </li>
+                  renderTaskCard(
+                    {
+                      item: entry.item,
+                      isCarryover: false,
+                      originalPlanDay: entry.item.planDay,
+                      overdueDays: 0,
+                    },
+                    "completed",
+                    index,
+                  )
                 ),
               )}
             </ul>
@@ -2258,6 +2727,16 @@ export function MainDock({
       </div>
     );
   };
+  const resetHandlePosition = async () => {
+    try {
+      await api.resetDockHandlePosition();
+      if (aliveRef.current) show("已恢复拉手默认位置", { tone: "success", durationMs: 2000 });
+    } catch (err) {
+      if (aliveRef.current) {
+        show("恢复默认位置失败", { tone: "error", detail: errorText(err) });
+      }
+    }
+  };
 
   const toastConsumed = Boolean(toast && toastConsumedId === toast.id);
   const cardFeedback =
@@ -2279,7 +2758,18 @@ export function MainDock({
           type="button"
           className="dock-edge-handle"
           aria-label="展开主面板"
-          title="单击展开 · 上下拖动调整位置"
+          aria-describedby="dock-handle-help"
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void resetHandlePosition();
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+              event.preventDefault();
+              void resetHandlePosition();
+            }
+          }}
           onPointerDown={onHandlePointerDown}
           onPointerMove={onHandlePointerMove}
           onPointerUp={onHandlePointerUp}
@@ -2288,6 +2778,9 @@ export function MainDock({
           onClick={onHandleClick}
         >
           <span aria-hidden="true" />
+          <span id="dock-handle-help" className="visually-hidden">
+            单击展开，按住上下拖动调整位置；右键可恢复默认位置。
+          </span>
           {reminders.length > 0 ? (
             <span
               className="dock-unhandled-dot"
@@ -2311,6 +2804,7 @@ export function MainDock({
       <div
         className="main-dock"
         data-ai-mode={aiMode}
+        data-reduce-motion={reduceMotion ? "true" : "false"}
         data-collapsed={dockCollapsed ? "true" : "false"}
         hidden={dockCollapsed}
         aria-hidden={dockCollapsed ? true : undefined}

@@ -88,7 +88,9 @@ pub const DOCK_COLLAPSED_HEIGHT: f64 = 96.0;
 /// 缩边拉手条宽度合法区间。
 pub const DOCK_COLLAPSED_MIN_WIDTH: f64 = 12.0;
 pub const DOCK_COLLAPSED_MAX_WIDTH: f64 = 16.0;
-/// 拉手初始相对高度（约屏幕三分之一处）。
+/// 新用户默认拉手距工作区顶部的偏移（逻辑像素），96 高时止于约 180。
+pub const DOCK_HANDLE_DEFAULT_OFFSET: f64 = 84.0;
+/// 兼容旧调用：已有手动位置按比例保存，不再作为新用户默认值。
 pub const DOCK_HANDLE_DEFAULT_FRACTION: f64 = 1.0 / 3.0;
 
 /// 快捷浮窗初始与最小尺寸（逻辑像素）：A.1 默认 440×96。
@@ -167,7 +169,8 @@ pub fn dock_expand_rect(work: &WorkArea, remembered_width: Option<f64>) -> DockR
     }
 }
 
-/// 缩边拉手条矩形：紧贴工作区右边缘、默认放在中上部，宽 12、高 96 逻辑像素（超小工作区自动收缩）。
+/// 缩边拉手条矩形：紧贴工作区右边缘、默认放在功能区旁（工作区顶下 84 逻辑像素），
+/// 宽 12、高 96（超小工作区自动收缩并夹紧在可见范围）。
 pub fn dock_collapsed_rect(work: &WorkArea) -> DockRect {
     let work_w = work.width.max(1.0);
     let work_h = work.height.max(1.0);
@@ -175,9 +178,10 @@ pub fn dock_collapsed_rect(work: &WorkArea) -> DockRect {
         .clamp(DOCK_COLLAPSED_MIN_WIDTH, DOCK_COLLAPSED_MAX_WIDTH)
         .min(work_w);
     let height = DOCK_COLLAPSED_HEIGHT.min(work_h);
+    let max_y = work.y + (work_h - height).max(0.0);
     DockRect {
         x: work.x + work_w - width,
-        y: work.y + (work_h - height) * DOCK_HANDLE_DEFAULT_FRACTION,
+        y: (work.y + DOCK_HANDLE_DEFAULT_OFFSET).clamp(work.y, max_y),
         width,
         height,
     }
@@ -1164,15 +1168,26 @@ where
     Ok(())
 }
 
-fn dock_handle_fraction(app: &AppHandle, monitor_id: &str) -> f64 {
+fn dock_handle_stored_fraction(app: &AppHandle, monitor_id: &str) -> Option<f64> {
     let view = read_view_object(app, "main-dock");
     view.get("handlePositions")
         .and_then(Value::as_object)
         .and_then(|map| map.get(monitor_id))
         .and_then(Value::as_f64)
         .or_else(|| view.get("handleY").and_then(Value::as_f64))
-        .unwrap_or(DOCK_HANDLE_DEFAULT_FRACTION)
-        .clamp(0.0, 1.0)
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(0.0, 1.0))
+}
+
+fn dock_handle_y_for_fraction(work: &WorkArea, rect: &DockRect, fraction: Option<f64>) -> f64 {
+    match fraction.filter(|value| value.is_finite()).map(|value| value.clamp(0.0, 1.0)) {
+        Some(value) => work.y + value * (work.height - rect.height).max(0.0),
+        None => rect.y,
+    }
+}
+
+fn dock_handle_y_for(app: &AppHandle, monitor_id: &str, work: &WorkArea, rect: &DockRect) -> f64 {
+    dock_handle_y_for_fraction(work, rect, dock_handle_stored_fraction(app, monitor_id))
 }
 
 fn apply_dock_rect(window: &WebviewWindow, rect: DockRect, size_first: bool) -> Result<()> {
@@ -1242,8 +1257,7 @@ pub fn dock_collapse_right(app: &AppHandle) -> Result<()> {
         let _ = persist_window_geometry(app, "main-dock");
     }
     let mut rect = dock_collapsed_rect(&work);
-    let fraction = dock_handle_fraction(app, &monitor_id);
-    rect.y = work.y + fraction * (work.height - rect.height).max(0.0);
+    rect.y = dock_handle_y_for(app, &monitor_id, &work, &rect);
     let _ = window.set_resizable(false);
     let _ = window.set_min_size(Some(LogicalSize::new(DOCK_COLLAPSED_MIN_WIDTH, 96.0)));
     let _ = window.set_max_size(None::<LogicalSize<f64>>);
@@ -1416,6 +1430,30 @@ pub fn dock_cancel_handle_move(app: &AppHandle, gesture_id: Option<&str>) -> Res
     window
         .set_position(LogicalPosition::new(rect.x, restored_y))
         .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(())
+}
+
+/// 清除全部按屏保存的拉手手动位置，把当前拉手恢复到功能区旁默认位置（不改变展开宽度）。
+pub fn reset_dock_handle_position(app: &AppHandle) -> Result<()> {
+    let Some(window) = app.get_webview_window("main-dock") else {
+        return Ok(());
+    };
+    let (_monitor_id, work) = current_monitor_info(&window)?;
+    update_window_view(app, "main-dock", |view| {
+        view.remove("handlePositions");
+        view.remove("handleY");
+        view.remove("handleMonitorId");
+    })?;
+    if MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) || window_is_collapsed(&window) {
+        let mut guard = handle_gesture().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(state) = guard.as_mut() {
+            state.finished = true;
+        }
+        let rect = dock_collapsed_rect(&work);
+        window
+            .set_position(LogicalPosition::new(rect.x, rect.y))
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+    }
     Ok(())
 }
 
@@ -2542,8 +2580,7 @@ pub fn restore_windows_to_primary(app: &AppHandle) -> Result<Vec<RestoredWindow>
         if label == "main-dock" && (MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) || window_is_collapsed(&window)) {
             if let Ok((monitor_id, work)) = current_monitor_info(&window) {
                 let mut rect = dock_collapsed_rect(&work);
-                let fraction = dock_handle_fraction(app, &monitor_id);
-                rect.y = work.y + fraction * (work.height - rect.height).max(0.0);
+                rect.y = dock_handle_y_for(app, &monitor_id, &work, &rect);
                 let _ = apply_dock_rect(&window, rect, true);
                 let _ = window.set_always_on_top(true);
                 let geometry = ClampedGeometry {
@@ -2638,8 +2675,7 @@ pub fn ensure_windows_visible(app: &AppHandle) -> Result<()> {
     if MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) || window_is_collapsed(&window) {
         let (monitor_id, work) = current_monitor_info(&window)?;
         let mut rect = dock_collapsed_rect(&work);
-        let fraction = dock_handle_fraction(app, &monitor_id);
-        rect.y = work.y + fraction * (work.height - rect.height).max(0.0);
+        rect.y = dock_handle_y_for(app, &monitor_id, &work, &rect);
         let current = logical_geometry_of(&window, Some(monitor_id));
         let moved = (current.x - rect.x).abs() > 1.5
             || (current.y - rect.y).abs() > 1.5
@@ -2941,12 +2977,24 @@ mod tests {
         let narrowed = dock_right_rect(&narrow, MAIN_DOCK_WIDTH);
         assert_eq!((narrowed.x, narrowed.width), (0.0, 280.0));
 
-        // 缩边拉手：紧贴右边缘、约 1/3 高度处，宽 12 高 96。
+        // 缩边拉手：紧贴右边缘、默认在工作区顶下 84 逻辑像素（96 高时止于 180），宽 12 高 96。
         let collapsed = dock_collapsed_rect(&work);
         assert_eq!(collapsed.x, 1920.0 - DOCK_COLLAPSED_WIDTH);
         assert_eq!(collapsed.width, DOCK_COLLAPSED_WIDTH);
         assert_eq!(collapsed.height, DOCK_COLLAPSED_HEIGHT);
-        assert!((collapsed.y - (1040.0 - DOCK_COLLAPSED_HEIGHT) / 3.0).abs() < 1e-9);
+        assert_eq!(collapsed.y, 84.0);
+        assert_eq!(collapsed.y + collapsed.height, 180.0);
+        // 无保存位置使用功能区旁默认；有按屏手动位置时优先，且夹紧在 0..=1。
+        assert_eq!(dock_handle_y_for_fraction(&work, &collapsed, None), 84.0);
+        assert!((dock_handle_y_for_fraction(&work, &collapsed, Some(0.5)) - 472.0).abs() < 1e-9);
+        assert_eq!(dock_handle_y_for_fraction(&work, &collapsed, Some(-2.0)), 0.0);
+        assert_eq!(dock_handle_y_for_fraction(&work, &collapsed, Some(2.0)), 944.0);
+        assert_eq!(dock_handle_y_for_fraction(&work, &collapsed, Some(f64::NAN)), 84.0);
+        // 小屏夹紧，不越出工作区。
+        let tiny = WorkArea { x: -20.0, y: 10.0, width: 120.0, height: 80.0 };
+        let tiny_rect = dock_collapsed_rect(&tiny);
+        assert_eq!((tiny_rect.y, tiny_rect.height), (10.0, 80.0));
+        assert!(tiny_rect.x >= -20.0 && tiny_rect.x + tiny_rect.width <= 100.0);
         assert!((DOCK_COLLAPSED_WIDTH - 12.0).abs() < f64::EPSILON);
         assert!((12.0..=16.0).contains(&collapsed.width));
 

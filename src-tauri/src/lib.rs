@@ -730,7 +730,9 @@ pub fn run() {
             commands::reminder_hide,
             commands::reminder_set_expanded,
             commands::play_reminder_sound,
+            commands::play_completion_sound,
             commands::reset_dock_width,
+            commands::reset_dock_handle_position,
         ])
         .build(tauri::generate_context!())
         .expect("构建 StellaJot 失败")

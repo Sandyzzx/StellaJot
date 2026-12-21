@@ -81,6 +81,128 @@ pub async fn export_day(state: SharedState<'_>, day: String) -> Result<crate::st
         .map_err(|e|ApiError::internal(e.to_string()))?
 }
 
+#[cfg(windows)]
+#[derive(Debug)]
+struct CaptureWindowState {
+    label: String,
+    hwnd: isize,
+    was_visible: bool,
+    was_topmost: bool,
+}
+
+/// 截图窗口恢复清单：记录可见窗口、前台归属与置顶状态；集中隐藏，按存在状态恢复，
+/// 不强制置顶、不重复显示，也不把切走的外部应用拉回前台。
+#[cfg(windows)]
+struct CaptureRestore<'a> {
+    app: &'a AppHandle,
+    states: Vec<CaptureWindowState>,
+    foreground_label: Option<String>,
+    restored: bool,
+}
+
+#[cfg(windows)]
+impl<'a> CaptureRestore<'a> {
+    fn new(app: &'a AppHandle) -> Self {
+        let mut labels: Vec<String> = app
+            .webview_windows()
+            .into_keys()
+            .filter(|label| {
+                matches!(label.as_str(), "main-dock" | "quick-bar" | "reminder")
+                    || label.starts_with("note-win-")
+            })
+            .collect();
+        labels.sort();
+        let foreground = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize
+        };
+        let mut states = Vec::new();
+        let mut foreground_label = None;
+        for label in labels {
+            let Some(window) = app.get_webview_window(&label) else {
+                continue;
+            };
+            if !window.is_visible().unwrap_or(false) {
+                continue;
+            }
+            let Ok(hwnd) = window.hwnd() else {
+                continue;
+            };
+            let hwnd = hwnd.0 as isize;
+            if hwnd == foreground {
+                foreground_label = Some(label.clone());
+            }
+            states.push(CaptureWindowState {
+                label,
+                hwnd,
+                was_visible: true,
+                was_topmost: window.is_always_on_top().unwrap_or(false),
+            });
+        }
+        Self {
+            app,
+            states,
+            foreground_label,
+            restored: false,
+        }
+    }
+
+    fn hide_all(&self) {
+        for state in &self.states {
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    state.hwnd as windows_sys::Win32::Foundation::HWND,
+                    windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+        }
+    }
+
+    fn restore(&mut self, allow_focus: bool) {
+        if self.restored {
+            return;
+        }
+        self.restored = true;
+        for state in &self.states {
+            let _preserve_topmost = state.was_topmost;
+            if !state.was_visible {
+                continue;
+            }
+            if self.app.get_webview_window(&state.label).is_none() {
+                continue;
+            }
+            unsafe {
+                let hwnd = state.hwnd as windows_sys::Win32::Foundation::HWND;
+                let exists =
+                    windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) != 0;
+                let already_visible =
+                    windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0;
+                if exists && !already_visible {
+                    windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                        hwnd,
+                        windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+                    );
+                }
+            }
+        }
+        if allow_focus {
+            if let Some(label) = self.foreground_label.clone() {
+                if let Some(window) = self.app.get_webview_window(&label) {
+                    let _ = window.set_focus();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CaptureRestore<'_> {
+    fn drop(&mut self) {
+        if !self.restored {
+            self.restore(false);
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn capture_region(app: AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>> {
     let allowed = matches!(window.label(), "quick-bar" | "main-dock")
@@ -93,63 +215,40 @@ pub async fn capture_region(app: AppHandle, window: tauri::WebviewWindow) -> Res
         use std::sync::Mutex;
         static SESSION: Mutex<()> = Mutex::new(());
         tauri::async_runtime::spawn_blocking(move || {
-            let _guard = SESSION.try_lock().map_err(|_| ApiError::internal("已有截图正在进行"))?;
-            let main_dock = app.get_webview_window("main-dock");
-            let quick_bar = app.get_webview_window("quick-bar");
-            let reminder = app.get_webview_window("reminder");
-            let main_visible = main_dock
-                .as_ref()
-                .and_then(|w| w.is_visible().ok())
-                .unwrap_or(false);
-            let quick_visible = quick_bar
-                .as_ref()
-                .and_then(|w| w.is_visible().ok())
-                .unwrap_or(false);
-            let reminder_visible = reminder
-                .as_ref()
-                .and_then(|w| w.is_visible().ok())
-                .unwrap_or(false);
-            let note_windows: Vec<_> = app
-                .webview_windows()
-                .into_iter()
-                .filter(|(label, w)| label.starts_with("note-win-") && w.is_visible().unwrap_or(false))
-                .map(|(_, w)| w)
-                .collect();
+            let _session = SESSION
+                .try_lock()
+                .map_err(|_| ApiError::internal("已有截图正在进行"))?;
             // 截图期间由 RAII 保护推迟自动收边，结束/异常退出自动释放。
-            let _dock_defer = crate::window::begin_system_defer("screenshot", "capture-region");
-            // 截图期间临时隐藏主面板/拉手、快捷浮窗、提醒窗与独立便签窗，避免遮挡选区。
-            if let Some(w) = &main_dock { let _ = w.hide(); }
-            if let Some(w) = &quick_bar { let _ = w.hide(); }
-            if let Some(w) = &reminder { let _ = w.hide(); }
-            for w in &note_windows { let _ = w.hide(); }
-            let result = crate::capture::select();
-            if main_visible {
-                if let Some(w) = &main_dock {
-                    let _ = w.show();
-                    let _ = w.set_always_on_top(true);
+            let dock_defer = crate::window::begin_system_defer("screenshot", "capture-region");
+            let mut restore = CaptureRestore::new(&app);
+            // 先创建隐藏选区窗口与双缓冲，再集中隐藏窗口、等待合成并抓取干净底图。
+            let outcome = crate::capture::capture_region(|| restore.hide_all());
+            match outcome {
+                Ok(outcome) => {
+                    // 取消/失焦时选区窗已失焦：恢复窗口不激活、不抢回用户正在使用的应用。
+                    restore.restore(!outcome.focus_lost);
+                    drop(dock_defer);
+                    // 选区窗已撤掉、窗口已恢复后才编码 PNG；前端异步上传与离线 OCR。
+                    match outcome.pixels {
+                        Some(pixels) => pixels.encode_png_data_url().map(Some),
+                        None => Ok(None),
+                    }
+                }
+                Err(error) => {
+                    restore.restore(true);
+                    drop(dock_defer);
+                    Err(error)
                 }
             }
-            if quick_visible {
-                if let Some(w) = &quick_bar {
-                    let _ = w.show();
-                    let _ = w.set_always_on_top(true);
-                }
-            }
-            if reminder_visible {
-                let expanded = crate::window::reminder_window_expanded();
-                let _ = crate::window::show_reminder_window(&app, expanded);
-            }
-            for w in &note_windows { let _ = w.show(); }
-            if window.is_visible().unwrap_or(false) || matches!(window.label(), "quick-bar" | "main-dock") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-            drop(_dock_defer);
-            result
-        }).await.map_err(|e| ApiError::internal(e.to_string()))?
+        })
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
     }
     #[cfg(not(windows))]
-    Err(ApiError::internal("当前系统请使用本地图片"))
+    {
+        let _ = app;
+        Err(ApiError::internal("当前系统请使用本地图片"))
+    }
 }
 
 #[tauri::command]
@@ -1148,10 +1247,21 @@ pub fn play_reminder_sound() -> bool {
     crate::sound::play_reminder_chime()
 }
 
+/// 播放约 0.1 秒完成轻音；仅在「完成音效」开启且用户主动完成成功后调用。
+#[tauri::command]
+pub fn play_completion_sound() -> bool {
+    crate::sound::play_completion_sound()
+}
+
 /// 恢复主面板推荐宽度 320（设置页「恢复推荐宽度」）。
 #[tauri::command]
 pub fn reset_dock_width(app: AppHandle) -> Result<f64> {
     crate::window::reset_dock_width(&app)
+}
+
+#[tauri::command]
+pub fn reset_dock_handle_position(app: AppHandle) -> Result<()> {
+    crate::window::reset_dock_handle_position(&app)
 }
 
 /// 快捷浮窗内容高度变化时同步窗口高度（限幅 76..=560 逻辑像素并保持在工作区内）。

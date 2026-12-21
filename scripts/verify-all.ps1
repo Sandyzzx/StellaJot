@@ -50,7 +50,7 @@ function Invoke-Native {
     $output = @(& $File @Arguments 2>&1 | ForEach-Object { "$_" })
     $code = $LASTEXITCODE
     $script:LastOutput = $output
-    if ($Tail -gt 0 -and $output.Count -gt $Tail) {
+    if ($code -eq 0 -and $Tail -gt 0 -and $output.Count -gt $Tail) {
         $skipped = $output.Count - $Tail
         Write-Host "  ... ($skipped earlier lines omitted)"
         foreach ($line in $output[($output.Count - $Tail)..($output.Count - 1)]) {

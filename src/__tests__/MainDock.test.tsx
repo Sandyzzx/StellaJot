@@ -209,7 +209,14 @@ describe("MainDock v1.3 阶段 A", () => {
     expect(screen.getByRole("region", { name: "今日计划" })).toHaveTextContent("写周报");
     expect(screen.queryByRole("region", { name: "提前准备" })).toBeNull();
     const past = screen.getByRole("region", { name: "往日未完成" });
-    expect(past).toHaveTextContent("原计划 2026-12-18 · 逾期 3 天");
+    const carryBadge = past.querySelector(".carryover-badge") as HTMLElement;
+    expect(carryBadge).not.toBeNull();
+    expect(carryBadge).toHaveTextContent("11/18");
+    expect(carryBadge).toHaveAttribute(
+      "title",
+      "创建于 11 月 18 日 19:06，原计划 12 月 18 日",
+    );
+    expect(past).not.toHaveTextContent("逾期 3 天");
 
     // 计数：2 条便签 + 4 个当日事项（往日未完成不计入当天有效记录）= 6，已完成 2
     expect(screen.getAllByText(/已完成 2 \/ 6/).length).toBeGreaterThanOrEqual(1);
@@ -568,17 +575,20 @@ describe("MainDock v1.3 阶段 A", () => {
     await user.click(screen.getByRole("button", { name: "加待办" }));
     const todoInput = screen.getByLabelText("独立待办标题");
     await user.type(todoInput, "提醒交报价");
-    // 点待办只加一行「今天 截止时间 ＋提醒」
-    expect(screen.getByRole("button", { name: "待办日期" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "待办时间" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "添加提醒" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "待办日期" }));
-    fireEvent.change(screen.getByLabelText("选择待办日期"), { target: { value: "2026-12-25" } });
-    await user.click(screen.getByRole("button", { name: "待办时间" }));
-    fireEvent.change(screen.getByLabelText("选择待办时间"), { target: { value: "16:00" } });
-    await user.click(within(screen.getByRole("dialog", { name: "选择截止时间" })).getByRole("button", { name: "完成" }));
-    await user.click(screen.getByRole("button", { name: "添加提醒" }));
-    await user.click(screen.getByRole("button", { name: "提前 10 分钟" }));
+    // 待办态只保留一行快捷提醒：上午 12:00 / 下午 18:00 / 自定义。
+    expect(screen.getByRole("button", { name: "上午 12:00" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "下午 18:00" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "自定义" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "计划日期" }));
+    fireEvent.change(screen.getByLabelText("选择计划日期"), { target: { value: "2026-12-25" } });
+    await user.click(screen.getByRole("button", { name: "自定义" }));
+    const reminderDialog = screen.getByRole("dialog", { name: "选择提醒" });
+    await user.click(within(reminderDialog).getByRole("button", { name: "更多" }));
+    fireEvent.change(within(reminderDialog).getByLabelText("可选截止时间"), {
+      target: { value: "2026-12-25T16:00" },
+    });
+    await user.click(within(reminderDialog).getByRole("button", { name: "提前 10 分钟" }));
+    await user.click(within(reminderDialog).getByRole("button", { name: "完成" }));
     await user.click(screen.getByRole("button", { name: "添加待办" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(1));
     const itemInput = mocks.createItem.mock.calls[0]?.[1] as Record<string, unknown>;

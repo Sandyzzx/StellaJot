@@ -6,7 +6,7 @@ import { ReminderPicker } from "../components/ReminderPicker";
 import { ReminderWindow } from "../components/ReminderWindow";
 import { setEventSubscriber } from "../ipc/client";
 import type { DomainEventName, Item, ReminderView } from "../ipc/types";
-import { addDays, todayIso } from "../lib/format";
+import { addDays, localDateTimeMs, todayIso } from "../lib/format";
 import { MainDock } from "../windows/MainDock";
 import { NoteCard } from "../windows/NoteCard";
 import { QuickBar, QUICK_BAR_DEFAULT_HEIGHT } from "../windows/QuickBar";
@@ -324,7 +324,7 @@ describe("A.1 快捷窗与首页统一输入", () => {
     window.localStorage.clear();
   });
 
-  it("待办只加一行「今天 截止时间 ＋提醒」；仅计划日可设提醒，相对提醒随截止时间并写入偏移", async () => {
+  it("待办一行只留快捷提醒；上午/下午按计划日设一次并可取消，相对提醒与截止时间在自定义的「更多」里保留", async () => {
     const today = todayIso();
     const futureDay = addDays(today, 2);
     const mocks = baseApi();
@@ -335,50 +335,54 @@ describe("A.1 快捷窗与首页统一输入", () => {
     await user.click(screen.getByRole("button", { name: "加待办" }));
     const todoRow = document.querySelector(".todo-row") as HTMLElement;
     expect(todoRow).not.toBeNull();
-    expect(within(todoRow).getByRole("button", { name: "待办日期" })).toHaveTextContent("今天");
-    expect(within(todoRow).getByRole("button", { name: "待办时间" })).toHaveTextContent("截止时间");
-    expect(within(todoRow).getByRole("button", { name: "添加提醒" })).toHaveTextContent("＋提醒");
+    expect(within(todoRow).getByRole("button", { name: "上午 12:00" })).toBeInTheDocument();
+    expect(within(todoRow).getByRole("button", { name: "下午 18:00" })).toBeInTheDocument();
+    expect(within(todoRow).getByRole("button", { name: "自定义" })).toBeInTheDocument();
+    expect(within(todoRow).queryByRole("button", { name: "待办日期" })).toBeNull();
 
-    // 仅计划日（无截止时间）：今天可选 10 分钟后 / 1 小时后
-    await user.click(screen.getByRole("button", { name: "添加提醒" }));
-    expect(screen.getByRole("button", { name: "10 分钟后" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "1 小时后" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "10 分钟后" }));
-    expect(within(todoRow).getByRole("button", { name: "添加提醒" }).textContent).toMatch(/^提醒 \d{2}:\d{2}$/);
+    // 仅计划日：快捷上午 12:00 可保存，重复点击取消，不自动补截止时间。
+    await user.click(screen.getByRole("button", { name: "计划日期" }));
+    fireEvent.change(screen.getByLabelText("选择计划日期"), { target: { value: futureDay } });
+    await user.click(within(todoRow).getByRole("button", { name: "上午 12:00" }));
+    expect(within(todoRow).getByRole("button", { name: "上午 12:00" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     fireEvent.change(input, { target: { value: "仅计划日提醒" } });
     await user.click(screen.getByRole("button", { name: "添加待办" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(1));
     const first = mocks.createItem.mock.calls[0]?.[1] as Record<string, unknown>;
-    expect(first.planDay).toBe(today);
+    expect(first.planDay).toBe(futureDay);
     expect(first.dueAt).toBeNull();
     expect(first.remindOffsetMin).toBeNull();
-    expect(typeof first.remindAt).toBe("number");
-    const now = Date.now();
-    expect(Math.abs((first.remindAt as number) - (now + 10 * 60_000))).toBeLessThan(10_000);
+    expect(first.remindAt).toBe(localDateTimeMs(futureDay, "12:00"));
 
-    // 有截止时间：提前 10 分钟相对提醒 → 偏移 -10，随截止时间移动
+    // 有截止时间：自定义 → 更多里设 15:30，再选提前 10 分钟相对提醒 → offset -10 且随截止时间计算。
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
     await user.click(screen.getByRole("button", { name: "加待办" }));
     const input2 = screen.getByLabelText("独立待办标题");
     await user.type(input2, "相对提醒");
-    await user.click(screen.getByRole("button", { name: "待办日期" }));
-    fireEvent.change(screen.getByLabelText("选择待办日期"), { target: { value: futureDay } });
-    await user.click(screen.getByRole("button", { name: "待办时间" }));
-    fireEvent.change(screen.getByLabelText("选择待办时间"), { target: { value: "15:30" } });
-    await user.click(within(screen.getByRole("dialog", { name: "选择截止时间" })).getByRole("button", { name: "完成" }));
-    await user.click(screen.getByRole("button", { name: "添加提醒" }));
-    await user.click(screen.getByRole("button", { name: "提前 10 分钟" }));
-    const preview = screen.getByRole("dialog", { name: "选择提醒" }).querySelector(".reminder-preview");
-    expect(preview?.textContent).toContain("15:20 提醒");
-    expect(preview?.textContent).toContain("15:30 截止");
+    await user.click(screen.getByRole("button", { name: "计划日期" }));
+    fireEvent.change(screen.getByLabelText("选择计划日期"), { target: { value: futureDay } });
+    await user.click(screen.getByRole("button", { name: "自定义" }));
+    const dialog = screen.getByRole("dialog", { name: "选择提醒" });
+    await user.click(within(dialog).getByRole("button", { name: "更多" }));
+    fireEvent.change(within(dialog).getByLabelText("可选截止时间"), {
+      target: { value: `${futureDay}T15:30` },
+    });
+    await user.click(within(dialog).getByRole("button", { name: "提前 10 分钟" }));
+    expect(dialog.querySelector(".reminder-preview")?.textContent).toContain("15:20 提醒");
+    expect(dialog.querySelector(".reminder-preview")?.textContent).toContain("15:30 截止");
+    await user.click(within(dialog).getByRole("button", { name: "完成" }));
     await user.click(screen.getByRole("button", { name: "添加待办" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(2));
     const second = mocks.createItem.mock.calls[1]?.[1] as Record<string, unknown>;
     expect(second.remindOffsetMin).toBe(-10);
-    expect((second.remindAt as number)).toBe((second.dueAt as number) - 10 * 60_000);
+    expect(typeof second.dueAt).toBe("number");
+    expect(second.remindAt).toBe((second.dueAt as number) - 10 * 60_000);
   });
 
-  it("指定提醒时间在过去时明确提示并阻止静默写入，提供现在提醒/重新选择/不提醒", () => {
+  it("指定提醒时间在过去时明确提示并阻止静默写入，提供现在提醒/重新选择/不提醒", async () => {
     baseApi();
     const now = Date.now();
     const dueAt = now - 30 * 60_000;
@@ -394,16 +398,17 @@ describe("A.1 快捷窗与首页统一输入", () => {
         nowMs={now}
       />,
     );
-    return (async () => {
-      await user.click(screen.getByRole("button", { name: "准时" }));
-      expect(screen.getByRole("alert")).toHaveTextContent("这个时间已经过去");
-      expect(onChange).not.toHaveBeenCalled();
-      expect(screen.getByRole("button", { name: "现在提醒" })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "重新选择" })).toBeInTheDocument();
-      expect(screen.getAllByRole("button", { name: "不提醒" })).toHaveLength(1);
-      await user.click(screen.getByRole("button", { name: "现在提醒" }));
-      expect(onChange).toHaveBeenCalledWith({ remindAt: now, remindOffsetMin: null });
-    })();
+    await user.click(screen.getByRole("button", { name: "自定义" }));
+    await user.click(screen.getByRole("button", { name: "更多" }));
+    await user.click(screen.getByRole("button", { name: "准时" }));
+    await user.click(screen.getByRole("button", { name: "完成" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("这个时间已经过去");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "现在提醒" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重新选择" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "不提醒" })).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "现在提醒" }));
+    expect(onChange).toHaveBeenCalledWith({ remindAt: now, remindOffsetMin: null });
   });
 });
 
@@ -764,7 +769,11 @@ describe("A.1 已保存待办直接修改提醒", () => {
     const button = await screen.findByRole("button", { name: "修改提醒 既有待办" });
     expect(button).toHaveTextContent("添加提醒");
     await user.click(button);
-    await user.click(screen.getByRole("button", { name: "提前 30 分钟" }));
+    const dialog = screen.getByRole("dialog", { name: "选择提醒" });
+    await user.click(within(dialog).getByRole("button", { name: "自定义" }));
+    await user.click(within(dialog).getByRole("button", { name: "更多" }));
+    await user.click(within(dialog).getByRole("button", { name: "提前 30 分钟" }));
+    await user.click(within(dialog).getByRole("button", { name: "完成" }));
     await waitFor(() =>
       expect(mocks.updateItem).toHaveBeenCalledWith(
         expect.any(String),

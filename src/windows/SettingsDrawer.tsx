@@ -121,6 +121,7 @@ export function SettingsDrawer({
   const [colorDisplay, setColorDisplay] = useState<"dot" | "tag">("dot");
   const [versionInfo, setVersionInfo] = useState<AppVersionInfo | null>(null);
   const [soundNote, setSoundNote] = useState<string | null>(null);
+  const [completionSoundNote, setCompletionSoundNote] = useState<string | null>(null);
   const dragColorIndex = useRef<number | null>(null);
 
   useEffect(() => {
@@ -671,6 +672,30 @@ export function SettingsDrawer({
     }
   };
 
+  const resetDockHandlePosition = async () => {
+    setError(null);
+    setStatus(null);
+    try {
+      await api.resetDockHandlePosition();
+      setStatus("已恢复拉手默认位置（功能区旁，工作区顶下 84 逻辑像素）");
+    } catch (err) {
+      setError(`恢复拉手默认位置失败：${errorText(err)}`);
+    }
+  };
+
+  const previewCompletionSound = async () => {
+    setError(null);
+    setCompletionSoundNote(null);
+    try {
+      const played = await api.playCompletionSound();
+      setCompletionSoundNote(
+        played ? "已播放一次约 0.1 秒完成轻音" : "未播放：当前没有可用音频设备，完成状态仍会照常更新",
+      );
+    } catch (err) {
+      setCompletionSoundNote(`试听失败：${errorText(err)}`);
+    }
+  };
+
   const idleSetting = map["app.idle_collapse_sec"];
   const idleValue =
     idleSetting === "instant"
@@ -851,6 +876,9 @@ export function SettingsDrawer({
               <button type="button" className="btn tiny" onClick={() => void resetDockWidth()}>
                 恢复推荐宽度（320）
               </button>
+              <button type="button" className="btn tiny" onClick={() => void resetDockHandlePosition()}>
+                恢复默认位置
+              </button>
             </div>
             <label className="field-row">
               <span>提醒音效</span>
@@ -875,6 +903,34 @@ export function SettingsDrawer({
             {soundNote ? (
               <p className="inline-status" role="status">
                 {soundNote}
+              </p>
+            ) : null}
+            <label className="field-row">
+              <span>完成音效</span>
+              <span className="inline-check">
+                <input
+                  type="checkbox"
+                  aria-label="完成音效"
+                  checked={
+                    map["reminders.complete_sound_enabled"] === true ||
+                    map["reminders.complete_sound_enabled"] === "true"
+                  }
+                  onChange={(event) =>
+                    void updateSetting("reminders.complete_sound_enabled", event.target.checked)
+                  }
+                />
+                <span>开启（默认关闭；主动完成勾选成功约 0.1 秒轻音，连续操作合并，独立于提醒音效）</span>
+              </span>
+            </label>
+            <div className="button-row">
+              <button type="button" className="btn tiny" onClick={() => void previewCompletionSound()}>
+                试听完成音
+              </button>
+              <span className="muted small">遵守系统静音，不修改系统音量；开启减少动效后声音仍遵循此独立开关，纸屑禁用。</span>
+            </div>
+            {completionSoundNote ? (
+              <p className="inline-status" role="status">
+                {completionSoundNote}
               </p>
             ) : null}
           </section>

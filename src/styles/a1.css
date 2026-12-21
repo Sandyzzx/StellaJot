@@ -1753,3 +1753,803 @@
     border: 1px solid CanvasText;
   }
 }
+
+/* ================================================================ A.3 · 从记下到划掉 */
+/* A.3a 提醒只留三个选择（上午 12:00 / 下午 18:00 / 自定义） */
+.todo-row.reminder-quick-row {
+  padding: 0 9px 6px;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.todo-chip.reminder-quick-chip,
+.todo-chip.reminder-custom-trigger {
+  min-height: 26px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  gap: 3px;
+  line-height: 1.2;
+}
+.todo-chip.reminder-quick-chip .reminder-check,
+.reminder-panel .reminder-check {
+  display: inline-block;
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 800;
+  margin-right: 1px;
+}
+.todo-chip.reminder-quick-chip.is-set,
+.todo-chip.reminder-quick-chip[aria-pressed="true"],
+.todo-chip.reminder-custom-trigger.is-set {
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: transparent;
+  font-weight: 650;
+}
+.todo-chip.reminder-quick-chip.is-past:disabled,
+.todo-chip.reminder-quick-chip.is-past[aria-disabled="true"] {
+  opacity: 0.55;
+  background: var(--surface-muted);
+  color: var(--ink-faint);
+  border-color: var(--line-soft);
+  text-decoration: line-through;
+}
+.reminder-quick-hint {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-faint);
+}
+.reminder-past-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 9px;
+  padding: 0 9px 5px;
+}
+.reminder-late-confirm,
+.reminder-boundary,
+.reminder-notice {
+  margin: 0 9px 7px;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+  border-radius: 10px;
+  background: var(--warn-soft);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.reminder-late-confirm p,
+.reminder-boundary p,
+.reminder-notice {
+  margin: 0 0 5px;
+}
+.reminder-notice {
+  color: var(--ink-sub);
+}
+.reminder-boundary .reminder-past-actions,
+.reminder-late-confirm .reminder-past-actions {
+  justify-content: flex-end;
+}
+.reminder-panel {
+  color: var(--ink);
+}
+.reminder-panel-head {
+  align-items: flex-start;
+}
+.reminder-panel-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.reminder-candidate-day {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-sub);
+  line-height: 1.4;
+}
+.reminder-candidate-note {
+  margin: 0;
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--ink-sub);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.reminder-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.reminder-panel .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 27px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--ink-sub);
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.reminder-panel .chip:hover:not(:disabled) {
+  background: var(--track);
+  color: var(--ink);
+}
+.reminder-panel .chip.active,
+.reminder-panel .chip[aria-pressed="true"] {
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: transparent;
+  font-weight: 650;
+}
+.reminder-panel .chip.is-past:disabled {
+  opacity: 0.55;
+  background: var(--surface-muted);
+  color: var(--ink-faint);
+  border-color: var(--line-soft);
+  text-decoration: line-through;
+}
+.reminder-panel .reminder-quick-chip.active .reminder-check {
+  color: inherit;
+}
+.reminder-custom-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-muted);
+}
+.reminder-custom-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.reminder-custom-field {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--ink-sub);
+}
+.reminder-custom-field input {
+  min-width: 0;
+  max-width: 100%;
+}
+.reminder-more-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--line);
+}
+.reminder-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.reminder-panel .reminder-presets .chip {
+  min-height: 25px;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+.reminder-custom-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 5px;
+}
+.reminder-custom-actions .btn {
+  min-height: 26px;
+}
+.reminder-late-confirm {
+  margin: 0;
+  border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+  background: var(--warn-soft);
+}
+.reminder-late-confirm p {
+  margin: 0 0 5px;
+}
+.reminder-panel .inline-error {
+  margin: 0;
+}
+
+/* A.3a 提交入口：整张输入卡外沿清晰焦点提示，不增加内框或尺寸跳动 */
+.main-dock .compose-slot:focus-within .quickbar-card,
+.quickbar-screen.is-floating .quickbar-card:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 20%, transparent), var(--shadow-card);
+}
+
+/* 沿用普通工具栏按宽度计算的边距，切换助手时回车键保持原位。 */
+.assistant-suggestions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.assistant-suggestions .assistant-suggestion,
+.assistant-suggestions .assistant-more-btn {
+  flex: 0 0 auto;
+  min-height: 24px;
+  height: 24px;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--violet-soft);
+  color: var(--violet);
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.assistant-suggestions .assistant-suggestion:hover,
+.assistant-suggestions .assistant-more-btn:hover,
+.assistant-suggestions .assistant-more-btn[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--violet) 18%, transparent);
+  color: var(--violet);
+}
+.assistant-more-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+.assistant-more-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0 9px;
+  padding: 5px 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--surface-muted);
+}
+.assistant-more-row button {
+  border: 0;
+  border-radius: 7px;
+  background: var(--violet-soft);
+  color: var(--violet);
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 1.2;
+}
+.assistant-more-row button:hover {
+  background: color-mix(in srgb, var(--violet) 18%, transparent);
+}
+.composer-tools .tools-right .tools-right {
+  display: inline-flex;
+  align-items: center;
+}
+/* 普通/待办/助手共用同一实色回车按钮尺寸、图形与命中范围 */
+.tool.save-btn.quickbar-submit,
+.tool.save-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  min-width: 30px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 9px;
+  background: var(--primary) !important;
+  color: var(--on-primary) !important;
+  flex: 0 0 30px;
+}
+.tool.save-btn.quickbar-submit svg,
+.tool.save-btn svg {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 auto;
+}
+.tool.save-btn.quickbar-submit:focus-visible,
+.tool.save-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* A.3a 普通便签与待办共用卡片 */
+.schedule-view {
+  container-type: inline-size;
+  container-name: a3cards;
+}
+.main-dock .a3-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 10px 9px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card-tint) !important;
+  color: var(--ink);
+  box-shadow: var(--shadow-card);
+  text-align: left;
+  transition: box-shadow var(--motion-fast) ease, border-color var(--motion-fast) ease, background-color var(--motion-fast) ease;
+}
+.main-dock .a3-card:hover {
+  border-color: color-mix(in srgb, var(--primary) 32%, var(--line));
+  background: var(--card-tint) !important;
+}
+.main-dock .a3-card.is-editing {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary), var(--shadow-card);
+}
+.main-dock .a3-card.is-completed {
+  opacity: 1;
+  background: color-mix(in srgb, var(--primary) 8%, var(--surface)) !important;
+  border-color: var(--line-soft);
+  box-shadow: none;
+}
+.main-dock .a3-card.is-completed:hover {
+  background: color-mix(in srgb, var(--primary) 9%, var(--surface)) !important;
+  border-color: var(--line);
+}
+.a3-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.a3-card-head .a3-check {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  margin: 3px 0 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+  transition: transform 90ms ease;
+}
+.a3-card-head .a3-check:active:not(:disabled) {
+  transform: scale(0.86);
+}
+.a3-card-head .a3-check:disabled {
+  cursor: default;
+  opacity: 0.86;
+}
+.main-dock .a3-card .a3-card-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: default;
+  outline: none;
+}
+.main-dock .a3-card .note-card-main {
+  cursor: text;
+  border-radius: 8px;
+}
+.main-dock .a3-card .note-card-main:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.main-dock .a3-card .a3-card-body {
+  display: block;
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+.main-dock .a3-card.is-completed .a3-card-body {
+  color: var(--ink-faint);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+.a3-card .note-cover {
+  margin-top: 6px;
+  flex: none;
+  width: 68px;
+  height: 52px;
+}
+.a3-card-more {
+  position: relative;
+  flex: 0 0 26px;
+  width: 26px;
+  min-width: 26px;
+  margin: -3px -3px 0 0;
+  display: flex;
+  justify-content: flex-end;
+}
+.a3-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-sub);
+  font-size: 17px;
+  line-height: 1;
+  opacity: 0.58;
+}
+.a3-card:hover .a3-more-btn,
+.a3-card:focus-within .a3-more-btn,
+.a3-more-btn[aria-expanded="true"] {
+  opacity: 1;
+}
+.a3-more-btn:hover:not(:disabled) {
+  background: var(--track);
+  color: var(--ink);
+}
+.a3-more-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 70;
+  min-width: 126px;
+  display: grid;
+  gap: 2px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--bg-elevated);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+}
+.a3-more-menu button {
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  padding: 7px 9px;
+  text-align: left;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.a3-more-menu button:hover:not(:disabled) {
+  background: var(--track);
+}
+.a3-more-menu button.ai-btn {
+  color: var(--violet);
+}
+.a3-more-menu button.danger {
+  color: var(--danger);
+}
+.a3-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 6px;
+  padding-left: 24px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+.a3-card-foot-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+.a3-card-foot-left .color-dot-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+.a3-card-foot-right {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
+  margin-left: auto;
+}
+.a3-time {
+  white-space: nowrap;
+  color: var(--ink-faint);
+}
+.carryover-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--primary) !important;
+  color: var(--on-primary) !important;
+  font-size: 10.5px;
+  line-height: 1.45;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--on-primary) 20%, transparent);
+}
+.a3-deadline {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--ink-sub);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.a3-deadline.is-overdue {
+  color: var(--warn);
+  font-weight: 650;
+}
+.a3-deadline-date {
+  color: inherit;
+  opacity: 0.9;
+}
+.overdue-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.a3-done-meta {
+  white-space: nowrap;
+  color: var(--ink-faint);
+}
+.a3-bell-btn,
+.a3-reschedule-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 24px;
+  margin-top: 0;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-sub);
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  max-width: none;
+  overflow: visible;
+}
+.a3-bell-btn:hover:not(:disabled),
+.a3-reschedule-btn:hover:not(:disabled) {
+  background: var(--track);
+  color: var(--ink);
+}
+.a3-bell-btn.is-set {
+  background: var(--mint);
+  color: var(--primary);
+}
+.a3-bell-btn.is-set:hover:not(:disabled) {
+  background: var(--mint);
+  color: var(--primary);
+}
+.a3-bell-glyph.is-hollow {
+  opacity: 0.72;
+}
+.a3-schedule-glyph {
+  opacity: 0.82;
+}
+.a3-reminder-time {
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+}
+@container a3cards (max-width: 350px) {
+  .a3-task-card .a3-action-label,
+  .a3-task-card .a3-empty-reminder-label {
+    display: none;
+  }
+  .a3-task-card .a3-deadline-date {
+    display: none;
+  }
+  .a3-card-foot {
+    padding-left: 22px;
+  }
+  .a3-bell-btn,
+  .a3-reschedule-btn {
+    padding: 2px 4px;
+  }
+}
+@container a3cards (max-width: 315px) {
+  .a3-task-card .a3-reschedule-btn {
+    display: none;
+  }
+  .a3-card-foot {
+    gap: 3px 5px;
+  }
+}
+
+/* A.3c 完成反馈：划线、收拢、全部完成计数与纸屑 */
+@keyframes a3-strike {
+  from { background-size: 0% 1.5px; }
+  to { background-size: 100% 1.5px; }
+}
+@keyframes a3-count-deepen {
+  0% { filter: brightness(1); }
+  35% { filter: brightness(0.86); }
+  100% { filter: brightness(1); }
+}
+@keyframes a3-confetti {
+  0% { opacity: 0; transform: translate(-50%, -50%) rotate(calc(var(--i) * 45deg)) translateY(0) scale(0.5); }
+  18% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -50%) rotate(calc(var(--i) * 45deg)) translateY(-19px) rotate(calc(var(--i) * 27deg)) scale(0.75); }
+}
+.main-dock .a3-card.is-completing {
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  max-height: var(--depart-height, 600px);
+  margin-bottom: 8px;
+  transition: max-height 160ms ease, margin-bottom 160ms ease, padding-top 160ms ease, padding-bottom 160ms ease, opacity 160ms ease, border-width 160ms ease;
+}
+.main-dock .a3-card.is-completing .a3-card-body {
+  text-decoration: none !important;
+  color: var(--ink) !important;
+}
+/* Let each wrapped line paint its own strike, including the short last line. */
+.a3-card.is-completing .strike-text {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  background: linear-gradient(currentColor, currentColor) left center / 100% 1.5px no-repeat;
+}
+.a3-card.is-completing.phase-strike .strike-text {
+  animation: a3-strike 160ms linear forwards;
+}
+.main-dock .a3-card.is-completing.phase-collapse {
+  max-height: 0;
+  margin-bottom: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-top-width: 0;
+  border-bottom-width: 0;
+  opacity: 0;
+}
+.note-list:has(.is-completing),
+.item-list:has(.is-completing) {
+  gap: 0;
+}
+.note-list:has(.is-completing) > li,
+.item-list:has(.is-completing) > li {
+  margin-bottom: 8px;
+}
+.note-list:has(.is-completing) > li.is-completing,
+.item-list:has(.is-completing) > li.is-completing {
+  margin-bottom: 0;
+}
+.notes-head .count-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.notes-head .count {
+  transition: background-color 160ms ease, color 160ms ease;
+}
+.notes-head .count.is-all-done {
+  background: var(--primary) !important;
+  color: var(--on-primary) !important;
+  font-weight: 700;
+}
+.notes-head .count.is-celebrating {
+  animation: a3-count-deepen 500ms ease;
+}
+.completed-box.is-all-done > summary {
+  background: var(--primary) !important;
+  color: var(--on-primary) !important;
+  border-radius: 8px;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+.completed-box.is-all-done > summary .count,
+.completed-box.is-all-done > summary span {
+  color: inherit;
+  background: transparent;
+}
+.count-confetti {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 8;
+  overflow: visible;
+}
+.count-confetti i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 5px;
+  height: 7px;
+  border-radius: 1.5px;
+  background: var(--primary);
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  animation: a3-confetti 500ms ease-out forwards;
+}
+.count-confetti i:nth-child(2) { background: var(--danger); }
+.count-confetti i:nth-child(3) { background: #E8B34A; }
+.count-confetti i:nth-child(4) { background: #57AE86; }
+.count-confetti i:nth-child(5) { background: #6D9FD4; }
+.count-confetti i:nth-child(6) { background: var(--violet); }
+.count-confetti i:nth-child(7) { background: var(--warn); }
+.count-confetti i:nth-child(8) { background: var(--spruce); }
+
+/* 拉手右键/键盘入口与设置页恢复默认位置 */
+.dock-handle-menu {
+  position: fixed;
+  right: 14px;
+  top: 84px;
+  z-index: 150;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-float);
+}
+.dock-handle-menu button {
+  border: 0;
+  border-radius: 7px;
+  background: var(--primary);
+  color: var(--on-primary);
+  padding: 7px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* 减少动效：静态切换、禁用纸屑与位移；声音不受此设置影响 */
+:root[data-reduce-motion="true"] .a3-card,
+:root[data-reduce-motion="true"] .a3-card *,
+:root[data-reduce-motion="true"] .count-confetti,
+:root[data-reduce-motion="true"] .notes-head .count,
+:root[data-reduce-motion="true"] .completed-box {
+  animation: none !important;
+  transition: none !important;
+}
+:root[data-reduce-motion="true"] .count-confetti {
+  display: none !important;
+}
+[data-reduce-motion="true"] .a3-card,
+[data-reduce-motion="true"] .a3-card *,
+[data-reduce-motion="true"] .count-confetti {
+  animation: none !important;
+  transition: none !important;
+}
+[data-reduce-motion="true"] .count-confetti {
+  display: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .a3-card,
+  .a3-card *,
+  .count-confetti,
+  .notes-head .count,
+  .completed-box {
+    animation: none !important;
+    transition: none !important;
+  }
+  .count-confetti {
+    display: none !important;
+  }
+}

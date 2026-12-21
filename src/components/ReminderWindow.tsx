@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, events } from "../ipc/client";
 import { newOperationId, type ReminderView } from "../ipc/types";
 import { formatTime, msToIsoDate, relativeDayLabel, todayIso } from "../lib/format";
+import { COMPLETION_SOUND_COALESCE_MS } from "../lib/reminders";
 
 export interface ReminderWindowProps {
   soundEnabled?: boolean;
+  completionSoundEnabled?: boolean;
   reduceMotion?: boolean;
   /** 测试注入：自动收起停留毫秒数，默认 15000。 */
   stayMs?: number;
@@ -55,6 +57,7 @@ function BellGlyph() {
  */
 export function ReminderWindow({
   soundEnabled = true,
+  completionSoundEnabled = false,
   reduceMotion = false,
   stayMs = 15_000,
 }: ReminderWindowProps) {
@@ -67,6 +70,7 @@ export function ReminderWindow({
   const cycleRef = useRef(0);
   const remainingRef = useRef(stayMs);
   const quittingRef = useRef(false);
+  const lastCompletionSoundAtRef = useRef(0);
 
   const sortedItems = useMemo(
     () => [...items].sort((a, b) => a.remindAt - b.remindAt || a.key.localeCompare(b.key)),
@@ -272,12 +276,23 @@ export function ReminderWindow({
   };
 
   const completeItems = async (targets: ReminderView[]) => {
+    let completedAny = false;
     for (const target of targets) {
       try {
         await api.completeItem(newOperationId(), target.item.id, target.item.version);
         await resolveKey(target.key, "completed");
+        completedAny = true;
       } catch {
         // 版本冲突：刷新校验
+      }
+    }
+    if (completedAny && completionSoundEnabled) {
+      const now = Date.now();
+      if (now - lastCompletionSoundAtRef.current >= COMPLETION_SOUND_COALESCE_MS) {
+        lastCompletionSoundAtRef.current = now;
+        if (typeof api.playCompletionSound === "function") {
+          void Promise.resolve(api.playCompletionSound()).catch(() => undefined);
+        }
       }
     }
     await refreshActive(true);

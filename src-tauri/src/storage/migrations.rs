@@ -52,6 +52,8 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("migration.v13_migrated_at", "0"),
     // A.1：提醒音效开关（默认开启，仅播放短提示音，不调整系统音量）
     ("reminders.sound_enabled", "true"),
+    // A.3c：完成轻音效默认关闭，与提醒音效相互独立
+    ("reminders.complete_sound_enabled", "false"),
 ];
 
 pub const MAIN_TABLES: &[&str] = &[

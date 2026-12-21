@@ -11,6 +11,7 @@ import type {
   OutboundPreview,
 } from "../ipc/types";
 import { QuickBar } from "../windows/QuickBar";
+import { todayIso } from "../lib/format";
 import { defaultSettings, installApi, makeDraft, makeItem, makeNote, makeParseResult, makeTodayView } from "./helpers";
 
 function deferred<T>() {
@@ -282,7 +283,7 @@ describe("助手临时多轮对话（QuickBar 浮窗与首页）", () => {
     await waitFor(() => expect(mocks.createNote).toHaveBeenCalledTimes(1));
     expect(mocks.createNote.mock.calls[0]?.[1]).toMatchObject({
       body: "它用 #、* 等符号排版文本。",
-      day: "2026-12-21",
+      day: todayIso(),
     });
     expect((await screen.findAllByText("已记为便签")).length).toBeGreaterThan(0);
     // 显式保存也不触发后台分拣。

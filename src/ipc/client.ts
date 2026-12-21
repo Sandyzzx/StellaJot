@@ -409,7 +409,9 @@ const tauriApi = {
       expanded,
     }),
   playReminderSound: () => call<boolean>("play_reminder_sound"),
+  playCompletionSound: () => call<boolean>("play_completion_sound"),
   resetDockWidth: () => call<number>("reset_dock_width"),
+  resetDockHandlePosition: () => call<void>("reset_dock_handle_position"),
 };
 
 export type StellaJotApi = typeof tauriApi;

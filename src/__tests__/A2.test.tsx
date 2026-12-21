@@ -518,8 +518,10 @@ describe("A.2 侧栏手与异步收边保护", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "收起到右侧" }));
     await waitFor(() => expect(mocks.dockCollapseRight).toHaveBeenCalledTimes(1));
     const handle = await screen.findByRole("button", { name: "展开主面板" });
-    expect(handle).toHaveAttribute("title", "单击展开 · 上下拖动调整位置");
+    expect(handle).not.toHaveAttribute("title");
     expect(handle).not.toHaveAttribute("data-tip");
+    expect(handle).toHaveAttribute("aria-describedby", "dock-handle-help");
+    expect(document.getElementById("dock-handle-help")?.textContent).toContain("拖动");
     installHandleCapture(handle);
 
     // 仅悬停/移动、右键、未达阈值：不移动、不创建保护
