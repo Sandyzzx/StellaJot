@@ -653,6 +653,7 @@ describe("第三阶段验收：SettingsDrawer 两个独立开关", () => {
     const mocks = setupSettingsMocks();
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
+    await user.click(screen.getByRole("tab", { name: "记忆" }));
     const section = await screen.findByRole("region", { name: "本地记忆增强" });
     const recommendBox = (await within(section).findByLabelText(
       "查看便签时显示相关记录与脉络",
@@ -663,14 +664,8 @@ describe("第三阶段验收：SettingsDrawer 两个独立开关", () => {
     expect(recommendBox.checked).toBe(true);
     expect(hintBox.checked).toBe(false);
     expect(hintBox).not.toBeDisabled();
-    expect(
-      within(section).getByText(
-        "关闭后不再自动展示相关记录与主题脉络，主动混合检索仍正常使用。",
-      ),
-    ).toBeInTheDocument();
-    expect(
-      within(section).getByText("停笔后安静提示，不抢焦点、不改变回车保存。"),
-    ).toBeInTheDocument();
+    expect(within(section).getByText("关闭后仅保留主动搜索")).toBeInTheDocument();
+    expect(within(section).getByText("输入框下方安静提示，不抢焦点")).toBeInTheDocument();
 
     await user.click(hintBox);
     await waitFor(() =>

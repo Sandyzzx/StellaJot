@@ -1698,6 +1698,13 @@ fn quick_bar_auto_height(app: &AppHandle, label: &str) -> bool {
         .unwrap_or(true)
 }
 
+fn quick_bar_manual_height(app: &AppHandle, label: &str) -> Option<f64> {
+    read_view_object(app, label)
+        .get("manualHeight")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value >= QUICK_BAR_MIN_HEIGHT)
+}
+
 fn persist_quick_bar_geometry(app: &AppHandle, auto_height: Option<bool>) -> Result<()> {
     let Some(window) = app.get_webview_window("quick-bar") else {
         return Ok(());
@@ -1716,6 +1723,14 @@ fn persist_quick_bar_geometry(app: &AppHandle, auto_height: Option<bool>) -> Res
         .unwrap_or_default();
     if let Some(auto) = auto_height {
         view.insert("autoHeight".to_string(), Value::Bool(auto));
+        if auto {
+            view.remove("manualHeight");
+        } else {
+            view.insert(
+                "manualHeight".to_string(),
+                Value::from(geometry.height.round()),
+            );
+        }
     }
     state.db.save_window_state(
         "quick-bar",
@@ -1926,6 +1941,7 @@ pub fn quick_bar_transform_start(app: &AppHandle, mode: &str, direction: &str) -
     let dock_defer = begin_system_defer("dragging", "quickbar-transform");
     let handle = app.clone();
     let was_resize = mode == "resize";
+    let changed_height = was_resize && matches!(direction, "n" | "s" | "ne" | "nw" | "se" | "sw");
     std::thread::Builder::new()
         .name("stellajot-quickbar-transform".to_string())
         .spawn(move || {
@@ -1968,7 +1984,11 @@ pub fn quick_bar_transform_start(app: &AppHandle, mode: &str, direction: &str) -
                 let mut guard = transform_busy().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 *guard = None;
             }
-            let auto_height = if was_resize && moved { Some(false) } else { None };
+            let auto_height = if changed_height && moved {
+                Some(false)
+            } else {
+                None
+            };
             let _ = persist_quick_bar_geometry(&handle, auto_height);
             QUICK_BAR_TRANSFORM_BUSY.store(false, Ordering::SeqCst);
             let _ = handle.emit("quickbar:transformed", was_resize);
@@ -1988,11 +2008,14 @@ pub fn quick_bar_transform_start(app: &AppHandle, mode: &str, direction: &str) -
 pub fn set_quick_bar_auto_height(app: &AppHandle, enabled: bool) -> Result<bool> {
     update_window_view(app, "quick-bar", |view| {
         view.insert("autoHeight".to_string(), Value::Bool(enabled));
+        if enabled {
+            view.remove("manualHeight");
+        }
     })?;
     Ok(enabled)
 }
 
-/// 快捷浮窗内容高度变化时同步窗口高度（自动模式下按工作区限幅；手动缩放后不再覆盖）。
+/// 快捷浮窗内容高度变化时同步窗口高度（默认随内容伸长/回缩；即使手动调过高，内容展开时仍自动伸长不截断）。
 /// 返回实际应用的逻辑高度。
 pub fn resize_quick_bar(app: &AppHandle, height: f64) -> Result<f64> {
     let window = app
@@ -2008,8 +2031,11 @@ pub fn resize_quick_bar(app: &AppHandle, height: f64) -> Result<f64> {
             (QUICK_BAR_DEFAULT_HEIGHT * scale) as u32,
         )
     });
+    let mut target = clamp_quick_bar_height(height);
     if !quick_bar_auto_height(app, "quick-bar") {
-        return Ok((outer_size.height as f64 / scale).round());
+        if let Some(manual_floor) = quick_bar_manual_height(app, "quick-bar") {
+            target = target.max(manual_floor);
+        }
     }
     let monitor = window
         .current_monitor()
@@ -2021,7 +2047,6 @@ pub fn resize_quick_bar(app: &AppHandle, height: f64) -> Result<f64> {
                 .ok()
                 .and_then(|list| list.into_iter().next())
         });
-    let mut target = clamp_quick_bar_height(height);
     let width_logical = (outer_size.width as f64 / scale).max(QUICK_BAR_MIN_WIDTH);
     let current_y_logical = outer.y as f64 / scale;
     let current_x_logical = outer.x as f64 / scale;

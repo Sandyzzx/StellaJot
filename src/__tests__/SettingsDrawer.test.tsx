@@ -112,7 +112,8 @@ describe("SettingsDrawer 设置抽屉", () => {
     expect(screen.queryByRole("heading", { name: "旧助手凭据" })).toBeNull();
     expect(screen.queryByRole("button", { name: "清理旧凭据" })).toBeNull();
 
-    // 其他设置仍正常可操作
+    // 其他设置仍正常可操作（切到「记忆」标签切换自动离线 OCR）
+    await user.click(screen.getByRole("tab", { name: "记忆" }));
     await user.click(screen.getByLabelText("自动离线 OCR"));
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "ocr.auto_enabled", "false"),
@@ -168,14 +169,14 @@ describe("SettingsDrawer 设置抽屉", () => {
     render(<SettingsDrawer open onClose={() => undefined} />);
     await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
 
+    await user.click(screen.getByRole("tab", { name: "记忆" }));
     await user.click(screen.getByRole("button", { name: "OCR 健康检查" }));
     await waitFor(() => expect(mocks.ocrHealth).toHaveBeenCalled());
     const health = await screen.findByLabelText("OCR 健康诊断结果");
     expect(health).toHaveTextContent("RapidOcrNet 4.2.0");
     expect(health).toHaveTextContent("PP-OCRv6Tiny");
     expect(health).toHaveTextContent("pp-ocrv6-tiny");
-    expect(health).toHaveTextContent("models_ok");
-    expect(health).toHaveTextContent("true · 模型就绪");
+    expect(health).toHaveTextContent("models_ok=true");
     expect(health).toHaveTextContent("12 ms");
 
     await user.click(screen.getByRole("button", { name: "释放 OCR 内存" }));
@@ -197,12 +198,24 @@ describe("SettingsDrawer 设置抽屉", () => {
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "schedule.rollover_hour", "5"),
     );
-    await user.click(screen.getByLabelText("将往日未完成带到今天"));
+    const todoCarry = screen.getByLabelText("未完成待办带到今天") as HTMLInputElement;
+    const noteCarry = screen.getByLabelText("未完成便签带到今天") as HTMLInputElement;
+    expect(todoCarry.checked).toBe(true);
+    expect(noteCarry.checked).toBe(false);
+    await user.click(todoCarry);
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(
         expect.any(String),
         "schedule.carry_over_enabled",
         "false",
+      ),
+    );
+    await user.click(noteCarry);
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "schedule.carry_over_notes_enabled",
+        "true",
       ),
     );
     await user.click(screen.getByLabelText("开启提前准备视图"));
@@ -211,14 +224,6 @@ describe("SettingsDrawer 设置抽屉", () => {
         expect.any(String),
         "schedule.prep_enabled",
         "true",
-      ),
-    );
-    await user.click(screen.getByLabelText("自动离线 OCR"));
-    await waitFor(() =>
-      expect(mocks.setSetting).toHaveBeenCalledWith(
-        expect.any(String),
-        "ocr.auto_enabled",
-        "false",
       ),
     );
     await user.click(screen.getByRole("radio", { name: "暮紫（深色）" }));
@@ -240,6 +245,15 @@ describe("SettingsDrawer 设置抽屉", () => {
         "\"true\"",
       ),
     );
+    await user.click(screen.getByRole("tab", { name: "记忆" }));
+    await user.click(screen.getByLabelText("自动离线 OCR"));
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "ocr.auto_enabled",
+        "false",
+      ),
+    );
   });
 
   it("备份列表、创建备份、恢复向导与 Markdown 导出（默认不勾选包含仅本地记录）", async () => {
@@ -250,6 +264,7 @@ describe("SettingsDrawer 设置抽屉", () => {
       <SettingsDrawer open onClose={() => undefined} onOpenTrash={onOpenTrash} />,
     );
     await waitFor(() => expect(mocks.listBackups).toHaveBeenCalled());
+    await user.click(screen.getByRole("tab", { name: "数据" }));
 
     const backupList = await screen.findByLabelText("已有备份列表");
     expect(backupList).toHaveTextContent("backup-20261220-160000-abcd1234");
@@ -317,6 +332,7 @@ describe("SettingsDrawer 设置抽屉", () => {
     expect(screen.getByText(/或自定义快捷键/)).toBeInTheDocument();
     expect(screen.getByText(/未注册/)).toBeInTheDocument();
 
+    await user.click(screen.getByRole("tab", { name: "数据" }));
     await user.click(screen.getByRole("button", { name: "恢复所有窗口到主屏" }));
     await waitFor(() => expect(mocks.restoreWindowsToPrimary).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/已恢复 2 个窗口到可用工作区/)).toBeInTheDocument();

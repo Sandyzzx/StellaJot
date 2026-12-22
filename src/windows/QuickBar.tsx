@@ -247,6 +247,7 @@ export function QuickBar({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const screenRef = useRef<HTMLDivElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const toolsRef = useRef<HTMLDivElement | null>(null);
   const measuredToolsWidth = useElementWidth(toolsRef);
   const density = toolbarDensity(measuredToolsWidth);
@@ -343,13 +344,23 @@ export function QuickBar({
     }
   }, []);
 
-  // 浮动窗口态：根据内容容器（.quickbar-screen）高度变化平滑同步窗口高度，
-  // 避免候选条/附件等被固定 236px 截断；嵌入主面板时不调用窗口命令。
+  // 浮动窗口态：根据卡片自然内容高度平滑同步窗口高度（伸长不截断、收起自动回缩），
+  // 避免自定义提醒/多行文本/附件等被旧高度截断或出现外层滚动条；嵌入主面板时不调用窗口命令。
   const syncQuickBarHeight = useCallback(() => {
     if (embedded) return;
     const element = screenRef.current;
     if (!element) return;
-    const measured = Math.max(element.scrollHeight || 0, element.offsetHeight || 0);
+    const card = cardRef.current;
+    let measured = Math.max(element.scrollHeight || 0, element.offsetHeight || 0);
+    if (card) {
+      const cardHeight = Math.max(card.scrollHeight || 0, card.offsetHeight || 0);
+      if (cardHeight > 0) {
+        const style = window.getComputedStyle(element);
+        const padTop = Number.parseFloat(style.paddingTop) || 0;
+        const padBottom = Number.parseFloat(style.paddingBottom) || 0;
+        measured = cardHeight + padTop + padBottom + 2;
+      }
+    }
     if (!Number.isFinite(measured) || measured <= 0) return;
     const next = computeQuickBarHeight(measured);
     if (Math.abs(next - lastQuickBarHeightRef.current) < 1) return;
@@ -372,27 +383,58 @@ export function QuickBar({
         syncQuickBarHeight();
       }
     };
+    const onReveal = () => {
+      if (document.hidden) return;
+      lastQuickBarHeightRef.current = 0;
+      schedule();
+    };
     const element = screenRef.current;
+    const card = cardRef.current;
     let observer: ResizeObserver | null = null;
-    if (element && typeof ResizeObserver !== "undefined") {
+    if (typeof ResizeObserver !== "undefined") {
       observer = new ResizeObserver(schedule);
-      observer.observe(element);
+      if (element) observer.observe(element);
+      if (card) observer.observe(card);
+    }
+    let mutator: MutationObserver | null = null;
+    if (card && typeof MutationObserver !== "undefined") {
+      mutator = new MutationObserver(schedule);
+      mutator.observe(card, { childList: true, subtree: true });
     }
     window.addEventListener("resize", schedule);
+    window.addEventListener("focus", onReveal);
+    document.addEventListener("visibilitychange", onReveal);
     syncQuickBarHeight();
     return () => {
       observer?.disconnect();
+      mutator?.disconnect();
       window.removeEventListener("resize", schedule);
+      window.removeEventListener("focus", onReveal);
+      document.removeEventListener("visibilitychange", onReveal);
       if (frame !== null && typeof window.cancelAnimationFrame === "function") {
         window.cancelAnimationFrame(frame);
       }
     };
   }, [embedded, syncQuickBarHeight]);
 
-  // 内容变化（候选条、附件缩略图等）后同步一次高度。
+  // 内容变化（候选条、自定义提醒、附件缩略图、多行正文等）后同步一次高度。
   useEffect(() => {
     syncQuickBarHeight();
   });
+
+  // 正文变化（输入、粘贴、草稿恢复、OCR 插入、清空）时同步文本框自然高度。
+  useEffect(() => {
+    const element = textareaRef.current;
+    if (!element) return;
+    element.style.height = "auto";
+    const maxHeight = embedded ? 144 : 240;
+    if (text === "") {
+      element.style.height = "";
+    } else if (element.scrollHeight > 0) {
+      element.style.height = `${Math.min(maxHeight, element.scrollHeight)}px`;
+    }
+    if (!embedded) syncQuickBarHeight();
+  }, [text, embedded, syncQuickBarHeight]);
 
   const runDraftWrite = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
     const next = saveChainRef.current.then(task, task);
@@ -1383,7 +1425,7 @@ export function QuickBar({
     };
     const element = event.target;
     element.style.height = "auto";
-    element.style.height = `${Math.min(144, element.scrollHeight || 48)}px`;
+    element.style.height = `${Math.min(embedded ? 144 : 240, element.scrollHeight || 48)}px`;
   };
 
   const handleCompositionStart = () => {
@@ -2179,7 +2221,7 @@ export function QuickBar({
           ))}
         </>
       )}
-      <div className="quickbar-card">
+      <div ref={cardRef} className="quickbar-card">
         <div
           className={`entry ${entryBusy ? "busy" : ""} ${
             (insertUndo || cardFeedback || savedFeedback) && text === ""

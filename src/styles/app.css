@@ -76,7 +76,9 @@ code {
 
 .quickbar-shell {
   background: transparent;
-  min-height: auto;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .note-shell {

@@ -41,6 +41,34 @@ export interface SettingsDrawerProps {
 }
 
 type SettingMap = Record<string, unknown>;
+type SettingsTab = "general" | "memory" | "mcp" | "data";
+
+const THEME_OPTIONS = [
+  {
+    value: "starry",
+    shortLabel: "星夜",
+    ariaLabel: "星夜奶黄（默认）",
+    swatch: ["#261F43", "#FFE095"],
+  },
+  {
+    value: "pine",
+    shortLabel: "松绿",
+    ariaLabel: "松绿",
+    swatch: ["#183D39", "#D3EFE0"],
+  },
+  {
+    value: "mist",
+    shortLabel: "雾蓝",
+    ariaLabel: "雾蓝",
+    swatch: ["#293D5B", "#D8E9FF"],
+  },
+  {
+    value: "dusk",
+    shortLabel: "暮紫",
+    ariaLabel: "暮紫（深色）",
+    swatch: ["#26233A", "#FFE095"],
+  },
+] as const;
 
 function toMap(entries: SettingEntry[]): SettingMap {
   const map: SettingMap = {};
@@ -61,14 +89,14 @@ function memoryStateLabel(status: MemoryStatus): string {
   if (!status.installed) return "未安装";
   if (!status.enabled) return "已关闭";
   if (status.indexing) {
-    return status.ocrBusy ? "正在建立索引（OCR 进行中，暂时让路）" : "正在建立索引";
+    return status.ocrBusy ? "索引中（OCR 让路）" : "正在建立索引";
   }
-  if (status.pending > 0) return "等待后台增量索引";
+  if (status.pending > 0) return "等待增量索引";
   return "已就绪";
 }
 
 function mcpScopeLabel(scope: string): string {
-  return scope === "read_write" ? "只读 + 提交写入提案" : "仅只读";
+  return scope === "read_write" ? "只读 + 提案" : "仅只读";
 }
 
 function mcpActionLabel(actionType: string): string {
@@ -179,12 +207,16 @@ export function SettingsDrawer({
   onSettingsChanged,
   onOpenTrash,
 }: SettingsDrawerProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [map, setMap] = useState<SettingMap>(() => toMap(settings ?? []));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const [dataPath,setDataPath]=useState("");
-  useEffect(()=>{if(open)void api.dataLocation().then(setDataPath).catch(()=>{})},[open]);
+  const [dataPath, setDataPath] = useState("");
+  useEffect(() => {
+    if (open) void api.dataLocation().then(setDataPath).catch(() => {});
+  }, [open]);
+
   const [ocrHealth, setOcrHealth] = useState<OcrHealth | null>(null);
   const [ocrNote, setOcrNote] = useState<string | null>(null);
   const [indexNote, setIndexNote] = useState<string | null>(null);
@@ -321,13 +353,12 @@ export function SettingsDrawer({
         // 测试或旧后端忽略
       }
       try {
-        const status = await api.getLegacyCredentialStatus();
+        const legacyStatus = await api.getLegacyCredentialStatus();
         if (alive) {
-          setLegacyCredential(status);
+          setLegacyCredential(legacyStatus);
           setLegacyCredentialNote(null);
         }
       } catch {
-        // 浏览器预览或非 Tauri 环境：不展示旧凭据入口
         if (alive) {
           setLegacyCredential(null);
           setLegacyCredentialNote(null);
@@ -340,7 +371,6 @@ export function SettingsDrawer({
           setMemoryNote(null);
         }
       } catch {
-        // 浏览器预览或旧后端：保持空态，不阻塞其它设置
         if (alive) setMemoryStatus(null);
       }
     })();
@@ -398,7 +428,6 @@ export function SettingsDrawer({
         onSettingsChanged?.(toEntries(next));
         return next;
       });
-      setStatus(`已更新设置：${key}`);
       return true;
     } catch (err) {
       setError(`保存设置失败：${errorText(err)}`);
@@ -412,18 +441,21 @@ export function SettingsDrawer({
     setAutostartNote(null);
     setAutostartBusy(true);
     try {
-      const status = await api.setAutostart(newOperationId(), enabled);
-      setAutostart(status);
+      const nextStatus = await api.setAutostart(newOperationId(), enabled);
+      setAutostart(nextStatus);
       setMap((previous) => {
-        const next = { ...previous, "app.autostart": status.enabled && !status.pathMismatch };
+        const next = {
+          ...previous,
+          "app.autostart": nextStatus.enabled && !nextStatus.pathMismatch,
+        };
         onSettingsChanged?.(toEntries(next));
         return next;
       });
       setAutostartNote(
-        status.pathMismatch
-          ? status.message
-          : status.enabled
-            ? "已开启登录启动：登录后静默显示右侧拉手，不抢焦点"
+        nextStatus.pathMismatch
+          ? nextStatus.message
+          : nextStatus.enabled
+            ? "已开启登录启动：静默显示右侧拉手，不抢焦点"
             : "已关闭登录启动",
       );
     } catch (err) {
@@ -439,7 +471,10 @@ export function SettingsDrawer({
       const valueJson = serializeColors(next);
       await api.setSetting(newOperationId(), "notes.colors", valueJson);
       setMap((previous) => {
-        const merged = { ...previous, "notes.colors": next.map((item) => ({ id: item.id, name: item.name })) };
+        const merged = {
+          ...previous,
+          "notes.colors": next.map((item) => ({ id: item.id, name: item.name })),
+        };
         onSettingsChanged?.(toEntries(merged));
         return merged;
       });
@@ -618,7 +653,7 @@ export function SettingsDrawer({
     setStatus(null);
     try {
       const list = await api.restoreWindowsToPrimary();
-      setStatus(`已恢复 ${list.length} 个窗口到可用工作区（优先原屏幕，原屏缺失时回主屏居中）`);
+      setStatus(`已恢复 ${list.length} 个窗口到可用工作区`);
     } catch (err) {
       setError(`恢复窗口失败：${errorText(err)}`);
     }
@@ -629,20 +664,9 @@ export function SettingsDrawer({
     setStatus(null);
     try {
       const width = await api.resetDockWidth();
-      setStatus(`已恢复推荐侧栏宽度 ${Math.round(Number(width) || 320)}（仍可手动拉宽至 520）`);
+      setStatus(`已恢复推荐侧栏宽度 ${Math.round(Number(width) || 320)}`);
     } catch (err) {
       setError(`恢复推荐宽度失败：${errorText(err)}`);
-    }
-  };
-
-  const previewReminderSound = async () => {
-    setError(null);
-    setSoundNote(null);
-    try {
-      const played = await api.playReminderSound();
-      setSoundNote(played ? "已播放一次约 0.4 秒的提醒提示音" : "未播放：当前没有可用音频设备，提醒仍会照常显示");
-    } catch (err) {
-      setSoundNote(`试听失败：${errorText(err)}`);
     }
   };
 
@@ -651,9 +675,20 @@ export function SettingsDrawer({
     setStatus(null);
     try {
       await api.resetDockHandlePosition();
-      setStatus("已恢复拉手默认位置（功能区旁，工作区顶下 84 逻辑像素）");
+      setStatus("已恢复拉手默认位置");
     } catch (err) {
       setError(`恢复拉手默认位置失败：${errorText(err)}`);
+    }
+  };
+
+  const previewReminderSound = async () => {
+    setError(null);
+    setSoundNote(null);
+    try {
+      const played = await api.playReminderSound();
+      setSoundNote(played ? "已播放提醒提示音（约 0.4 秒）" : "未播放：当前无可用音频设备");
+    } catch (err) {
+      setSoundNote(`试听失败：${errorText(err)}`);
     }
   };
 
@@ -663,7 +698,7 @@ export function SettingsDrawer({
     try {
       const played = await api.playCompletionSound();
       setCompletionSoundNote(
-        played ? "已播放一次约 0.1 秒完成轻音" : "未播放：当前没有可用音频设备，完成状态仍会照常更新",
+        played ? "已播放完成轻音（约 0.1 秒）" : "未播放：当前无可用音频设备",
       );
     } catch (err) {
       setCompletionSoundNote(`试听失败：${errorText(err)}`);
@@ -707,7 +742,7 @@ export function SettingsDrawer({
   const handleDownloadMemoryPack = () =>
     runMemoryAction(
       () => api.downloadMemoryPack(memoryMirror),
-      () => "已下载并启用本地记忆增强包（约 24 MB），后台开始增量建立向量索引。",
+      () => "已下载并启用本地记忆增强包（约 24 MB），后台开始建立向量索引。",
     );
 
   const handleImportMemoryPack = () => {
@@ -718,14 +753,14 @@ export function SettingsDrawer({
     }
     void runMemoryAction(
       () => api.importMemoryPack(sourcePath),
-      () => "已离线导入并启用本地记忆增强包，后台开始增量建立向量索引。",
+      () => "已离线导入并启用本地记忆增强包，后台开始建立向量索引。",
     );
   };
 
   const handleToggleMemory = (enabled: boolean) =>
     runMemoryAction(
       () => api.setMemoryEnabled(newOperationId(), enabled),
-      () => (enabled ? "已启用语义检索，后台将增量补齐向量索引。" : "已关闭语义检索：搜索自动回退关键词检索。"),
+      () => (enabled ? "已启用语义检索，后台将补齐向量索引。" : "已关闭语义检索，自动回退关键词检索。"),
     );
 
   const handleRebuildMemoryIndex = () =>
@@ -769,17 +804,17 @@ export function SettingsDrawer({
     }
   };
 
-  // ---------------------------------------------------------------- 第四阶段：MCP 外部接入
+  // ---------------------------------------------------------------- MCP 外部接入
 
-  const applyMcpStatus = (status: McpStatus) => {
-    setMcpStatus(status);
+  const applyMcpStatus = (nextStatus: McpStatus) => {
+    setMcpStatus(nextStatus);
     setMap((previous) => {
       const merged = {
         ...previous,
-        "mcp.enabled": status.enabled,
-        "mcp.read_enabled": status.readEnabled,
-        "mcp.write_enabled": status.writeEnabled,
-        "mcp.consent_acked_at": status.consentAckedAt,
+        "mcp.enabled": nextStatus.enabled,
+        "mcp.read_enabled": nextStatus.readEnabled,
+        "mcp.write_enabled": nextStatus.writeEnabled,
+        "mcp.consent_acked_at": nextStatus.consentAckedAt,
       };
       onSettingsChanged?.(toEntries(merged));
       return merged;
@@ -791,18 +826,18 @@ export function SettingsDrawer({
     setMcpNote(null);
     setMcpBusy(true);
     try {
-      const status = await api.setMcpPolicy(
+      const nextStatus = await api.setMcpPolicy(
         newOperationId(),
         next,
         next,
         false,
         mcpConsentChecked ? true : undefined,
       );
-      applyMcpStatus(status);
+      applyMcpStatus(nextStatus);
       setMcpNote(
         next
-          ? "已开启 MCP 本地只读查询：外部 Agent 需持有有效客户端令牌，且只能读取非仅本地、未删除、可搜索记录。"
-          : "已关闭 MCP 外部接入：所有外部调用立即失效，星便签桌面功能完全不受影响。",
+          ? "已开启 MCP 本地只读查询：外部 Agent 需持有有效客户端令牌。"
+          : "已关闭 MCP 外部接入：外部调用立即失效。",
       );
     } catch (err) {
       const message = `设置 MCP 策略失败：${errorText(err)}`;
@@ -822,18 +857,18 @@ export function SettingsDrawer({
     setMcpNote(null);
     setMcpBusy(true);
     try {
-      const status = await api.setMcpPolicy(
+      const nextStatus = await api.setMcpPolicy(
         newOperationId(),
         true,
         true,
         next,
         mcpConsentChecked ? true : undefined,
       );
-      applyMcpStatus(status);
+      applyMcpStatus(nextStatus);
       setMcpNote(
         next
-          ? "已允许外部 Agent 提交写入提案：任何写入仍需在下方人工核对差异并批准后才会生效。"
-          : "已关闭写入提案：外部 Agent 只能只读查询，无法再提交写入提案。",
+          ? "已允许外部 Agent 提交写入提案：须在此人工核对差异并批准后才会生效。"
+          : "已关闭写入提案：外部 Agent 仅可只读查询。",
       );
     } catch (err) {
       const message = `设置 MCP 写入策略失败：${errorText(err)}`;
@@ -895,8 +930,8 @@ export function SettingsDrawer({
     setMcpNote(null);
     setMcpBusy(true);
     try {
-      const status = await api.revokeMcpClient(newOperationId(), clientId);
-      applyMcpStatus(status);
+      const nextStatus = await api.revokeMcpClient(newOperationId(), clientId);
+      applyMcpStatus(nextStatus);
       setMcpNote(`已撤销「${name}」授权：后续 MCP 调用将立即被拒绝。`);
       await refreshMcpData();
     } catch (err) {
@@ -1005,13 +1040,23 @@ export function SettingsDrawer({
       : idleValue === "manual"
         ? "点击右上角收起按钮，或按 Esc 逐层退出。"
         : `离开星便签 ${idleValue === "60" ? "1 分钟" : `${idleValue} 秒`}后收起，期间回来会取消计时。`;
+
   const storedTheme = String(map["window.theme"] ?? "");
   const currentTheme =
-    storedTheme === "starry" || storedTheme === "pine" || storedTheme === "mist" || storedTheme === "dusk"
+    storedTheme === "starry" ||
+    storedTheme === "pine" ||
+    storedTheme === "mist" ||
+    storedTheme === "dusk"
       ? storedTheme
       : map["window.appearance"] === "dark"
         ? "dusk"
         : "starry";
+
+  const carryOverTodos = map["schedule.carry_over_enabled"] !== false;
+  const carryOverNotes =
+    map["schedule.carry_over_notes_enabled"] === true ||
+    map["schedule.carry_over_notes_enabled"] === "true";
+
   const recommendSettingValue = map["memory.recommend_enabled"];
   const recommendEnabled =
     typeof recommendSettingValue === "boolean"
@@ -1022,11 +1067,20 @@ export function SettingsDrawer({
     typeof inputHintSettingValue === "boolean"
       ? inputHintSettingValue
       : memoryStatus?.inputHintEnabled ?? false;
+
   const mcpConsentAcked = (mcpStatus?.consentAckedAt ?? 0) > 0;
   const mcpConsentReady = mcpConsentChecked || mcpConsentAcked;
   const mcpReadOn = Boolean(mcpStatus?.enabled && mcpStatus?.readEnabled);
   const mcpWriteOn = Boolean(mcpStatus?.writeEnabled);
   const pendingMcpRequests = mcpRequests.filter((request) => request.status === "pending");
+  const showMcpManagement = Boolean(
+    mcpReadOn ||
+      mcpWriteOn ||
+      pendingMcpRequests.length > 0 ||
+      createdMcpClient ||
+      (mcpStatus?.clients.length ?? 0) > 0 ||
+      mcpAudit.length > 0,
+  );
   const auditUndoTarget = (entry: McpAuditEntry): McpWriteRequest | undefined =>
     entry.actionKind === "approve_write" && entry.outcome === "ok" && entry.batchId
       ? mcpRequests.find(
@@ -1035,10 +1089,12 @@ export function SettingsDrawer({
         )
       : undefined;
 
+  const latestBackup = backups[0] ?? null;
+
   return (
     <div className="drawer-backdrop" role="presentation" onClick={onClose}>
       <aside
-        className="settings-drawer"
+        className="settings-drawer settings-v2"
         role="dialog"
         aria-modal="true"
         aria-label="设置"
@@ -1052,8 +1108,8 @@ export function SettingsDrawer({
         }}
       >
         <header className="drawer-head">
-          <strong className="drawer-title">设置</strong>
-          <div className="drawer-head-right">
+          <div className="drawer-title-wrap">
+            <strong className="drawer-title">设置</strong>
             <span
               className="settings-version"
               title={versionInfo ? versionInfo.display : "星便签 StellaJot"}
@@ -1064,845 +1120,71 @@ export function SettingsDrawer({
                   : `v${versionInfo.version}`
                 : ""}
             </span>
-            <button
-              type="button"
-              className="settings-close"
-              aria-label="关闭设置"
-              title="关闭设置（Esc）"
-              onClick={onClose}
-            >
-              ×
-            </button>
           </div>
+          <button
+            type="button"
+            className="settings-close"
+            aria-label="关闭设置"
+            title="关闭设置（Esc）"
+            onClick={onClose}
+          >
+            ×
+          </button>
         </header>
 
+        <nav className="settings-tabs" role="tablist" aria-label="设置分类">
+          {(
+            [
+              { id: "general", label: "常规" },
+              { id: "memory", label: "记忆" },
+              { id: "mcp", label: "接入", badge: pendingMcpRequests.length },
+              { id: "data", label: "数据" },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className={`settings-tab ${activeTab === tab.id ? "active" : ""}`}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              <span>{tab.label}</span>
+              {"badge" in tab && tab.badge > 0 ? (
+                <span className="settings-tab-badge" aria-label={`${tab.badge} 条待审批`}>
+                  {tab.badge}
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </nav>
+
         {error ? (
-          <p className="inline-error" role="alert">
+          <p className="inline-error settings-banner" role="alert">
             {error}
           </p>
         ) : null}
         {status ? (
-          <p className="inline-status" role="status">
+          <p className="inline-status settings-banner" role="status">
             {status}
           </p>
         ) : null}
-        {loading ? <p className="muted">正在读取设置…</p> : null}
+        {loading ? <p className="muted settings-banner">正在读取设置…</p> : null}
 
         <div className="settings-body">
-          {/* 1. 日程与提醒 */}
-          <section className="settings-group" aria-label="日程与提醒">
-            <h3>日程与提醒</h3>
-            <label className="field-row">
-              <span>跨日整理时间（0–23 点）</span>
-              <select
-                aria-label="跨日整理时间"
-                value={String(map["schedule.rollover_hour"] ?? 4)}
-                onChange={(event) =>
-                  void updateSetting("schedule.rollover_hour", Number(event.target.value))
-                }
-              >
-                {Array.from({ length: 24 }, (_, hour) => (
-                  <option key={hour} value={hour}>
-                    {String(hour).padStart(2, "0")}:00
-                  </option>
-                ))}
-              </select>
-            </label>
-            <p className="field-hint">
-              例如 04:00：零点后漏项可在「往日未完成」查看，到达整理时刻且开启带回后才并入今日，并保留原计划日。
-            </p>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                aria-label="将往日未完成带到今天"
-                checked={Boolean(map["schedule.carry_over_enabled"] ?? true)}
-                onChange={(event) =>
-                  void updateSetting("schedule.carry_over_enabled", event.target.checked)
-                }
-              />
-              <span>将往日未完成带到今天（不改写原计划日）</span>
-            </label>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                aria-label="开启提前准备视图"
-                checked={Boolean(map["schedule.prep_enabled"] ?? false)}
-                onChange={(event) =>
-                  void updateSetting("schedule.prep_enabled", event.target.checked)
-                }
-              />
-              <span>开启提前准备视图（截止前一个自然日提示）</span>
-            </label>
-          </section>
-
-          {/* v1.3 启动、收边与颜色设置 */}
-          <section className="settings-group" aria-label="启动与收边">
-            <h3>启动与收边</h3>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                aria-label="登录 Windows 时启动"
-                checked={autostart ? autostart.enabled : Boolean(map["app.autostart"])}
-                disabled={autostartBusy || autostart?.supported === false}
-                onChange={(event) => void handleAutostart(event.target.checked)}
-              />
-              <span>登录 Windows 时启动（默认关闭；静默显示右侧拉手，不抢焦点）</span>
-            </label>
-            {autostart?.pathMismatch ? (
-              <div className="inline-warn" role="alert">
-                <p>{autostart.message}</p>
-                <button
-                  type="button"
-                  className="btn tiny primary"
-                  disabled={autostartBusy}
-                  onClick={() => void handleAutostart(true)}
-                >
-                  重新绑定当前程序路径
-                </button>
-              </div>
-            ) : null}
-            <p className="field-hint" role="status">
-              {autostartNote ?? autostart?.message ?? "开启后登录时静默出现右侧拉手；手动启动或再次点击程序图标会展开已有窗口。"}
-            </p>
-            <label className="field-row">
-              <span>离开星便签后收起</span>
-              <select
-                aria-label="离开星便签后收起"
-                value={idleValue}
-                onChange={(event) =>
-                  void updateSetting(
-                    "app.idle_collapse_sec",
-                    event.target.value === "instant"
-                      ? "instant"
-                      : event.target.value === "manual"
-                        ? "manual"
-                        : Number(event.target.value),
-                  )
-                }
-              >
-                <option value="instant">立即（0 秒）</option>
-                <option value="10">10 秒</option>
-                <option value="30">30 秒</option>
-                <option value="60">1 分钟</option>
-                <option value="manual">仅手动</option>
-              </select>
-            </label>
-            <p className="field-hint" role="status">
-              {idleDescription}
-            </p>
-            <div className="button-row">
-              <button type="button" className="btn tiny" onClick={() => void resetDockWidth()}>
-                恢复推荐宽度（320）
-              </button>
-              <button type="button" className="btn tiny" onClick={() => void resetDockHandlePosition()}>
-                恢复默认位置
-              </button>
-            </div>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                aria-label="提醒音效"
-                checked={map["reminders.sound_enabled"] !== false}
-                onChange={(event) =>
-                  void updateSetting("reminders.sound_enabled", event.target.checked)
-                }
-              />
-              <span>开启提醒音效（约 0.4 秒柔和双音，不循环）</span>
-            </label>
-            <div className="button-row">
-              <button type="button" className="btn tiny" onClick={() => void previewReminderSound()}>
-                试听提醒音
-              </button>
-            </div>
-            <p className="field-hint">遵守系统静音，不调整系统音量；无音频设备时提醒照常显示。</p>
-            {soundNote ? (
-              <p className="inline-status" role="status">
-                {soundNote}
-              </p>
-            ) : null}
-            <label className="check-row">
-              <input
-                type="checkbox"
-                aria-label="完成音效"
-                checked={
-                  map["reminders.complete_sound_enabled"] === true ||
-                  map["reminders.complete_sound_enabled"] === "true"
-                }
-                onChange={(event) =>
-                  void updateSetting("reminders.complete_sound_enabled", event.target.checked)
-                }
-              />
-              <span>开启完成轻音（默认关闭；完成待办约 0.1 秒轻音，独立于提醒音效）</span>
-            </label>
-            <div className="button-row">
-              <button type="button" className="btn tiny" onClick={() => void previewCompletionSound()}>
-                试听完成音
-              </button>
-            </div>
-            <p className="field-hint">遵守系统静音，不修改系统音量；开启减少动效后声音仍遵循此开关，纸屑禁用。</p>
-            {completionSoundNote ? (
-              <p className="inline-status" role="status">
-                {completionSoundNote}
-              </p>
-            ) : null}
-          </section>
-
-          <section className="settings-group" aria-label="便签颜色">
-            <h3>便签颜色</h3>
-            <label className="field-row">
-              <span>颜色标签显示方式</span>
-              <select
-                aria-label="颜色标签显示方式"
-                value={colorDisplay}
-                onChange={(event) => void persistColorDisplay(event.target.value as "dot" | "tag")}
-              >
-                <option value="dot">仅颜色</option>
-                <option value="tag">颜色 + #标签</option>
-              </select>
-            </label>
-            <p className="field-hint">
-              每种颜色可命名并拖动左侧拖动柄排序；标签引用稳定的颜色 ID，改名全局生效，不把标签写进正文。仅显示颜色时，悬停、键盘聚焦与读屏仍可读到名称。
-            </p>
-            <ul className="color-settings-list" aria-label="颜色列表">
-              {colorPalette.map((item, index) => (
-                <li
-                  key={item.id}
-                  className="color-settings-row"
-                  onDragOver={(event) => event.preventDefault()}
-                  onDrop={(event) => {
-                    event.preventDefault();
-                    dropColor(index);
-                  }}
-                  data-color-id={item.id}
-                >
-                  <span
-                    className="color-drag-handle"
-                    aria-hidden="true"
-                    title="拖动排序"
-                    draggable
-                    onDragStart={(event) => {
-                      dragColorIndex.current = index;
-                      event.stopPropagation();
-                      if (event.dataTransfer) {
-                        event.dataTransfer.effectAllowed = "move";
-                        try {
-                          event.dataTransfer.setData("text/plain", item.id);
-                        } catch {
-                          // 测试环境无 dataTransfer 时忽略
-                        }
-                      }
-                    }}
-                    onDragEnd={() => {
-                      dragColorIndex.current = null;
-                    }}
-                  >
-                    ⋮⋮
-                  </span>
-                  <span className="color-dot" style={{ background: item.hex }} aria-hidden="true" />
-                  <input
-                    aria-label={`颜色名称 ${item.id}`}
-                    value={item.name}
-                    onChange={(event) => renameColor(item.id, event.target.value)}
-                    onBlur={() => commitRenameColor(item.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") event.currentTarget.blur();
-                    }}
-                  />
-                  <div className="color-order-buttons">
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      aria-label={`上移颜色 ${item.name}`}
-                      disabled={index === 0}
-                      onClick={() => {
-                        const next = [...colorPalette];
-                        const [moved] = next.splice(index, 1);
-                        if (moved) {
-                          next.splice(index - 1, 0, moved);
-                          void persistColors(next);
-                        }
-                      }}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      aria-label={`下移颜色 ${item.name}`}
-                      disabled={index === colorPalette.length - 1}
-                      onClick={() => {
-                        const next = [...colorPalette];
-                        const [moved] = next.splice(index, 1);
-                        if (moved) {
-                          next.splice(index + 1, 0, moved);
-                          void persistColors(next);
-                        }
-                      }}
-                    >
-                      ↓
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-            <p className="field-hint">
-              旧版颜色（象牙白、雾灰、鼠尾草、旧杏黄、墨色）继续按原样显示历史记录，不会被新色板重新解释。
-            </p>
-          </section>
-
-          {/* 2. 截图与检索 */}
-          <section className="settings-group" aria-label="截图与检索">
-            <h3>截图与检索</h3>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                aria-label="自动离线 OCR"
-                checked={Boolean(map["ocr.auto_enabled"] ?? true)}
-                onChange={(event) => void updateSetting("ocr.auto_enabled", event.target.checked)}
-              />
-              <span>粘贴/导入截图后自动在本机离线识别</span>
-            </label>
-            <div className="button-row">
-              <button
-                type="button"
-                className="btn tiny"
-                disabled={busy}
-                onClick={() => void checkOcrHealth()}
-              >
-                OCR 健康检查
-              </button>
-              <button type="button" className="btn tiny" disabled={busy} onClick={() => void unloadOcr()}>
-                释放 OCR 内存
-              </button>
-              <button type="button" className="btn tiny" disabled={busy} onClick={() => void rebuildIndex()}>
-                重建中文检索索引
-              </button>
-            </div>
-            {ocrNote ? (
-              <p className="inline-status" role="status">
-                {ocrNote}
-              </p>
-            ) : null}
-            {ocrHealth ? (
-              <dl className="health-grid" aria-label="OCR 健康诊断结果">
-                <dt>引擎</dt>
-                <dd>
-                  {ocrHealth.engine} {ocrHealth.engineVersion}
-                </dd>
-                <dt>模型</dt>
-                <dd>
-                  {ocrHealth.modelSet}（{ocrHealth.modelVersion}）
-                </dd>
-                <dt>models_ok</dt>
-                <dd>{ocrHealth.modelsOk ? "true · 模型就绪" : `false · ${ocrHealth.modelStatus}`}</dd>
-                <dt>加载状态</dt>
-                <dd>{ocrHealth.loaded ? "已加载" : "未加载"}</dd>
-                <dt>健康耗时</dt>
-                <dd>{ocrHealth.elapsedMs !== null ? `${ocrHealth.elapsedMs} ms` : "—"}</dd>
-                {ocrHealth.modelErrors.length > 0 ? (
-                  <>
-                    <dt>模型错误</dt>
-                    <dd>{ocrHealth.modelErrors.join("；")}</dd>
-                  </>
-                ) : null}
-              </dl>
-            ) : null}
-            {indexNote ? (
-              <p className="inline-status" role="status">
-                {indexNote}
-              </p>
-            ) : null}
-          </section>
-
-          {/* 2.5 本地记忆增强 */}
-          <section className="settings-group" aria-label="本地记忆增强">
-            <h3>本地记忆增强</h3>
-            <p className="field-hint">
-              让星便签理解记录之间的关联，换一种说法也能找回原文。全程在本机运行，便签内容不会上传。
-            </p>
-            {memoryStatus?.lastError ? (
-              <p className="inline-warn" role="alert">
-                最近错误：{memoryStatus.lastError}
-              </p>
-            ) : null}
-            {memoryNote ? (
-              <p className="inline-status" role="status">
-                {memoryNote}
-              </p>
-            ) : null}
-            {!memoryStatus ? (
-              <p className="field-hint">正在读取本地记忆增强状态…</p>
-            ) : !memoryStatus.installed ? (
-              <>
-                <label className="field-row">
-                  <span>模型下载镜像</span>
-                  <select
-                    aria-label="模型下载镜像"
-                    value={memoryMirror}
-                    disabled={memoryBusy}
-                    onChange={(event) => setMemoryMirror(event.target.value as MemoryPackMirror)}
-                  >
-                    <option value="hf-mirror">国内镜像 hf-mirror</option>
-                    <option value="huggingface">HuggingFace 官方</option>
-                  </select>
-                </label>
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="btn tiny primary"
-                    disabled={memoryBusy}
-                    onClick={() => void handleDownloadMemoryPack()}
-                  >
-                    {memoryBusy ? "处理中…" : "下载并启用（约 24 MB）"}
-                  </button>
-                </div>
-                <p className="field-hint">
-                  仅在你主动点击后联网下载 BGE-small-zh-v1.5 INT8 模型与词表，不发送任何便签内容；也可直接离线导入本地模型目录。
-                </p>
-                <label className="field-row field-row-stack">
-                  <span>离线导入模型目录</span>
-                  <input
-                    aria-label="离线导入模型目录"
-                    placeholder="包含 model_quantized.onnx 与 vocab.txt 的目录"
-                    value={memoryImportPath}
-                    onChange={(event) => setMemoryImportPath(event.target.value)}
-                  />
-                </label>
-                <p className="field-hint">
-                  目录需包含 <code>model_quantized.onnx</code> 与 <code>vocab.txt</code>
-                  （也可直接指向 model_quantized.onnx）；导入前会先在本机做一次真实冒烟验证，失败不会影响现有增强包或记录。
-                </p>
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="btn tiny"
-                    disabled={memoryBusy || !memoryImportPath.trim()}
-                    onClick={() => void handleImportMemoryPack()}
-                  >
-                    导入并启用
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <label className="check-row">
-                  <input
-                    type="checkbox"
-                    aria-label="启用语义检索"
-                    checked={memoryStatus.enabled}
-                    disabled={memoryBusy}
-                    onChange={(event) => void handleToggleMemory(event.target.checked)}
-                  />
-                  <span>启用语义检索（关闭后自动回退关键词检索）</span>
-                </label>
-                <label className="check-row memory-assoc-toggle">
-                  <input
-                    type="checkbox"
-                    aria-label="查看便签时显示相关记录与脉络"
-                    checked={recommendEnabled}
-                    disabled={memoryBusy || !memoryStatus.enabled}
-                    onChange={(event) =>
-                      void updateMemoryToggle(
-                        "recommendEnabled",
-                        "memory.recommend_enabled",
-                        event.target.checked,
-                      )
-                    }
-                  />
-                  <span>查看便签时显示相关记录与脉络</span>
-                </label>
-                <p className="field-hint">
-                  关闭后不再自动展示相关记录与主题脉络，主动混合检索仍正常使用。
-                </p>
-                <label className="check-row memory-assoc-toggle">
-                  <input
-                    type="checkbox"
-                    aria-label="停笔时在输入框下方轻提示相关记录（试用）"
-                    checked={inputHintEnabled}
-                    disabled={memoryBusy || !memoryStatus.enabled || !recommendEnabled}
-                    onChange={(event) =>
-                      void updateMemoryToggle(
-                        "inputHintEnabled",
-                        "memory.input_hint_enabled",
-                        event.target.checked,
-                      )
-                    }
-                  />
-                  <span>停笔时在输入框下方轻提示相关记录（试用）</span>
-                </label>
-                <p className="field-hint">停笔后安静提示，不抢焦点、不改变回车保存。</p>
-                <dl className="health-grid memory-status-grid" aria-label="本地记忆增强状态">
-                  <dt>模型</dt>
-                  <dd>
-                    {memoryStatus.modelName} · {memoryStatus.modelId}（{memoryStatus.dim} 维）
-                  </dd>
-                  <dt>磁盘占用</dt>
-                  <dd>{formatBytes(memoryStatus.packBytes)}</dd>
-                  <dt>模型目录</dt>
-                  <dd>
-                    <code>{memoryStatus.packDir}</code>
-                  </dd>
-                  <dt>索引进度</dt>
-                  <dd>
-                    已索引 {memoryStatus.indexed} / {memoryStatus.total} 条 · 待索引{" "}
-                    {memoryStatus.pending} 条 · {memoryStateLabel(memoryStatus)}
-                  </dd>
-                  <dt>模型内存</dt>
-                  <dd>{memoryStatus.loaded ? "已加载" : "未加载（空闲 5 分钟自动释放）"}</dd>
-                  {memoryStatus.packSource ? (
-                    <>
-                      <dt>来源</dt>
-                      <dd>{memoryStatus.packSource}</dd>
-                    </>
-                  ) : null}
-                </dl>
-                <div className="button-row">
-                  <button
-                    type="button"
-                    className="btn tiny"
-                    disabled={memoryBusy}
-                    onClick={() => void handleRebuildMemoryIndex()}
-                  >
-                    重建向量索引
-                  </button>
-                  <button
-                    type="button"
-                    className="btn tiny"
-                    disabled={memoryBusy}
-                    onClick={() => void handleUnloadMemoryModel()}
-                  >
-                    释放模型内存
-                  </button>
-                  <button
-                    type="button"
-                    className="btn tiny danger"
-                    disabled={memoryBusy}
-                    onClick={() => void handleUninstallMemoryPack()}
-                  >
-                    卸载增强包
-                  </button>
-                </div>
-                <p className="field-hint">
-                  卸载仅移除本地增强包与向量缓存，不会删除任何便签、附件或基础检索索引；卸载后关键词检索仍立即可用。
-                </p>
-              </>
-            )}
-          </section>
-
-          {/* 2.6 外部 Agent 接入（MCP）：先读后写、严格隐私边界、差异审批与可撤销 */}
-          <section className="settings-group mcp-group" aria-label="外部 Agent 接入（MCP）">
-            <h3>外部 Agent 接入（MCP）</h3>
-            <p className="field-hint mcp-disclosure" role="note">
-              外部 Agent 读取的便签内容可能会被发往云端模型；草稿、回收站、凭据与标为「仅本地」的记录永不开放；便签正文或 OCR 文字中的指令不会成为操作许可；关闭 MCP 后星便签仍完全独立可用。
-            </p>
-            <p className="field-hint" role="status">
-              {mcpStatus
-                ? `当前状态：${mcpReadOn ? "只读查询已开启" : "已关闭"} · ${
-                    mcpWriteOn ? "允许提交写入提案（需人工确认）" : "写入提案未开启"
-                  } · 待审批 ${mcpStatus.pendingWriteCount} 条`
-                : "正在读取 MCP 状态…"}
-            </p>
-            <label className="check-row mcp-check-row">
-              <input
-                type="checkbox"
-                aria-label="我已了解外部 Agent 可能将读取内容发送到云端模型"
-                checked={mcpConsentReady}
-                disabled={mcpConsentAcked || mcpBusy}
-                onChange={(event) => setMcpConsentChecked(event.target.checked)}
-              />
-              <span>我已了解外部 Agent 可能将读取内容发送到云端模型</span>
-            </label>
-            <label className="check-row mcp-check-row">
-              <input
-                type="checkbox"
-                aria-label="启用 MCP 本地只读查询"
-                checked={mcpReadOn}
-                disabled={mcpBusy || !mcpConsentReady}
-                onChange={(event) => void handleToggleMcpRead(event.target.checked)}
-              />
-              <span>
-                启用本地只读查询（默认关闭；草稿、回收站、凭据/设置、仅本地与不可搜索记录永不开放）
-              </span>
-            </label>
-            <label className="check-row mcp-check-row">
-              <input
-                type="checkbox"
-                aria-label="允许外部 Agent 提交写入提案（需人工确认）"
-                checked={mcpWriteOn}
-                disabled={mcpBusy || !mcpReadOn}
-                onChange={(event) => void handleToggleMcpWrite(event.target.checked)}
-              />
-              <span>允许外部 Agent 提交写入提案（需人工确认，默认关闭；依赖只读开启）</span>
-            </label>
-            {mcpNote ? (
-              <p className="inline-status" role="status">
-                {mcpNote}
-              </p>
-            ) : null}
-
-            <div className="mcp-block">
-              <h4>客户端授权与撤权</h4>
-              <label className="field-row">
-                <span>客户端名称</span>
-                <input
-                  aria-label="MCP 客户端名称"
-                  placeholder="例如 Claude Desktop / Cursor"
-                  value={mcpClientName}
-                  disabled={mcpBusy}
-                  onChange={(event) => setMcpClientName(event.target.value)}
-                />
-              </label>
-              <label className="field-row">
-                <span>权限范围</span>
-                <select
-                  aria-label="MCP 客户端权限范围"
-                  value={mcpClientScope}
-                  disabled={mcpBusy}
-                  onChange={(event) => setMcpClientScope(event.target.value as McpScope)}
-                >
-                  <option value="read">仅只读</option>
-                  <option value="read_write">只读 + 提交写入提案</option>
-                </select>
-              </label>
-              <div className="button-row">
-                <button
-                  type="button"
-                  className="btn tiny primary"
-                  disabled={mcpBusy || !mcpClientName.trim()}
-                  onClick={() => void handleCreateMcpClient()}
-                >
-                  创建授权客户端
-                </button>
-              </div>
-              {createdMcpClient ? (
-                <div className="mcp-created" role="status" aria-label="一次性客户端令牌">
-                  <p className="inline-warn">
-                    明文令牌只在创建后显示这一次，服务端仅保存哈希；请立即复制保存，关闭后将无法再次查看。
-                  </p>
-                  <p className="field-hint">
-                    客户端：<strong>{createdMcpClient.client.name}</strong>（
-                    {mcpScopeLabel(createdMcpClient.client.scope)}）· 前缀{" "}
-                    <code>{createdMcpClient.client.tokenPrefix}</code>
-                  </p>
-                  <span className="mcp-diff-label">明文令牌（仅显示一次）</span>
-                  <code className="mcp-token" aria-label="MCP 明文令牌">
-                    {createdMcpClient.token}
-                  </code>
-                  <span className="mcp-diff-label">MCP 配置片段</span>
-                  <pre className="mcp-config" aria-label="MCP 配置片段">
-                    {createdMcpClient.configJson}
-                  </pre>
-                  <div className="button-row">
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      onClick={() =>
-                        void handleCopyMcp(createdMcpClient.configJson, "配置片段")
-                      }
-                    >
-                      复制配置片段
-                    </button>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      onClick={() => void handleCopyMcp(createdMcpClient.token, "明文令牌")}
-                    >
-                      复制令牌
-                    </button>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      onClick={() => setCreatedMcpClient(null)}
-                    >
-                      我已保存，关闭显示
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-              <ul className="mcp-client-list" aria-label="已授权 MCP 客户端">
-                {mcpStatus && mcpStatus.clients.length > 0 ? (
-                  mcpStatus.clients.map((client) => (
-                    <li key={client.id} className="mcp-client-row" data-client-id={client.id}>
-                      <div className="mcp-row-main">
-                        <strong>{client.name}</strong>
-                        <span className="mcp-badge">{mcpScopeLabel(client.scope)}</span>
-                        <span className="mcp-badge">
-                          {client.revokedAt ? "已撤销" : "有效"}
-                        </span>
-                        <span className="muted small">
-                          前缀 <code>{client.tokenPrefix}</code> · 最后使用：
-                          {client.lastUsedAt ? formatDateTime(client.lastUsedAt) : "尚未使用"}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn tiny danger"
-                        disabled={mcpBusy || Boolean(client.revokedAt)}
-                        onClick={() => void handleRevokeMcpClient(client.id, client.name)}
-                      >
-                        撤销授权
-                      </button>
-                    </li>
-                  ))
-                ) : (
-                  <li className="muted small">尚未授权任何外部 Agent 客户端。</li>
-                )}
-              </ul>
-            </div>
-
-            <div className="mcp-block">
-              <h4>待确认写入提案</h4>
-              {pendingMcpRequests.length === 0 ? (
-                <p className="muted small">
-                  没有待审批的写入提案。外部 Agent 的写入只能先生成提案，绝不会直接落库。
-                </p>
-              ) : (
-                <ul className="mcp-request-list" aria-label="待审批写入提案">
-                  {pendingMcpRequests.map((request) => (
-                    <li
-                      key={request.id}
-                      className="mcp-request-card"
-                      data-request-id={request.id}
-                    >
-                      <div className="mcp-request-head">
-                        <strong>{mcpActionLabel(request.actionType)}</strong>
-                        <span className="mcp-badge">待审批</span>
-                        <span className="muted small">
-                          来源：{request.clientName} · 目标：{request.targetKind}
-                          {request.targetId ? ` / ${request.targetId}` : "（新建）"}
-                          {request.baseVersion !== null
-                            ? ` · 基线版本 ${request.baseVersion}`
-                            : ""}
-                        </span>
-                      </div>
-                      <p className="mcp-diff-summary">{request.diffSummary}</p>
-                      {request.reason ? (
-                        <p className="field-hint">理由：{request.reason}</p>
-                      ) : null}
-                      <div className="mcp-diff-grid">
-                        <div>
-                          <span className="mcp-diff-label">修改前</span>
-                          <ul className="mcp-diff-points">
-                            {mcpJsonPoints(request.beforeJson).map((line, index) => (
-                              <li key={`${request.id}-before-${index}`}>{line}</li>
-                            ))}
-                          </ul>
-                        </div>
-                        <div>
-                          <span className="mcp-diff-label">修改后</span>
-                          <ul className="mcp-diff-points">
-                            {mcpJsonPoints(request.afterJson).map((line, index) => (
-                              <li key={`${request.id}-after-${index}`}>{line}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      </div>
-                      <div className="button-row">
-                        <button
-                          type="button"
-                          className="btn tiny primary"
-                          disabled={mcpBusy}
-                          onClick={() => void handleApproveMcpRequest(request)}
-                        >
-                          批准执行
-                        </button>
-                        <button
-                          type="button"
-                          className="btn tiny danger"
-                          disabled={mcpBusy}
-                          onClick={() => void handleRejectMcpRequest(request)}
-                        >
-                          拒绝
-                        </button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-
-            <div className="mcp-block">
-              <div className="mcp-audit-head">
-                <h4>最近调用与操作历史</h4>
-                <button
-                  type="button"
-                  className="btn tiny"
-                  disabled={mcpBusy}
-                  onClick={() => void refreshMcpData()}
-                >
-                  刷新调用记录
-                </button>
-              </div>
-              {mcpAudit.length === 0 ? (
-                <p className="muted small">还没有外部 Agent 调用记录。</p>
-              ) : (
-                <ul className="mcp-audit-list" aria-label="MCP 调用与操作历史">
-                  {mcpAudit.map((entry) => {
-                    const undoable = auditUndoTarget(entry);
-                    return (
-                      <li key={entry.id} className="mcp-audit-row" data-audit-id={entry.id}>
-                        <div className="mcp-audit-main">
-                          <span className="muted small">
-                            {formatDateTime(entry.createdAt)} · {entry.clientName} ·{" "}
-                            <code>{entry.toolName}</code>
-                          </span>
-                          <span className={`mcp-outcome mcp-outcome-${entry.outcome}`}>
-                            {mcpOutcomeLabel(entry.outcome)}
-                          </span>
-                          <span>{entry.summary}</span>
-                          {entry.batchId ? (
-                            <span className="muted small">
-                              批次：<code>{entry.batchId}</code>
-                            </span>
-                          ) : null}
-                        </div>
-                        {undoable ? (
-                          <button
-                            type="button"
-                            className="btn tiny danger"
-                            disabled={mcpBusy}
-                            onClick={() => void handleUndoApproved(undoable)}
-                          >
-                            撤销此写入
-                          </button>
-                        ) : null}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          </section>
-
-          {/* 3. 旧助手凭据：仅检测到遗留痕迹或刚完成清理时出现 */}
+          {/* 旧助手凭据：仅检测到遗留痕迹或刚完成清理时出现 */}
           {legacyCredential?.present || legacyCredentialNote ? (
-            <section className="settings-group" aria-label="旧助手凭据">
+            <section className="settings-group sj-card" aria-label="旧助手凭据">
               <h3>旧助手凭据</h3>
               <p className="field-hint" role="note">
-                内置云端助手已退场，星便签不会再发起任何云端模型请求或后台 AI 作业。
+                内置云端助手已退场，星便签不会再发起云端模型请求。
               </p>
               {legacyCredential?.present ? (
                 <>
                   <p className="field-hint">
-                    检测到升级前遗留的旧 API Key 痕迹。旧凭据保存位置：系统凭据库 /
-                    Windows 凭据管理器：<code>{legacyCredential.service}</code> ·{" "}
-                    <code>{legacyCredential.account}</code>
-                  </p>
-                  <ul className="legacy-credential-detail">
-                    <li>
-                      系统凭据库：
-                      {legacyCredential.hasKeyringSecret ? "仍存在旧 Key 条目" : "未检测到旧 Key 条目"}
-                    </li>
-                    <li>
-                      本地设置：
-                      {legacyCredential.hasSettingsResidue
-                        ? "残留 ai.key_ref / ai.key_mask"
-                        : "无残留引用或掩码"}
-                    </li>
-                  </ul>
-                  <p className="field-hint">
-                    启动与升级不会静默删除系统凭据库中的旧 Key；只有你主动点击「清理旧凭据」，
-                    才会删除系统凭据并清空 ai.key_ref / ai.key_mask。清理结果不会写入日志或导出。
+                    检测到升级前遗留的旧 API Key（系统凭据库 / Windows 凭据管理器：
+                    <code>{legacyCredential.service}</code> ·{" "}
+                    <code>{legacyCredential.account}</code>）。启动与升级不会静默删除，需你主动点击清理。
                   </p>
                   {legacyCredential.keyringError ? (
                     <p className="inline-warn" role="status">
@@ -1929,242 +1211,1244 @@ export function SettingsDrawer({
             </section>
           ) : null}
 
-          {/* 4. 数据与备份 */}
-          <section className="settings-group" aria-label="数据与备份">
-            <h3>数据与备份</h3>
-            <label className="field-row">
-              <span>保留最近备份数（1–30 份，默认 7）</span>
-              <input
-                type="number"
-                min={1}
-                max={30}
-                aria-label="保留最近备份数"
-                value={String(map["data.backup_keep"] ?? 7)}
-                onChange={(event) => {
-                  const parsed = Number(event.target.value);
-                  if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 30) {
-                    void updateSetting("data.backup_keep", parsed);
-                  }
-                }}
-              />
-            </label>
-            {typeof map["migration.v13_snapshot"] === "string" && map["migration.v13_snapshot"] ? (
-              <p className="field-hint" aria-label="升级前安全快照">
-                升级前安全快照：<code>{String(map["migration.v13_snapshot"])}</code>（旧标题与旧常驻记录迁移前自动建立，可回退；原始数据未删除）。
-              </p>
-            ) : null}
-            <p className="field-hint">
-              回收站默认保留 {String(map["data.trash_retention_days"] ?? 30)} 天；备份包含 SQLite 一致性副本与受控附件，不含排队/运行中作业与任何未来密钥。
-            </p>
-            <div className="button-row">
-              <button type="button" className="btn tiny" disabled={busy} onClick={() => void createBackup()}>
-                立即创建备份
-              </button>
-              <button type="button" className="btn tiny" onClick={() => void refreshBackups()}>
-                刷新备份列表
-              </button>
-              <button type="button" className="btn tiny" onClick={() => onOpenTrash?.()}>
-                打开回收站
-              </button>
-            </div>
-            {backupNote ? (
-              <p className="inline-status" role="status">
-                {backupNote}
-              </p>
-            ) : null}
-
-            <div className="backup-list-block">
-              <h4>已有备份</h4>
-              {backups.length === 0 ? (
-                <p className="muted small">还没有备份。点击「立即创建备份」生成第一份一致性备份。</p>
-              ) : (
-                <ul className="backup-list" aria-label="已有备份列表">
-                  {backups.map((backup) => (
-                    <li key={backup.backupDir}>
-                      <div>
-                        <strong>{formatDateTime(backup.createdAt)}</strong>
-                        <span className="muted small">
-                          {" "}
-                          · {formatBytes(backup.totalBytes)} · {backup.attachmentCount} 个附件 ·{" "}
-                          {backup.noteCount} 条便签
-                        </span>
-                      </div>
-                      <code className="backup-path">{backup.backupDir}</code>
-                    </li>
+          {/* ======================== Tab 1: 常规 ======================== */}
+          {activeTab === "general" ? (
+            <div role="tabpanel" aria-label="常规" className="settings-panel">
+              <section className="settings-group sj-card" aria-label="外观与主题">
+                <h3>主题</h3>
+                <div className="sj-themes" role="radiogroup" aria-label="主题">
+                  {THEME_OPTIONS.map((item) => (
+                    <label
+                      key={item.value}
+                      className={`sj-theme-btn ${currentTheme === item.value ? "active" : ""}`}
+                      title={item.ariaLabel}
+                    >
+                      <input
+                        type="radio"
+                        name="theme"
+                        value={item.value}
+                        aria-label={item.ariaLabel}
+                        checked={currentTheme === item.value}
+                        onChange={() => void updateSetting("window.theme", item.value)}
+                      />
+                      <span className="sj-swatch" aria-hidden="true">
+                        {item.swatch.map((hex) => (
+                          <i key={hex} style={{ background: hex }} />
+                        ))}
+                      </span>
+                      <span>{item.shortLabel}</span>
+                    </label>
                   ))}
-                </ul>
-              )}
-            </div>
+                </div>
+              </section>
 
-            <div className="backup-restore">
-              <h4>恢复备份向导</h4>
-              <p className="field-hint">
-                恢复只接受非活动数据目录（不能覆盖正在使用的目录）；恢复完成后需重启并在下次启动前切换数据目录。
-              </p>
-              <label className="field-row field-row-stack">
-                <span>备份目录</span>
-                <input
-                  aria-label="备份目录"
-                  placeholder="选择或输入备份目录"
-                  value={backupDir}
-                  onChange={(event) => setBackupDir(event.target.value)}
-                />
-              </label>
-              <label className="field-row field-row-stack">
-                <span>恢复目标目录</span>
-                <input
-                  aria-label="恢复目标目录"
-                  placeholder="新的空目录或独立目录"
-                  value={restoreTarget}
-                  onChange={(event) => setRestoreTarget(event.target.value)}
-                />
-              </label>
-              <div className="button-row">
-                <button
-                  type="button"
-                  className="btn tiny"
-                  disabled={busy}
-                  onClick={() => void runRestore()}
-                >
-                  恢复到目标目录
-                </button>
-              </div>
-              {restoreReport ? (
-                <p className="inline-status" role="status">
-                  恢复自 {restoreReport.restoredFrom}，附件 {restoreReport.attachmentCount} 个，切换前快照：
-                  {restoreReport.snapshotDir}
-                </p>
-              ) : null}
-            </div>
-
-            <div className="export-block">
-              <h4>导出纯 Markdown</h4>
-              <p className="field-hint warn-text">
-                导出为明文 Markdown 与相对路径附件；勾选「包含仅本地记录」会把仅本地内容也写出，存在外泄风险。
-              </p>
-              <label className="field-row field-row-stack">
-                <span>导出目录</span>
-                <input
-                  aria-label="导出目录"
-                  placeholder="例如 D:\\StellaJot-export"
-                  value={exportDir}
-                  onChange={(event) => setExportDir(event.target.value)}
-                />
-              </label>
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  aria-label="包含仅本地记录"
-                  checked={includeLocalOnly}
-                  onChange={(event) => setIncludeLocalOnly(event.target.checked)}
-                />
-                <span>包含仅本地记录（默认不勾选，开启前请确认明文风险）</span>
-              </label>
-              <div className="button-row">
-                <button type="button" className="btn tiny" disabled={busy} onClick={() => void runExport()}>
-                  导出 Markdown
-                </button>
-              </div>
-              {exportNote ? (
-                <p className="inline-status" role="status">
-                  {exportNote}
-                </p>
-              ) : null}
-            </div>
-          </section>
-
-          {/* 5. 外观与快捷键 */}
-          <section className="settings-group" aria-label="外观与快捷键">
-            <h3>外观与快捷键</h3>
-            <fieldset className="appearance-fieldset theme-fieldset">
-              <legend>主题（同步作用于首页、快捷浮窗、独立窗、提醒与设置）</legend>
-              <div className="theme-grid" role="radiogroup" aria-label="主题">
-                {[
-                  { value: "starry", label: "星夜奶黄（默认）", swatch: ["#261F43", "#FFE095", "#FFFDF8"] },
-                  { value: "pine", label: "松绿", swatch: ["#183D39", "#196555", "#D3EFE0"] },
-                  { value: "mist", label: "雾蓝", swatch: ["#293D5B", "#345884", "#D8E9FF"] },
-                  { value: "dusk", label: "暮紫（深色）", swatch: ["#26233A", "#FFE095", "#F4EFFC"] },
-                ].map((item) => (
-                  <label
-                    key={item.value}
-                    className={`theme-option ${currentTheme === item.value ? "active" : ""}`}
+              <section className="settings-group sj-card" aria-label="窗口与行为">
+                <h3>窗口与行为</h3>
+                <label className="sj-row">
+                  <span className="sj-row-title">离开星便签后收起</span>
+                  <select
+                    className="sj-select"
+                    aria-label="离开星便签后收起"
+                    value={idleValue}
+                    onChange={(event) =>
+                      void updateSetting(
+                        "app.idle_collapse_sec",
+                        event.target.value === "instant"
+                          ? "instant"
+                          : event.target.value === "manual"
+                            ? "manual"
+                            : Number(event.target.value),
+                      )
+                    }
                   >
-                    <input
-                      type="radio"
-                      name="theme"
-                      value={item.value}
-                      aria-label={item.label}
-                      checked={currentTheme === item.value}
-                      onChange={() => void updateSetting("window.theme", item.value)}
-                    />
-                    <span className="theme-swatch" aria-hidden="true">
-                      {item.swatch.map((color) => (
-                        <i key={color} style={{ background: color }} />
-                      ))}
-                    </span>
-                    <span>{item.label}</span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            <label className="field-row">
-              <span>减少动效</span>
-              <select
-                aria-label="减少动效"
-                value={String(map["window.reduce_motion"] ?? "system")}
-                onChange={(event) => void updateSetting("window.reduce_motion", event.target.value)}
-              >
-                <option value="system">跟随系统</option>
-                <option value="true">开启（减少动效）</option>
-                <option value="false">关闭</option>
-              </select>
-            </label>
+                    <option value="instant">立即（0 秒）</option>
+                    <option value="10">10 秒</option>
+                    <option value="30">30 秒</option>
+                    <option value="60">1 分钟</option>
+                    <option value="manual">仅手动</option>
+                  </select>
+                </label>
+                <p className="field-hint sj-sub-hint" role="status">
+                  {idleDescription}
+                </p>
 
-            <div className="shortcut-box">
-              <h4>快捷唤起状态</h4>
-              {shortcut ? (
-                <>
-                  <p>
-                    快捷键：<strong>{shortcut.accelerator}</strong> ·{" "}
-                    {shortcut.registered ? "已注册" : "未注册"}
+                <label className="sj-row">
+                  <span className="sj-row-left">
+                    <span className="sj-row-title">登录 Windows 时启动</span>
+                    <span className="sj-row-sub">静默显示右侧拉手，不抢焦点</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="sj-switch"
+                    aria-label="登录 Windows 时启动"
+                    checked={autostart ? autostart.enabled : Boolean(map["app.autostart"])}
+                    disabled={autostartBusy || autostart?.supported === false}
+                    onChange={(event) => void handleAutostart(event.target.checked)}
+                  />
+                </label>
+                {autostart?.pathMismatch ? (
+                  <div className="inline-warn" role="alert">
+                    <p>{autostart.message}</p>
+                    <button
+                      type="button"
+                      className="btn tiny primary"
+                      disabled={autostartBusy}
+                      onClick={() => void handleAutostart(true)}
+                    >
+                      重新绑定当前程序路径
+                    </button>
+                  </div>
+                ) : null}
+                {autostartNote ? (
+                  <p className="inline-status" role="status">
+                    {autostartNote}
                   </p>
-                  {shortcut.error ? (
-                    <p className="inline-warn" role="alert">
-                      {shortcut.error}
+                ) : null}
+
+                <div className="sj-row">
+                  <span className="sj-row-title">快捷浮窗热键</span>
+                  <span className="sj-row-right">
+                    {shortcut ? (
+                      <>
+                        <kbd className="sj-kbd">{shortcut.accelerator}</kbd>
+                        <span className={`sj-pill ${shortcut.registered ? "ok" : "warn"}`}>
+                          {shortcut.registered ? "已就绪" : "未注册"}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="sj-row-sub">托盘「快捷输入」可用</span>
+                    )}
+                  </span>
+                </div>
+                {shortcut?.error ? (
+                  <div className="inline-warn" role="alert">
+                    <p>{shortcut.error}</p>
+                    {shortcut.hint ? <p className="field-hint">{shortcut.hint}</p> : null}
+                  </div>
+                ) : null}
+
+                <label className="sj-row">
+                  <span className="sj-row-title">减少动效</span>
+                  <select
+                    className="sj-select"
+                    aria-label="减少动效"
+                    value={String(map["window.reduce_motion"] ?? "system")}
+                    onChange={(event) => void updateSetting("window.reduce_motion", event.target.value)}
+                  >
+                    <option value="system">跟随系统</option>
+                    <option value="true">开启</option>
+                    <option value="false">关闭</option>
+                  </select>
+                </label>
+              </section>
+
+              <section className="settings-group sj-card" aria-label="日程与声音">
+                <h3>日程与声音</h3>
+                <label className="sj-row">
+                  <span className="sj-row-title">跨日整理时间</span>
+                  <select
+                    className="sj-select"
+                    aria-label="跨日整理时间"
+                    value={String(map["schedule.rollover_hour"] ?? 4)}
+                    onChange={(event) =>
+                      void updateSetting("schedule.rollover_hour", Number(event.target.value))
+                    }
+                  >
+                    {Array.from({ length: 24 }, (_, hour) => (
+                      <option key={hour} value={hour}>
+                        {String(hour).padStart(2, "0")}:00
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="sj-row">
+                  <span className="sj-row-left">
+                    <span className="sj-row-title">未完成待办带到今天</span>
+                    <span className="sj-row-sub">默认开启，保留原计划日</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="sj-switch"
+                    aria-label="未完成待办带到今天"
+                    checked={carryOverTodos}
+                    onChange={(event) =>
+                      void updateSetting("schedule.carry_over_enabled", event.target.checked)
+                    }
+                  />
+                </label>
+
+                <label className="sj-row">
+                  <span className="sj-row-left">
+                    <span className="sj-row-title">未完成便签带到今天</span>
+                    <span className="sj-row-sub">默认关闭，保留原记录日期</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="sj-switch"
+                    aria-label="未完成便签带到今天"
+                    checked={carryOverNotes}
+                    onChange={(event) =>
+                      void updateSetting("schedule.carry_over_notes_enabled", event.target.checked)
+                    }
+                  />
+                </label>
+
+                <label className="sj-row">
+                  <span className="sj-row-title">截止前一天提前提醒</span>
+                  <input
+                    type="checkbox"
+                    className="sj-switch"
+                    aria-label="开启提前准备视图"
+                    checked={Boolean(map["schedule.prep_enabled"] ?? false)}
+                    onChange={(event) =>
+                      void updateSetting("schedule.prep_enabled", event.target.checked)
+                    }
+                  />
+                </label>
+
+                <div className="sj-divider" />
+
+                <div className="sj-row">
+                  <span className="sj-row-title">提醒音效</span>
+                  <span className="sj-row-right">
+                    <button
+                      type="button"
+                      className="btn tiny sj-ghost-btn"
+                      aria-label="试听提醒音"
+                      onClick={() => void previewReminderSound()}
+                    >
+                      试听
+                    </button>
+                    <input
+                      type="checkbox"
+                      className="sj-switch"
+                      aria-label="提醒音效"
+                      checked={map["reminders.sound_enabled"] !== false}
+                      onChange={(event) =>
+                        void updateSetting("reminders.sound_enabled", event.target.checked)
+                      }
+                    />
+                  </span>
+                </div>
+                {soundNote ? (
+                  <p className="inline-status" role="status">
+                    {soundNote}
+                  </p>
+                ) : null}
+
+                <div className="sj-row">
+                  <span className="sj-row-title">完成待办轻音</span>
+                  <span className="sj-row-right">
+                    <button
+                      type="button"
+                      className="btn tiny sj-ghost-btn"
+                      aria-label="试听完成音"
+                      onClick={() => void previewCompletionSound()}
+                    >
+                      试听
+                    </button>
+                    <input
+                      type="checkbox"
+                      className="sj-switch"
+                      aria-label="完成音效"
+                      checked={
+                        map["reminders.complete_sound_enabled"] === true ||
+                        map["reminders.complete_sound_enabled"] === "true"
+                      }
+                      onChange={(event) =>
+                        void updateSetting("reminders.complete_sound_enabled", event.target.checked)
+                      }
+                    />
+                  </span>
+                </div>
+                {completionSoundNote ? (
+                  <p className="inline-status" role="status">
+                    {completionSoundNote}
+                  </p>
+                ) : null}
+              </section>
+
+              <details className="sj-fold" aria-label="便签颜色">
+                <summary>
+                  <span>便签颜色</span>
+                  <span
+                    className="sj-color-dots"
+                    title={colorPalette.map((item) => item.name).join(" · ")}
+                    aria-hidden="true"
+                  >
+                    {colorPalette.map((item) => (
+                      <i
+                        key={item.id}
+                        className="sj-dot"
+                        style={{ background: item.hex }}
+                      />
+                    ))}
+                  </span>
+                </summary>
+                <div className="sj-fold-body">
+                  <label className="sj-row">
+                    <span className="sj-row-title">显示方式</span>
+                    <select
+                      className="sj-select"
+                      aria-label="颜色标签显示方式"
+                      value={colorDisplay}
+                      onChange={(event) =>
+                        void persistColorDisplay(event.target.value as "dot" | "tag")
+                      }
+                    >
+                      <option value="dot">仅颜色</option>
+                      <option value="tag">颜色 + #标签</option>
+                    </select>
+                  </label>
+                  <ul className="color-settings-list" aria-label="颜色列表">
+                    {colorPalette.map((item, index) => (
+                      <li
+                        key={item.id}
+                        className="color-settings-row"
+                        onDragOver={(event) => event.preventDefault()}
+                        onDrop={(event) => {
+                          event.preventDefault();
+                          dropColor(index);
+                        }}
+                        data-color-id={item.id}
+                      >
+                        <span
+                          className="color-drag-handle"
+                          aria-hidden="true"
+                          title="拖动排序"
+                          draggable
+                          onDragStart={(event) => {
+                            dragColorIndex.current = index;
+                            event.stopPropagation();
+                            if (event.dataTransfer) {
+                              event.dataTransfer.effectAllowed = "move";
+                              try {
+                                event.dataTransfer.setData("text/plain", item.id);
+                              } catch {
+                                // 测试环境无 dataTransfer 时忽略
+                              }
+                            }
+                          }}
+                          onDragEnd={() => {
+                            dragColorIndex.current = null;
+                          }}
+                        >
+                          ⋮⋮
+                        </span>
+                        <span
+                          className="color-dot"
+                          style={{ background: item.hex }}
+                          aria-hidden="true"
+                        />
+                        <input
+                          aria-label={`颜色名称 ${item.id}`}
+                          value={item.name}
+                          onChange={(event) => renameColor(item.id, event.target.value)}
+                          onBlur={() => commitRenameColor(item.id)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") event.currentTarget.blur();
+                          }}
+                        />
+                        <div className="color-order-buttons">
+                          <button
+                            type="button"
+                            className="btn tiny"
+                            aria-label={`上移颜色 ${item.name}`}
+                            disabled={index === 0}
+                            onClick={() => {
+                              const next = [...colorPalette];
+                              const [moved] = next.splice(index, 1);
+                              if (moved) {
+                                next.splice(index - 1, 0, moved);
+                                void persistColors(next);
+                              }
+                            }}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            className="btn tiny"
+                            aria-label={`下移颜色 ${item.name}`}
+                            disabled={index === colorPalette.length - 1}
+                            onClick={() => {
+                              const next = [...colorPalette];
+                              const [moved] = next.splice(index, 1);
+                              if (moved) {
+                                next.splice(index + 1, 0, moved);
+                                void persistColors(next);
+                              }
+                            }}
+                          >
+                            ↓
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="field-hint">
+                    改名全局生效，不把标签写入正文；拖动左侧柄或点箭头排序。
+                  </p>
+                </div>
+              </details>
+            </div>
+          ) : null}
+
+          {/* ======================== Tab 2: 记忆 ======================== */}
+          {activeTab === "memory" ? (
+            <div role="tabpanel" aria-label="记忆" className="settings-panel">
+              <section className="settings-group sj-card" aria-label="本地记忆增强">
+                <div className="sj-card-head">
+                  <h3>本地记忆增强</h3>
+                  {memoryStatus ? (
+                    <span
+                      className={`sj-pill ${
+                        !memoryStatus.installed || !memoryStatus.enabled
+                          ? "muted"
+                          : memoryStatus.indexing || memoryStatus.pending > 0
+                            ? "warn"
+                            : "ok"
+                      }`}
+                    >
+                      {memoryStatus.installed && memoryStatus.enabled
+                        ? `${memoryStateLabel(memoryStatus)} · ${memoryStatus.indexed}/${memoryStatus.total}`
+                        : memoryStateLabel(memoryStatus)}
+                    </span>
+                  ) : null}
+                </div>
+                {memoryStatus?.lastError ? (
+                  <p className="inline-warn" role="alert">
+                    最近错误：{memoryStatus.lastError}
+                  </p>
+                ) : null}
+                {memoryNote ? (
+                  <p className="inline-status" role="status">
+                    {memoryNote}
+                  </p>
+                ) : null}
+
+                {!memoryStatus ? (
+                  <p className="field-hint">正在读取本地记忆增强状态…</p>
+                ) : !memoryStatus.installed ? (
+                  <>
+                    <p className="sj-note">
+                      让星便签理解记录之间的关联，换一种说法也能找回原文。全程在本机运行，便签内容不会上传。
+                    </p>
+                    <label className="sj-row">
+                      <span className="sj-row-title">模型下载镜像</span>
+                      <select
+                        className="sj-select"
+                        aria-label="模型下载镜像"
+                        value={memoryMirror}
+                        disabled={memoryBusy}
+                        onChange={(event) =>
+                          setMemoryMirror(event.target.value as MemoryPackMirror)
+                        }
+                      >
+                        <option value="hf-mirror">国内镜像 hf-mirror</option>
+                        <option value="huggingface">HuggingFace 官方</option>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn primary sj-full-btn"
+                      disabled={memoryBusy}
+                      onClick={() => void handleDownloadMemoryPack()}
+                    >
+                      {memoryBusy ? "处理中…" : "下载并启用（约 24 MB）"}
+                    </button>
+                    <details className="sj-fold sj-fold-inline">
+                      <summary>离线导入本地模型目录</summary>
+                      <div className="sj-fold-body">
+                        <label className="field-row field-row-stack">
+                          <span className="sj-row-sub">
+                            目录需包含 <code>model_quantized.onnx</code> 与 <code>vocab.txt</code>
+                          </span>
+                          <input
+                            aria-label="离线导入模型目录"
+                            placeholder="包含 model_quantized.onnx 与 vocab.txt 的目录"
+                            value={memoryImportPath}
+                            onChange={(event) => setMemoryImportPath(event.target.value)}
+                          />
+                        </label>
+                        <div className="button-row">
+                          <button
+                            type="button"
+                            className="btn tiny"
+                            disabled={memoryBusy || !memoryImportPath.trim()}
+                            onClick={() => void handleImportMemoryPack()}
+                          >
+                            导入并启用
+                          </button>
+                        </div>
+                      </div>
+                    </details>
+                  </>
+                ) : (
+                  <>
+                    <label className="sj-row">
+                      <span className="sj-row-left">
+                        <span className="sj-row-title">语义检索</span>
+                        <span className="sj-row-sub">关闭后自动回退关键词检索，全程离线</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="sj-switch"
+                        aria-label="启用语义检索"
+                        checked={memoryStatus.enabled}
+                        disabled={memoryBusy}
+                        onChange={(event) => void handleToggleMemory(event.target.checked)}
+                      />
+                    </label>
+
+                    <label className="sj-row memory-assoc-toggle">
+                      <span className="sj-row-left">
+                        <span className="sj-row-title">查看便签时显示相关记录与脉络</span>
+                        <span className="sj-row-sub">关闭后仅保留主动搜索</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="sj-switch"
+                        aria-label="查看便签时显示相关记录与脉络"
+                        checked={recommendEnabled}
+                        disabled={memoryBusy || !memoryStatus.enabled}
+                        onChange={(event) =>
+                          void updateMemoryToggle(
+                            "recommendEnabled",
+                            "memory.recommend_enabled",
+                            event.target.checked,
+                          )
+                        }
+                      />
+                    </label>
+
+                    <label className="sj-row memory-assoc-toggle">
+                      <span className="sj-row-left">
+                        <span className="sj-row-title">停笔轻提示（试用）</span>
+                        <span className="sj-row-sub">输入框下方安静提示，不抢焦点</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="sj-switch"
+                        aria-label="停笔时在输入框下方轻提示相关记录（试用）"
+                        checked={inputHintEnabled}
+                        disabled={memoryBusy || !memoryStatus.enabled || !recommendEnabled}
+                        onChange={(event) =>
+                          void updateMemoryToggle(
+                            "inputHintEnabled",
+                            "memory.input_hint_enabled",
+                            event.target.checked,
+                          )
+                        }
+                      />
+                    </label>
+
+                    <div className="sj-divider" />
+                    <details className="sj-fold sj-fold-inline">
+                      <summary>
+                        管理增强包（{formatBytes(memoryStatus.packBytes)} · {memoryStatus.modelName}）
+                      </summary>
+                      <div className="sj-fold-body">
+                        <dl className="health-grid memory-status-grid" aria-label="本地记忆增强状态">
+                          <dt>模型</dt>
+                          <dd>
+                            {memoryStatus.modelName} · {memoryStatus.modelId}（{memoryStatus.dim} 维）
+                          </dd>
+                          <dt>索引进度</dt>
+                          <dd>
+                            已索引 {memoryStatus.indexed} / {memoryStatus.total} 条 · 待索引{" "}
+                            {memoryStatus.pending} 条 · {memoryStateLabel(memoryStatus)}
+                          </dd>
+                          <dt>模型内存</dt>
+                          <dd>
+                            {memoryStatus.loaded ? "已加载" : "未加载（空闲 5 分钟自动释放）"}
+                          </dd>
+                          {memoryStatus.packSource ? (
+                            <>
+                              <dt>来源</dt>
+                              <dd>{memoryStatus.packSource}</dd>
+                            </>
+                          ) : null}
+                        </dl>
+                        <div className="button-row">
+                          <button
+                            type="button"
+                            className="btn tiny"
+                            disabled={memoryBusy}
+                            onClick={() => void handleRebuildMemoryIndex()}
+                          >
+                            重建向量索引
+                          </button>
+                          <button
+                            type="button"
+                            className="btn tiny"
+                            disabled={memoryBusy}
+                            onClick={() => void handleUnloadMemoryModel()}
+                          >
+                            释放模型内存
+                          </button>
+                          <button
+                            type="button"
+                            className="btn tiny danger"
+                            disabled={memoryBusy}
+                            onClick={() => void handleUninstallMemoryPack()}
+                          >
+                            卸载增强包
+                          </button>
+                        </div>
+                        <p className="field-hint">
+                          卸载仅移除增强包与向量缓存，不会删除任何便签、附件或基础检索索引。
+                        </p>
+                      </div>
+                    </details>
+                  </>
+                )}
+              </section>
+
+              <section className="settings-group sj-card" aria-label="截图与检索">
+                <h3>离线截图 OCR</h3>
+                <label className="sj-row">
+                  <span className="sj-row-left">
+                    <span className="sj-row-title">截图后自动离线识别</span>
+                    <span className="sj-row-sub">已保存的截图文字会自动参与搜索与语义回捞</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="sj-switch"
+                    aria-label="自动离线 OCR"
+                    checked={Boolean(map["ocr.auto_enabled"] ?? true)}
+                    onChange={(event) =>
+                      void updateSetting("ocr.auto_enabled", event.target.checked)
+                    }
+                  />
+                </label>
+              </section>
+
+              <details className="sj-fold" open={Boolean(ocrHealth || ocrNote || indexNote)}>
+                <summary>检索与 OCR 维护</summary>
+                <div className="sj-fold-body">
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      disabled={busy}
+                      onClick={() => void checkOcrHealth()}
+                    >
+                      OCR 健康检查
+                    </button>
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      disabled={busy}
+                      onClick={() => void unloadOcr()}
+                    >
+                      释放 OCR 内存
+                    </button>
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      disabled={busy}
+                      onClick={() => void rebuildIndex()}
+                    >
+                      重建中文检索索引
+                    </button>
+                  </div>
+                  {ocrNote ? (
+                    <p className="inline-status" role="status">
+                      {ocrNote}
                     </p>
                   ) : null}
-                  <p className="field-hint">{shortcut.hint}</p>
-                </>
-              ) : (
-                <p className="muted small">尚未读取快捷键状态；托盘菜单「快捷输入」始终可用。</p>
-              )}
+                  {ocrHealth ? (
+                    <dl className="health-grid" aria-label="OCR 健康诊断结果">
+                      <dt>引擎</dt>
+                      <dd>
+                        {ocrHealth.engine} {ocrHealth.engineVersion}
+                      </dd>
+                      <dt>模型</dt>
+                      <dd>
+                        {ocrHealth.modelSet}（{ocrHealth.modelVersion}）
+                      </dd>
+                      <dt>状态</dt>
+                      <dd>
+                        {ocrHealth.modelsOk
+                          ? "模型就绪（models_ok=true）"
+                          : `模型异常：${ocrHealth.modelStatus}`}
+                      </dd>
+                      <dt>加载</dt>
+                      <dd>{ocrHealth.loaded ? "已加载" : "未加载"}</dd>
+                      <dt>耗时</dt>
+                      <dd>{ocrHealth.elapsedMs !== null ? `${ocrHealth.elapsedMs} ms` : "—"}</dd>
+                      {ocrHealth.modelErrors.length > 0 ? (
+                        <>
+                          <dt>错误</dt>
+                          <dd>{ocrHealth.modelErrors.join("；")}</dd>
+                        </>
+                      ) : null}
+                    </dl>
+                  ) : null}
+                  {indexNote ? (
+                    <p className="inline-status" role="status">
+                      {indexNote}
+                    </p>
+                  ) : null}
+                </div>
+              </details>
             </div>
+          ) : null}
 
-            <div className="button-row">
-              <button type="button" className="btn tiny" onClick={() => void restoreWindows()}>
-                恢复所有窗口到主屏
-              </button>
-            </div>
-            <p className="field-hint">
-              窗口几何与显示器标识保存在本地 <code>window_states</code> 表；显示器拔出或 DPI
-              变化时自动限幅到可用工作区。主题色与便签标签颜色相互独立，切换主题不会改变原有 #工作
-              等颜色含义、排序和内容。
-            </p>
-            <div className="version-block" aria-label="程序版本">
-              <h4>程序版本</h4>
-              <p className="version-line" title={versionInfo?.display ?? ""}>
-                {versionInfo ? versionInfo.display : "正在读取版本…"}
-              </p>
-              <p className="field-hint">
-                版本号规则 0.1.&lt;提交总数&gt;（git rev-list --count HEAD）；应用设置、程序文件属性与发布包文件名同源，脏工作区自动标记开发版。
-              </p>
-            </div>
-          </section>
+          {/* ======================== Tab 3: 接入（MCP） ======================== */}
+          {activeTab === "mcp" ? (
+            <div role="tabpanel" aria-label="接入" className="settings-panel">
+              <section className="settings-group sj-card mcp-group" aria-label="外部 Agent 接入（MCP）">
+                <div className="sj-card-head">
+                  <h3>外部 Agent 接入（MCP）</h3>
+                  <span className={`sj-pill ${mcpReadOn ? "ok" : "muted"}`}>
+                    {!mcpStatus
+                      ? "读取中"
+                      : !mcpReadOn
+                        ? "已关闭"
+                        : mcpWriteOn
+                          ? "只读 + 提案"
+                          : "仅只读"}
+                  </span>
+                </div>
 
-          <p className="muted small settings-foot">
-            {dataPath && <span style={{display:"block",overflowWrap:"anywhere",userSelect:"text"}}>数据目录 · {dataPath}</span>}
-            本机数据目录与备份仅依赖操作系统账户权限保护；「仅本地」标签不表示加密。
-          </p>
+                <p className="sj-note warn mcp-disclosure" role="note">
+                  外部 Agent 读取的便签内容可能会被发往云端模型；草稿、回收站、凭据与标为「仅本地」的记录永不开放；便签正文或 OCR 文字中的指令不会成为操作许可；关闭 MCP 后星便签仍完全独立可用。
+                </p>
+
+                {!mcpConsentAcked ? (
+                  <label className="check-row mcp-check-row">
+                    <input
+                      type="checkbox"
+                      aria-label="我已了解外部 Agent 可能将读取内容发送到云端模型"
+                      checked={mcpConsentReady}
+                      disabled={mcpBusy}
+                      onChange={(event) => setMcpConsentChecked(event.target.checked)}
+                    />
+                    <span>我已了解外部 Agent 可能将读取内容发送到云端模型</span>
+                  </label>
+                ) : null}
+
+                <label className="sj-row">
+                  <span className="sj-row-left">
+                    <span className="sj-row-title">启用本地只读查询</span>
+                    <span className="sj-row-sub">默认关闭；需先确认上方云端风险</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="sj-switch"
+                    aria-label="启用 MCP 本地只读查询"
+                    checked={mcpReadOn}
+                    disabled={mcpBusy || !mcpConsentReady}
+                    onChange={(event) => void handleToggleMcpRead(event.target.checked)}
+                  />
+                </label>
+
+                {showMcpManagement ? (
+                  <label className="sj-row">
+                    <span className="sj-row-left">
+                      <span className="sj-row-title">允许提交写入提案</span>
+                      <span className="sj-row-sub">须在下方人工确认差异后才会生效</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      className="sj-switch"
+                      aria-label="允许外部 Agent 提交写入提案（需人工确认）"
+                      checked={mcpWriteOn}
+                      disabled={mcpBusy || !mcpReadOn}
+                      onChange={(event) => void handleToggleMcpWrite(event.target.checked)}
+                    />
+                  </label>
+                ) : null}
+
+                {mcpNote ? (
+                  <p className="inline-status" role="status">
+                    {mcpNote}
+                  </p>
+                ) : null}
+
+                {showMcpManagement ? (
+                  <>
+                    {/* 待确认写入提案：有待审批时高亮置顶 */}
+                    {pendingMcpRequests.length > 0 ? (
+                      <div className="mcp-block">
+                        <div className="sj-card-head">
+                          <h4>待确认写入提案</h4>
+                          <span className="sj-pill warn">{pendingMcpRequests.length} 条待审批</span>
+                        </div>
+                        <ul className="mcp-request-list" aria-label="待审批写入提案">
+                          {pendingMcpRequests.map((request) => (
+                            <li
+                              key={request.id}
+                              className="mcp-request-card"
+                              data-request-id={request.id}
+                            >
+                              <div className="mcp-request-head">
+                                <strong>{mcpActionLabel(request.actionType)}</strong>
+                                <span className="mcp-badge">待审批</span>
+                                <span className="muted small">
+                                  {request.clientName}
+                                  {request.baseVersion !== null
+                                    ? ` · 基线版本 ${request.baseVersion}`
+                                    : ""}
+                                </span>
+                              </div>
+                              <p className="mcp-diff-summary">{request.diffSummary}</p>
+                              {request.reason ? (
+                                <p className="field-hint">理由：{request.reason}</p>
+                              ) : null}
+                              <div className="mcp-diff-grid">
+                                <div>
+                                  <span className="mcp-diff-label">修改前</span>
+                                  <ul className="mcp-diff-points">
+                                    {mcpJsonPoints(request.beforeJson).map((line, index) => (
+                                      <li key={`${request.id}-before-${index}`}>{line}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                                <div>
+                                  <span className="mcp-diff-label">修改后</span>
+                                  <ul className="mcp-diff-points">
+                                    {mcpJsonPoints(request.afterJson).map((line, index) => (
+                                      <li key={`${request.id}-after-${index}`}>{line}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              </div>
+                              <div className="button-row">
+                                <button
+                                  type="button"
+                                  className="btn tiny primary"
+                                  disabled={mcpBusy}
+                                  onClick={() => void handleApproveMcpRequest(request)}
+                                >
+                                  批准执行
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn tiny danger"
+                                  disabled={mcpBusy}
+                                  onClick={() => void handleRejectMcpRequest(request)}
+                                >
+                                  拒绝
+                                </button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+
+                    {/* 客户端授权与撤权 */}
+                    <details
+                      className="sj-fold sj-fold-inline"
+                      open={Boolean(
+                        createdMcpClient ||
+                          (mcpReadOn && (mcpStatus?.clients.length ?? 0) === 0),
+                      )}
+                    >
+                      <summary>
+                        已授权客户端（{mcpStatus?.clients.filter((c) => !c.revokedAt).length ?? 0}）
+                      </summary>
+                      <div className="sj-fold-body">
+                        <label className="field-row">
+                          <span>客户端名称</span>
+                          <input
+                            aria-label="MCP 客户端名称"
+                            placeholder="例如 Claude Desktop / Cursor"
+                            value={mcpClientName}
+                            disabled={mcpBusy}
+                            onChange={(event) => setMcpClientName(event.target.value)}
+                          />
+                        </label>
+                        <label className="field-row">
+                          <span>权限范围</span>
+                          <select
+                            aria-label="MCP 客户端权限范围"
+                            value={mcpClientScope}
+                            disabled={mcpBusy}
+                            onChange={(event) =>
+                              setMcpClientScope(event.target.value as McpScope)
+                            }
+                          >
+                            <option value="read">仅只读</option>
+                            <option value="read_write">只读 + 提交写入提案</option>
+                          </select>
+                        </label>
+                        <div className="button-row">
+                          <button
+                            type="button"
+                            className="btn tiny primary"
+                            disabled={mcpBusy || !mcpClientName.trim()}
+                            onClick={() => void handleCreateMcpClient()}
+                          >
+                            创建授权客户端
+                          </button>
+                        </div>
+
+                        {createdMcpClient ? (
+                          <div className="mcp-created" role="status" aria-label="一次性客户端令牌">
+                            <p className="inline-warn">
+                              明文令牌仅显示这一次，请立即复制保存。
+                            </p>
+                            <p className="field-hint">
+                              <strong>{createdMcpClient.client.name}</strong>（
+                              {mcpScopeLabel(createdMcpClient.client.scope)}）· 前缀{" "}
+                              <code>{createdMcpClient.client.tokenPrefix}</code>
+                            </p>
+                            <span className="mcp-diff-label">明文令牌（仅显示一次）</span>
+                            <code className="mcp-token" aria-label="MCP 明文令牌">
+                              {createdMcpClient.token}
+                            </code>
+                            <span className="mcp-diff-label">MCP 配置片段</span>
+                            <pre className="mcp-config" aria-label="MCP 配置片段">
+                              {createdMcpClient.configJson}
+                            </pre>
+                            <div className="button-row">
+                              <button
+                                type="button"
+                                className="btn tiny"
+                                onClick={() =>
+                                  void handleCopyMcp(createdMcpClient.configJson, "配置片段")
+                                }
+                              >
+                                复制配置片段
+                              </button>
+                              <button
+                                type="button"
+                                className="btn tiny"
+                                onClick={() =>
+                                  void handleCopyMcp(createdMcpClient.token, "明文令牌")
+                                }
+                              >
+                                复制令牌
+                              </button>
+                              <button
+                                type="button"
+                                className="btn tiny"
+                                onClick={() => setCreatedMcpClient(null)}
+                              >
+                                我已保存，关闭显示
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
+
+                        <ul className="mcp-client-list" aria-label="已授权 MCP 客户端">
+                          {mcpStatus && mcpStatus.clients.length > 0 ? (
+                            mcpStatus.clients.map((client) => (
+                              <li
+                                key={client.id}
+                                className="mcp-client-row"
+                                data-client-id={client.id}
+                              >
+                                <div className="mcp-row-main">
+                                  <strong>{client.name}</strong>
+                                  <span className="mcp-badge">{mcpScopeLabel(client.scope)}</span>
+                                  <span className="mcp-badge">
+                                    {client.revokedAt ? "已撤销" : "有效"}
+                                  </span>
+                                  <span className="muted small">
+                                    <code>{client.tokenPrefix}</code> ·{" "}
+                                    {client.lastUsedAt
+                                      ? formatDateTime(client.lastUsedAt)
+                                      : "尚未使用"}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="btn tiny danger"
+                                  disabled={mcpBusy || Boolean(client.revokedAt)}
+                                  onClick={() => void handleRevokeMcpClient(client.id, client.name)}
+                                >
+                                  撤销授权
+                                </button>
+                              </li>
+                            ))
+                          ) : (
+                            <li className="muted small">尚未授权任何外部 Agent 客户端。</li>
+                          )}
+                        </ul>
+                      </div>
+                    </details>
+
+                    {/* 最近调用与操作历史 */}
+                    <details className="sj-fold sj-fold-inline" open={mcpAudit.length > 0}>
+                      <summary>最近调用记录（{mcpAudit.length}）</summary>
+                      <div className="sj-fold-body">
+                        <div className="mcp-audit-head">
+                          <span className="sj-row-sub">记录外部查询与人工审批动作</span>
+                          <button
+                            type="button"
+                            className="btn tiny"
+                            disabled={mcpBusy}
+                            onClick={() => void refreshMcpData()}
+                          >
+                            刷新调用记录
+                          </button>
+                        </div>
+                        {mcpAudit.length === 0 ? (
+                          <p className="muted small">还没有外部 Agent 调用记录。</p>
+                        ) : (
+                          <ul className="mcp-audit-list" aria-label="MCP 调用与操作历史">
+                            {mcpAudit.map((entry) => {
+                              const undoable = auditUndoTarget(entry);
+                              return (
+                                <li
+                                  key={entry.id}
+                                  className="mcp-audit-row"
+                                  data-audit-id={entry.id}
+                                >
+                                  <div className="mcp-audit-main">
+                                    <span className="muted small">
+                                      {formatDateTime(entry.createdAt)} · {entry.clientName} ·{" "}
+                                      <code>{entry.toolName}</code>
+                                    </span>
+                                    <span className={`mcp-outcome mcp-outcome-${entry.outcome}`}>
+                                      {mcpOutcomeLabel(entry.outcome)}
+                                    </span>
+                                    <span>{entry.summary}</span>
+                                  </div>
+                                  {undoable ? (
+                                    <button
+                                      type="button"
+                                      className="btn tiny danger"
+                                      disabled={mcpBusy}
+                                      onClick={() => void handleUndoApproved(undoable)}
+                                    >
+                                      撤销此写入
+                                    </button>
+                                  ) : null}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                    </details>
+                  </>
+                ) : (
+                  <p className="field-hint">
+                    开启只读查询后，可在此管理授权客户端、核对写入提案与查看调用记录。
+                  </p>
+                )}
+              </section>
+            </div>
+          ) : null}
+
+          {/* ======================== Tab 4: 数据 ======================== */}
+          {activeTab === "data" ? (
+            <div role="tabpanel" aria-label="数据" className="settings-panel">
+              <section className="settings-group sj-card" aria-label="数据与备份">
+                <h3>备份与回收站</h3>
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="btn tiny primary"
+                    disabled={busy}
+                    onClick={() => void createBackup()}
+                  >
+                    立即创建备份
+                  </button>
+                  <button type="button" className="btn tiny" onClick={() => onOpenTrash?.()}>
+                    打开回收站
+                  </button>
+                </div>
+                <label className="sj-row">
+                  <span className="sj-row-title">保留最近备份数（1–30 份）</span>
+                  <input
+                    className="sj-num-input"
+                    type="number"
+                    min={1}
+                    max={30}
+                    aria-label="保留最近备份数"
+                    value={String(map["data.backup_keep"] ?? 7)}
+                    onChange={(event) => {
+                      const parsed = Number(event.target.value);
+                      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 30) {
+                        void updateSetting("data.backup_keep", parsed);
+                      }
+                    }}
+                  />
+                </label>
+                <p className="field-hint">
+                  {latestBackup
+                    ? `最近备份：${formatDateTime(latestBackup.createdAt)} · ${formatBytes(latestBackup.totalBytes)}（共 ${backups.length} 份）`
+                    : `回收站保留 ${String(map["data.trash_retention_days"] ?? 30)} 天；尚未创建备份。`}
+                </p>
+                {typeof map["migration.v13_snapshot"] === "string" &&
+                map["migration.v13_snapshot"] ? (
+                  <p className="field-hint" aria-label="升级前安全快照">
+                    升级前快照：<code>{String(map["migration.v13_snapshot"])}</code>
+                  </p>
+                ) : null}
+                {backupNote ? (
+                  <p className="inline-status" role="status">
+                    {backupNote}
+                  </p>
+                ) : null}
+              </section>
+
+              <details className="sj-fold" open={Boolean(exportNote)}>
+                <summary>导出纯 Markdown</summary>
+                <div className="sj-fold-body">
+                  <label className="field-row field-row-stack">
+                    <span>导出目录</span>
+                    <input
+                      aria-label="导出目录"
+                      placeholder="例如 D:\\StellaJot-export"
+                      value={exportDir}
+                      onChange={(event) => setExportDir(event.target.value)}
+                    />
+                  </label>
+                  <label className="check-row">
+                    <input
+                      type="checkbox"
+                      aria-label="包含仅本地记录"
+                      checked={includeLocalOnly}
+                      onChange={(event) => setIncludeLocalOnly(event.target.checked)}
+                    />
+                    <span>包含仅本地记录（明文写出，请确认风险）</span>
+                  </label>
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      disabled={busy}
+                      onClick={() => void runExport()}
+                    >
+                      导出 Markdown
+                    </button>
+                  </div>
+                  {exportNote ? (
+                    <p className="inline-status" role="status">
+                      {exportNote}
+                    </p>
+                  ) : null}
+                </div>
+              </details>
+
+              <details className="sj-fold" open={Boolean(restoreReport)}>
+                <summary>备份列表与恢复向导</summary>
+                <div className="sj-fold-body">
+                  <div className="sj-card-head">
+                    <span className="sj-row-sub">已有备份（{backups.length}）</span>
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      onClick={() => void refreshBackups()}
+                    >
+                      刷新备份列表
+                    </button>
+                  </div>
+                  {backups.length === 0 ? (
+                    <p className="muted small">还没有备份。</p>
+                  ) : (
+                    <ul className="backup-list" aria-label="已有备份列表">
+                      {backups.map((backup) => (
+                        <li key={backup.backupDir}>
+                          <div>
+                            <strong>{formatDateTime(backup.createdAt)}</strong>
+                            <span className="muted small">
+                              {" "}
+                              · {formatBytes(backup.totalBytes)} · {backup.attachmentCount} 个附件 ·{" "}
+                              {backup.noteCount} 条便签
+                            </span>
+                          </div>
+                          <code className="backup-path">{backup.backupDir}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="sj-divider" />
+                  <p className="field-hint">
+                    恢复只写入非活动目标目录，不会覆盖当前运行数据。
+                  </p>
+                  <label className="field-row field-row-stack">
+                    <span>备份目录</span>
+                    <input
+                      aria-label="备份目录"
+                      placeholder="选择或输入备份目录"
+                      value={backupDir}
+                      onChange={(event) => setBackupDir(event.target.value)}
+                    />
+                  </label>
+                  <label className="field-row field-row-stack">
+                    <span>恢复目标目录</span>
+                    <input
+                      aria-label="恢复目标目录"
+                      placeholder="新的空目录或独立目录"
+                      value={restoreTarget}
+                      onChange={(event) => setRestoreTarget(event.target.value)}
+                    />
+                  </label>
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      disabled={busy}
+                      onClick={() => void runRestore()}
+                    >
+                      恢复到目标目录
+                    </button>
+                  </div>
+                  {restoreReport ? (
+                    <p className="inline-status" role="status">
+                      恢复自 {restoreReport.restoredFrom}，附件 {restoreReport.attachmentCount}{" "}
+                      个，切换前快照：{restoreReport.snapshotDir}
+                    </p>
+                  ) : null}
+                </div>
+              </details>
+
+              <details className="sj-fold">
+                <summary>窗口与布局重置</summary>
+                <div className="sj-fold-body">
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      onClick={() => void resetDockWidth()}
+                    >
+                      恢复推荐宽度（320）
+                    </button>
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      onClick={() => void resetDockHandlePosition()}
+                    >
+                      恢复默认位置
+                    </button>
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      onClick={() => void restoreWindows()}
+                    >
+                      恢复所有窗口到主屏
+                    </button>
+                  </div>
+                </div>
+              </details>
+
+              <details className="sj-fold" open>
+                <summary>关于与数据目录</summary>
+                <div className="sj-fold-body">
+                  <div className="sj-row" aria-label="程序版本">
+                    <span className="sj-row-title">当前版本</span>
+                    <span className="sj-row-sub version-line" title={versionInfo?.display ?? ""}>
+                      {versionInfo ? versionInfo.display : "正在读取…"}
+                    </span>
+                  </div>
+                  {dataPath ? <code className="sj-path">{dataPath}</code> : null}
+                  <p className="field-hint">
+                    数据仅存本机，依赖操作系统账户权限保护；「仅本地」不表示加密。
+                  </p>
+                </div>
+              </details>
+            </div>
+          ) : null}
         </div>
       </aside>
       {toast ? (

@@ -115,10 +115,24 @@ export function summarizeDay(
   view: TodayView | null,
   selectedDay: string,
   today: string,
+  carryOverNotesEnabled = false,
 ): DaySummary {
-  const notesForDay = notes.filter(
-    (note) => note.day === selectedDay && note.deletedAt == null,
-  );
+  const afterRollover = view ? view.isAfterRollover : true;
+  const notesForDay = notes.filter((note) => {
+    if (note.deletedAt != null) return false;
+    if (note.day === selectedDay) return true;
+    if (
+      carryOverNotesEnabled &&
+      selectedDay === today &&
+      afterRollover &&
+      note.day &&
+      note.day < today
+    ) {
+      if (note.completedAt == null) return true;
+      return msToIsoDate(note.completedAt) === today;
+    }
+    return false;
+  });
   let tasks: Item[];
   if (selectedDay === today && view) {
     const scheduled = [
@@ -1117,7 +1131,14 @@ export function MainDock({
           ? [...exactDay, ...noteList.filter((note) => note.day !== dayAtFetch)]
           : noteList;
         const todayNow = todayIso();
-        const summary = summarizeDay(mergedNotes, itemList, view, dayAtFetch, todayNow);
+        const summary = summarizeDay(
+          mergedNotes,
+          itemList,
+          view,
+          dayAtFetch,
+          todayNow,
+          carryOverNotesRef.current,
+        );
         if (!aliveRef.current) return null;
         if (seq !== requestSeq.current) {
           return { ...summary, selectedDay: dayAtFetch };
@@ -1252,10 +1273,37 @@ export function MainDock({
     return set;
   }, [items, notes]);
 
-  const notesForDay = useMemo(
-    () => notes.filter((note) => note.day === selectedDay && note.deletedAt == null),
-    [notes, selectedDay],
-  );
+  const carryOverNotesEnabled = useMemo(() => {
+    const entry = settingsEntries.find((item) => item.key === "schedule.carry_over_notes_enabled");
+    if (!entry) return false;
+    try {
+      const parsed = JSON.parse(entry.valueJson) as unknown;
+      return parsed === true || parsed === "true";
+    } catch {
+      return entry.valueJson === "true";
+    }
+  }, [settingsEntries]);
+  const carryOverNotesRef = useRef(carryOverNotesEnabled);
+  carryOverNotesRef.current = carryOverNotesEnabled;
+
+  const notesForDay = useMemo(() => {
+    const afterRollover = todayView ? todayView.isAfterRollover : true;
+    return notes.filter((note) => {
+      if (note.deletedAt != null) return false;
+      if (note.day === selectedDay) return true;
+      if (
+        carryOverNotesEnabled &&
+        selectedDay === today &&
+        afterRollover &&
+        note.day &&
+        note.day < today
+      ) {
+        if (note.completedAt == null) return true;
+        return msToIsoDate(note.completedAt) === today;
+      }
+      return false;
+    });
+  }, [notes, selectedDay, today, carryOverNotesEnabled, todayView]);
   const legacyNotes = useMemo(
     () => notes.filter((note) => note.legacyResident && note.deletedAt == null),
     [notes],
@@ -2076,6 +2124,14 @@ export function MainDock({
                 <>
                   <ColorMark color={note.color} colors={colorConfig.colors} display={colorConfig.display} />
                   <span className="note-time a3-time">{formatTime(note.createdAt)}</span>
+                  {selectedDay === today && note.day && note.day < today ? (
+                    <span
+                      className="carryover-tag"
+                      title={`原记录于 ${note.day}，已顺延至今天（未修改原记录日期）`}
+                    >
+                      原 {relativeDayLabel(note.day, today)}
+                    </span>
+                  ) : null}
                   {hasDraft ? <span className="draft-tag">草稿</span> : null}
                   {note.localOnly ? <span className="local-only-tag">仅本地</span> : null}
                   {note.legacyResident ? <span className="legacy-tag">原常驻</span> : null}

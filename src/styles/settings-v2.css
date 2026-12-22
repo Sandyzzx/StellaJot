@@ -1,0 +1,503 @@
+/* 设置界面 v2：4 标签分组 + 胶囊拨动开关 + 折叠收纳 + 四主题与窄窗适配 */
+
+.settings-drawer.settings-v2 {
+  width: min(96vw, 440px) !important;
+  border-radius: 16px 0 0 16px;
+}
+
+@media (max-width: 360px) {
+  .settings-drawer.settings-v2 {
+    width: 100vw !important;
+    border-radius: 0;
+  }
+}
+
+.settings-v2 .drawer-head {
+  padding: 12px 14px 8px;
+  border-bottom: 0;
+  background: var(--bg-panel);
+}
+
+.settings-v2 .drawer-title-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings-v2 .drawer-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.settings-v2 .settings-version {
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+/* 顶部 4 标签分段栏 */
+.settings-v2 .settings-tabs {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0 12px 8px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-soft);
+}
+
+.settings-v2 .settings-tab {
+  border: 0;
+  background: transparent;
+  color: var(--ink-sub);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 4px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition:
+    background var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease;
+}
+
+.settings-v2 .settings-tab:hover {
+  color: var(--ink);
+}
+
+.settings-v2 .settings-tab.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 700;
+  box-shadow: 0 1px 3px rgba(23, 23, 36, 0.1);
+}
+
+.settings-v2 .settings-tab-badge {
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--danger);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.settings-v2 .settings-banner {
+  margin: 0 12px 8px;
+  flex: 0 0 auto;
+}
+
+.settings-v2 .settings-body {
+  padding: 2px 12px 24px;
+}
+
+.settings-v2 .settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 卡片分组 */
+.settings-v2 .sj-card {
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  padding: 10px 11px;
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-v2 .sj-card h3 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-sub);
+  letter-spacing: 0.03em;
+}
+
+.settings-v2 .sj-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-v2 .sj-card-head h3,
+.settings-v2 .sj-card-head h4 {
+  margin: 0;
+}
+
+/* 主题四色卡 */
+.settings-v2 .sj-themes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.settings-v2 .sj-theme-btn {
+  position: relative;
+  border: 1px solid var(--line);
+  background: var(--bg-panel);
+  border-radius: 9px;
+  padding: 7px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink-sub);
+  cursor: pointer;
+  transition:
+    border-color var(--motion-fast) ease,
+    background var(--motion-fast) ease,
+    color var(--motion-fast) ease;
+}
+
+.settings-v2 .sj-theme-btn input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.settings-v2 .sj-theme-btn:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.settings-v2 .sj-theme-btn.active {
+  border-color: var(--primary, var(--violet));
+  background: color-mix(in srgb, var(--primary, var(--violet)) 10%, var(--surface));
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary, var(--violet)) 45%, transparent);
+}
+
+.settings-v2 .sj-swatch {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.settings-v2 .sj-swatch i {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(0, 0, 0, 0.14);
+}
+
+/* 行布局与控件 */
+.settings-v2 .sj-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  min-width: 0;
+}
+
+.settings-v2 .sj-row-left {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.settings-v2 .sj-row-title {
+  font-size: 12.5px;
+  color: var(--ink);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.settings-v2 .sj-row-sub {
+  font-size: 11px;
+  color: var(--ink-sub);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.settings-v2 .sj-sub-hint {
+  margin: -4px 0 2px;
+  font-size: 11px;
+}
+
+.settings-v2 .sj-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.settings-v2 .sj-divider {
+  height: 1px;
+  background: var(--line-soft);
+  margin: 1px 0;
+}
+
+/* 胶囊拨动开关（保留原生 checkbox 语义与键盘操作） */
+.settings-v2 input[type="checkbox"].sj-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: 0 0 auto;
+  width: 32px;
+  min-width: 32px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+  cursor: pointer;
+  transition: background var(--motion-fast) ease;
+}
+
+.settings-v2 input[type="checkbox"].sj-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition: transform var(--motion-fast) ease;
+}
+
+.settings-v2 input[type="checkbox"].sj-switch:checked {
+  background: var(--primary, var(--violet));
+}
+
+.settings-v2 input[type="checkbox"].sj-switch:checked::after {
+  transform: translateX(14px);
+}
+
+.settings-v2 input[type="checkbox"].sj-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.settings-v2 .sj-select {
+  min-width: 0;
+  width: auto;
+  max-width: 132px;
+  padding: 3px 7px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+
+.settings-v2 .sj-num-input {
+  width: 64px !important;
+  min-width: 56px !important;
+  padding: 3px 7px;
+  font-size: 12px;
+  text-align: center;
+  border-radius: 7px;
+}
+
+.settings-v2 .sj-ghost-btn {
+  border-color: transparent;
+  background: var(--surface-muted);
+  color: var(--ink-sub);
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.settings-v2 .sj-ghost-btn:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--track);
+}
+
+.settings-v2 .sj-full-btn {
+  width: 100%;
+  padding: 6px 10px;
+}
+
+/* 折叠收纳区 */
+.settings-v2 details.sj-fold {
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.settings-v2 details.sj-fold.sj-fold-inline {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+.settings-v2 details.sj-fold > summary {
+  list-style: none;
+  padding: 9px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  user-select: none;
+}
+
+.settings-v2 details.sj-fold.sj-fold-inline > summary {
+  padding: 3px 0;
+  font-size: 12px;
+  color: var(--ink-sub);
+}
+
+.settings-v2 details.sj-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-v2 details.sj-fold > summary::after {
+  content: "▸";
+  font-size: 11px;
+  color: var(--ink-faint);
+  flex: 0 0 auto;
+  transition: transform var(--motion-fast) ease;
+}
+
+.settings-v2 details.sj-fold[open] > summary::after {
+  transform: rotate(90deg);
+}
+
+.settings-v2 .sj-fold-body {
+  padding: 8px 11px 11px;
+  border-top: 1px solid var(--line-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-v2 details.sj-fold.sj-fold-inline > .sj-fold-body {
+  padding: 8px 0 2px;
+  border-top: 0;
+}
+
+/* 便签颜色折叠行纯色点预览 */
+.settings-v2 .sj-color-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  margin-right: 4px;
+}
+
+.settings-v2 .sj-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-pill);
+  display: inline-block;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+}
+
+/* 胶囊状态与快捷键 */
+.settings-v2 .sj-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.settings-v2 .sj-pill.ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.settings-v2 .sj-pill.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.settings-v2 .sj-pill.muted {
+  background: var(--surface-muted);
+  color: var(--ink-sub);
+}
+
+.settings-v2 .sj-kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.settings-v2 .sj-note {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--ink-sub);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.settings-v2 .sj-note.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.settings-v2 .sj-path {
+  display: block;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--surface-muted);
+  color: var(--ink-sub);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* 顺延便签卡片上的原日期微标签 */
+.carryover-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+@media (forced-colors: active) {
+  .settings-v2 .settings-tabs,
+  .settings-v2 .sj-card,
+  .settings-v2 details.sj-fold,
+  .settings-v2 input[type="checkbox"].sj-switch {
+    border: 1px solid CanvasText;
+  }
+
+  .settings-v2 input[type="checkbox"].sj-switch::after {
+    background: CanvasText;
+  }
+}

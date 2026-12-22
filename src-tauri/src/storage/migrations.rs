@@ -29,6 +29,7 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("clipboard.watch", "false"),
     ("schedule.rollover_hour", "4"),
     ("schedule.carry_over_enabled", "true"),
+    ("schedule.carry_over_notes_enabled", "false"),
     ("schedule.prep_enabled", "false"),
     ("assistant.quiet_start", "\"21:00\""),
     ("assistant.quiet_end", "\"08:30\""),
@@ -712,6 +713,10 @@ mod tests {
         assert_eq!(
             map.get("schedule.carry_over_enabled").map(String::as_str),
             Some("true")
+        );
+        assert_eq!(
+            map.get("schedule.carry_over_notes_enabled").map(String::as_str),
+            Some("false")
         );
         assert_eq!(
             map.get("data.trash_retention_days").map(String::as_str),

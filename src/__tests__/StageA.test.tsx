@@ -174,7 +174,7 @@ describe("v1.3 阶段 A：设置（登录启动 / 空闲收边 / 颜色）", () 
     await waitFor(() => expect(mocks.setAutostart).toHaveBeenCalledTimes(1));
     expect(mocks.setAutostart.mock.calls[0]?.[1]).toBe(true);
     expect(await screen.findByText(/已开启登录启动/)).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "启动与收边" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "窗口与行为" })).toBeInTheDocument();
     unmount();
 
     const mismatch = drawerMocks({

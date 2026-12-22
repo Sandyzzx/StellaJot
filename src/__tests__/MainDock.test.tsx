@@ -765,4 +765,45 @@ describe("MainDock v1.3 阶段 A", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     clickSpy.mockRestore();
   });
+
+  it("未完成便签带到今天默认关闭；开启后在今日展示往日未完成便签并标注原记录日期", async () => {
+    const today = todayIso();
+    const yesterday = addDays(today, -1);
+    const todayNote = makeNote({ id: "n-today", day: today, body: "今天的记录", createdAt: 200 });
+    const pastOpen = makeNote({ id: "n-past-open", day: yesterday, body: "昨日未完成便签", createdAt: 100 });
+    const pastDone = makeNote({
+      id: "n-past-done",
+      day: yesterday,
+      body: "昨日已完成便签",
+      createdAt: 50,
+      completedAt: Date.now() - 86_400_000,
+    });
+
+    // 默认关闭：不带入往日未完成便签
+    setupMocks({
+      listNotes: vi.fn().mockResolvedValue([todayNote, pastOpen, pastDone]),
+      listDayNotes: vi.fn().mockResolvedValue([todayNote]),
+      todayView: vi.fn().mockResolvedValue(makeTodayView({ today, isAfterRollover: true })),
+    });
+    const first = render(<MainDock />);
+    await screen.findByText("今天的记录");
+    expect(screen.queryByText("昨日未完成便签")).toBeNull();
+    expect(screen.queryByText("昨日已完成便签")).toBeNull();
+    first.unmount();
+
+    // 开启 schedule.carry_over_notes_enabled：只带入往日未完成便签，并标注原日期，不带入昨日已完成
+    setupMocks({
+      getSettings: vi.fn().mockResolvedValue([
+        { key: "schedule.carry_over_notes_enabled", valueJson: "true" },
+      ]),
+      listNotes: vi.fn().mockResolvedValue([todayNote, pastOpen, pastDone]),
+      listDayNotes: vi.fn().mockResolvedValue([todayNote]),
+      todayView: vi.fn().mockResolvedValue(makeTodayView({ today, isAfterRollover: true })),
+    });
+    render(<MainDock />);
+    await screen.findByText("今天的记录");
+    const carried = await screen.findByText("昨日未完成便签");
+    expect(carried.closest(".note-card")?.querySelector(".carryover-tag")).not.toBeNull();
+    expect(screen.queryByText("昨日已完成便签")).toBeNull();
+  });
 });

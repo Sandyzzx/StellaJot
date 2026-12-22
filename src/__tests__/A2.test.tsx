@@ -892,6 +892,7 @@ describe("A.2 设置页按内容宽度排版", () => {
 
   it("设置页不再渲染已移除的模型配置表单；长路径输入整行可编辑，备份与导出入口仍在", async () => {
     const mocks = settingsApi();
+    const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
     await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
     expect(screen.queryByLabelText("模型名")).toBeNull();
@@ -900,6 +901,7 @@ describe("A.2 设置页按内容宽度排版", () => {
     expect(screen.queryByRole("button", { name: "获取模型列表" })).toBeNull();
     expect(screen.queryByRole("button", { name: "测试连接" })).toBeNull();
 
+    await user.click(screen.getByRole("tab", { name: "数据" }));
     const longDir = `D:\\StellaJot\\${"very-long-backup-segment\\".repeat(12)}backups`;
     const exportInput = screen.getByLabelText("导出目录") as HTMLInputElement;
     expect(exportInput.closest("label")).toHaveClass("field-row-stack");

@@ -8,6 +8,7 @@ import "./styles/v13.css";
 import "./styles/a1.css";
 import "./styles/phase3.css";
 import "./styles/phase4.css";
+import "./styles/settings-v2.css";
 
 const container = document.getElementById("root");
 if (!container) {

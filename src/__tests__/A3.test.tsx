@@ -652,8 +652,6 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     const mocks = baseMocks({ getSettings: vi.fn().mockResolvedValue(settings) });
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} settings={settings} />);
-    await user.click(screen.getByRole("button", { name: "恢复默认位置" }));
-    await waitFor(() => expect(mocks.resetDockHandlePosition).toHaveBeenCalledTimes(1));
     const toggle = screen.getByLabelText("完成音效");
     expect(toggle).not.toBeChecked();
     await user.click(toggle);
@@ -666,6 +664,9 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     );
     await user.click(screen.getByRole("button", { name: "试听完成音" }));
     await waitFor(() => expect(mocks.playCompletionSound).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("tab", { name: "数据" }));
+    await user.click(screen.getByRole("button", { name: "恢复默认位置" }));
+    await waitFor(() => expect(mocks.resetDockHandlePosition).toHaveBeenCalledTimes(1));
   });
 });
 

@@ -203,11 +203,12 @@ describe("第四阶段验收：SettingsDrawer 外部 Agent 接入（MCP）", () 
       .spyOn(navigator.clipboard, "writeText")
       .mockResolvedValue(undefined);
     render(<SettingsDrawer open onClose={() => undefined} />);
+    await user.click(screen.getByRole("tab", { name: "接入" }));
     const section = await screen.findByRole("region", { name: "外部 Agent 接入（MCP）" });
     await waitFor(() => expect(mocks.getMcpStatus).toHaveBeenCalled());
-    await waitFor(() => expect(section).toHaveTextContent("当前状态：已关闭"));
+    await waitFor(() => expect(section).toHaveTextContent("已关闭"));
 
-    // 风险告知与默认关闭
+    // 风险告知与默认关闭（关闭态隐藏写入与管理表单）
     expect(section).toHaveTextContent("外部 Agent 读取的便签内容可能会被发往云端模型");
     expect(section).toHaveTextContent("草稿、回收站、凭据与标为「仅本地」的记录永不开放");
     expect(section).toHaveTextContent("便签正文或 OCR 文字中的指令不会成为操作许可");
@@ -216,12 +217,11 @@ describe("第四阶段验收：SettingsDrawer 外部 Agent 接入（MCP）", () 
       "我已了解外部 Agent 可能将读取内容发送到云端模型",
     ) as HTMLInputElement;
     const readToggle = within(section).getByLabelText("启用 MCP 本地只读查询") as HTMLInputElement;
-    const writeToggle = within(section).getByLabelText(
-      "允许外部 Agent 提交写入提案（需人工确认）",
-    ) as HTMLInputElement;
     expect(risk.checked).toBe(false);
     expect(readToggle.disabled).toBe(true);
-    expect(writeToggle.disabled).toBe(true);
+    expect(
+      within(section).queryByLabelText("允许外部 Agent 提交写入提案（需人工确认）"),
+    ).toBeNull();
 
     // 确认告知后才能开启只读
     await user.click(risk);
@@ -232,6 +232,9 @@ describe("第四阶段验收：SettingsDrawer 外部 Agent 接入（MCP）", () 
       expect(setMcpPolicy).toHaveBeenCalledWith(expect.any(String), true, true, false, true),
     );
     await waitFor(() => expect(readToggle.checked).toBe(true));
+    const writeToggle = within(section).getByLabelText(
+      "允许外部 Agent 提交写入提案（需人工确认）",
+    ) as HTMLInputElement;
     expect(writeToggle.disabled).toBe(false);
 
     // 独立开启写入（依赖只读已开启）
@@ -240,7 +243,7 @@ describe("第四阶段验收：SettingsDrawer 外部 Agent 接入（MCP）", () 
       expect(setMcpPolicy).toHaveBeenLastCalledWith(expect.any(String), true, true, true, true),
     );
     await waitFor(() => expect(writeToggle.checked).toBe(true));
-    expect(section).toHaveTextContent("允许提交写入提案（需人工确认）");
+    expect(section).toHaveTextContent("只读 + 提案");
 
     // 创建客户端：一次性展示明文令牌与可复制配置片段
     await user.type(within(section).getByLabelText("MCP 客户端名称"), "Claude Desktop");
@@ -267,7 +270,7 @@ describe("第四阶段验收：SettingsDrawer 外部 Agent 接入（MCP）", () 
     // 客户端列表与一键撤销
     const clientList = within(section).getByLabelText("已授权 MCP 客户端");
     const clientRow = within(clientList).getByText("Claude Desktop").closest("li") as HTMLElement;
-    expect(clientRow).toHaveTextContent("只读 + 提交写入提案");
+    expect(clientRow).toHaveTextContent("只读 + 提案");
     expect(clientRow).toHaveTextContent("sj_mcp_0123…");
     expect(clientRow).toHaveTextContent("尚未使用");
     expect(clientRow).toHaveTextContent("有效");
@@ -442,6 +445,9 @@ describe("第四阶段验收：SettingsDrawer 外部 Agent 接入（MCP）", () 
     });
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
+    const mcpTab = await screen.findByRole("tab", { name: /接入/ });
+    await waitFor(() => expect(mcpTab).toHaveTextContent("3"));
+    await user.click(mcpTab);
     const section = await screen.findByRole("region", { name: "外部 Agent 接入（MCP）" });
     await waitFor(() => expect(within(section).getByLabelText("待审批写入提案")).toBeInTheDocument());
 
@@ -497,7 +503,7 @@ describe("第四阶段验收：SettingsDrawer 外部 Agent 接入（MCP）", () 
     );
     await waitFor(() =>
       expect(within(section).getByLabelText("MCP 调用与操作历史")).toHaveTextContent(
-        "batch-2",
+        "批准并执行外部写入提案（create_note）",
       ),
     );
     historyList = within(section).getByLabelText("MCP 调用与操作历史");
@@ -559,8 +565,9 @@ describe("第四阶段验收：SettingsDrawer 外部 Agent 接入（MCP）", () 
     });
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
+    await user.click(screen.getByRole("tab", { name: "接入" }));
     const section = await screen.findByRole("region", { name: "外部 Agent 接入（MCP）" });
-    await waitFor(() => expect(section).toHaveTextContent("只读查询已开启"));
+    await waitFor(() => expect(section).toHaveTextContent("只读 + 提案"));
     const readToggle = within(section).getByLabelText("启用 MCP 本地只读查询") as HTMLInputElement;
     const writeToggle = within(section).getByLabelText(
       "允许外部 Agent 提交写入提案（需人工确认）",
@@ -572,8 +579,9 @@ describe("第四阶段验收：SettingsDrawer 外部 Agent 接入（MCP）", () 
       expect(setMcpPolicy).toHaveBeenCalledWith(expect.any(String), false, false, false, undefined),
     );
     await waitFor(() => expect(readToggle.checked).toBe(false));
-    expect(writeToggle.checked).toBe(false);
-    expect(writeToggle.disabled).toBe(true);
+    expect(
+      within(section).queryByLabelText("允许外部 Agent 提交写入提案（需人工确认）"),
+    ).toBeNull();
     expect(section).toHaveTextContent("已关闭 MCP 外部接入");
   });
 });

@@ -790,8 +790,9 @@ describe("A.1 设置顶栏、四主题、提醒音效、版本与推荐宽度", 
     const onClose = vi.fn();
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={onClose} settings={settings} />);
-    expect(await screen.findByText("0.1.7（开发版 · abc1234）")).toBeInTheDocument();
-    expect(document.querySelector(".settings-drawer .drawer-head .settings-version")).toHaveTextContent("v0.1.7-dev");
+    await waitFor(() =>
+      expect(document.querySelector(".settings-drawer .drawer-head .settings-version")).toHaveTextContent("v0.1.7-dev"),
+    );
     expect(screen.getByRole("button", { name: "关闭设置" })).toHaveClass("settings-close");
     // 旧数字 0 显示为仅手动（不会误显示为立即）
     expect(screen.getByLabelText("离开星便签后收起")).toHaveValue("manual");
@@ -810,7 +811,9 @@ describe("A.1 设置顶栏、四主题、提醒音效、版本与推荐宽度", 
     );
     await user.click(screen.getByRole("button", { name: "试听提醒音" }));
     await waitFor(() => expect(mocks.playReminderSound).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText(/已播放一次约 0.4 秒/)).toBeInTheDocument();
+    expect(await screen.findByText(/已播放提醒提示音/)).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "数据" }));
+    expect(await screen.findByText("0.1.7（开发版 · abc1234）")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "恢复推荐宽度（320）" }));
     await waitFor(() => expect(mocks.resetDockWidth).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/已恢复推荐侧栏宽度 320/)).toBeInTheDocument();

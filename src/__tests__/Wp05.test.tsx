@@ -219,6 +219,19 @@ describe("WP-05 QuickBar 自适应高度", () => {
     rerender(<QuickBar />);
     await waitFor(() => expect(resizeQuickBar).toHaveBeenCalledWith(900));
 
+    // 模拟卡片内容展开（如点击待办 -> 自定义提醒）后伸长，收起后自动回缩。
+    resizeQuickBar.mockClear();
+    const cardEl = container.querySelector(".quickbar-card") as HTMLElement;
+    expect(cardEl).not.toBeNull();
+    Object.defineProperty(cardEl, "scrollHeight", { configurable: true, value: 460 });
+    rerender(<QuickBar />);
+    await waitFor(() => expect(resizeQuickBar).toHaveBeenCalledWith(462));
+
+    resizeQuickBar.mockClear();
+    Object.defineProperty(cardEl, "scrollHeight", { configurable: true, value: 120 });
+    rerender(<QuickBar />);
+    await waitFor(() => expect(resizeQuickBar).toHaveBeenCalledWith(122));
+
     // 嵌入主面板：即便内容很高也不调用 resizeQuickBar。
     resizeQuickBar.mockClear();
     unmount();
