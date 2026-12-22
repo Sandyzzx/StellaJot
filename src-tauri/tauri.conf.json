@@ -45,7 +45,8 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "resources/ocr": "ocr"
+      "resources/ocr": "ocr",
+      "resources/memory-pack": "memory-pack"
     }
   }
 }

@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "星便签项目窗口最小能力：仅核心 IPC/事件与托盘/窗口壳（主面板、快捷输入、按需独立便签窗口），禁止宽泛文件系统与 shell 权限。",
-  "windows": ["main-dock", "quick-bar", "note-win-*"],
+  "windows": ["main-dock", "quick-bar", "note-win-*", "img-preview"],
   "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

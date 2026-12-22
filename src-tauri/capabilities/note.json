@@ -2,7 +2,8 @@
   "identifier": "note",
   "description": "Allow a note to close itself after flushing edits",
   "windows": [
-    "note-win-*"
+    "note-win-*",
+    "img-preview"
   ],
   "permissions": [
     "core:window:allow-destroy"

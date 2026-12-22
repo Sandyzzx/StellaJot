@@ -1220,27 +1220,27 @@ fn markdown_export_excludes_local_only_by_default_and_includes_on_request() {
     let deleted = create_note(&db, "op-n3", "已删便签", "回收站内容不导出");
     db.delete_note("op-del", &deleted.id, deleted.version).unwrap();
 
-    // 默认导出：排除 local_only 与回收站。
+    // 默认导出：单文件 星便签.md，排除 local_only 与回收站，不生成嵌套 notes/ 目录。
     let export_default = tempdir().unwrap();
     let report = db.export_markdown(export_default.path(), false).unwrap();
     assert_eq!(report.notes, 1);
     assert_eq!(report.attachments, 1);
     assert_eq!(report.files, 1);
     assert!(!report.included_local_only);
-    let mut md_files = Vec::new();
-    collect_files(&export_default.path().join("notes"), &mut md_files);
-    assert_eq!(md_files.len(), 1);
-    let markdown = std::fs::read_to_string(&md_files[0]).unwrap();
-    println!("[export] default markdown file: {}", md_files[0].display());
+    assert!(!export_default.path().join("notes").exists(), "不应再生成嵌套 notes/ 目录");
+    let single_md_path = export_default.path().join("星便签.md");
+    assert!(single_md_path.is_file(), "应合并输出单个 星便签.md 文件");
+    let markdown = std::fs::read_to_string(&single_md_path).unwrap();
+    println!("[export] default markdown file: {}", single_md_path.display());
     assert!(markdown.contains("title: 公开便签"));
     assert!(markdown.contains("day: 2026-12-18"));
     assert!(markdown.contains("localOnly: false"));
-    assert!(markdown.contains("# 公开便签"));
+    assert!(markdown.contains("### 公开便签"));
     assert!(markdown.contains("公开正文：周五评审"));
     assert!(markdown.contains("- [x] 确认报价单 (2026-12-18)"));
     assert!(markdown.contains("评审会议"));
     assert!(markdown.contains("· 固定事件"));
-    assert!(markdown.contains(&format!("![{}](../../attachments/{})", attachment.rel_path, attachment.rel_path)));
+    assert!(markdown.contains(&format!("![{}](attachments/{})", attachment.rel_path, attachment.rel_path)));
     assert!(!markdown.contains("人工修订的截图文字 老王"), "未插入的修订文字不导出");
     assert!(!markdown.contains("原始识别文字"), "未插入的识别草稿不导出");
     assert!(!markdown.contains("仅本地"));
@@ -1250,31 +1250,21 @@ fn markdown_export_excludes_local_only_by_default_and_includes_on_request() {
         .join("attachments")
         .join(attachment.rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
     assert_eq!(std::fs::read(&copied).unwrap(), b"export-image-bytes");
-    assert_eq!(
-        std::fs::read(export_default.path().join("notes").join("2026-12-18").join(md_files[0].file_name().unwrap())).unwrap(),
-        std::fs::read(&md_files[0]).unwrap()
-    );
 
-    // 明示包含 local_only：两个未删除便签都导出，仅本地便签标注 localOnly: true。
+    // 明示包含 local_only：两个未删除便签都合并写入同一个 星便签.md 文件。
     let export_all = tempdir().unwrap();
     let report_all = db.export_markdown(export_all.path(), true).unwrap();
     assert_eq!(report_all.notes, 2);
-    assert_eq!(report_all.files, 2);
+    assert_eq!(report_all.files, 1);
     assert_eq!(report_all.attachments, 1);
     assert!(report_all.included_local_only);
-    let mut all_md = Vec::new();
-    collect_files(&export_all.path().join("notes"), &mut all_md);
-    assert_eq!(all_md.len(), 2);
-    let local_md_path = all_md
-        .iter()
-        .find(|path| path.file_name().unwrap().to_string_lossy().contains("仅本地便签"))
-        .expect("仅本地便签应导出为独立 Markdown");
-    let local_md = std::fs::read_to_string(local_md_path).unwrap();
+    assert!(!export_all.path().join("notes").exists());
+    let local_md = std::fs::read_to_string(export_all.path().join("星便签.md")).unwrap();
     assert!(local_md.contains("localOnly: true"));
     assert!(local_md.contains(&format!("id: {}", local.id)));
     assert!(local_md.contains("仅本地正文，不应默认导出"));
+    assert!(local_md.contains("公开正文：周五评审"));
     assert!(!local_md.contains("已删便签"));
-    assert!(all_md.iter().all(|path| !path.file_name().unwrap().to_string_lossy().contains("已删便签")));
 }
 
 // ---------------------------------------------------------------- 领域事件

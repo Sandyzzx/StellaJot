@@ -64,7 +64,18 @@ export function ComposerAttachments({
   const [selection, setSelection] = useState<Record<string, [number, number]>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [viewer, setViewer] = useState<{ dataUrl: string; name: string; id: string } | null>(null);
+  const [viewer, setViewer] = useState<{
+    dataUrl: string;
+    name: string;
+    id: string;
+    openedAt: number;
+  } | null>(null);
+  const openLargePreview = useCallback((attachmentId: string) => {
+    void api
+      .openAttachmentPreviewWindow(attachmentId)
+      .then(() => setViewer(null))
+      .catch(() => undefined);
+  }, []);
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
 
   const attachmentSignature = items
@@ -254,9 +265,21 @@ export function ComposerAttachments({
                 type="button"
                 className="composer-thumb"
                 aria-label={`查看原图 ${item.name}`}
+                title="单击预览，双击放大到独立窗口"
                 onClick={() => {
                   if (previewData && attachment) {
-                    setViewer({ dataUrl: previewData, name: item.name, id: attachment.id });
+                    setViewer({
+                      dataUrl: previewData,
+                      name: item.name,
+                      id: attachment.id,
+                      openedAt: Date.now(),
+                    });
+                  }
+                }}
+                onDoubleClick={(event) => {
+                  event.stopPropagation();
+                  if (previewData && attachment) {
+                    openLargePreview(attachment.id);
                   }
                 }}
               >
@@ -419,23 +442,52 @@ export function ComposerAttachments({
         </p>
       ) : null}
       {viewer ? (
-        <div className="modal-backdrop" role="presentation" onClick={() => setViewer(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => {
+            if (Date.now() - viewer.openedAt < 400) {
+              openLargePreview(viewer.id);
+              return;
+            }
+            setViewer(null);
+          }}
+        >
           <div
             className="modal image-viewer"
             role="dialog"
             aria-modal="true"
             aria-label="原图查看"
-            onClick={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (Date.now() - viewer.openedAt < 400) {
+                openLargePreview(viewer.id);
+              }
+            }}
           >
             <header className="modal-head">
               <strong>原图查看</strong>
-              <button type="button" className="btn tiny" onClick={() => setViewer(null)}>
-                关闭
-              </button>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="btn tiny primary"
+                  onClick={() => openLargePreview(viewer.id)}
+                >
+                  放大查看
+                </button>
+                <button type="button" className="btn tiny" onClick={() => setViewer(null)}>
+                  关闭
+                </button>
+              </div>
             </header>
             <div className="viewer-body">
               <figure className="viewer-figure">
-                <img src={viewer.dataUrl} alt={viewer.name} />
+                <img
+                  src={viewer.dataUrl}
+                  alt={viewer.name}
+                  title="双击在独立大窗口中放大查看"
+                  onDoubleClick={() => openLargePreview(viewer.id)}
+                />
                 {(() => {
                   const attachment = items.find((item) => item.attachment?.id === viewer.id)?.attachment;
                   const lines = parseLines(attachment?.linesJson ?? null);

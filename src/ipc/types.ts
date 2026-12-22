@@ -519,7 +519,8 @@ export type DomainEventName =
   | "reminder:locate"
   | "dock:collapsed"
   | "dock:collapse-prepare"
-  | "dock:collapse-cancelled";
+  | "dock:collapse-cancelled"
+  | "image-preview:open";
 
 /** 到期/错过的本地提醒（`check_due_reminders` 返回与 `reminder:due` 事件载荷元素）。 */
 export interface DueReminder {

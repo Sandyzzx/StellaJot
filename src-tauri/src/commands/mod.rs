@@ -997,6 +997,16 @@ pub async fn open_note_window(
 }
 
 #[tauri::command]
+pub async fn open_attachment_preview_window(
+    state: SharedState<'_>,
+    app: AppHandle,
+    attachment_id: String,
+) -> Result<String> {
+    let _ = state.db.read_attachment_preview(&attachment_id)?;
+    crate::window::open_image_preview_window(&app, &attachment_id)
+}
+
+#[tauri::command]
 pub fn set_window_always_on_top(
     app: AppHandle,
     label: String,

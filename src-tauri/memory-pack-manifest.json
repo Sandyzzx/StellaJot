@@ -1,0 +1,22 @@
+{
+  "modelId": "bge-small-zh-v1.5-int8",
+  "modelName": "BGE-small-zh-v1.5 INT8",
+  "dim": 512,
+  "packSubdir": "bge-small-zh-v1.5",
+  "hfMirrorBase": "https://hf-mirror.com/Xenova/bge-small-zh-v1.5/resolve/main/",
+  "huggingFaceBase": "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/",
+  "files": [
+    {
+      "name": "model_quantized.onnx",
+      "remotePath": "onnx/model_quantized.onnx",
+      "bytes": 24010842,
+      "sha256": "15B717C382BCB518BA457B93EA6850EDE7F4F1CD8937454AA06972366CD19BCC"
+    },
+    {
+      "name": "vocab.txt",
+      "remotePath": "vocab.txt",
+      "bytes": 109540,
+      "sha256": "45BBAC6B341C319ADC98A532532882E91A9CEFC0329AA57BAC9AE761C27B291C"
+    }
+  ]
+}

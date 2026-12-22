@@ -1328,10 +1328,12 @@ export function SettingsDrawer({
                 ) : null}
 
                 <label className="sj-row">
-                  <span className="sj-row-title">减少动效</span>
+                  <span className="sj-row-left">
+                    <span className="sj-row-title">关闭纸屑礼花与界面过渡动画</span>
+                  </span>
                   <select
                     className="sj-select"
-                    aria-label="减少动效"
+                    aria-label="关闭纸屑礼花与界面过渡动画"
                     value={String(map["window.reduce_motion"] ?? "system")}
                     onChange={(event) => void updateSetting("window.reduce_motion", event.target.value)}
                   >
@@ -1767,7 +1769,11 @@ export function SettingsDrawer({
                           {memoryStatus.packSource ? (
                             <>
                               <dt>来源</dt>
-                              <dd>{memoryStatus.packSource}</dd>
+                              <dd>
+                                {memoryStatus.packSource === "bundled"
+                                  ? "随包内置（无需下载）"
+                                  : memoryStatus.packSource}
+                              </dd>
                             </>
                           ) : null}
                         </dl>
@@ -1788,17 +1794,21 @@ export function SettingsDrawer({
                           >
                             释放模型内存
                           </button>
-                          <button
-                            type="button"
-                            className="btn tiny danger"
-                            disabled={memoryBusy}
-                            onClick={() => void handleUninstallMemoryPack()}
-                          >
-                            卸载增强包
-                          </button>
+                          {memoryStatus.packSource !== "bundled" ? (
+                            <button
+                              type="button"
+                              className="btn tiny danger"
+                              disabled={memoryBusy}
+                              onClick={() => void handleUninstallMemoryPack()}
+                            >
+                              卸载增强包
+                            </button>
+                          ) : null}
                         </div>
                         <p className="field-hint">
-                          卸载仅移除增强包与向量缓存，不会删除任何便签、附件或基础检索索引。
+                          {memoryStatus.packSource === "bundled"
+                            ? "本地语义模型已随应用内置，全程离线运行；关闭上方「语义检索」即可停用并释放内存。"
+                            : "卸载仅移除增强包与向量缓存，不会删除任何便签、附件或基础检索索引。"}
                         </p>
                       </div>
                     </details>
@@ -2292,8 +2302,11 @@ export function SettingsDrawer({
               </section>
 
               <details className="sj-fold" open={Boolean(exportNote)}>
-                <summary>导出纯 Markdown</summary>
+                <summary>导出纯 Markdown（单文件）</summary>
                 <div className="sj-fold-body">
+                  <p className="field-hint">
+                    全部便签与待办合并导出为单个 <code>星便签.md</code>，附件图片保存在同级 <code>attachments/</code>。
+                  </p>
                   <label className="field-row field-row-stack">
                     <span>导出目录</span>
                     <input

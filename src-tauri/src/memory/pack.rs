@@ -43,6 +43,9 @@ pub struct PackInfo {
     pub meta: PackMeta,
 }
 
+pub const PACK_SUBDIR: &str = "bge-small-zh-v1.5";
+pub const PACK_SOURCE_BUNDLED: &str = "bundled";
+
 /// 增强包目录：默认 `<data_dir>/memory-pack/bge-small-zh-v1.5/`，
 /// 可通过 `STELLAJOT_MEMORY_PACK_DIR` 覆盖。
 pub fn pack_root(data_dir: &Path) -> PathBuf {
@@ -52,11 +55,107 @@ pub fn pack_root(data_dir: &Path) -> PathBuf {
             return PathBuf::from(custom);
         }
     }
-    data_dir.join("memory-pack").join("bge-small-zh-v1.5")
+    data_dir.join("memory-pack").join(PACK_SUBDIR)
 }
 
 pub fn default_pack_parent(data_dir: &Path) -> PathBuf {
     data_dir.join("memory-pack")
+}
+
+/// 生成随包内置本地记忆模型的候选目录（与 `ocr/` 布局保持一致）。
+pub fn bundled_pack_candidates(
+    resource_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = resource_dir {
+        candidates.push(dir.join("memory-pack").join(PACK_SUBDIR));
+        candidates.push(dir.join("resources").join("memory-pack").join(PACK_SUBDIR));
+    }
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join("memory-pack").join(PACK_SUBDIR));
+        candidates.push(dir.join("resources").join("memory-pack").join(PACK_SUBDIR));
+        candidates.push(
+            dir.join("..")
+                .join("..")
+                .join("resources")
+                .join("memory-pack")
+                .join(PACK_SUBDIR),
+        );
+    }
+    if let Some(dir) = cwd {
+        candidates.push(dir.join("memory-pack").join(PACK_SUBDIR));
+        candidates.push(dir.join("resources").join("memory-pack").join(PACK_SUBDIR));
+        candidates.push(
+            dir.join("src-tauri")
+                .join("resources")
+                .join("memory-pack")
+                .join(PACK_SUBDIR),
+        );
+    }
+    candidates
+}
+
+pub fn resolve_bundled_pack_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|current| current.parent().map(Path::to_path_buf));
+    let cwd = std::env::current_dir().ok();
+    bundled_pack_candidates(resource_dir, exe_dir.as_deref(), cwd.as_deref())
+        .into_iter()
+        .find(|dir| dir.join(PACK_MODEL_FILE).is_file() && dir.join(PACK_VOCAB_FILE).is_file())
+}
+
+pub fn read_pack_from_dir(dir: &Path, fallback_source: &str) -> Option<PackInfo> {
+    let model_path = dir.join(PACK_MODEL_FILE);
+    let vocab_path = dir.join(PACK_VOCAB_FILE);
+    if !model_path.is_file() || !vocab_path.is_file() {
+        return None;
+    }
+    if let Ok(meta_bytes) = std::fs::read(dir.join(PACK_META_FILE)) {
+        if let Ok(mut meta) = serde_json::from_slice::<PackMeta>(&meta_bytes) {
+            if !meta.model_id.trim().is_empty() && meta.dim > 0 {
+                if meta.source.trim().is_empty() {
+                    meta.source = fallback_source.to_string();
+                }
+                return Some(PackInfo {
+                    dir: dir.to_path_buf(),
+                    model_path,
+                    vocab_path,
+                    meta,
+                });
+            }
+        }
+    }
+    let model_bytes = std::fs::metadata(&model_path).ok()?.len();
+    let vocab_bytes = std::fs::metadata(&vocab_path).ok()?.len();
+    let meta = PackMeta {
+        model_id: BGE_MODEL_ID.to_string(),
+        model_name: PACK_MODEL_NAME.to_string(),
+        dim: BGE_DIM,
+        total_bytes: model_bytes + vocab_bytes,
+        files: vec![
+            PackFile {
+                name: PACK_MODEL_FILE.to_string(),
+                bytes: model_bytes,
+                sha256: String::new(),
+            },
+            PackFile {
+                name: PACK_VOCAB_FILE.to_string(),
+                bytes: vocab_bytes,
+                sha256: String::new(),
+            },
+        ],
+        installed_at: 0,
+        source: fallback_source.to_string(),
+    };
+    Some(PackInfo {
+        dir: dir.to_path_buf(),
+        model_path,
+        vocab_path,
+        meta,
+    })
 }
 
 pub fn read_pack_info(data_dir: &Path) -> Option<PackInfo> {
@@ -77,6 +176,24 @@ pub fn read_pack_info(data_dir: &Path) -> Option<PackInfo> {
         vocab_path,
         meta,
     })
+}
+
+/// 优先读取显式环境变量或用户数据目录中的增强包，若无则自动使用随包内置的 `memory-pack/`。
+pub fn read_pack_info_with_bundled(
+    data_dir: &Path,
+    bundled_dir: Option<&Path>,
+) -> Option<PackInfo> {
+    let has_env_override = std::env::var("STELLAJOT_MEMORY_PACK_DIR")
+        .ok()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false);
+    if has_env_override {
+        return read_pack_info(data_dir);
+    }
+    if let Some(info) = read_pack_info(data_dir) {
+        return Some(info);
+    }
+    bundled_dir.and_then(|dir| read_pack_from_dir(dir, PACK_SOURCE_BUNDLED))
 }
 
 pub fn pack_installed(data_dir: &Path) -> bool {

@@ -31,6 +31,7 @@ src-tauri/target/
 src-tauri/gen/
 src-tauri/.tauri/
 src-tauri/resources/ocr/
+src-tauri/resources/memory-pack/
 **/*.rs.bk
 *.pdb
 

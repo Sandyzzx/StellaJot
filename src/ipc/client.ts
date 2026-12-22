@@ -383,6 +383,8 @@ const tauriApi = {
   hideQuickBar: () => call<void>("hide_quick_bar"),
   openNoteWindow: (noteId: string, alwaysOnTop?: boolean) =>
     call<string>("open_note_window", { noteId, alwaysOnTop }),
+  openAttachmentPreviewWindow: (attachmentId: string) =>
+    call<string>("open_attachment_preview_window", { attachmentId }),
   setWindowAlwaysOnTop: (label: string, onTop: boolean) =>
     call<boolean>("set_window_always_on_top", { label, onTop }),
   restoreWindowsToPrimary: () => call<RestoredWindow[]>("restore_windows_to_primary"),
@@ -502,4 +504,6 @@ export const events = {
     activeSubscriber<DockCollapseRequest>("dock:collapse-prepare", handler),
   onDockCollapseCancelled: (handler: EventHandler<DockCollapseRequest>) =>
     activeSubscriber<DockCollapseRequest>("dock:collapse-cancelled", handler),
+  onImagePreviewOpen: (handler: EventHandler<string>) =>
+    activeSubscriber<string>("image-preview:open", handler),
 };

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../ipc/client";
 import { newOperationId, type Attachment, type OcrLine } from "../ipc/types";
 import { errorText, parseJsonSafe } from "../lib/errors";
@@ -76,6 +76,7 @@ export function AttachmentStrip({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [viewerId, setViewerId] = useState<string | null>(null);
+  const viewerOpenedAtRef = useRef<number>(0);
   const [highlightIndex, setHighlightIndex] = useState<number | null>(null);
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
 
@@ -113,7 +114,15 @@ export function AttachmentStrip({
   );
   const viewerBounds = useMemo(() => linesBounds(viewerLines), [viewerLines]);
 
+  const openLargePreview = useCallback((attachmentId: string) => {
+    void api
+      .openAttachmentPreviewWindow(attachmentId)
+      .then(() => setViewerId(null))
+      .catch(() => undefined);
+  }, []);
+
   const openViewer = (attachment: Attachment) => {
+    viewerOpenedAtRef.current = Date.now();
     setViewerId(attachment.id);
     setHighlightIndex(null);
     setNatural(null);
@@ -193,7 +202,12 @@ export function AttachmentStrip({
                 type="button"
                 className="attachment-thumb"
                 aria-label={`查看原图 ${attachment.relPath}`}
+                title="单击查看行框，双击放大到独立窗口"
                 onClick={() => openViewer(attachment)}
+                onDoubleClick={(event) => {
+                  event.stopPropagation();
+                  openLargePreview(attachment.id);
+                }}
               >
                 {preview && preview !== "error" ? (
                   <img src={preview.dataUrl} alt={`截图 ${attachment.relPath}`} />
@@ -358,23 +372,43 @@ export function AttachmentStrip({
         <div
           className="modal-backdrop"
           role="presentation"
-          onClick={() => setViewerId(null)}
+          onClick={() => {
+            if (Date.now() - viewerOpenedAtRef.current < 400) {
+              openLargePreview(viewerAttachment.id);
+              return;
+            }
+            setViewerId(null);
+          }}
         >
           <div
             className="modal image-viewer"
             role="dialog"
             aria-modal="true"
             aria-label="原图查看器"
-            onClick={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (Date.now() - viewerOpenedAtRef.current < 400) {
+                openLargePreview(viewerAttachment.id);
+              }
+            }}
           >
             <header className="modal-head">
               <div>
                 <strong>原图查看</strong>
                 <span className="muted"> · {viewerAttachment.relPath}</span>
               </div>
-              <button type="button" className="btn tiny" onClick={() => setViewerId(null)}>
-                关闭
-              </button>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="btn tiny primary"
+                  onClick={() => openLargePreview(viewerAttachment.id)}
+                >
+                  放大查看
+                </button>
+                <button type="button" className="btn tiny" onClick={() => setViewerId(null)}>
+                  关闭
+                </button>
+              </div>
             </header>
             {(() => {
               const preview = previews[viewerAttachment.id];
@@ -389,6 +423,8 @@ export function AttachmentStrip({
                     <img
                       src={preview.dataUrl}
                       alt="原图"
+                      title="双击在独立大窗口中放大查看"
+                      onDoubleClick={() => openLargePreview(viewerAttachment.id)}
                       onLoad={(event) => {
                         const image = event.currentTarget;
                         if (image.naturalWidth > 0 && image.naturalHeight > 0) {

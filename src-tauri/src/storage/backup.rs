@@ -10,7 +10,7 @@ use crate::storage::models::{
     RestoreReport, ATTACHMENT_COLS, ITEM_COLS, NOTE_COLS,
 };
 use crate::storage::{integrity_check, read_setting_i64, Database};
-use crate::util::{now_ms, safe_filename, sha256_hex};
+use crate::util::{now_ms, sha256_hex};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,15 +275,15 @@ impl Database {
         })
     }
 
-    /// 纯 Markdown + 相对路径附件导出；默认排除 local_only=1。
+    /// 纯 Markdown + 相对路径附件导出：合并写入单个 `星便签.md` 文件（不创建嵌套 `notes/` 子目录）；
+    /// 默认排除 local_only=1。
     pub fn export_markdown(
         &self,
         export_dir: impl AsRef<Path>,
         include_local_only: bool,
     ) -> Result<ExportReport> {
         let export_dir = export_dir.as_ref();
-        std::fs::create_dir_all(export_dir.join("notes"))?;
-        std::fs::create_dir_all(export_dir.join("attachments"))?;
+        std::fs::create_dir_all(export_dir)?;
 
         let notes = {
             let conn = self.conn();
@@ -299,42 +299,55 @@ impl Database {
 
         let mut note_count = 0i64;
         let mut attachment_count = 0i64;
-        let mut file_count = 0i64;
+        let mut markdown = String::new();
+        markdown.push_str("---\n");
+        markdown.push_str(&format!("exportedAt: {}\n", now_ms()));
+        markdown.push_str(&format!("notes: {}\n", notes.len()));
+        markdown.push_str(&format!("includedLocalOnly: {}\n", include_local_only));
+        markdown.push_str("---\n\n");
+        markdown.push_str("# 星便签导出\n\n");
 
+        if notes.is_empty() {
+            markdown.push_str("（暂无可导出的便签记录）\n");
+        }
+
+        let mut current_day: Option<String> = None;
         for note in &notes {
-            let folder = export_dir.join("notes").join(
-                note.day
-                    .clone()
-                    .unwrap_or_else(|| "undated".to_string()),
-            );
-            std::fs::create_dir_all(&folder)?;
-            let title = if note.title.trim().is_empty() {
-                note.body.lines().next().unwrap_or("").trim()
-            } else {
-                note.title.trim()
-            };
-            let file_name = format!(
-                "{}-{}.md",
-                safe_filename(if title.is_empty() { "untitled" } else { title }),
-                &note.id[..8.min(note.id.len())]
-            );
-            let mut markdown = String::new();
-            markdown.push_str("---\n");
-            markdown.push_str(&format!("id: {}\n", note.id));
-            markdown.push_str(&format!("title: {}\n", note.title));
-            markdown.push_str(&format!(
-                "day: {}\n",
-                note.day.clone().unwrap_or_default()
-            ));
-            markdown.push_str(&format!("createdAt: {}\n", note.created_at));
-            markdown.push_str(&format!("localOnly: {}\n", note.local_only));
-            markdown.push_str(&format!("version: {}\n", note.version));
-            markdown.push_str("---\n\n");
-            if !note.title.is_empty() {
-                markdown.push_str(&format!("# {}\n\n", note.title));
+            let day_label = note
+                .day
+                .as_deref()
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or("未指定日期")
+                .to_string();
+            if current_day.as_deref() != Some(day_label.as_str()) {
+                markdown.push_str(&format!("## {day_label}\n\n"));
+                current_day = Some(day_label);
             }
-            markdown.push_str(&note.body);
-            markdown.push_str("\n\n");
+
+            let heading = if !note.title.trim().is_empty() {
+                note.title.trim().to_string()
+            } else {
+                let first_line = note.body.lines().next().unwrap_or("").trim();
+                if first_line.is_empty() {
+                    format!("便签 {}", &note.id[..8.min(note.id.len())])
+                } else {
+                    first_line.chars().take(40).collect()
+                }
+            };
+            markdown.push_str(&format!("### {heading}\n\n"));
+            markdown.push_str(&format!(
+                "- id: {}\n- title: {}\n- day: {}\n- createdAt: {}\n- localOnly: {}\n- version: {}\n\n",
+                note.id,
+                note.title,
+                note.day.clone().unwrap_or_default(),
+                note.created_at,
+                note.local_only,
+                note.version
+            ));
+            if !note.body.is_empty() {
+                markdown.push_str(&note.body);
+                markdown.push_str("\n\n");
+            }
 
             let items = {
                 let conn = self.conn();
@@ -346,7 +359,7 @@ impl Database {
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
             if !items.is_empty() {
-                markdown.push_str("## 待办与事件\n\n");
+                markdown.push_str("#### 待办与事件\n\n");
                 for item in &items {
                     let mark = if item.status == crate::storage::models::ItemStatus::Done {
                         "x"
@@ -387,7 +400,7 @@ impl Database {
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
             if !attachments.is_empty() {
-                markdown.push_str("## 附件\n\n");
+                markdown.push_str("#### 附件\n\n");
                 for attachment in &attachments {
                     let source = self.attachment_absolute_path(&attachment.rel_path);
                     if source.is_file() {
@@ -398,25 +411,44 @@ impl Database {
                             std::fs::create_dir_all(parent)?;
                         }
                         std::fs::copy(&source, &destination)?;
+                        // 确保导出的附件副本不继承只读位，避免用户在资源管理器中删除困难。
+                        if let Ok(meta) = std::fs::metadata(&destination) {
+                            let mut perms = meta.permissions();
+                            if perms.readonly() {
+                                #[allow(clippy::permissions_set_readonly_false)]
+                                perms.set_readonly(false);
+                                let _ = std::fs::set_permissions(&destination, perms);
+                            }
+                        }
                         attachment_count += 1;
                         markdown.push_str(&format!(
-                            "![{}](../../attachments/{})\n\n",
+                            "![{}](attachments/{})\n\n",
                             attachment.rel_path, attachment.rel_path
                         ));
                     }
                 }
             }
 
-            std::fs::write(folder.join(file_name), markdown)?;
+            markdown.push_str("---\n\n");
             note_count += 1;
-            file_count += 1;
+        }
+
+        let single_file = export_dir.join("星便签.md");
+        std::fs::write(&single_file, markdown)?;
+        if let Ok(meta) = std::fs::metadata(&single_file) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(&single_file, perms);
+            }
         }
 
         Ok(ExportReport {
             export_dir: export_dir.to_string_lossy().to_string(),
             notes: note_count,
             attachments: attachment_count,
-            files: file_count,
+            files: 1,
             included_local_only: include_local_only,
         })
     }

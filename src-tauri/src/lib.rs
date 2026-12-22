@@ -63,6 +63,15 @@ impl AppState {
         ocr_exe: PathBuf,
         ocr_models_dir: Option<PathBuf>,
     ) -> Result<Self> {
+        Self::initialize_with_memory_pack(data_dir, ocr_exe, ocr_models_dir, None)
+    }
+
+    pub fn initialize_with_memory_pack(
+        data_dir: PathBuf,
+        ocr_exe: PathBuf,
+        ocr_models_dir: Option<PathBuf>,
+        bundled_memory_pack: Option<PathBuf>,
+    ) -> Result<Self> {
         std::fs::create_dir_all(&data_dir)?;
         let db = Arc::new(Database::open(data_dir.join("stellajot.db"), &data_dir)?);
         // 启动自检：中断的 OCR 作业回到 queued、agent 作业标记 interrupted、清理 .tmp 与孤立文件。
@@ -79,14 +88,18 @@ impl AppState {
             idle_timeout_sec: 90,
         }));
         let credentials = Arc::new(LegacyCredentialService::production());
-        let memory = Arc::new(MemoryService::with_options(
+        let memory = Arc::new(MemoryService::with_bundled_pack(
             data_dir.clone(),
             Some(ocr_exe_for_memory),
             {
                 let ocr = ocr.clone();
                 Some(Arc::new(move || ocr.is_busy()))
             },
+            bundled_memory_pack,
         ));
+        if let Err(error) = memory.enable_bundled_default_if_needed(&db) {
+            eprintln!("[StellaJot] 初始化随包本地记忆增强失败：{error}");
+        }
         if let Err(error) = memory.refresh_active(&db) {
             eprintln!("[StellaJot] 读取本地记忆增强设置失败：{error}");
         }
@@ -423,7 +436,14 @@ pub fn run() {
                 }
             }
             let (exe, models) = resolve_ocr_paths(&handle);
-            let state = Arc::new(AppState::initialize(data_dir, exe, models)?);
+            let bundled_memory_pack =
+                memory::pack::resolve_bundled_pack_dir(handle.path().resource_dir().ok().as_deref());
+            let state = Arc::new(AppState::initialize_with_memory_pack(
+                data_dir,
+                exe,
+                models,
+                bundled_memory_pack,
+            )?);
             state
                 .db
                 .set_event_sink(Arc::new(TauriEventSink { app: handle.clone() }));
@@ -698,6 +718,7 @@ pub fn run() {
             commands::toggle_quick_bar,
             commands::hide_quick_bar,
             commands::open_note_window,
+            commands::open_attachment_preview_window,
             commands::set_window_always_on_top,
             commands::restore_windows_to_primary,
             commands::get_shortcut_status,

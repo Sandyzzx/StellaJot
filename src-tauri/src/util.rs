@@ -157,17 +157,53 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 pub fn safe_filename(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
-        if ch.is_alphanumeric() || matches!(ch, '-' | '_' | ' ' | '.' | '·') {
+        if !ch.is_control() && (ch.is_alphanumeric() || matches!(ch, '-' | '_' | ' ' | '.' | '·')) {
             out.push(ch);
         } else {
             out.push('_');
         }
     }
-    let trimmed = out.trim().trim_matches('.').trim();
-    if trimmed.is_empty() {
-        "untitled".to_string()
+    let truncated: String = out
+        .trim()
+        .trim_matches('.')
+        .trim()
+        .chars()
+        .take(60)
+        .collect();
+    let cleaned = truncated.trim().trim_matches('.').trim();
+    if cleaned.is_empty() {
+        return "untitled".to_string();
+    }
+    let stem = cleaned.split('.').next().unwrap_or(cleaned).to_ascii_uppercase();
+    let is_windows_reserved = matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_windows_reserved {
+        format!("_{cleaned}")
     } else {
-        trimmed.chars().take(60).collect()
+        cleaned.to_string()
     }
 }
 
@@ -312,5 +348,14 @@ mod tests {
         assert!(base64_decode("ab=c").is_err());
         assert!(base64_decode("a===").is_err());
         assert!(base64_decode("@@@@").is_err());
+    }
+
+    #[test]
+    fn safe_filename_sanitizes_reserved_names_and_trailing_dots() {
+        assert_eq!(safe_filename("CON"), "_CON");
+        assert_eq!(safe_filename("nul.txt"), "_nul.txt");
+        assert_eq!(safe_filename("COM1"), "_COM1");
+        assert_eq!(safe_filename("   ...  "), "untitled");
+        assert!(!safe_filename(&format!("{}...", "a".repeat(59))).ends_with('.'));
     }
 }

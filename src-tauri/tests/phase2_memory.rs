@@ -1135,3 +1135,33 @@ fn optional_real_bge_pack_integration() {
     assert!(metrics.hybrid_recall > metrics.lexical_recall);
     assert!(metrics.hybrid_recall >= 0.85);
 }
+
+#[test]
+fn bundled_pack_auto_enables_once_and_respects_user_disable() {
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let bundled = dir.path().join("bundled-pack");
+    std::fs::create_dir_all(&bundled).unwrap();
+    std::fs::write(bundled.join("model_quantized.onnx"), b"fake-onnx").unwrap();
+    std::fs::write(bundled.join("vocab.txt"), b"[UNK]\n").unwrap();
+
+    let db = Database::open(data_dir.join("stellajot.db"), &data_dir).unwrap();
+    let memory = MemoryService::with_bundled_pack(&data_dir, None, None, Some(bundled.clone()));
+
+    let status_before = memory.status(&db).unwrap();
+    assert!(status_before.installed);
+    assert_eq!(status_before.pack_source.as_deref(), Some("bundled"));
+    assert!(!status_before.enabled);
+
+    // 首次带随包模型启动：自动启用。
+    assert!(memory.enable_bundled_default_if_needed(&db).unwrap());
+    let status_enabled = memory.status(&db).unwrap();
+    assert!(status_enabled.enabled);
+    assert!(memory.is_active());
+
+    // 用户手动关闭后，后续再次启动不得强行重新打开。
+    memory.set_enabled(&db, "user-off", false).unwrap();
+    assert!(!memory.status(&db).unwrap().enabled);
+    assert!(!memory.enable_bundled_default_if_needed(&db).unwrap());
+    assert!(!memory.status(&db).unwrap().enabled);
+}

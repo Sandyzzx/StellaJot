@@ -69,9 +69,14 @@ foreach ($model in $models.files) {
     if ((Get-FileHash -LiteralPath $modelFile -Algorithm SHA256).Hash -ne $model.sha256) { throw "OCR 模型校验失败：$modelFile" }
 }
 
+& (Join-Path $PSScriptRoot "prepare-release-memory.ps1") -VerifyOnly
+if ($LASTEXITCODE -ne 0) { throw "本地记忆模型校验失败，请先运行 scripts\prepare-release-memory.ps1" }
+$memorySource = Join-Path $RepoRoot "src-tauri\resources\memory-pack"
+
 New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
 Copy-Item -LiteralPath $exe -Destination (Join-Path $targetDir "stellajot.exe")
 Copy-Item -LiteralPath $ocrSource -Destination (Join-Path $targetDir "ocr") -Recurse
+Copy-Item -LiteralPath $memorySource -Destination (Join-Path $targetDir "memory-pack") -Recurse
 $manifest = [ordered]@{
     version = $version
     baseVersion = $baseVersion

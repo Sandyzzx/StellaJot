@@ -325,7 +325,8 @@ pub fn run_stdio_at(data_dir_override: Option<&Path>, token: Option<String>) -> 
             return 1;
         }
     };
-    let memory = MemoryService::new(&data_dir);
+    let bundled_pack = crate::memory::pack::resolve_bundled_pack_dir(None);
+    let memory = MemoryService::with_bundled_pack(&data_dir, None, None, bundled_pack);
     if let Err(error) = memory.refresh_active(&db) {
         eprintln!("[StellaJot MCP] 读取本地记忆增强设置失败：{error}");
     }

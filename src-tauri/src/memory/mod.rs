@@ -21,6 +21,7 @@ use crate::storage::{read_setting_bool, Database};
 use crate::util::sha256_hex;
 
 pub const MEMORY_ENABLED_KEY: &str = "memory.enabled";
+pub const MEMORY_BUNDLED_AUTO_ENABLED_KEY: &str = "memory.bundled_auto_enabled";
 pub const MEMORY_RECOMMEND_ENABLED_KEY: &str = "memory.recommend_enabled";
 pub const MEMORY_INPUT_HINT_ENABLED_KEY: &str = "memory.input_hint_enabled";
 pub const MEMORY_MODEL_ID_KEY: &str = "memory.model_id";
@@ -58,6 +59,7 @@ pub struct MemoryStatus {
 /// 本地记忆增强服务：可选增强包管理、低优先级后台增量索引与查询向量编码。
 pub struct MemoryService {
     data_dir: PathBuf,
+    bundled_pack_dir: Option<PathBuf>,
     ocr_exe: Option<PathBuf>,
     ocr_busy: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     embedder: Mutex<Option<Arc<dyn TextEmbedder>>>,
@@ -81,9 +83,19 @@ impl MemoryService {
         ocr_exe: Option<PathBuf>,
         ocr_busy: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     ) -> Self {
+        Self::with_bundled_pack(data_dir, ocr_exe, ocr_busy, None)
+    }
+
+    pub fn with_bundled_pack(
+        data_dir: impl Into<PathBuf>,
+        ocr_exe: Option<PathBuf>,
+        ocr_busy: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+        bundled_pack_dir: Option<PathBuf>,
+    ) -> Self {
         let (wake_tx, wake_rx) = sync_channel::<()>(1);
         Self {
             data_dir: data_dir.into(),
+            bundled_pack_dir,
             ocr_exe,
             ocr_busy,
             embedder: Mutex::new(None),
@@ -118,8 +130,50 @@ impl MemoryService {
             .unwrap_or(false)
     }
 
+    fn pack_info(&self) -> Option<pack::PackInfo> {
+        pack::read_pack_info_with_bundled(&self.data_dir, self.bundled_pack_dir.as_deref())
+    }
+
     fn installed(&self) -> bool {
-        self.has_override() || pack::pack_installed(&self.data_dir)
+        self.has_override() || self.pack_info().is_some()
+    }
+
+    /// 随包内置模型首次启动时自动开启本地记忆增强；
+    /// 一旦记录过自动开启标记，若用户后续手动关闭，后续启动将尊重用户选择不再重新打开。
+    pub fn enable_bundled_default_if_needed(&self, db: &Database) -> Result<bool> {
+        let Some(info) = self.pack_info() else {
+            return Ok(false);
+        };
+        if info.meta.source != pack::PACK_SOURCE_BUNDLED {
+            return Ok(false);
+        }
+        let already_initialized = db
+            .get_setting_json(MEMORY_BUNDLED_AUTO_ENABLED_KEY)?
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        if already_initialized {
+            return Ok(false);
+        }
+        let stamp = uuid::Uuid::new_v4();
+        db.set_setting(
+            &format!("memory-bundled-model-{stamp}"),
+            MEMORY_MODEL_ID_KEY,
+            &serde_json::to_string(&info.meta.model_id)?,
+        )?;
+        if !self.enabled_in_db(db)? {
+            db.set_setting(
+                &format!("memory-bundled-enable-{stamp}"),
+                MEMORY_ENABLED_KEY,
+                "true",
+            )?;
+        }
+        db.set_setting(
+            &format!("memory-bundled-init-{stamp}"),
+            MEMORY_BUNDLED_AUTO_ENABLED_KEY,
+            "true",
+        )?;
+        self.refresh_active(db)?;
+        Ok(true)
     }
 
     /// 供自然关联引擎判断增强包是否可用（包括测试覆盖引擎）。
@@ -149,7 +203,7 @@ impl MemoryService {
         {
             return Ok((embedder.model_id().to_string(), embedder.dim()));
         }
-        if let Some(info) = pack::read_pack_info(&self.data_dir) {
+        if let Some(info) = self.pack_info() {
             return Ok((info.meta.model_id, info.meta.dim));
         }
         let model_id = db
@@ -297,7 +351,7 @@ impl MemoryService {
         {
             return Ok(embedder);
         }
-        let info = pack::read_pack_info(&self.data_dir).ok_or_else(|| {
+        let info = self.pack_info().ok_or_else(|| {
             ApiError::new(
                 "MEMORY_PACK_NOT_INSTALLED",
                 "尚未安装本地记忆增强包（需要 model_quantized.onnx 与 vocab.txt）",
@@ -364,7 +418,7 @@ impl MemoryService {
         let recommend_enabled = self.recommend_enabled(db)?;
         let input_hint_enabled = self.input_hint_enabled(db)?;
         let (model_id, dim) = self.model_identity(db)?;
-        let info = pack::read_pack_info(&self.data_dir);
+        let info = self.pack_info();
         let override_embedder = self
             .override_embedder
             .lock()
@@ -408,7 +462,10 @@ impl MemoryService {
             model_id,
             model_name,
             dim,
-            pack_dir: pack::pack_root(&self.data_dir).to_string_lossy().to_string(),
+            pack_dir: info
+                .as_ref()
+                .map(|pack| pack.dir.to_string_lossy().to_string())
+                .unwrap_or_else(|| pack::pack_root(&self.data_dir).to_string_lossy().to_string()),
             pack_bytes: info.as_ref().map(|pack| pack.meta.total_bytes).unwrap_or(0),
             pack_source: info.as_ref().map(|pack| pack.meta.source.clone()),
             installed_at: info.as_ref().map(|pack| pack.meta.installed_at),

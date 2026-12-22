@@ -7,12 +7,14 @@ import { isInputHintEnabled } from "./lib/memory";
 import { MainDock } from "./windows/MainDock";
 import { NoteCard } from "./windows/NoteCard";
 import { QuickBar } from "./windows/QuickBar";
+import { ImageViewer } from "./windows/ImageViewer";
 import { ReminderWindow } from "./components/ReminderWindow";
 
 type Route =
   | { kind: "main-dock" }
   | { kind: "quick-bar" }
   | { kind: "reminder" }
+  | { kind: "image"; attachmentId: string }
   | { kind: "note"; noteId: string };
 
 export type ThemePalette = "starry" | "pine" | "mist" | "dusk";
@@ -31,6 +33,10 @@ export function resolveRoute(hash: string): Route {
   const clean = hash.replace(/^#\/?/, "");
   if (clean === "quick-bar") return { kind: "quick-bar" };
   if (clean === "reminder") return { kind: "reminder" };
+  if (clean.startsWith("image/")) {
+    const attachmentId = decodeURIComponent(clean.slice("image/".length));
+    if (attachmentId) return { kind: "image", attachmentId };
+  }
   if (clean.startsWith("note/")) {
     const noteId = decodeURIComponent(clean.slice("note/".length));
     if (noteId) return { kind: "note", noteId };
@@ -177,6 +183,14 @@ export default function App() {
           completionSoundEnabled={completionSoundEnabled}
           reduceMotion={reduceMotion}
         />
+      </div>
+    );
+  }
+
+  if (route.kind === "image") {
+    return (
+      <div className="app-shell image-viewer-shell">
+        <ImageViewer attachmentId={route.attachmentId} />
       </div>
     );
   }

@@ -237,7 +237,7 @@ describe("SettingsDrawer 设置抽屉", () => {
     expect(screen.getByRole("radio", { name: "星夜奶黄（默认）" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "松绿" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "雾蓝" })).toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText("减少动效"), "true");
+    await user.selectOptions(screen.getByLabelText("关闭纸屑礼花与界面过渡动画"), "true");
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(
         expect.any(String),

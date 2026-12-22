@@ -2539,6 +2539,62 @@ pub fn open_note_window(
     Ok(label)
 }
 
+/// 打开独立大尺寸原图预览窗（突破 320px 侧栏宽度限制，居中适配当前显示器工作区）。
+pub fn open_image_preview_window(app: &AppHandle, attachment_id: &str) -> Result<String> {
+    let attachment_id = attachment_id.trim();
+    if attachment_id.is_empty()
+        || attachment_id.len() > 80
+        || !attachment_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(ApiError::validation("附件 ID 非法，无法打开原图预览窗口"));
+    }
+    let label = "img-preview".to_string();
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.emit("image-preview:open", attachment_id);
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return Ok(label);
+    }
+    let (monitors, primary) = monitor_descriptors(app);
+    let target = cursor_monitor_descriptor(app)
+        .or(primary)
+        .or_else(|| monitors.into_iter().next());
+    let (width, height, pos) = if let Some(monitor) = target {
+        let area = monitor.work_area;
+        let w = (area.width * 0.80).clamp(560.0, 1120.0).min(area.width.max(360.0));
+        let h = (area.height * 0.80).clamp(420.0, 800.0).min(area.height.max(300.0));
+        let x = area.x + ((area.width - w) / 2.0).max(0.0);
+        let y = area.y + ((area.height - h) / 2.0).max(0.0);
+        (w, h, Some((x, y)))
+    } else {
+        (920.0, 680.0, None)
+    };
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        &label,
+        WebviewUrl::App(format!("index.html#image/{attachment_id}").into()),
+    )
+    .title("查看原图 - 星便签")
+    .decorations(false)
+    .inner_size(width, height)
+    .min_inner_size(420.0, 320.0)
+    .resizable(true)
+    .always_on_top(true)
+    .skip_taskbar(true);
+    if let Some((x, y)) = pos {
+        builder = builder.position(x, y);
+    } else {
+        builder = builder.center();
+    }
+    builder
+        .build()
+        .map_err(|error| ApiError::internal(format!("创建原图预览窗口失败：{error}")))?;
+    Ok(label)
+}
+
 /// 删除便签时同步关闭所有独立副本窗口（label = `note-win-<id>`）。
 pub fn close_note_windows(app: &AppHandle, note_id: &str) -> usize {
     let label = format!("note-win-{note_id}");
@@ -2565,8 +2621,8 @@ pub fn restore_windows_to_primary(app: &AppHandle) -> Result<Vec<RestoredWindow>
     let (monitors, primary) = monitor_descriptors(app);
     let mut restored = Vec::new();
     for (label, window) in app.webview_windows() {
-        if label == "reminder" {
-            // 提醒窗位置由提醒流程按当前侧栏/浮窗实时计算，不写入通用 window_states。
+        if label == "reminder" || label == "img-preview" {
+            // 提醒窗与独立原图预览窗均按实时工作区定位，不写入通用 window_states。
             continue;
         }
         if label == "quick-bar" {

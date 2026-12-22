@@ -163,7 +163,15 @@ export function summarizeDay(
 }
 
 // 只在卡片靠近可视区时读取原图，避免整天的图片同时进入 WebView。
-function NoteCover({ id, onOpen }: { id: string; onOpen: (preview: AttachmentPreview) => void }) {
+function NoteCover({
+  id,
+  onOpen,
+  onOpenLarge,
+}: {
+  id: string;
+  onOpen: (preview: AttachmentPreview, attachmentId: string) => void;
+  onOpenLarge: (attachmentId: string) => void;
+}) {
   const button = useRef<HTMLButtonElement>(null);
   const [preview, setPreview] = useState<AttachmentPreview | null>(null);
   const [failed, setFailed] = useState(false);
@@ -187,8 +195,22 @@ function NoteCover({ id, onOpen }: { id: string; onOpen: (preview: AttachmentPre
     return () => { live = false; observer?.disconnect(); };
   }, [id]);
   return (
-    <button ref={button} className="note-cover" type="button" disabled={!preview}
-      aria-label="查看便签原图" onClick={() => preview && onOpen(preview)}>
+    <button
+      ref={button}
+      className="note-cover"
+      type="button"
+      disabled={!preview}
+      aria-label="查看便签原图"
+      title="单击预览，双击放大到独立窗口"
+      onClick={(event) => {
+        event.stopPropagation();
+        if (preview) onOpen(preview, id);
+      }}
+      onDoubleClick={(event) => {
+        event.stopPropagation();
+        if (preview) onOpenLarge(id);
+      }}
+    >
       {preview ? <img alt="便签图片" src={preview.dataUrl} /> : failed ? "图片暂不可用" : "图片加载中…"}
     </button>
   );
@@ -441,7 +463,15 @@ export function MainDock({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [focusedItem, setFocusedItem] = useState<Item | null>(null);
-  const [previewModal, setPreviewModal] = useState<AttachmentPreview | null>(null);
+  const [previewModal, setPreviewModal] = useState<
+    (AttachmentPreview & { attachmentId?: string; openedAt?: number }) | null
+  >(null);
+  const openLargeAttachment = useCallback((attachmentId: string) => {
+    void api
+      .openAttachmentPreviewWindow(attachmentId)
+      .then(() => setPreviewModal(null))
+      .catch(() => undefined);
+  }, []);
   const [deferOpenId, setDeferOpenId] = useState<string | null>(null);
   const [deferDay, setDeferDay] = useState(() => addDays(todayIso(), 1));
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
@@ -1842,7 +1872,7 @@ export function MainDock({
     if (hit.sourceKind === "attachment") {
       try {
         const preview = await api.readAttachmentPreview(hit.sourceId);
-        setPreviewModal(preview);
+        setPreviewModal({ ...preview, attachmentId: hit.sourceId, openedAt: Date.now() });
       } catch (err) {
         show("读取截图原图失败", { tone: "error", detail: errorText(err) });
       }
@@ -2049,7 +2079,14 @@ export function MainDock({
                 {ghost ? <span className="strike-text">{displayBody}</span> : displayBody}
               </p>
               {note.coverId && !ghost ? (
-                <NoteCover key={note.coverId} id={note.coverId} onOpen={setPreviewModal} />
+                <NoteCover
+                  key={note.coverId}
+                  id={note.coverId}
+                  onOpen={(preview, attachmentId) =>
+                    setPreviewModal({ ...preview, attachmentId, openedAt: Date.now() })
+                  }
+                  onOpenLarge={openLargeAttachment}
+                />
               ) : null}
             </div>
           )}
@@ -3330,23 +3367,65 @@ export function MainDock({
       ) : null}
 
       {previewModal ? (
-        <div className="modal-backdrop" role="presentation" onClick={() => setPreviewModal(null)}>
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => {
+            if (
+              previewModal.attachmentId &&
+              previewModal.openedAt &&
+              Date.now() - previewModal.openedAt < 400
+            ) {
+              openLargeAttachment(previewModal.attachmentId);
+              return;
+            }
+            setPreviewModal(null);
+          }}
+        >
           <section
             className="modal image-preview-modal"
             role="dialog"
             aria-label="原图预览"
-            onClick={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (
+                previewModal.attachmentId &&
+                previewModal.openedAt &&
+                Date.now() - previewModal.openedAt < 400
+              ) {
+                openLargeAttachment(previewModal.attachmentId);
+              }
+            }}
           >
             <header className="modal-head">
               <div>
                 <strong>截图原图</strong>
                 <span className="muted"> · {previewModal.relPath}</span>
               </div>
-              <button type="button" className="btn tiny" onClick={() => setPreviewModal(null)}>
-                关闭
-              </button>
+              <div className="button-row">
+                {previewModal.attachmentId ? (
+                  <button
+                    type="button"
+                    className="btn tiny primary"
+                    onClick={() => openLargeAttachment(previewModal.attachmentId!)}
+                  >
+                    放大查看
+                  </button>
+                ) : null}
+                <button type="button" className="btn tiny" onClick={() => setPreviewModal(null)}>
+                  关闭
+                </button>
+              </div>
             </header>
-            <img className="preview-image" src={previewModal.dataUrl} alt="命中截图原图" />
+            <img
+              className="preview-image"
+              src={previewModal.dataUrl}
+              alt="命中截图原图"
+              title="双击在独立大窗口中放大查看"
+              onDoubleClick={() => {
+                if (previewModal.attachmentId) openLargeAttachment(previewModal.attachmentId);
+              }}
+            />
           </section>
         </div>
       ) : null}
