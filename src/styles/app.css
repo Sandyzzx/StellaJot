@@ -1964,7 +1964,7 @@ details.today-group.is-completed[open] summary {
   font-size: 12px;
 }
 
-.field-row input,
+.field-row input:not([type="checkbox"]):not([type="radio"]),
 .field-row select {
   flex: 1;
   min-width: 140px;
@@ -1981,13 +1981,19 @@ details.today-group.is-completed[open] summary {
 .check-row {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: 8px;
   font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
 }
 
 .check-row input {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  min-width: 15px;
   margin: 2px 0 0;
-  accent-color: var(--ink-sub);
+  accent-color: var(--primary, var(--ink-sub));
 }
 
 .button-row {
@@ -2310,15 +2316,15 @@ details.today-group.is-completed[open] summary {
   justify-self: end;
   width: 7px;
   height: 100%;
-  border: 1px solid #ffffff70;
+  border: 1px solid color-mix(in srgb, var(--bg-panel) 45%, transparent);
   border-right: 0;
   border-radius: 9px 0 0 9px;
-  background: rgba(34,103,88,.48);
+  background: var(--primary, var(--spruce));
   transition: width 120ms, background 120ms;
 }
 .dock-edge-handle:is(:hover,:focus-visible,:active) span {
   width: 11px;
-  background: rgba(34,103,88,.87);
+  background: var(--primary, var(--spruce));
 }
 .dock-edge-handle:active {cursor: grabbing}
 

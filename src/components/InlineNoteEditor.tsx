@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { api, events } from "../ipc/client";
 import {
   newOperationId,
@@ -144,6 +144,21 @@ export function InlineNoteEditor({
   colorRef.current = color;
   dayRef.current = day;
   pendingRef.current = pendingItems;
+
+  // 编辑框随正文换行自动伸长，下方其他便签同步顺延下移；超长正文超过 60vh 时允许内部滚动。
+  const syncTextareaHeight = useCallback(() => {
+    const element = textareaRef.current;
+    if (!element) return;
+    element.style.height = "auto";
+    const measured = element.scrollHeight;
+    if (measured > 0) {
+      element.style.height = `${Math.max(24, measured)}px`;
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    syncTextareaHeight();
+  }, [body, hydrated, measuredWidth, syncTextareaHeight]);
 
   const contextJson = useCallback(
     (override?: Partial<{ color: string; day: string; baseVersion: number }>) =>
@@ -1020,6 +1035,7 @@ export function InlineNoteEditor({
             start: event.target.selectionStart ?? value.length,
             end: event.target.selectionEnd ?? value.length,
           };
+          syncTextareaHeight();
         }}
         onKeyDown={handleKeyDown}
         onKeyUp={(event) => rememberCursor(event.currentTarget)}

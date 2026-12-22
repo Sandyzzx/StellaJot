@@ -140,14 +140,23 @@
   --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
-/* 不透明底色，防止背后窗口文字透出；玻璃感只保留在边缘高光与阴影。 */
-.main-dock,
-.main-dock[class] {
+/* 不透明底色，防止背后窗口文字透出；玻璃感只保留在边缘高光与阴影。收边拉手态保持全透明，避免背后出现不透明底条。 */
+.main-dock:not(.is-collapsed),
+.main-dock[class]:not(.is-collapsed) {
   background: var(--bg-panel) !important;
   color: var(--ink);
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   border-color: var(--line);
+}
+
+.main-dock.is-collapsed,
+.main-dock.is-collapsed[class] {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .main-dock .compose-slot .quickbar-card,
@@ -724,7 +733,8 @@
 .inline-editor-body {
   width: 100%;
   resize: none;
-  min-height: 22px;
+  min-height: 24px;
+  max-height: 60vh;
   border: 0 !important;
   border-radius: 0;
   padding: 0 !important;
@@ -736,7 +746,8 @@
   line-height: 1.6;
   outline: none !important;
   box-shadow: none !important;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   overflow-wrap: anywhere;
 }
 
@@ -1459,19 +1470,27 @@
   display: none !important;
 }
 
-/* 右侧拉手：悬停只略微加深颜色，位置、尺寸与页面内容不变。 */
+/* 右侧拉手：跟随当前主题色，悬停只略微加深，位置、尺寸与页面内容不变；外部背景保持全透明。 */
 .dock-edge-handle > span {
   width: 6px !important;
   min-width: 6px;
   max-width: 6px;
-  opacity: 0.5;
+  opacity: 0.56;
+  border: 1px solid color-mix(in srgb, var(--bg-panel) 45%, transparent);
+  border-right: 0;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--primary) 82%, var(--bg-panel)),
+    var(--primary)
+  );
+  box-shadow: -2px 0 8px color-mix(in srgb, var(--primary) 26%, transparent);
   transition: opacity var(--motion-fast) ease, background var(--motion-fast) ease;
 }
 
 .dock-edge-handle:is(:hover, :focus-visible, :active) > span {
   width: 6px !important;
-  opacity: 0.78;
-  background: linear-gradient(180deg, rgba(74, 163, 123, 0.98), rgba(17, 93, 77, 0.96));
+  opacity: 0.92;
+  background: var(--primary);
 }
 
 .dock-edge-handle:focus-visible {

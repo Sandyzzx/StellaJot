@@ -250,17 +250,6 @@ function SearchGlyph() {
   );
 }
 
-function SettingsGlyph() {
-  return (
-    <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
-      <path d="M4 6.2h12M4 10h12M4 13.8h12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      <circle cx="7.4" cy="6.2" r="1.6" fill="var(--bg-panel)" stroke="currentColor" strokeWidth="1.4" />
-      <circle cx="12.8" cy="10" r="1.6" fill="var(--bg-panel)" stroke="currentColor" strokeWidth="1.4" />
-      <circle cx="8.4" cy="13.8" r="1.6" fill="var(--bg-panel)" stroke="currentColor" strokeWidth="1.4" />
-    </svg>
-  );
-}
-
 function CollapseRightGlyph() {
   return (
     <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
@@ -2974,15 +2963,6 @@ export function MainDock({
           <button
             type="button"
             className="icon-btn"
-            title="设置"
-            aria-label="设置"
-            onClick={() => setSettingsOpen(true)}
-          >
-            <SettingsGlyph />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
             title="收起到右侧"
             aria-label="收起到右侧"
             onClick={() => void handleCollapseRight()}
@@ -3199,6 +3179,7 @@ export function MainDock({
         <button
           type="button"
           className="link-btn dock-foot-link"
+          aria-label="设置"
           onClick={() => setSettingsOpen(true)}
         >
           设置

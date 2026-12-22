@@ -960,9 +960,9 @@ html[data-dock-collapsed="true"] .app-shell {
   height: 100%;
   min-height: 80px;
   border-radius: 6px 0 0 6px;
-  opacity: 0.5;
-  background: linear-gradient(180deg, rgba(87, 174, 134, 0.9), rgba(21, 103, 86, 0.88));
-  box-shadow: -2px 0 9px rgba(23, 46, 48, 0.18);
+  opacity: 0.56;
+  background: var(--primary, var(--spruce));
+  box-shadow: -2px 0 9px color-mix(in srgb, var(--primary, var(--spruce)) 24%, transparent);
   transition: opacity var(--motion-fast) ease, width var(--motion-fast) ease;
 }
 

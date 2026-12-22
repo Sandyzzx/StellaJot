@@ -1198,54 +1198,48 @@ export function SettingsDrawer({
                 恢复默认位置
               </button>
             </div>
-            <label className="field-row">
-              <span>提醒音效</span>
-              <span className="inline-check">
-                <input
-                  type="checkbox"
-                  aria-label="提醒音效"
-                  checked={map["reminders.sound_enabled"] !== false}
-                  onChange={(event) =>
-                    void updateSetting("reminders.sound_enabled", event.target.checked)
-                  }
-                />
-                <span>开启（取消勾选即关闭音效；约 0.4 秒柔和双音，不循环）</span>
-              </span>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                aria-label="提醒音效"
+                checked={map["reminders.sound_enabled"] !== false}
+                onChange={(event) =>
+                  void updateSetting("reminders.sound_enabled", event.target.checked)
+                }
+              />
+              <span>开启提醒音效（约 0.4 秒柔和双音，不循环）</span>
             </label>
             <div className="button-row">
               <button type="button" className="btn tiny" onClick={() => void previewReminderSound()}>
                 试听提醒音
               </button>
-              <span className="muted small">遵守系统静音，不调整系统音量；无音频设备时提醒照常显示。</span>
             </div>
+            <p className="field-hint">遵守系统静音，不调整系统音量；无音频设备时提醒照常显示。</p>
             {soundNote ? (
               <p className="inline-status" role="status">
                 {soundNote}
               </p>
             ) : null}
-            <label className="field-row">
-              <span>完成音效</span>
-              <span className="inline-check">
-                <input
-                  type="checkbox"
-                  aria-label="完成音效"
-                  checked={
-                    map["reminders.complete_sound_enabled"] === true ||
-                    map["reminders.complete_sound_enabled"] === "true"
-                  }
-                  onChange={(event) =>
-                    void updateSetting("reminders.complete_sound_enabled", event.target.checked)
-                  }
-                />
-                <span>开启（默认关闭；主动完成勾选成功约 0.1 秒轻音，连续操作合并，独立于提醒音效）</span>
-              </span>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                aria-label="完成音效"
+                checked={
+                  map["reminders.complete_sound_enabled"] === true ||
+                  map["reminders.complete_sound_enabled"] === "true"
+                }
+                onChange={(event) =>
+                  void updateSetting("reminders.complete_sound_enabled", event.target.checked)
+                }
+              />
+              <span>开启完成轻音（默认关闭；完成待办约 0.1 秒轻音，独立于提醒音效）</span>
             </label>
             <div className="button-row">
               <button type="button" className="btn tiny" onClick={() => void previewCompletionSound()}>
                 试听完成音
               </button>
-              <span className="muted small">遵守系统静音，不修改系统音量；开启减少动效后声音仍遵循此独立开关，纸屑禁用。</span>
             </div>
+            <p className="field-hint">遵守系统静音，不修改系统音量；开启减少动效后声音仍遵循此开关，纸屑禁用。</p>
             {completionSoundNote ? (
               <p className="inline-status" role="status">
                 {completionSoundNote}

@@ -32,10 +32,19 @@ describe("A.2 样式回归（a1.css 为最后加载的覆盖层）", () => {
     expect(a1css).toMatch(/\.sj-tooltip\s*\{[^}]*position:\s*fixed/);
   });
 
-  it("右侧拉手悬停不改变宽度/尺寸", () => {
+  it("右侧拉手悬停不改变宽度/尺寸，背景透明且随主题色变化", () => {
     expect(a1css).toMatch(/\.dock-edge-handle > span\s*\{[^}]*width:\s*6px !important/);
+    expect(a1css).toMatch(/\.dock-edge-handle > span\s*\{[^}]*var\(--primary\)/);
     expect(a1css).toMatch(
       /\.dock-edge-handle:is\(:hover, :focus-visible, :active\) > span\s*\{[^}]*width:\s*6px !important/,
+    );
+    expect(a1css).toMatch(
+      /\.dock-edge-handle:is\(:hover, :focus-visible, :active\) > span\s*\{[^}]*background:\s*var\(--primary\)/,
+    );
+    expect(a1css).toMatch(/\.main-dock\.is-collapsed,\s*\n\.main-dock\.is-collapsed\[class\]\s*\{[^}]*background:\s*transparent !important/);
+    expect(a1css).toMatch(/\.inline-editor-body\s*\{[^}]*overflow-y:\s*auto/);
+    expect(readFileSync("src/styles/app.css", "utf8")).toContain(
+      '.field-row input:not([type="checkbox"]):not([type="radio"])',
     );
   });
 
