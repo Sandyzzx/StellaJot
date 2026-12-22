@@ -175,7 +175,6 @@ export function makeSettingsMap(map: Record<string, unknown>): SettingEntry[] {
 }
 
 export const defaultSettings: SettingEntry[] = makeSettingsMap({
-  "ai.mode": "local",
   "ocr.auto_enabled": true,
   "ocr.model_set": "PP-OCRv6Tiny",
   "ocr.model_version": "pp-ocrv6-tiny",
@@ -184,7 +183,6 @@ export const defaultSettings: SettingEntry[] = makeSettingsMap({
   "schedule.prep_enabled": false,
   "window.appearance": "system",
   "window.reduce_motion": "system",
-  "window.ai_orbit_seconds": 6,
   "data.trash_retention_days": 30,
   "data.backup_keep": 7,
 });

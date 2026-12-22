@@ -3,20 +3,13 @@ import {Icon} from "../components/Tools";
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ChangeEvent,
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
-  type SyntheticEvent,
 } from "react";
-import {
-  FactWarnings,
-  PrepCard,
-  TriageCandidateList,
-} from "../components/AgentParts";
 import { AttachmentStrip } from "../components/AttachmentStrip";
 import { ConflictBanner, type ConflictData } from "../components/ConflictBanner";
 import { ToastBanner } from "../components/ToastBanner";
@@ -24,36 +17,19 @@ import { useToast } from "../hooks/useToast";
 import { api, events, IpcError } from "../ipc/client";
 import {
   newOperationId,
-  type AiMode,
   type Attachment,
   type Draft,
   type Note,
   type NotePatch,
-  type PolishResult,
-  type PolishStyle,
-  type PrepRelated,
-  type Proposal,
-  type SourceRef,
-  type SuggestionPause,
-  type TriageCandidate,
 } from "../ipc/types";
-import {
-  copyText,
-  newRequestId,
-  sourceKindLabel,
-  styleLabel,
-  utf16ToCharOffset,
-} from "../lib/agent";
 import {
   clipboardImageName,
   errorText,
   extractImageFiles,
   isIpcCode,
-  parseJsonSafe,
   readFileAsDataUrl,
   undoOperation,
 } from "../lib/errors";
-import { formatDateTime } from "../lib/format";
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { defaultColorConfig, resolveColorDef, type ColorConfig } from "../lib/colors";
 import { ColorPicker } from "../components/ColorPicker";
@@ -61,7 +37,6 @@ import { ColorPicker } from "../components/ColorPicker";
 export interface NoteCardProps {
   noteId: string;
   standalone?: boolean;
-  aiMode?: AiMode;
   reduceMotion?: boolean;
   colorConfig?: ColorConfig;
   windowLabel?: string;
@@ -86,40 +61,6 @@ interface ConflictLatestRef {
   version: number;
 }
 
-interface TextSelection {
-  startUtf16: number;
-  endUtf16: number;
-  startChar: number;
-  endChar: number;
-  text: string;
-}
-
-type PolishPhase =
-  | { kind: "idle" }
-  | { kind: "loading"; requestId: string; selection: TextSelection; style: PolishStyle }
-  | {
-      kind: "result";
-      result: PolishResult;
-      selection: TextSelection;
-      style: PolishStyle;
-      copied?: boolean;
-      replaced?: boolean;
-    }
-  | { kind: "error"; message: string; selection: TextSelection; style: PolishStyle };
-
-interface TriagePatchView {
-  summary?: string;
-  categories?: string[];
-  candidates: TriageCandidate[];
-}
-
-interface PrepPatchView {
-  whyNow: string;
-  steps: string[];
-  draftMessage: string;
-  related: PrepRelated[];
-}
-
 const PAPER_COLORS: Array<{ value: string; label: string }> = [
   { value: "ivory", label: "暖象牙" },
   { value: "mist", label: "雾灰" },
@@ -127,51 +68,9 @@ const PAPER_COLORS: Array<{ value: string; label: string }> = [
   { value: "apricot", label: "淡杏" },
 ];
 
-const FIELD_LABELS: Record<string, string> = {
-  title: "标题",
-  body: "正文",
-  day: "归属日",
-  color: "纸色",
-  localOnly: "仅本地",
-  searchable: "可搜索",
-  planDay: "计划日",
-  dueDay: "截止日",
-  dueAt: "截止时刻",
-  remindAt: "提醒",
-  status: "状态",
-};
-
-function displayValue(value: unknown): string {
-  if (value === null || value === undefined) return "（空）";
-  if (typeof value === "boolean") return value ? "是" : "否";
-  if (typeof value === "string") return value.length > 60 ? `${value.slice(0, 60)}…` : value || "（空）";
-  if (typeof value === "number") return String(value);
-  return JSON.stringify(value);
-}
-
-function patchFieldBefore(note: Note, key: string): unknown {
-  switch (key) {
-    case "title":
-      return note.title;
-    case "body":
-      return note.body;
-    case "day":
-      return note.day;
-    case "color":
-      return note.color;
-    case "localOnly":
-      return note.localOnly;
-    case "searchable":
-      return note.searchable;
-    default:
-      return undefined;
-  }
-}
-
 export function NoteCard({
   noteId,
   standalone = false,
-  aiMode = "local",
   windowLabel,
   colorConfig,
   onClose,
@@ -188,22 +87,11 @@ export function NoteCard({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
-  const [proposals, setProposals] = useState<Proposal[]>([]);
-  const [proposalOpen, setProposalOpen] = useState(false);
   const [conflict, setConflict] = useState<ConflictData | null>(null);
   const [conflictBusy, setConflictBusy] = useState(false);
   const [pinned, setPinned] = useState(false);
   const [composeTick, setComposeTick] = useState(0);
   const [busyAction, setBusyAction] = useState(false);
-  const [selection, setSelection] = useState<TextSelection | null>(null);
-  const [polish, setPolish] = useState<PolishPhase>({ kind: "idle" });
-  const [showCompare, setShowCompare] = useState(false);
-  const [triageSelections, setTriageSelections] = useState<Record<string, number[]>>({});
-  const [pauses, setPauses] = useState<SuggestionPause[]>([]);
-  const [copiedDraftId, setCopiedDraftId] = useState<string | null>(null);
-  const [sourcePreview, setSourcePreview] = useState<{ dataUrl: string; relPath: string } | null>(
-    null,
-  );
   const [reading, setReading] = useState(false);
   const [hasDraft, setHasDraft] = useState(false);
   const [lastSavedOpId, setLastSavedOpId] = useState<string | null>(null);
@@ -214,7 +102,6 @@ export function NoteCard({
   const noteRef = useRef<Note | null>(null);
   const titleRef = useRef("");
   const bodyRef = useRef("");
-  const aiModeRef = useRef(aiMode);
   const dirtyRef = useRef(false);
   const composingRef = useRef(false);
   const compositionDeferRef = useRef<DockDeferHandle | null>(null);
@@ -226,17 +113,6 @@ export function NoteCard({
   const conflictRef = useRef<ConflictData | null>(null);
   const conflictLatestRef = useRef<ConflictLatestRef | null>(null);
   const lastSavedRef = useRef<{ title: string; body: string; version: number } | null>(null);
-  const polishRef = useRef<PolishPhase>({ kind: "idle" });
-  const polishSeqRef = useRef(0);
-  const cancelledPolishRef = useRef<Set<string>>(new Set());
-
-  aiModeRef.current = aiMode;
-
-  const setPolishBoth = useCallback((next: PolishPhase) => {
-    polishRef.current = next;
-    setPolish(next);
-  }, []);
-
   const clearTimers = useCallback(() => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
@@ -283,27 +159,6 @@ export function NoteCard({
     }
   }, []);
 
-  const refreshProposals = useCallback(async () => {
-    if (aiModeRef.current === "local") {
-      setProposals([]);
-      setProposalOpen(false);
-      setPauses([]);
-      return;
-    }
-    try {
-      const list = await api.listProposals("pending", "note", activeIdRef.current);
-      setProposals(list);
-    } catch {
-      setProposals([]);
-    }
-    try {
-      const pauseList = await api.getAssistantPauses();
-      setPauses(pauseList);
-    } catch {
-      setPauses([]);
-    }
-  }, []);
-
   const deleting = useRef(false);
   const closedDeleted = useRef(false);
   const closeHost = useRef({standalone,onClose,onDeleted});
@@ -333,12 +188,6 @@ export function NoteCard({
         setConflict(null);
         conflictRef.current = null;
         conflictLatestRef.current = null;
-        polishSeqRef.current += 1;
-        polishRef.current = { kind: "idle" };
-        setPolish({ kind: "idle" });
-        setSelection(null);
-        setShowCompare(false);
-        setTriageSelections({});
         setReading(false);
         setLastSavedOpId(null);
         draftRef.current = null;
@@ -360,12 +209,11 @@ export function NoteCard({
           // 草稿读取失败时使用已保存正文
         }
         await refreshAttachments();
-        await refreshProposals();
       } catch (err) {
         if (activeIdRef.current === id) setLoadError(errorText(err));
       }
     },
-    [applyLoadedNote, closeDeleted, refreshAttachments, refreshProposals],
+    [applyLoadedNote, closeDeleted, refreshAttachments],
   );
 
   useEffect(() => {
@@ -397,21 +245,6 @@ export function NoteCard({
           if (alive) void refreshAttachments();
         });
         unlisteners.push(u2);
-        const u3 = await events.onProposalChanged(() => {
-          if (alive) void refreshProposals();
-        });
-        unlisteners.push(u3);
-        const u4 = await events.onPolicyChanged(() => {
-          if (alive) {
-            if (aiModeRef.current === "local") {
-              setProposals([]);
-              setProposalOpen(false);
-            } else {
-              void refreshProposals();
-            }
-          }
-        });
-        unlisteners.push(u4);
       } catch {
         // 浏览器预览/测试环境无事件总线时忽略
       }
@@ -421,31 +254,7 @@ export function NoteCard({
       alive = false;
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [applyLoadedNote, closeDeleted, refreshAttachments, refreshProposals]);
-
-  // 模式降级：切至纯本地立即隐藏提案槽、选区润色与待查看建议展示，并取消在途润色请求。
-  const previousAiModeRef = useRef(aiMode);
-  useEffect(() => {
-    if (previousAiModeRef.current === aiMode) return;
-    previousAiModeRef.current = aiMode;
-    if (aiMode === "local") {
-      setProposals([]);
-      setProposalOpen(false);
-      setPauses([]);
-      setSelection(null);
-      setShowCompare(false);
-      const phase = polishRef.current;
-      if (phase.kind === "loading") {
-        cancelledPolishRef.current.add(phase.requestId);
-        void api.cancelAgentRequest(phase.requestId).catch(() => undefined);
-      }
-      polishSeqRef.current += 1;
-      polishRef.current = { kind: "idle" };
-      setPolish({ kind: "idle" });
-    } else {
-      void refreshProposals();
-    }
-  }, [aiMode, refreshProposals]);
+  }, [applyLoadedNote, closeDeleted, refreshAttachments]);
 
   const setConflictState = useCallback(
     (data: ConflictData, latest: ConflictLatestRef | null) => {
@@ -628,7 +437,6 @@ export function NoteCard({
     if (conflictRef.current) return;
     void persistDraftRef.current(true).finally(() => {
       setReading(true);
-      setSelection(null);
     });
   }, []);
 
@@ -983,301 +791,6 @@ export function NoteCard({
     [setConflictState, show],
   );
 
-  // ---------------------------------------------------------------- WP-04 选区短句润色
-
-  const clearPolish = useCallback(() => {
-    polishSeqRef.current += 1;
-    setPolishBoth({ kind: "idle" });
-    setSelection(null);
-    setShowCompare(false);
-  }, [setPolishBoth]);
-
-  const handleBodySelect = (event: SyntheticEvent<HTMLTextAreaElement>) => {
-    if (aiModeRef.current === "local") return;
-    const element = event.currentTarget;
-    const start = element.selectionStart ?? 0;
-    const end = element.selectionEnd ?? 0;
-    if (end <= start) {
-      if (polishRef.current.kind === "idle") setSelection(null);
-      return;
-    }
-    const value = element.value;
-    const text = value.slice(start, end);
-    if (!text.trim()) {
-      setSelection(null);
-      return;
-    }
-    setSelection({
-      startUtf16: start,
-      endUtf16: end,
-      startChar: utf16ToCharOffset(value, start),
-      endChar: utf16ToCharOffset(value, end),
-      text,
-    });
-  };
-
-  const runSelectionPolish = useCallback(
-    async (target: TextSelection, style: PolishStyle) => {
-      if (dirtyRef.current) await saveNowRef.current(false);
-      const current = noteRef.current;
-      if (!current || dirtyRef.current || conflictRef.current || current.localOnly || aiModeRef.current === "local") return;
-      const requestId = newRequestId();
-      const seq = (polishSeqRef.current += 1);
-      setPolishBoth({ kind: "loading", requestId, selection: target, style });
-      setShowCompare(false);
-      try {
-        const result = await api.agentPolish({
-          requestId,
-          trigger: "explicit",
-          task: "polish",
-          text: target.text,
-          style,
-          noteId: current.id,
-          baseVersion: current.version,
-          selectionStart: target.startChar,
-          selectionEnd: target.endChar,
-          origin: "note_card",
-        });
-        if (seq !== polishSeqRef.current || cancelledPolishRef.current.has(requestId)) return;
-        if (result.status === "ok" && result.polish) {
-          setPolishBoth({ kind: "result", result: result.polish, selection: target, style });
-        } else {
-          setPolishBoth({
-            kind: "error",
-            message: result.message ?? "原文已保留，暂时无法处理",
-            selection: target,
-            style,
-          });
-        }
-      } catch (err) {
-        if (seq !== polishSeqRef.current || cancelledPolishRef.current.has(requestId)) return;
-        setPolishBoth({
-          kind: "error",
-          message: isIpcCode(err, "REQUEST_CANCELLED") ? "请求已取消，原文已保留。" : errorText(err),
-          selection: target,
-          style,
-        });
-      }
-    },
-    [setPolishBoth],
-  );
-
-  const cancelSelectionPolish = () => {
-    const phase = polishRef.current;
-    if (phase.kind === "loading") {
-      cancelledPolishRef.current.add(phase.requestId);
-      void api.cancelAgentRequest(phase.requestId).catch(() => undefined);
-      polishSeqRef.current += 1;
-      setPolishBoth({
-        kind: "error",
-        message: "请求已取消，原文已保留。",
-        selection: phase.selection,
-        style: phase.style,
-      });
-    } else {
-      clearPolish();
-    }
-  };
-
-  const handleCopyPolish = async () => {
-    const phase = polishRef.current;
-    if (phase.kind !== "result") return;
-    const copied = await copyText(phase.result.polished);
-    if (!copied) {
-      show("剪贴板不可用，请手动选择文字复制", { tone: "error" });
-      return;
-    }
-    setPolishBoth({ ...phase, copied: true });
-    show("已复制润色稿", { tone: "success", durationMs: 2000 });
-  };
-
-  const handleReplacePolish = async () => {
-    const phase = polishRef.current;
-    const current = noteRef.current;
-    if (phase.kind !== "result" || !current || !phase.result.target) return;
-    const value = bodyRef.current;
-    const last = lastSavedRef.current;
-    const valid =
-      current.version === phase.result.target.baseVersion &&
-      last?.version === phase.result.target.baseVersion &&
-      last?.body === value &&
-      value.slice(phase.selection.startUtf16, phase.selection.endUtf16) === phase.result.original;
-    if (!valid || conflictRef.current) {
-      show("正文或版本已变化，旧建议仅供对比/复制，不能直接覆盖", { tone: "error" });
-      return;
-    }
-    if (busyAction) return;
-    setBusyAction(true);
-    try {
-      clearTimers();
-      await saveChainRef.current.catch(() => undefined);
-      const baseVersion = phase.result.target.baseVersion;
-      const newBody =
-        value.slice(0, phase.selection.startUtf16) +
-        phase.result.polished +
-        value.slice(phase.selection.endUtf16);
-      const opId = newOperationId();
-      try {
-        const updated = await api.updateNote(opId, current.id, baseVersion, { body: newBody });
-        noteRef.current = updated;
-        setNote(updated);
-        bodyRef.current = updated.body;
-        setBody(updated.body);
-        lastSavedRef.current = {
-          title: updated.title,
-          body: updated.body,
-          version: updated.version,
-        };
-        dirtyRef.current = false;
-        setSaveState("saved");
-        setSaveError(null);
-        setPolishBoth({ ...phase, replaced: true });
-        show("已替换原文", {
-          tone: "success",
-          action: {
-            label: "撤销",
-            onClick: async () => {
-              try {
-                await undoOperation(opId);
-                dismiss();
-                await loadNote(activeIdRef.current);
-                show("已撤销替换", { tone: "success", durationMs: 2000 });
-              } catch (err) {
-                dismiss();
-                await handleUndoFailure(err);
-              }
-            },
-          },
-        });
-      } catch (err) {
-        if (err instanceof IpcError && err.code === "VERSION_CONFLICT") {
-          let latest: Note | null = null;
-          try {
-            latest = await api.getNote(current.id);
-          } catch {
-            latest = null;
-          }
-          const latestVersion = err.currentVersion ?? latest?.version ?? current.version + 1;
-          setConflictState(
-            {
-              localTitle: titleRef.current,
-              localBody: bodyRef.current,
-              latestTitle: latest?.title ?? "",
-              latestBody: latest?.body ?? "",
-              latestVersion,
-              reason: `替换润色稿时检测到新版本（当前 v${latestVersion}），已保留你的当前输入，可对比或复制建议。`,
-            },
-            latest ? { title: latest.title, body: latest.body, version: latest.version } : null,
-          );
-          show("正文已在其他窗口变化，不能直接覆盖，仅可对比或复制", { tone: "error" });
-        } else {
-          show("替换原文失败，正文未改动", { tone: "error", detail: errorText(err) });
-        }
-      }
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  // ---------------------------------------------------------------- WP-04 提案槽：分拣 / 前置
-
-  const handleAdoptTriageProposal = async (proposal: Proposal, selected: number[]) => {
-    if (selected.length === 0) {
-      show("请至少勾选一项候选", { tone: "info" });
-      return;
-    }
-    const opId = newOperationId();
-    try {
-      await saveChainRef.current.catch(() => undefined);
-      const adopted = await api.adoptTriageCandidates(
-        opId,
-        proposal.id,
-        proposal.baseVersion,
-        selected,
-      );
-      await refreshProposals();
-      show(
-        `已采纳 ${adopted.items.length} 项${
-          adopted.skippedDuplicates > 0 ? `（跳过重复 ${adopted.skippedDuplicates} 项）` : ""
-        }`,
-        {
-          tone: "success",
-          action: {
-            label: "撤销",
-            onClick: async () => {
-              try {
-                await undoOperation(opId);
-                dismiss();
-                await refreshProposals();
-              } catch (err) {
-                dismiss();
-                await handleUndoFailure(err);
-              }
-            },
-          },
-        },
-      );
-    } catch (err) {
-      show("采纳建议失败", { tone: "error", detail: errorText(err) });
-      if (isIpcCode(err, "VERSION_CONFLICT")) await refreshProposals();
-    }
-  };
-
-  const handleResumeSuggestions = async (kind: string) => {
-    try {
-      const list = await api.resumeAssistantSuggestions(kind);
-      setPauses(list);
-      show("已恢复该类主动建议", { tone: "success", durationMs: 2000 });
-    } catch (err) {
-      show("恢复失败", { tone: "error", detail: errorText(err) });
-    }
-  };
-
-  const handleCopyPrepHint = async (proposalId: string, draft: string) => {
-    const copied = await copyText(draft);
-    if (!copied) {
-      show("剪贴板不可用，请手动选择文字复制", { tone: "error" });
-      return;
-    }
-    setCopiedDraftId(proposalId);
-    show("已复制沟通草稿", { tone: "success", durationMs: 2000 });
-  };
-
-  // 提案来源回跳：便签打开对应窗口、待办定位所属便签、截图读取受控原图预览。
-  const handleOpenProposalSource = async (sourceKind: string, sourceId: string) => {
-    try {
-      if (sourceKind === "note") {
-        if (sourceId === activeIdRef.current) {
-          show("来源就是当前便签", { tone: "info", durationMs: 1800 });
-          return;
-        }
-        await api.openNoteWindow(sourceId, false);
-        return;
-      }
-      if (sourceKind === "item") {
-        const item = await api.getItem(sourceId);
-        if (item.noteId) {
-          if (item.noteId === activeIdRef.current) {
-            show("来源待办属于当前便签", { tone: "info", durationMs: 1800 });
-          } else {
-            await api.openNoteWindow(item.noteId, false);
-          }
-        } else {
-          show(`来源是独立待办：${item.title}`, { tone: "info" });
-        }
-        return;
-      }
-      if (sourceKind === "attachment") {
-        const preview = await api.readAttachmentPreview(sourceId);
-        setSourcePreview({ dataUrl: preview.dataUrl, relPath: preview.relPath });
-        return;
-      }
-      show("该来源类型暂不支持回跳", { tone: "info" });
-    } catch (err) {
-      show("打开来源失败", { tone: "error", detail: errorText(err) });
-    }
-  };
-
   const handleDelete = async () => {
     const current = noteRef.current;
     if (!current || busyAction) return;
@@ -1451,144 +964,6 @@ export function NoteCard({
     }
   };
 
-  const handleAcceptProposal = async (proposal: Proposal) => {
-    const opId = newOperationId();
-    try {
-      await saveChainRef.current.catch(() => undefined);
-      await api.acceptProposal(opId, proposal.id, proposal.baseVersion);
-      await refreshProposals();
-      await loadNote(activeIdRef.current);
-      show("已采纳建议", {
-        tone: "success",
-        action: {
-          label: "撤销",
-          onClick: async () => {
-            try {
-              await undoOperation(opId);
-              dismiss();
-              await loadNote(activeIdRef.current);
-            } catch (err) {
-              dismiss();
-              await handleUndoFailure(err);
-            }
-          },
-        },
-      });
-    } catch (err) {
-      if (isIpcCode(err, "VERSION_CONFLICT")) {
-        let latest: Note | null = null;
-        try {
-          latest = await api.getNote(activeIdRef.current);
-        } catch {
-          latest = null;
-        }
-        const latestVersion = err instanceof IpcError ? err.currentVersion ?? latest?.version ?? 1 : 1;
-        setConflictState(
-          {
-            localTitle: titleRef.current,
-            localBody: bodyRef.current,
-            latestTitle: latest?.title ?? "",
-            latestBody: latest?.body ?? "",
-            latestVersion,
-            reason: `采纳建议时版本已变化（当前 v${latestVersion}）。`,
-          },
-          latest ? { title: latest.title, body: latest.body, version: latest.version } : null,
-        );
-      } else {
-        show("采纳建议失败", { tone: "error", detail: errorText(err) });
-      }
-    }
-  };
-
-  const handleIgnoreProposal = async (proposal: Proposal) => {
-    try {
-      await api.ignoreProposal(newOperationId(), proposal.id, proposal.baseVersion);
-      await refreshProposals();
-      const pauseKind =
-        proposal.kind === "triage" || proposal.kind === "prep" ? proposal.kind : null;
-      if (pauseKind) {
-        let paused = false;
-        try {
-          const list = await api.getAssistantPauses();
-          setPauses(list);
-          paused = list.some((pause) => pause.kind === pauseKind && pause.paused);
-        } catch {
-          paused = false;
-        }
-        if (paused) {
-          show("已忽略；同类主动建议连续忽略 3 次，已暂缓 7 天", {
-            tone: "info",
-            detail: "可在提案槽中手动恢复",
-          });
-        }
-      }
-    } catch (err) {
-      show("忽略建议失败", { tone: "error", detail: errorText(err) });
-    }
-  };
-
-  const proposalRows = useMemo(
-    () =>
-      proposals.map((proposal) => {
-        const patch = parseJsonSafe<Record<string, unknown>>(proposal.patchJson, {});
-        let triage: TriagePatchView | null = null;
-        let prep: PrepPatchView | null = null;
-        if (proposal.kind === "triage") {
-          const rawCandidates = Array.isArray(patch.candidates) ? patch.candidates : [];
-          const candidates = rawCandidates.filter(
-            (item): item is TriageCandidate =>
-              typeof item === "object" && item !== null && typeof (item as TriageCandidate).title === "string",
-          );
-          triage = {
-            summary: typeof patch.summary === "string" ? patch.summary : undefined,
-            categories: Array.isArray(patch.categories)
-              ? patch.categories.filter((value): value is string => typeof value === "string")
-              : [],
-            candidates,
-          };
-        } else if (proposal.kind === "prep") {
-          prep = {
-            whyNow: typeof patch.whyNow === "string" ? patch.whyNow : "建议提前准备",
-            steps: Array.isArray(patch.steps)
-              ? patch.steps.filter((value): value is string => typeof value === "string")
-              : [],
-            draftMessage: typeof patch.draftMessage === "string" ? patch.draftMessage : "",
-            related: Array.isArray(patch.related)
-              ? (patch.related.filter(
-                  (item) =>
-                    typeof item === "object" &&
-                    item !== null &&
-                    typeof (item as PrepRelated).title === "string",
-                ) as PrepRelated[])
-              : [],
-          };
-        }
-        const fields =
-          triage || prep
-            ? []
-            : Object.entries(patch).map(([key, value]) => ({
-                key,
-                label: FIELD_LABELS[key] ?? key,
-                before: displayValue(note ? patchFieldBefore(note, key) : undefined),
-                after: displayValue(value),
-              }));
-        const parsedSources = parseJsonSafe<unknown>(proposal.sourcesJson, []);
-        const sources: SourceRef[] = Array.isArray(parsedSources)
-          ? parsedSources.filter(
-              (entry): entry is SourceRef =>
-                typeof entry === "object" &&
-                entry !== null &&
-                typeof (entry as SourceRef).kind === "string" &&
-                typeof (entry as SourceRef).id === "string",
-            )
-          : [];
-        return { proposal, fields, triage, prep, sources };
-      }),
-    [note, proposals],
-  );
-
-  const activePauses = useMemo(() => pauses.filter((pause) => pause.paused), [pauses]);
-
   const statusText =
     saveState === "saving"
       ? "正在保存…"
@@ -1625,17 +1000,6 @@ export function NoteCard({
   }
 
   const paper = PAPER_COLORS.some((item) => item.value === note.color) ? note.color : "ivory";
-
-  // 选区锚点校验：正文版本、已保存正文与选区原文任一变化后，旧润色稿只能对比/复制，不能直接覆盖。
-  const polishAnchorValid = (() => {
-    if (polish.kind !== "result") return false;
-    const target = polish.result.target;
-    if (!target) return false;
-    if (note.version !== target.baseVersion) return false;
-    const last = lastSavedRef.current;
-    if (!last || last.version !== target.baseVersion || last.body !== body) return false;
-    return body.slice(polish.selection.startUtf16, polish.selection.endUtf16) === polish.result.original;
-  })();
 
   return (
     <article
@@ -1813,7 +1177,6 @@ export function NoteCard({
           rows={Math.min(14, Math.max(3, body.split("\n").length + 1))}
           onChange={handleBodyChange}
           onKeyDown={handleBodyKeyDown}
-          onSelect={handleBodySelect}
           onBlur={flushOnBlur}
           onCompositionStart={() => {
             composingRef.current = true;
@@ -1830,142 +1193,6 @@ export function NoteCard({
           }}
         />
       )}
-
-      {aiMode !== "local" ? (
-        <div className="polish-area">
-          {selection && polish.kind === "idle" && !conflict && !note.localOnly ? (
-            <div className="polish-bar" role="toolbar" aria-label="选区润色">
-              <button
-                type="button"
-                className="btn tiny ai-btn"
-                onClick={() => void runSelectionPolish(selection, "natural")}
-              >
-                ✦ 润色
-              </button>
-              <button type="button" className="btn tiny ai-btn" onClick={()=>void runSelectionPolish(selection,"translate")}>翻译</button>
-              <span className="muted small">
-                已选 {selection.text.length} 字 · 仅发送选中短句，不含整篇便签
-              </span>
-              <button type="button" className="link-btn" onClick={() => setSelection(null)}>
-                取消选择
-              </button>
-            </div>
-          ) : null}
-
-          {polish.kind !== "idle" ? (
-            <section className="polish-panel" aria-label="选区润色面板">
-              <header className="polish-panel-head">
-                <span className="ai-tag">✦ {polish.style==="translate"?"选区翻译":"选区润色"}</span>
-                <span className="muted small">仅发送选中短句与风格，绝不附带整篇便签</span>
-                <div className="polish-style-row" role="group" aria-label="润色风格">
-                  {(["natural", "concise", "polite"] as const).map((style) => (
-                    <button
-                      key={style}
-                      type="button"
-                      className={`chip ${polish.style === style ? "active" : ""}`}
-                      aria-pressed={polish.style === style}
-                      disabled={polish.kind === "loading"}
-                      onClick={() => void runSelectionPolish(polish.selection, style)}
-                    >
-                      {styleLabel(style)}
-                    </button>
-                  ))}
-                </div>
-              </header>
-
-              {polish.kind === "loading" ? (
-                <div className="polish-loading" role="status">
-                  <span>{polish.style==="translate"?"正在翻译":"正在润色"} · 原文已保留</span>
-                  <button type="button" className="btn tiny" onClick={cancelSelectionPolish}>
-                    取消
-                  </button>
-                </div>
-              ) : null}
-
-              {polish.kind === "error" ? (
-                <div className="agent-failure" role="alert">
-                  <p className="agent-failure-title">原文已保留，暂时无法处理</p>
-                  <p className="agent-failure-reason">{polish.message}</p>
-                  <div className="ai-notice-actions">
-                    <button
-                      type="button"
-                      className="btn tiny primary"
-                      onClick={() => void runSelectionPolish(polish.selection, polish.style)}
-                    >
-                      重试
-                    </button>
-                    <button type="button" className="btn tiny" onClick={clearPolish}>
-                      关闭
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-
-              {polish.kind === "result" ? (
-                <>
-                  <p className="polish-output" data-testid="note-polish-text">
-                    {polish.result.polished}
-                  </p>
-                  {showCompare ? (
-                    <div className="polish-compare" aria-label="润色对比">
-                      <div>
-                        <h5>原文</h5>
-                        <p>{polish.result.original}</p>
-                      </div>
-                      <div>
-                        <h5>建议稿</h5>
-                        <p>{polish.result.polished}</p>
-                      </div>
-                    </div>
-                  ) : null}
-                  <FactWarnings warnings={polish.result.factWarnings} />
-                  <div className="polish-actions">
-                    <button
-                      type="button"
-                      className="btn tiny primary"
-                      onClick={() => void handleCopyPolish()}
-                    >
-                      {polish.copied ? "已复制" : "复制"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      aria-pressed={showCompare}
-                      onClick={() => setShowCompare((value) => !value)}
-                    >
-                      对比
-                    </button>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      disabled={polish.replaced || !polishAnchorValid || busyAction}
-                      onClick={() => void handleReplacePolish()}
-                    >
-                      替换原文
-                    </button>
-                    <button type="button" className="btn tiny" onClick={clearPolish}>
-                      关闭
-                    </button>
-                  </div>
-                  {polish.replaced ? (
-                    <p className="inline-status" role="status">
-                      已替换原文，4 秒内可撤销。
-                    </p>
-                  ) : !polishAnchorValid ? (
-                    <p className="polish-stale" role="status">
-                      正文或版本已变化，旧建议仅供对比/复制，不能直接覆盖。
-                    </p>
-                  ) : (
-                    <p className="field-hint">
-                      替换前会校验正文版本与选区；替换后 4 秒内可撤销，不覆盖则仅供复制。
-                    </p>
-                  )}
-                </>
-              ) : null}
-            </section>
-          ) : null}
-        </div>
-      ) : null}
 
       <div className="note-attach-toolbar composer-tools">
         <div className="shot-split">
@@ -2042,211 +1269,7 @@ export function NoteCard({
         </div>
       ) : null}
 
-      <AttachmentStrip
-        attachments={attachments}
-        onRefresh={refreshAttachments}
-        aiMode={aiMode}
-        noteId={activeId}
-        onProposalCreated={refreshProposals}
-      />
-
-      {aiMode !== "local" && (proposals.length > 0 || activePauses.length > 0) ? (
-        <section className="proposal-slot" aria-label="待查看建议">
-          <button
-            type="button"
-            className="proposal-bar"
-            aria-expanded={proposalOpen}
-            onClick={() => setProposalOpen((open) => !open)}
-          >
-            <span>
-              {proposals.length > 0
-                ? `建议 · ${proposals.length} 条待查看${
-                    proposals[0]?.reason ? `：${proposals[0].reason}` : ""
-                  }`
-                : "建议 · 同类主动建议已暂缓 7 天"}
-            </span>
-            <span>{proposalOpen ? "收起" : "展开"}</span>
-          </button>
-          {proposalOpen ? (
-            <div className="proposal-list">
-              {activePauses.map((pause) => (
-                <div key={pause.kind} className="pause-notice" role="status">
-                  <span>
-                    {pause.kind === "triage" ? "分拣" : "准备"}类主动建议已连续忽略 3 次，暂缓
-                    7 天（至 {formatDateTime(pause.pausedUntil)}）
-                  </span>
-                  <button
-                    type="button"
-                    className="btn tiny"
-                    onClick={() => void handleResumeSuggestions(pause.kind)}
-                  >
-                    恢复
-                  </button>
-                </div>
-              ))}
-              {proposalRows.map(({ proposal, fields, triage, prep, sources }) => {
-                const triageSelected =
-                  triageSelections[proposal.id] ?? triage?.candidates.map((_, index) => index) ?? [];
-                return (
-                  <article key={proposal.id} className="proposal-card">
-                    <p className="proposal-reason">
-                      <span className="ai-tag">
-                        {triage ? "分拣建议" : prep ? "准备建议" : "建议"}
-                      </span>
-                      {proposal.reason || "助手建议的修改"}
-                    </p>
-                    {triage ? (
-                      <>
-                        <TriageCandidateList
-                          candidates={triage.candidates}
-                          selected={triageSelected}
-                          onToggle={(index) =>
-                            setTriageSelections((previous) => ({
-                              ...previous,
-                              [proposal.id]: triageSelected.includes(index)
-                                ? triageSelected.filter((value) => value !== index)
-                                : [...triageSelected, index],
-                            }))
-                          }
-                        />
-                        {sources.length > 0 ? (
-                          <div className="proposal-sources" aria-label="提案来源">
-                            <span className="muted small">来源原件：</span>
-                            {sources.map((source) => (
-                              <button
-                                key={`${source.kind}:${source.id}`}
-                                type="button"
-                                className="link-btn"
-                                onClick={() => void handleOpenProposalSource(source.kind, source.id)}
-                              >
-                                查看来源（{sourceKindLabel(source.kind)}）
-                              </button>
-                            ))}
-                          </div>
-                        ) : null}
-                        <div className="proposal-actions">
-                          <button
-                            type="button"
-                            className="btn tiny primary"
-                            disabled={triage.candidates.length === 0 || triageSelected.length === 0}
-                            onClick={() => void handleAdoptTriageProposal(proposal, triageSelected)}
-                          >
-                            采纳所选
-                          </button>
-                          <button
-                            type="button"
-                            className="btn tiny"
-                            onClick={() => void handleIgnoreProposal(proposal)}
-                          >
-                            忽略
-                          </button>
-                        </div>
-                      </>
-                    ) : prep ? (
-                      <>
-                        <PrepCard
-                          prep={{
-                            itemId: "",
-                            proposalId: proposal.id,
-                            proposalBaseVersion: proposal.baseVersion,
-                            whyNow: prep.whyNow,
-                            steps: prep.steps,
-                            draftMessage: prep.draftMessage,
-                            related: prep.related,
-                            deduplicated: false,
-                          }}
-                          onCopyDraft={(draft) => void handleCopyPrepHint(proposal.id, draft)}
-                          copied={copiedDraftId === proposal.id}
-                          onOpenSource={(related) =>
-                            void handleOpenProposalSource(related.sourceKind, related.sourceId)
-                          }
-                        />
-                        <div className="proposal-actions">
-                          <button
-                            type="button"
-                            className="btn tiny primary"
-                            onClick={() => void handleAcceptProposal(proposal)}
-                          >
-                            采纳
-                          </button>
-                          <button
-                            type="button"
-                            className="btn tiny"
-                            onClick={() => void handleIgnoreProposal(proposal)}
-                          >
-                            忽略
-                          </button>
-                        </div>
-                      </>
-                    ) : (
-                      <>
-                        {fields.length > 0 ? (
-                          <ul className="proposal-diff">
-                            {fields.map((field) => (
-                              <li key={field.key}>
-                                <span className="diff-field">{field.label}</span>
-                                <span className="diff-before">{field.before}</span>
-                                <span className="diff-arrow" aria-hidden="true">
-                                  →
-                                </span>
-                                <span className="diff-after">{field.after}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <p className="muted small">无字段差异</p>
-                        )}
-                        <div className="proposal-actions">
-                          <button
-                            type="button"
-                            className="btn tiny primary"
-                            onClick={() => void handleAcceptProposal(proposal)}
-                          >
-                            采纳
-                          </button>
-                          <button
-                            type="button"
-                            className="btn tiny"
-                            onClick={() => void handleIgnoreProposal(proposal)}
-                          >
-                            忽略
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
-          ) : null}
-        </section>
-      ) : null}
-
-      {sourcePreview ? (
-        <div
-          className="modal-backdrop"
-          role="presentation"
-          onClick={() => setSourcePreview(null)}
-        >
-          <section
-            className="modal image-preview-modal"
-            role="dialog"
-            aria-label="来源截图预览"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <header className="modal-head">
-              <div>
-                <strong>来源截图</strong>
-                <span className="muted"> · {sourcePreview.relPath}</span>
-              </div>
-              <button type="button" className="btn tiny" onClick={() => setSourcePreview(null)}>
-                关闭
-              </button>
-            </header>
-            <img className="preview-image" src={sourcePreview.dataUrl} alt="来源截图原图" />
-          </section>
-        </div>
-      ) : null}
+      <AttachmentStrip attachments={attachments} onRefresh={refreshAttachments} />
 
       {toast ? (
         <div className="toast-wrap">

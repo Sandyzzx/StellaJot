@@ -3,19 +3,14 @@
 //! 提供三件收尾能力：
 //! 1. 每日首次持久化变更后的自动一致性备份（v1.2 §8.2），单日最多 1 次，遵守 `data.backup_keep`；
 //! 2. 启动自检后的温和回收站到期清理（`purge_trash(purge_all = false)`）；
-//! 3. 本地到期提醒调度：合并所有到期/错过的提醒并按 `(item_id, remind_at)` 去重，
-//!    用户提醒完全独立于助手静默时段（21:00–08:30 照常触发）。
+//! 3. 本地到期提醒调度：合并所有到期/错过的提醒并按 `(item_id, remind_at)` 去重。
 //!
 //! 所有入口都接受显式 `now_ms`，便于确定性单元测试；生产环境由 `AppState` 在后台线程中驱动。
-
-use std::sync::Arc;
 
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::agent::types::{AgentTaskInput};
-use crate::agent::{AgentService, AgentTask};
 use crate::error::{ApiError, Result};
 use crate::storage::models::{
     item_from_row, BackupReport, DomainEvent, DomainEventName, Item, ItemStatus, PurgeReport,
@@ -23,9 +18,7 @@ use crate::storage::models::{
 };
 use crate::storage::policy::invalidate_pending_proposals_for_target;
 use crate::storage::writer::{fetch_item, sync_item_doc};
-use crate::storage::{
-    read_setting_bool, read_setting_i64, read_setting_string, record_history, Database,
-};
+use crate::storage::{read_setting_i64, read_setting_string, record_history, Database};
 use crate::util::{local_date, now_ms as system_now_ms, parse_tz, DEFAULT_TZ};
 
 /// 自动备份“最近一次执行日期（本地日历 YYYY-MM-DD）”设置键。
@@ -664,57 +657,6 @@ pub fn trash_retention_days(db: &Database) -> Result<i64> {
     db.with_conn(|conn| read_setting_i64(conn, "data.trash_retention_days", 30))
 }
 
-// ---------------------------------------------------------------- 智能模式 OCR 自动分拣挂接
-
-/// 是否满足“OCR 写回后自动分拣”的前置设置：`ai.mode == "smart"` 且 `ai.auto_scope.ocr_text == true`。
-/// 其余门控（静默时段、每日上限、并发 1、暂停、仅本地、Key）仍由 `AgentService` 统一执行。
-pub fn auto_triage_after_ocr_enabled(db: &Database) -> Result<bool> {
-    db.with_conn(|conn| {
-        let mode = read_setting_string(conn, "ai.mode", "local")?;
-        if mode != "smart" {
-            return Ok(false);
-        }
-        let scope = read_setting_bool(conn, "ai.auto_scope.ocr_text", false)?;
-        if !scope {
-            return Ok(false);
-        }
-        // 未配置凭据引用时门控必然拒绝，直接不创建后台线程（仍属于 0 调用）。
-        let key_ref = read_setting_string(conn, "ai.key_ref", "")?;
-        Ok(!key_ref.trim().is_empty())
-    })
-}
-
-/// OCR 结果写回成功后调用：满足设置时在后台线程非阻塞触发一次 `agent_triage(trigger="auto")`，
-/// 仅携带 `attachmentId`（只发送 OCR 文字，绝不含原图），完整经过门控与预算。
-/// 返回是否已派生后台任务（便于测试/诊断）。
-pub fn maybe_spawn_auto_triage_for_ocr(
-    db: &Arc<Database>,
-    agent: &Arc<AgentService>,
-    attachment_id: &str,
-) -> bool {
-    let enabled = auto_triage_after_ocr_enabled(db).unwrap_or(false);
-    if !enabled {
-        return false;
-    }
-    let db = db.clone();
-    let agent = agent.clone();
-    let attachment_id = attachment_id.to_string();
-    std::thread::Builder::new()
-        .name("stellajot-auto-triage".to_string())
-        .spawn(move || {
-            let input = AgentTaskInput {
-                request_id: Some(format!("auto-ocr-{}", uuid::Uuid::new_v4())),
-                trigger: Some("auto".to_string()),
-                attachment_id: Some(attachment_id),
-                origin: Some("ocr_auto".to_string()),
-                ..Default::default()
-            };
-            // 门控拒绝（静默时段/预算/暂停/未授权/仅本地/无 Key）时静默跳过，不影响本地结果。
-            let _ = agent.run_task(&db, AgentTask::Triage, &input);
-        })
-        .is_ok()
-}
-
 /// 供诊断/测试使用的当前时刻。
 pub fn current_ms() -> i64 {
     system_now_ms()
@@ -755,43 +697,7 @@ pub fn read_setting_value(db: &Database, key: &str) -> Result<Option<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::MemoryCredentialStore;
     use tempfile::tempdir;
-
-    #[test]
-    fn auto_triage_after_ocr_requires_smart_mode_scope_and_key_ref() {
-        let dir = tempdir().unwrap();
-        let db = Database::open(dir.path().join("t.db"), dir.path()).unwrap();
-        // 默认纯本地：关闭。
-        assert!(!auto_triage_after_ocr_enabled(&db).unwrap());
-        // 智能模式但未授权 OCR 文本：关闭。
-        db.set_ai_mode("op-1", "smart").unwrap();
-        assert!(!auto_triage_after_ocr_enabled(&db).unwrap());
-        // 开启 OCR 文本授权但尚无凭据引用：仍关闭（0 调用）。
-        db.set_setting("op-2", "ai.auto_scope.ocr_text", "true").unwrap();
-        assert!(!auto_triage_after_ocr_enabled(&db).unwrap());
-        // 配置凭据引用后开启。
-        db.set_setting("op-3", "ai.key_ref", "\"ai.api_key\"").unwrap();
-        assert!(auto_triage_after_ocr_enabled(&db).unwrap());
-        // 按需模式 / 纯本地模式关闭。
-        db.set_ai_mode("op-4", "ondemand").unwrap();
-        assert!(!auto_triage_after_ocr_enabled(&db).unwrap());
-        db.set_ai_mode("op-5", "local").unwrap();
-        assert!(!auto_triage_after_ocr_enabled(&db).unwrap());
-    }
-
-    #[test]
-    fn auto_spawn_triage_returns_false_when_disabled() {
-        let dir = tempdir().unwrap();
-        let db = Arc::new(Database::open(dir.path().join("t.db"), dir.path()).unwrap());
-        let agent = Arc::new(AgentService::with_parts(
-            Arc::new(MemoryCredentialStore::new()),
-            Arc::new(|| 1_795_000_000_000),
-            1_000,
-        ));
-        // 默认纯本地：不派生后台线程、0 调用。
-        assert!(!maybe_spawn_auto_triage_for_ocr(&db, &agent, "att-1"));
-    }
 
     fn make_reminder_todo(db: &Database, op: &str, title: &str, due_at: Option<i64>, remind_at: Option<i64>, offset: Option<i64>) -> Item {
         db.create_item(

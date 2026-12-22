@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { setEventSubscriber } from "../ipc/client";
 import type { DomainEventName } from "../ipc/types";
-import { OrbitRim } from "../components/OrbitRim";
 import { Tip, computeTooltipPosition } from "../components/Tooltip";
 import { todayIso, weekdayLabel } from "../lib/format";
 import { MainDock } from "../windows/MainDock";
@@ -187,7 +186,7 @@ function pointerEvent(type: string, init: { screenY: number; buttons?: number; b
 }
 
 async function renderReadyQuickBar(props: Record<string, unknown> = {}) {
-  const view = render(<QuickBar aiMode="ondemand" defaultDay="2026-12-21" {...props} />);
+  const view = render(<QuickBar defaultDay="2026-12-21" {...props} />);
   const input = (await screen.findByLabelText(
     props.todo ? "独立待办标题" : "快捷输入",
   )) as HTMLTextAreaElement;
@@ -292,15 +291,14 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
     });
     try {
       baseApi();
-      const { input } = await renderReadyQuickBar({ aiMode: "ondemand", colorConfig });
+      const { input } = await renderReadyQuickBar({ colorConfig });
       const fullDate = `保存到 2026-12-21（${weekdayLabel("2026-12-21")}）`;
       const todo = screen.getByRole("button", { name: "加待办" });
       const shot = screen.getByRole("button", { name: "截图" });
       const caret = screen.getByRole("button", { name: "选择本地图片" });
-      const star = screen.getByRole("button", { name: "✦ 助手" });
       const date = screen.getByRole("button", { name: "保存日期" });
       const save = screen.getByRole("button", { name: "保存便签" });
-      for (const button of [todo, shot, caret, star, date, save]) {
+      for (const button of [todo, shot, caret, date, save]) {
         expect(button).not.toHaveAttribute("title");
         expect(button).not.toHaveAttribute("data-tip");
       }
@@ -312,9 +310,6 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
       fireEvent.focus(shot);
       expect(screen.getAllByRole("tooltip")).toHaveLength(1);
       expect(screen.getByRole("tooltip")).toHaveTextContent("输入 /.");
-      fireEvent.focus(star);
-      expect(screen.getAllByRole("tooltip")).toHaveLength(1);
-      expect(screen.getByRole("tooltip")).toHaveTextContent("输入 //");
       fireEvent.focus(save);
       expect(screen.getByRole("tooltip")).toHaveTextContent("保存便签 · Enter");
       fireEvent.focus(date);
@@ -332,7 +327,7 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
     }
   });
 
-  it("窄窗只精简文字：待办/截图/助手/保存提供图标态提示，色点规则不变", async () => {
+  it("窄窗只精简文字：待办/截图/保存提供图标态提示，色点规则不变", async () => {
     const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
     Object.defineProperty(HTMLElement.prototype, "clientWidth", {
       configurable: true,
@@ -342,7 +337,7 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
     });
     try {
       baseApi();
-      await renderReadyQuickBar({ aiMode: "ondemand", colorConfig });
+      await renderReadyQuickBar({ colorConfig });
       await waitFor(() => expect(document.querySelectorAll(".tool-label")).toHaveLength(0));
       const todo = screen.getByRole("button", { name: "加待办" });
       fireEvent.focus(todo);
@@ -351,8 +346,6 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
       expect(screen.getByRole("tooltip")).toHaveTextContent("截图 · /.");
       fireEvent.focus(screen.getByRole("button", { name: "选择本地图片" }));
       expect(screen.getByRole("tooltip")).toHaveTextContent("选择本地图片");
-      fireEvent.focus(screen.getByRole("button", { name: "✦ 助手" }));
-      expect(screen.getByRole("tooltip")).toHaveTextContent("唤醒助手 · //");
       fireEvent.focus(screen.getByRole("button", { name: "保存便签" }));
       expect(screen.getByRole("tooltip")).toHaveTextContent("保存便签 · Enter");
       fireEvent.focus(screen.getByRole("button", { name: "保存日期" }));
@@ -374,33 +367,15 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
   });
 });
 
-describe("A.2 输入框单一外轮廓与助手流光", () => {
-  it("空闲不渲染内框；助手保留靛紫边线，减少动效时只有静态边线而无流光", () => {
-    const idle = render(<OrbitRim active={false} />);
-    expect(idle.container.querySelector(".orbit-edge")).toBeNull();
-    expect(idle.container.querySelector(".orbit-arc")).toBeNull();
-    idle.unmount();
-
-    const active = render(<OrbitRim active />);
-    expect(active.container.querySelector(".orbit-edge")).not.toBeNull();
-    expect(active.container.querySelector(".orbit-arc")).not.toBeNull();
-    active.unmount();
-
-    const reduced = render(<OrbitRim active reduceMotion />);
-    expect(reduced.container.querySelector(".orbit-edge")).not.toBeNull();
-    expect(reduced.container.querySelector(".orbit-arc")).toBeNull();
-  });
-});
-
 describe("A.2 输入框反馈与连续输入优先", () => {
-  it("保存后光标留在起点、占位隐去、只保留一行「已保存 撤销」；组词/输入/助手立即让位", async () => {
+  it("保存后光标留在起点、占位隐去、只保留一行「已保存 撤销」；组词/输入/粘贴立即让位", async () => {
     baseApi();
     const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
       callback(0);
       return 1;
     });
     try {
-      const { input } = await renderReadyQuickBar({ aiMode: "ondemand" });
+      const { input } = await renderReadyQuickBar();
       fireEvent.change(input, { target: { value: "第一条" } });
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       expect(await screen.findByText("已保存")).toBeInTheDocument();
@@ -420,11 +395,9 @@ describe("A.2 输入框反馈与连续输入优先", () => {
       fireEvent.compositionEnd(input);
 
       fireEvent.change(input, { target: { value: "第二条" } });
+      expect(screen.queryByText("已保存")).toBeNull();
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       expect(await screen.findByText("已保存")).toBeInTheDocument();
-      await userEvent.setup().click(screen.getByRole("button", { name: "✦ 助手" }));
-      expect(screen.queryByText("已保存")).toBeNull();
-      expect(input).toHaveAttribute("placeholder", "想让我帮你做什么？");
     } finally {
       raf.mockRestore();
     }
@@ -432,7 +405,7 @@ describe("A.2 输入框反馈与连续输入优先", () => {
 
   it("粘贴图片/添加附件立即让位；保存失败保留原文并显示原因与重试", async () => {
     const mocks = baseApi();
-    const first = await renderReadyQuickBar({ aiMode: "local" });
+    const first = await renderReadyQuickBar();
     fireEvent.change(first.input, { target: { value: "待粘贴前保存" } });
     fireEvent.keyDown(first.input, { key: "Enter", code: "Enter" });
     expect(await screen.findByText("已保存")).toBeInTheDocument();
@@ -451,7 +424,7 @@ describe("A.2 输入框反馈与连续输入优先", () => {
       createNote: vi.fn().mockRejectedValue(new Error("数据库锁定")),
       commitDraftToNote: vi.fn().mockRejectedValue(new Error("数据库锁定")),
     });
-    const second = await renderReadyQuickBar({ aiMode: "local" });
+    const second = await renderReadyQuickBar();
     fireEvent.change(second.input, { target: { value: "失败也要保留原文" } });
     fireEvent.keyDown(second.input, { key: "Enter", code: "Enter" });
     const alert = await screen.findByRole("alert");
@@ -475,7 +448,7 @@ describe("A.2 输入框反馈与连续输入优先", () => {
       listAttachments: vi.fn().mockResolvedValue([attachment]),
       saveDraft: vi.fn().mockResolvedValue(draft),
     });
-    const { input } = await renderReadyQuickBar({ aiMode: "local" });
+    const { input } = await renderReadyQuickBar();
     await waitFor(() => expect(input.value).toBe(""));
     await userEvent.setup().click(await screen.findByRole("button", { name: "提取文字" }));
     const editor = await screen.findByLabelText(/识别文字校对/) as HTMLTextAreaElement;
@@ -500,7 +473,7 @@ describe("A.2 侧栏手与异步收边保护", () => {
   async function renderDock(overrides: Record<string, unknown> = {}) {
     const mocks = baseApi(overrides);
     const events = captureEvents();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
@@ -815,7 +788,7 @@ describe("A.2 侧栏手与异步收边保护", () => {
       todayView: vi.fn().mockResolvedValue(makeTodayView({ today })),
     });
     captureEvents();
-    const first = render(<MainDock aiMode="local" />);
+    const first = render(<MainDock />);
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     await screen.findByText("原正文");
@@ -829,7 +802,7 @@ describe("A.2 侧栏手与异步收边保护", () => {
     first.unmount();
 
     // 输入框为空：反馈进入正文行右侧，用户开始输入时立即消失且不跳回 Toast
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     const secondInput = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(secondInput).not.toHaveAttribute("readonly"));
     fireEvent.click(await screen.findByRole("checkbox", { name: "完成便签 原正文" }));
@@ -915,44 +888,27 @@ describe("A.2 设置页按内容宽度排版", () => {
     expect(within(rows[3]!).getByRole("button", { name: "下移颜色 杏黄" })).toBeDisabled();
   });
 
-  it("模型名标题行含获取模型列表、下方整行输入；Base URL/API Key/可选模型整行，长值可编辑复制", async () => {
+  it("设置页不再渲染已移除的模型配置表单；长路径输入整行可编辑，备份与导出入口仍在", async () => {
     const mocks = settingsApi();
-    const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
     await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
-    const modelInput = screen.getByLabelText("模型名") as HTMLInputElement;
-    const modelField = modelInput.closest(".model-field") as HTMLElement;
-    expect(modelField).not.toBeNull();
-    const head = modelField.querySelector(".model-field-head") as HTMLElement;
-    expect(within(head).getByText("模型名")).toBeInTheDocument();
-    const listButton = within(head).getByRole("button", { name: "获取模型列表" });
-    expect(listButton).toBeInTheDocument();
-    expect(head.contains(modelInput)).toBe(false);
-    expect(modelField.contains(modelInput)).toBe(true);
+    expect(screen.queryByLabelText("模型名")).toBeNull();
+    expect(screen.queryByLabelText("Base URL")).toBeNull();
+    expect(screen.queryByLabelText("API Key")).toBeNull();
+    expect(screen.queryByRole("button", { name: "获取模型列表" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "测试连接" })).toBeNull();
 
-    const longUrl = `https://example.com/${"very-long-path-segment/".repeat(12)}v1`;
-    const longModel = `custom-model-${"long-name-".repeat(10)}`;
-    const longKey = `sk-${"x".repeat(96)}`;
-    const baseUrlInput = screen.getByLabelText("Base URL") as HTMLInputElement;
-    expect(baseUrlInput.closest("label")).toHaveClass("field-row-stack");
-    fireEvent.change(baseUrlInput, { target: { value: longUrl } });
-    expect(baseUrlInput.value).toBe(longUrl);
-    expect(baseUrlInput.readOnly).toBe(false);
-    expect(baseUrlInput.disabled).toBe(false);
-    fireEvent.change(modelInput, { target: { value: longModel } });
-    expect(modelInput.value).toBe(longModel);
-    expect(modelInput.readOnly).toBe(false);
-    const keyInput = screen.getByLabelText("API Key") as HTMLInputElement;
-    expect(keyInput).toHaveAttribute("type", "password");
-    expect(keyInput.closest("label")).toHaveClass("field-row-stack");
-    await user.type(keyInput, longKey);
-    expect(keyInput.value).toBe(longKey);
-
-    await user.click(listButton);
-    await waitFor(() => expect(mocks.listAiModels).toHaveBeenCalledWith(longUrl, longKey));
-    const modelSelect = (await screen.findByLabelText("可用模型")) as HTMLSelectElement;
-    expect(modelSelect.closest("label")).toHaveClass("field-row-stack");
-    fireEvent.change(modelSelect, { target: { value: "deepseek-chat" } });
-    expect(modelInput.value).toBe("deepseek-chat");
+    const longDir = `D:\\StellaJot\\${"very-long-backup-segment\\".repeat(12)}backups`;
+    const exportInput = screen.getByLabelText("导出目录") as HTMLInputElement;
+    expect(exportInput.closest("label")).toHaveClass("field-row-stack");
+    fireEvent.change(exportInput, { target: { value: longDir } });
+    expect(exportInput.value).toBe(longDir);
+    expect(exportInput.readOnly).toBe(false);
+    expect(exportInput.disabled).toBe(false);
+    const restoreInput = screen.getByLabelText("恢复目标目录") as HTMLInputElement;
+    expect(restoreInput.closest("label")).toHaveClass("field-row-stack");
+    expect(restoreInput.readOnly).toBe(false);
+    expect(screen.getByRole("button", { name: "立即创建备份" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "导出 Markdown" })).toBeInTheDocument();
   });
 });

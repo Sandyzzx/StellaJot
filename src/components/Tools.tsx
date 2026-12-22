@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import {api} from "../ipc/client";
-import {copyText} from "../lib/agent";
+import {copyText} from "../lib/clipboard";
 import {errorText, readFileAsDataUrl} from "../lib/errors";
 
 const paths = {

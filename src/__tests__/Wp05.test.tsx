@@ -2,12 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { setEventSubscriber } from "../ipc/client";
-import type {
-  AgentResult,
-  DomainEventName,
-  PrepResult,
-  ReminderView,
-} from "../ipc/types";
+import type { DomainEventName, ReminderView } from "../ipc/types";
 import { MainDock } from "../windows/MainDock";
 import { QuickBar, computeQuickBarHeight } from "../windows/QuickBar";
 import {
@@ -17,8 +12,6 @@ import {
   makeItem,
   makeNote,
   makeParseResult,
-  makeSettingsMap,
-  makeTodayItem,
   makeTodayView,
 } from "./helpers";
 import { todayIso } from "../lib/format";
@@ -97,46 +90,10 @@ function mainDockMocks(overrides: Record<string, unknown> = {}) {
     reminderLocate: vi.fn().mockResolvedValue(true),
     reminderHide: vi.fn().mockResolvedValue(undefined),
     snoozeReminder: vi.fn().mockResolvedValue(makeItem({ remindAt: 1_795_000_900_000, version: 2 })),
-    agentPrep: vi.fn(),
     ...overrides,
   };
   installApi(mocks);
   return mocks;
-}
-
-function makePrepResult(overrides: Partial<PrepResult> = {}): PrepResult {
-  return {
-    itemId: "item-prep",
-    proposalId: "prop-prep-1",
-    proposalBaseVersion: 1,
-    whyNow: "明天 16:00 截止 · 提前准备",
-    steps: ["确认报价单最新版本"],
-    draftMessage: "老王，麻烦确认一下报价单。",
-    related: [],
-    deduplicated: false,
-    ...overrides,
-  };
-}
-
-function makePrepAgentResult(prep: PrepResult): AgentResult {
-  return {
-    requestId: "req-prep-auto",
-    task: "prep",
-    trigger: "auto",
-    status: "ok",
-    message: null,
-    preview: null,
-    policyVersion: 1,
-    triage: null,
-    recall: null,
-    prep,
-    polish: null,
-    proposalId: prep.proposalId,
-    proposalBaseVersion: prep.proposalBaseVersion,
-    usedAuto: true,
-    dailyAutoUsed: 1,
-    dailyAutoLimit: 20,
-  };
 }
 
 describe("WP-05/A.1 未处理提醒入口（独立提醒窗为主，主面板仅保留入口与拉手圆点）", () => {
@@ -155,7 +112,7 @@ describe("WP-05/A.1 未处理提醒入口（独立提醒窗为主，主面板仅
         .mockResolvedValue([]),
     });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
 
     const toggle = await screen.findByRole("button", { name: /未处理提醒 \(2\)/ });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -199,7 +156,7 @@ describe("WP-05/A.1 未处理提醒入口（独立提醒窗为主，主面板仅
     });
     const events = captureEvents();
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(events.count("reminder:changed")).toBe(1));
     await waitFor(() => expect(events.count("reminder:locate")).toBe(1));
 
@@ -245,128 +202,31 @@ describe("WP-05 QuickBar 自适应高度", () => {
       resizeQuickBar,
     });
 
-    const { container, rerender, unmount } = render(<QuickBar aiMode="local" />);
+    const { container, rerender, unmount } = render(<QuickBar />);
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).toBeInTheDocument());
     const screenEl = container.querySelector(".quickbar-screen") as HTMLElement;
     expect(screenEl).not.toBeNull();
     expect(resizeQuickBar).not.toHaveBeenCalled();
 
-    // 模拟范围核对条/结果卡片把内容容器撑高到 420px。
+    // 模拟候选条/附件等把内容容器撑高到 420px。
     Object.defineProperty(screenEl, "scrollHeight", { configurable: true, value: 420 });
-    rerender(<QuickBar aiMode="local" />);
+    rerender(<QuickBar />);
     await waitFor(() => expect(resizeQuickBar).toHaveBeenCalledWith(420));
 
     // 超过上限时按 900 调用。
     resizeQuickBar.mockClear();
     Object.defineProperty(screenEl, "scrollHeight", { configurable: true, value: 1000 });
-    rerender(<QuickBar aiMode="local" />);
+    rerender(<QuickBar />);
     await waitFor(() => expect(resizeQuickBar).toHaveBeenCalledWith(900));
 
     // 嵌入主面板：即便内容很高也不调用 resizeQuickBar。
     resizeQuickBar.mockClear();
     unmount();
-    const embedded = render(<QuickBar aiMode="local" embedded />);
+    const embedded = render(<QuickBar embedded />);
     const embeddedScreen = embedded.container.querySelector(".quickbar-screen") as HTMLElement;
     Object.defineProperty(embeddedScreen, "scrollHeight", { configurable: true, value: 480 });
-    embedded.rerender(<QuickBar aiMode="local" embedded />);
+    embedded.rerender(<QuickBar embedded />);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(resizeQuickBar).not.toHaveBeenCalled();
-  });
-});
-
-describe("WP-05 智能模式细粒度自动后台准备", () => {
-  it("智能模式 + background_prep 开启：查看今日卡时异步为 1 条临期待办生成准备提案并默认折叠", async () => {
-    const today = todayIso();
-    const prepItem = makeItem({
-      id: "item-prep",
-      title: "准备周五评审",
-      kind: "todo",
-      status: "open",
-      planDay: today,
-      dueDay: null,
-    });
-    const dueItem = makeItem({
-      id: "item-due",
-      title: "今天截止的事",
-      kind: "todo",
-      status: "open",
-      planDay: today,
-    });
-    const prep = makePrepResult();
-    const settings = makeSettingsMap({
-      "ai.mode": "smart",
-      "ai.auto_scope.background_prep": true,
-    });
-    const mocks = mainDockMocks({
-      getSettings: vi.fn().mockResolvedValue(settings),
-      todayView: vi.fn().mockResolvedValue(
-        makeTodayView({
-          today,
-          prep: [makeTodayItem(prepItem)],
-          dueToday: [makeTodayItem(dueItem)],
-        }),
-      ),
-      agentPrep: vi.fn().mockResolvedValue(makePrepAgentResult(prep)),
-    });
-    render(<MainDock aiMode="smart" />);
-
-    await waitFor(() =>
-      expect(mocks.agentPrep).toHaveBeenCalledWith(
-        expect.objectContaining({
-          trigger: "auto",
-          task: "prep",
-          itemId: "item-prep",
-          origin: "today_view_auto",
-        }),
-      ),
-    );
-    // 只自动尝试 1 条临期待办，不连续为其它待办发起调用。
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(mocks.agentPrep).toHaveBeenCalledTimes(1);
-    // 后台准备卡片默认折叠展示（保持安静），可在待办下展开。
-    const card = await screen.findByRole("region", { name: "准备建议 · 准备周五评审" });
-    expect(card).toHaveTextContent("明天 16:00 截止 · 提前准备");
-    expect(card).not.toHaveTextContent("确认报价单最新版本");
-  });
-
-  it("按需/纯本地模式或 background_prep 关闭时 0 次自动准备调用", async () => {
-    const today = todayIso();
-    const prepItem = makeItem({ id: "item-prep", title: "准备评审", kind: "todo", status: "open" });
-    const view = makeTodayView({ today, prep: [makeTodayItem(prepItem)] });
-
-    const smartOff = mainDockMocks({
-      getSettings: vi.fn().mockResolvedValue(
-        makeSettingsMap({ "ai.mode": "smart", "ai.auto_scope.background_prep": false }),
-      ),
-      todayView: vi.fn().mockResolvedValue(view),
-    });
-    const first = render(<MainDock aiMode="smart" />);
-    await waitFor(() => expect(smartOff.todayView).toHaveBeenCalled());
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(smartOff.agentPrep).not.toHaveBeenCalled();
-    first.unmount();
-
-    const localOn = mainDockMocks({
-      getSettings: vi.fn().mockResolvedValue(
-        makeSettingsMap({ "ai.mode": "local", "ai.auto_scope.background_prep": true }),
-      ),
-      todayView: vi.fn().mockResolvedValue(view),
-    });
-    const second = render(<MainDock aiMode="local" />);
-    await waitFor(() => expect(localOn.todayView).toHaveBeenCalled());
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(localOn.agentPrep).not.toHaveBeenCalled();
-    second.unmount();
-
-    const ondemandOn = mainDockMocks({
-      getSettings: vi.fn().mockResolvedValue(
-        makeSettingsMap({ "ai.mode": "ondemand", "ai.auto_scope.background_prep": true }),
-      ),
-      todayView: vi.fn().mockResolvedValue(view),
-    });
-    render(<MainDock aiMode="ondemand" />);
-    await waitFor(() => expect(ondemandOn.todayView).toHaveBeenCalled());
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(ondemandOn.agentPrep).not.toHaveBeenCalled();
   });
 });

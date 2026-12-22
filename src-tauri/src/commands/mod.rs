@@ -4,13 +4,8 @@ use std::time::Instant;
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::agent::types::{
-    AdoptTriageResult, AgentResult, AgentTaskInput, AiConfigStatus, AiModelsResult,
-    AssistantActionConfirmResult, AssistantActionEdits, AssistantActionView, AssistantChatInput,
-    AssistantChatResult, OutboundPreview, SuggestionPause, VerifyConnectionResult,
-};
-use crate::agent::AgentTask;
 use crate::autostart::{self, AutostartStatus};
+use crate::credentials::LegacyCredentialStatus;
 use crate::error::{ApiError, Result};
 use crate::ocr::OcrHealth;
 use crate::schedule::{parse_time_text, ParseResult};
@@ -18,8 +13,8 @@ use crate::scheduler::{DueReminder, ReminderView};
 use crate::storage::attachments::AttachmentStore;
 use crate::storage::models::{
     Attachment, AttachmentOwnerInput, AttachmentPreview, BackupEntry, BackupReport, Bootstrap,
-    CreateItemInput, CreateNoteInput, CreateProposalInput, Draft, ExportReport, Item, ItemFilter,
-    ItemPatch, Job, Note, NotePatch, OcrApplyOutcome, OcrJobOutcome, Proposal, PurgeReport,
+    CreateItemInput, CreateNoteInput, Draft, ExportReport, Item, ItemFilter,
+    ItemPatch, Job, Note, NotePatch, OcrApplyOutcome, OcrJobOutcome, PurgeReport,
     ReconcileReport, RestoreReport, SaveDraftInput, SearchQuery, SearchResponse, SettingEntry,
     TodayView, TrashEntry, UndoResult, WindowState,
 };
@@ -296,24 +291,6 @@ pub fn set_setting(
     value_json: String,
 ) -> Result<SettingEntry> {
     state.db.set_setting(&operation_id, &key, &value_json)
-}
-
-#[tauri::command]
-pub fn set_ai_mode(
-    state: SharedState<'_>,
-    operation_id: String,
-    mode: String,
-) -> Result<SettingEntry> {
-    let before = state
-        .db
-        .get_setting_json("ai.mode")?
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| "local".to_string());
-    let entry = state.db.set_ai_mode(&operation_id, &mode)?;
-    // 升级与降级均在事务提交后广播 `policy:changed`（DB 内完成），所有窗口据此即时同步三档模式。
-    // 模式降级先递增策略版本（DB 内完成），再取消不再允许的在途请求；迟到结果由 Post-Check 丢弃。
-    state.agent.cancel_requests_for_mode(&before, &mode);
-    Ok(entry)
 }
 
 #[tauri::command]
@@ -650,7 +627,7 @@ pub async fn run_ocr_jobs(
     let state = state.inner().clone();
     let max_jobs = max_jobs.unwrap_or(8);
     let outcomes = tauri::async_runtime::spawn_blocking(move || {
-        // 阶段 A：OCR 文本在用户确认插入前不自动进入任何模型请求（保留显式拆入日程入口）。
+        // OCR 文本仅在本机识别并写回附件，由用户校对后决定是否插入正文。
         let outcomes = state.ocr.run_pending(&state.db, max_jobs)?;
         Ok::<Vec<OcrJobOutcome>, ApiError>(outcomes)
     })
@@ -682,49 +659,6 @@ pub fn search(state: SharedState<'_>, query: SearchQuery) -> Result<SearchRespon
 #[tauri::command]
 pub fn rebuild_search_index(state: SharedState<'_>) -> Result<i64> {
     state.db.rebuild_search_index()
-}
-
-// ---------------------------------------------------------------- 提案
-
-#[tauri::command]
-pub fn list_proposals(
-    state: SharedState<'_>,
-    status: Option<String>,
-    target_kind: Option<String>,
-    target_id: Option<String>,
-) -> Result<Vec<Proposal>> {
-    state
-        .db
-        .list_proposals(status.as_deref(), target_kind.as_deref(), target_id.as_deref())
-}
-
-#[tauri::command]
-pub fn create_proposal(
-    state: SharedState<'_>,
-    operation_id: String,
-    input: CreateProposalInput,
-) -> Result<Proposal> {
-    state.db.create_proposal(&operation_id, input)
-}
-
-#[tauri::command]
-pub fn accept_proposal(
-    state: SharedState<'_>,
-    operation_id: String,
-    id: String,
-    base_version: i64,
-) -> Result<Proposal> {
-    state.db.accept_proposal(&operation_id, &id, base_version)
-}
-
-#[tauri::command]
-pub fn ignore_proposal(
-    state: SharedState<'_>,
-    operation_id: String,
-    id: String,
-    base_version: i64,
-) -> Result<Proposal> {
-    state.db.ignore_proposal(&operation_id, &id, base_version)
 }
 
 // ---------------------------------------------------------------- 撤销
@@ -924,223 +858,21 @@ pub fn parse_time(
     parse_time_text(&text, reference_ms, Some(&tz_name))
 }
 
-// ---------------------------------------------------------------- WP-04 隐身个人助手
+// ---------------------------------------------------------------- 第一阶段：旧云端助手凭据检查与显式清理
 
-/// 仅返回非敏感 AI 配置与掩码，绝不含明文 API Key。
+/// 只读检查系统凭据库与设置表中是否仍留有旧助手凭据痕迹（不含明文 Key，不发起任何请求）。
 #[tauri::command]
-pub fn get_ai_config_status(state: SharedState<'_>) -> Result<AiConfigStatus> {
-    state.agent.get_ai_config_status(&state.db)
+pub fn get_legacy_credential_status(state: SharedState<'_>) -> Result<LegacyCredentialStatus> {
+    state.credentials.status(&state.db)
 }
 
-/// 保存服务商/Base URL/模型与可选 API Key；Key 仅写入系统凭据库。
+/// 仅由用户主动点击触发：删除系统凭据库中的旧 Key，并清空 ai.key_ref / ai.key_mask。
 #[tauri::command]
-pub fn save_ai_config(
+pub fn clear_legacy_credentials(
     state: SharedState<'_>,
     operation_id: String,
-    provider: String,
-    base_url: String,
-    model: String,
-    api_key: Option<String>,
-) -> Result<AiConfigStatus> {
-    state
-        .agent
-        .save_ai_config(&state.db, &operation_id, &provider, &base_url, &model, api_key.as_deref())
-}
-
-/// 清除系统凭据与掩码，自动降级纯本地并递增 policy_version（作废在途/排队 agent 请求）。
-#[tauri::command]
-pub fn clear_ai_key(state: SharedState<'_>, operation_id: String) -> Result<AiConfigStatus> {
-    state.agent.clear_ai_key(&state.db, &operation_id)
-}
-
-/// 仅由用户主动点击触发：轻量连接检测，不携带任何便签/待办/截图/历史文本。
-/// 支持传入设置页尚未保存的 Base URL / 模型 / API Key（优先于数据库与凭据库）。
-#[tauri::command]
-pub async fn verify_ai_connection(
-    state: SharedState<'_>,
-    base_url: Option<String>,
-    model: Option<String>,
-    api_key: Option<String>,
-) -> Result<VerifyConnectionResult> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        state.agent.verify_ai_connection_with(
-            &state.db,
-            base_url.as_deref(),
-            model.as_deref(),
-            api_key.as_deref(),
-        )
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("连接测试线程异常：{error}")))?
-}
-
-/// 设置页「获取模型列表」：仅 `GET /models`（0 便签正文、0 历史、0 OCR 图片），返回去重排序的模型 ID。
-#[tauri::command]
-pub async fn list_ai_models(
-    state: SharedState<'_>,
-    base_url: Option<String>,
-    api_key: Option<String>,
-) -> Result<AiModelsResult> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        state
-            .agent
-            .list_ai_models(&state.db, base_url.as_deref(), api_key.as_deref())
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("获取模型列表线程异常：{error}")))?
-}
-
-/// 预览本次将发送的内容与来源清单（纯本地，0 网络请求）。
-#[tauri::command]
-pub fn preview_outbound_scope(
-    state: SharedState<'_>,
-    input: AgentTaskInput,
-) -> Result<OutboundPreview> {
-    state.agent.preview_outbound_scope(&state.db, &input)
-}
-
-async fn run_agent_blocking<F>(state: SharedState<'_>, task: F) -> Result<AgentResult>
-where
-    F: FnOnce(&crate::agent::AgentService, &Database) -> Result<AgentResult> + Send + 'static,
-{
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || task(&state.agent, &state.db))
-        .await
-        .map_err(|error| ApiError::internal(format!("个人助手任务线程异常：{error}")))?
-}
-
-#[tauri::command]
-pub async fn agent_triage(state: SharedState<'_>, input: AgentTaskInput) -> Result<AgentResult> {
-    run_agent_blocking(state, move |agent, db| {
-        agent.run_task(db, AgentTask::Triage, &input)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn agent_recall(state: SharedState<'_>, input: AgentTaskInput) -> Result<AgentResult> {
-    run_agent_blocking(state, move |agent, db| {
-        agent.run_task(db, AgentTask::Recall, &input)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn agent_prep(state: SharedState<'_>, input: AgentTaskInput) -> Result<AgentResult> {
-    run_agent_blocking(state, move |agent, db| {
-        agent.run_task(db, AgentTask::Prep, &input)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn agent_polish(state: SharedState<'_>, input: AgentTaskInput) -> Result<AgentResult> {
-    run_agent_blocking(state, move |agent, db| {
-        agent.run_task(db, AgentTask::Polish, &input)
-    })
-    .await
-}
-
-/// `//` 快捷命令：统一解析、门控、预览范围、取消与结构化返回。
-#[tauri::command]
-pub async fn agent_run_command(
-    state: SharedState<'_>,
-    input: AgentTaskInput,
-) -> Result<AgentResult> {
-    run_agent_blocking(state, move |agent, db| agent.run_command(db, &input)).await
-}
-
-/// 取消在途请求；返回是否命中活动请求。
-#[tauri::command]
-pub fn cancel_agent_request(state: SharedState<'_>, request_id: String) -> Result<bool> {
-    Ok(state.agent.cancel_request(&request_id))
-}
-
-/// 分拣提案按用户逐项勾选创建待办/事件（整批可撤销）。
-#[tauri::command]
-pub fn adopt_triage_candidates(
-    state: SharedState<'_>,
-    operation_id: String,
-    proposal_id: String,
-    base_version: i64,
-    selected_indices: Vec<usize>,
-) -> Result<AdoptTriageResult> {
-    state
-        .agent
-        .adopt_triage(&state.db, &operation_id, &proposal_id, base_version, &selected_indices)
-}
-
-/// 助手临时对话：普通问答 / 本地检索、读取、按日日程、今日导出 / 写入提案。
-#[tauri::command]
-pub async fn agent_chat(
-    state: SharedState<'_>,
-    input: AssistantChatInput,
-) -> Result<AssistantChatResult> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.agent.chat(&state.db, &input))
-        .await
-        .map_err(|error| ApiError::internal(format!("助手对话线程异常：{error}")))?
-}
-
-/// 用户单独确认助手写入提案（模型不能调用；重复确认幂等且不重复写入）。
-#[tauri::command]
-pub fn confirm_assistant_action(
-    state: SharedState<'_>,
-    operation_id: String,
-    action_id: String,
-    base_version: i64,
-    edits: Option<AssistantActionEdits>,
-) -> Result<AssistantActionConfirmResult> {
-    state.agent.confirm_assistant_action(
-        &state.db,
-        &operation_id,
-        &action_id,
-        base_version,
-        edits,
-    )
-}
-
-/// 用户取消助手写入提案（不产生任何业务写入）。
-#[tauri::command]
-pub fn cancel_assistant_action(
-    state: SharedState<'_>,
-    operation_id: String,
-    action_id: String,
-) -> Result<bool> {
-    state
-        .agent
-        .cancel_assistant_action(&state.db, &operation_id, &action_id)
-}
-
-/// 目标版本变化后按最新版本重新生成待确认预览（不执行写入）。
-#[tauri::command]
-pub fn refresh_assistant_action(
-    state: SharedState<'_>,
-    action_id: String,
-    edits: Option<AssistantActionEdits>,
-) -> Result<AssistantActionView> {
-    state
-        .agent
-        .refresh_assistant_action(&state.db, &action_id, edits)
-}
-
-/// 查询连续忽略后的主动建议暂停状态。
-#[tauri::command]
-pub fn get_assistant_pauses(state: SharedState<'_>) -> Result<Vec<SuggestionPause>> {
-    state.agent.get_assistant_pauses(&state.db)
-}
-
-/// 手动恢复被暂停的主动建议（`kind = None` 恢复全部）。
-#[tauri::command]
-pub fn resume_assistant_suggestions(
-    state: SharedState<'_>,
-    kind: Option<String>,
-) -> Result<Vec<SuggestionPause>> {
-    state
-        .agent
-        .resume_assistant_suggestions(&state.db, kind.as_deref())
+) -> Result<LegacyCredentialStatus> {
+    state.credentials.clear(&state.db, &operation_id)
 }
 
 // ---------------------------------------------------------------- WP-05 提醒与快捷浮窗

@@ -39,9 +39,6 @@ function setupMocks(overrides: Record<string, unknown> = {}) {
     triggerOcr: vi.fn().mockResolvedValue({}),
     runOcrJobs: vi.fn().mockResolvedValue([]),
     addAttachmentBytes: vi.fn().mockResolvedValue(attachment),
-    listProposals: vi.fn().mockResolvedValue([]),
-    acceptProposal: vi.fn().mockResolvedValue({}),
-    ignoreProposal: vi.fn().mockResolvedValue({}),
     createNote: vi.fn().mockResolvedValue(makeNote({ id: "note-copy" })),
     getBatchForOperation: vi.fn().mockResolvedValue("batch-1"),
     undoBatch: vi.fn().mockResolvedValue({ sourceBatchId: "batch-1", undoBatchId: "batch-2", restored: [] }),
@@ -61,7 +58,7 @@ describe("NoteCard 便签编辑与独立便签卡", () => {
       getNote: vi.fn().mockResolvedValue(note),
       updateNote: vi.fn().mockResolvedValue(updated),
     });
-    render(<NoteCard noteId={note.id} aiMode="local" />);
+    render(<NoteCard noteId={note.id} />);
     const body = (await screen.findByLabelText("便签正文")) as HTMLTextAreaElement;
     expect(body.value).toBe("旧正文");
     expect(screen.getByRole("status")).toHaveTextContent("已保存");
@@ -95,7 +92,7 @@ describe("NoteCard 便签编辑与独立便签卡", () => {
   it("Esc 收起编辑并保留草稿；再次点击正文恢复未提交草稿", async () => {
     const note = makeNote({ version: 1, body: "旧正文" });
     const mocks = setupMocks({ getNote: vi.fn().mockResolvedValue(note) });
-    render(<NoteCard noteId={note.id} aiMode="local" />);
+    render(<NoteCard noteId={note.id} />);
     const body = (await screen.findByLabelText("便签正文")) as HTMLTextAreaElement;
     fireEvent.change(body, { target: { value: "还没提交的草稿" } });
     fireEvent.keyDown(body, { key: "Escape" });
@@ -128,7 +125,7 @@ describe("NoteCard 便签编辑与独立便签卡", () => {
       updateNote: vi.fn().mockRejectedValueOnce(conflictError).mockResolvedValue(merged),
     });
     const user = userEvent.setup();
-    render(<NoteCard noteId={initial.id} aiMode="local" />);
+    render(<NoteCard noteId={initial.id} />);
     const body = (await screen.findByLabelText("便签正文")) as HTMLTextAreaElement;
 
     fireEvent.change(body, { target: { value: "我的本地草稿正文" } });
@@ -175,7 +172,7 @@ describe("NoteCard 便签编辑与独立便签卡", () => {
     });
     const onSwitched = vi.fn();
     const user = userEvent.setup();
-    render(<NoteCard noteId={initial.id} aiMode="local" onSwitchedNote={onSwitched} />);
+    render(<NoteCard noteId={initial.id} onSwitchedNote={onSwitched} />);
     const body = (await screen.findByLabelText("便签正文")) as HTMLTextAreaElement;
     fireEvent.change(body, { target: { value: "我的正文" } });
     fireEvent.click(screen.getByRole("button", { name: "保存便签" }));
@@ -222,7 +219,7 @@ describe("NoteCard 便签编辑与独立便签卡", () => {
       }),
     });
     const user = userEvent.setup();
-    render(<NoteCard noteId="note-1" aiMode="local" />);
+    render(<NoteCard noteId="note-1" />);
     await screen.findByLabelText("便签正文");
 
     const thumb = await screen.findByRole("button", { name: `查看原图 ${attachment.relPath}` });
@@ -266,7 +263,7 @@ describe("NoteCard 便签编辑与独立便签卡", () => {
         relPath: attachment.relPath,
       }),
     });
-    render(<NoteCard noteId="note-1" aiMode="local" />);
+    render(<NoteCard noteId="note-1" />);
     const body = await screen.findByLabelText("便签正文");
     const file = new File([new Uint8Array([137, 80, 78, 71])], "chat.png", { type: "image/png" });
     fireEvent.paste(body, {
@@ -285,65 +282,18 @@ describe("NoteCard 便签编辑与独立便签卡", () => {
     expect(await screen.findByText("OCR 排队中")).toBeInTheDocument();
   });
 
-  it("纯本地模式完全不渲染底部提案槽，也不请求提案列表", async () => {
-    const proposal = {
-      id: "proposal-1",
-      kind: "edit",
-      targetKind: "note",
-      targetId: "note-1",
-      baseVersion: 1,
-      anchorJson: null,
-      sourcesJson: "[]",
-      patchJson: JSON.stringify({ title: "建议的新标题" }),
-      reason: "润色标题",
-      status: "pending",
-      createdAt: 1_795_000_000_000,
-      expiresAt: null,
-    };
-    const mocks = setupMocks({
-      listProposals: vi.fn().mockResolvedValue([proposal]),
-    });
-    const { container } = render(<NoteCard noteId="note-1" aiMode="local" />);
-    await screen.findByLabelText("便签正文");
-    expect(mocks.listProposals).not.toHaveBeenCalled();
+  it("不渲染划词润色工具栏、AI 提案槽与暂停提示，选中正文也不会触发任何助手请求", async () => {
+    setupMocks();
+    const { container } = render(<NoteCard noteId="note-1" />);
+    const editor = (await screen.findByLabelText("便签正文")) as HTMLTextAreaElement;
+    editor.setSelectionRange(0, 4);
+    fireEvent.select(editor);
     expect(container.querySelector(".proposal-slot")).toBeNull();
+    expect(container.querySelector(".polish-area")).toBeNull();
+    expect(container.querySelector(".polish-bar")).toBeNull();
+    expect(container.querySelector(".ai-tag")).toBeNull();
     expect(screen.queryByText(/待查看建议/)).toBeNull();
-  });
-
-  it("按需模式展示 26px 折叠提案槽，展开可见理由与字段差异，可采纳/忽略", async () => {
-    const proposal = {
-      id: "proposal-2",
-      kind: "edit",
-      targetKind: "note",
-      targetId: "note-1",
-      baseVersion: 1,
-      anchorJson: null,
-      sourcesJson: "[]",
-      patchJson: JSON.stringify({ title: "润色后的标题", body: "润色后的正文" }),
-      reason: "让表达更清晰",
-      status: "pending",
-      createdAt: 1_795_000_000_000,
-      expiresAt: null,
-    };
-    const mocks = setupMocks({
-      listProposals: vi.fn().mockResolvedValueOnce([proposal]).mockResolvedValue([]),
-    });
-    const user = userEvent.setup();
-    render(<NoteCard noteId="note-1" aiMode="ondemand" />);
-    await screen.findByLabelText("便签正文");
-    const bar = await screen.findByRole("button", { name: /建议 · 1 条待查看/ });
-    expect(bar).toHaveAttribute("aria-expanded", "false");
-    expect(bar.closest(".proposal-slot")).not.toBeNull();
-    await user.click(bar);
-    expect(bar).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("让表达更清晰")).toBeInTheDocument();
-    expect(screen.getByText("润色后的标题")).toBeInTheDocument();
-    expect(screen.getByText("润色后的正文")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "采纳" }));
-    await waitFor(() => expect(mocks.acceptProposal).toHaveBeenCalledTimes(1));
-    expect(mocks.acceptProposal.mock.calls[0]?.slice(1)).toEqual(["proposal-2", 1]);
-    expect(await screen.findByRole("button", { name: "撤销" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /润色|翻译/ })).toBeNull();
   });
 
   it("undoBatch 返回 UNDO_CONFLICT 时弹出冲突比较栏供手动处理且不静默覆盖", async () => {
@@ -361,7 +311,7 @@ describe("NoteCard 便签编辑与独立便签卡", () => {
       ),
     });
     const user = userEvent.setup();
-    render(<NoteCard noteId="note-1" aiMode="local" />);
+    render(<NoteCard noteId="note-1" />);
     await screen.findByLabelText("便签正文");
     await user.click(screen.getByRole("button", { name: "删除到回收站" }));
     await waitFor(() => expect(mocks.deleteNote).toHaveBeenCalledTimes(1));
@@ -379,7 +329,7 @@ describe("NoteCard 便签编辑与独立便签卡", () => {
   it("独立窗口置顶与弹为独立窗口按钮分别调用窗口命令", async () => {
     const mocks = setupMocks();
     const user = userEvent.setup();
-    const { unmount } = render(<NoteCard noteId="note-1" aiMode="local" standalone />);
+    const { unmount } = render(<NoteCard noteId="note-1" standalone />);
     await screen.findByLabelText("便签正文");
     await user.click(screen.getByRole("button", { name: "置顶" }));
     await waitFor(() =>
@@ -387,7 +337,7 @@ describe("NoteCard 便签编辑与独立便签卡", () => {
     );
     unmount();
 
-    render(<NoteCard noteId="note-1" aiMode="local" />);
+    render(<NoteCard noteId="note-1" />);
     await screen.findByLabelText("便签正文");
     await user.click(screen.getByRole("button", { name: "弹为独立窗口" }));
     await waitFor(() => expect(mocks.openNoteWindow).toHaveBeenCalledWith("note-1", false));

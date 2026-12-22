@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { detectTypedCommand, SCREENSHOT_COMMAND_VARIANTS, ASSISTANT_COMMAND_VARIANTS } from "../lib/commands";
+import { detectTypedCommand, SCREENSHOT_COMMAND_VARIANTS } from "../lib/commands";
 import {
   defaultColorConfig,
   LEGACY_COLORS,
@@ -40,12 +40,12 @@ describe("v1.3 阶段 A：手输命令（全半角 / 行首 / IME 上屏）", ()
     }
   });
 
-  it("双斜线全半角混输可唤醒助手，纯本地模式不触发", () => {
-    for (const command of ASSISTANT_COMMAND_VARIANTS) {
+  it("双斜线全半角变体不再触发助手，恢复为普通文本", () => {
+    for (const command of ["//", "／/", "/／", "／／"]) {
       const previous = command.charAt(0);
-      expect(detectTypedCommand(previous, command, "ondemand")?.kind).toBe("assistant");
-      expect(detectTypedCommand("", command, "smart")?.kind).toBe("assistant");
-      expect(detectTypedCommand(previous, command, "local")).toBeNull();
+      expect(detectTypedCommand(previous, command)).toBeNull();
+      expect(detectTypedCommand("", command)).toBeNull();
+      expect(detectTypedCommand("前文", "前文" + command)).toBeNull();
     }
   });
 
@@ -156,7 +156,6 @@ function drawerMocks(overrides: Record<string, unknown> = {}) {
       message: "已开启",
     }),
     listProposals: vi.fn().mockResolvedValue([]),
-    getAssistantPauses: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
   installApi(mocks);
@@ -328,7 +327,6 @@ function quickMocks(overrides: Record<string, unknown> = {}) {
     getBatchForOperation: vi.fn().mockResolvedValue("batch-save"),
     undoBatch: vi.fn().mockResolvedValue({ sourceBatchId: "batch-save", undoBatchId: "batch-undo", restored: [] }),
     dockReportActivity: vi.fn().mockResolvedValue({}),
-    agentTriage: vi.fn().mockResolvedValue({}),
     ...overrides,
   };
   installApi(mocks);
@@ -336,14 +334,14 @@ function quickMocks(overrides: Record<string, unknown> = {}) {
 }
 
 describe("v1.3 阶段 A：快捷浮窗保存、撤销、自动收起与拖动缩放", () => {
-  it("仅本地草稿恢复后禁用助手，自动保存和提交都保留仅本地标记", async () => {
+  it("仅本地草稿恢复后自动保存和提交都保留仅本地标记", async () => {
     const ownerKey = "new:quick:2026-12-21";
     const draft = makeDraft({ ownerKey, localOnly: true, body: "离线原文" });
     const { mocks } = quickMocks({
       getDraft: vi.fn().mockResolvedValue(draft),
       saveDraft: vi.fn().mockResolvedValue({ ...draft, version: 2, body: "离线新内容" }),
     });
-    render(<QuickBar aiMode="smart" defaultDay="2026-12-21" />);
+    render(<QuickBar defaultDay="2026-12-21" />);
     const input = await screen.findByDisplayValue("离线原文");
     fireEvent.change(input, { target: { value: "离线新内容" } });
     await waitFor(() => expect(mocks.saveDraft).toHaveBeenCalledWith(expect.anything(),
@@ -351,7 +349,6 @@ describe("v1.3 阶段 A：快捷浮窗保存、撤销、自动收起与拖动缩
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
     await waitFor(() => expect(mocks.commitDraftToNote).toHaveBeenCalledWith(
       expect.anything(), draft.id, 2, expect.objectContaining({ localOnly: true })));
-    expect(mocks.agentTriage).not.toHaveBeenCalled();
   });
 
   it("保存后框内显示「已保存 撤销」；撤销新建恢复原稿，已有新文字时原稿退回草稿箱", async () => {
@@ -373,7 +370,7 @@ describe("v1.3 阶段 A：快捷浮窗保存、撤销、自动收起与拖动缩
       return { sourceBatchId: "batch-save", undoBatchId: "batch-undo", restored: [] };
     });
 
-    const { unmount } = render(<QuickBar aiMode="local" defaultDay="2026-12-21" />);
+    const { unmount } = render(<QuickBar defaultDay="2026-12-21" />);
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     fireEvent.change(input, { target: { value: "原稿文字" } });
@@ -388,7 +385,7 @@ describe("v1.3 阶段 A：快捷浮窗保存、撤销、自动收起与拖动缩
 
     // 有新的输入时让位：保存反馈隐藏，新文字保留
     const second = quickMocks();
-    render(<QuickBar aiMode="local" defaultDay="2026-12-21" />);
+    render(<QuickBar defaultDay="2026-12-21" />);
     const input2 = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input2).not.toHaveAttribute("readonly"));
     fireEvent.change(input2, { target: { value: "第一版原稿" } });
@@ -402,7 +399,7 @@ describe("v1.3 阶段 A：快捷浮窗保存、撤销、自动收起与拖动缩
 
   it("浮动浮窗保存后 5 秒无新输入自动收起；继续输入会取消收起", async () => {
     const { mocks } = quickMocks();
-    render(<QuickBar aiMode="local" defaultDay="2026-12-21" />);
+    render(<QuickBar defaultDay="2026-12-21" />);
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     vi.useFakeTimers();
@@ -447,7 +444,7 @@ describe("v1.3 阶段 A：快捷浮窗保存、撤销、自动收起与拖动缩
     const { mocks } = quickMocks({
       getDraft: vi.fn(async (key: string) => (key === "new:quick:2026-12-20" ? oldDraft : null)),
     });
-    render(<QuickBar aiMode="local" defaultDay="2026-12-21" />);
+    render(<QuickBar defaultDay="2026-12-21" />);
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     fireEvent.change(input, { target: { value: "今天写的内容" } });
@@ -460,7 +457,7 @@ describe("v1.3 阶段 A：快捷浮窗保存、撤销、自动收起与拖动缩
 
   it("浮窗拖柄/边缘触发原生移动缩放，双击恢复自适应高度", async () => {
     const { mocks } = quickMocks();
-    const { container } = render(<QuickBar aiMode="local" defaultDay="2026-12-21" />);
+    const { container } = render(<QuickBar defaultDay="2026-12-21" />);
     await screen.findByLabelText("快捷输入");
     const dragbar = container.querySelector(".quickbar-dragbar") as HTMLElement;
     expect(dragbar).not.toBeNull();
@@ -494,7 +491,7 @@ describe("v1.3 阶段 A：快捷浮窗保存、撤销、自动收起与拖动缩
         .mockResolvedValue(makeNote({ id: "note-retry", body: "失败后重试" })),
       captureRegion: vi.fn().mockResolvedValue("data:image/png;base64,QUJD"),
     });
-    render(<QuickBar embedded aiMode="local" defaultDay="2026-12-21" />);
+    render(<QuickBar embedded defaultDay="2026-12-21" />);
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     await user.click(screen.getByRole("button", { name: "截图" }));

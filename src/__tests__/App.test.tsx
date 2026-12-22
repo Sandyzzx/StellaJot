@@ -11,15 +11,13 @@ describe("App 窗口路由、设置与外观应用", () => {
     expect(resolveRoute("#note/abc-123")).toEqual({ kind: "note", noteId: "abc-123" });
   });
 
-  it("加载设置后应用暗色与减少动效令牌；纯本地模式下工作界面无 AI 元素；hash 可切换到快捷框", async () => {
+  it("加载设置后应用暗色与减少动效令牌；工作界面无内置助手与流光元素；hash 可切换到快捷框", async () => {
     window.location.hash = "#main-dock";
     const mocks = {
       getSettings: vi.fn().mockResolvedValue(
         makeSettingsMap({
-          "ai.mode": "local",
           "window.appearance": "dark",
           "window.reduce_motion": "true",
-          "window.ai_orbit_seconds": 6,
         }),
       ),
       listNotes: vi.fn().mockResolvedValue([]),
@@ -35,17 +33,21 @@ describe("App 窗口路由、设置与外观应用", () => {
     await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
     await waitFor(() => expect(document.documentElement.dataset.theme).toBe("dark"));
     expect(document.documentElement.dataset.reduceMotion).toBe("true");
-    expect(await screen.findByText("纯本地模式")).toBeInTheDocument();
+    expect(await screen.findByLabelText("快捷输入")).toBeInTheDocument();
+    expect(document.querySelector(".dock-foot-mode")).toBeNull();
+    expect(document.querySelector(".orbit-rim")).toBeNull();
     expect(document.querySelector(".orbit-arc")).toBeNull();
     expect(document.querySelector('[data-testid="quickbar-star"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: /助手/ })).toBeNull();
 
-    // hash 路由切换到快捷输入浮窗：纯本地隐藏 AI 文案与星标
+    // hash 路由切换到快捷输入浮窗：同样没有内置助手与流光元素
     await act(async () => {
       window.location.hash = "#quick-bar";
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
     expect(await screen.findByLabelText("快捷输入")).toBeInTheDocument();
     expect(screen.queryByTestId("quickbar-star")).toBeNull();
+    expect(document.querySelector(".orbit-rim")).toBeNull();
     expect(document.querySelector(".orbit-arc")).toBeNull();
 
     // 切到独立便签窗口路由

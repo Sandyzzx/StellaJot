@@ -324,10 +324,6 @@ body {
   color: var(--spruce);
 }
 
-.tool.spark {
-  color: var(--violet);
-}
-
 .tool:disabled {
   opacity: 0.5;
 }
@@ -1441,11 +1437,6 @@ button:focus-visible {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
-}
-
-/* 助手请求时淡靛紫细边与柔光由原有 OrbitRim 提供，令牌已切为 #6558AF */
-.orbit-rim.is-ai .orbit-edge {
-  stroke: var(--violet);
 }
 
 /* 高对比度 / 关闭透明效果：使用实色 */

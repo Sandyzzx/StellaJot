@@ -9,7 +9,6 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { PrepCard } from "../components/AgentParts";
 import { InlineNoteEditor } from "../components/InlineNoteEditor";
 import { SearchPanel } from "../components/SearchPanel";
 import { ToastBanner } from "../components/ToastBanner";
@@ -19,22 +18,18 @@ import { useToast } from "../hooks/useToast";
 import { api, events, IpcError } from "../ipc/client";
 import {
   newOperationId,
-  type AiMode,
   type AttachmentPreview,
   type Draft,
   type DueReminder,
   type Item,
   type ItemPatch,
   type Note,
-  type PrepResult,
-  type RecallEntry,
   type ReminderView,
   type SearchHit,
   type SettingEntry,
   type TodayItem,
   type TodayView,
 } from "../ipc/types";
-import { copyText, newRequestId } from "../lib/agent";
 import { errorText, isIpcCode, undoOperation } from "../lib/errors";
 import {
   addDays,
@@ -70,23 +65,14 @@ import { SettingsDrawer } from "./SettingsDrawer";
 import { ReminderPicker, type ReminderPickerValue } from "../components/ReminderPicker";
 
 export interface MainDockProps {
-  aiMode?: AiMode;
   reduceMotion?: boolean;
-  orbitSeconds?: number;
   initialDay?: string;
   /** A.3c「完成音效」：默认关闭，独立于提醒音效；减少动效时声音仍遵循此开关。 */
   completionSoundEnabled?: boolean;
-  onAiModeChanged?: (mode: AiMode) => void;
   onSettingsChanged?: (entries: SettingEntry[]) => void;
 }
 
 type ViewMode = "main" | "search";
-
-const MODE_LABEL: Record<AiMode, string> = {
-  smart: "智能模式",
-  ondemand: "按需模式",
-  local: "纯本地模式",
-};
 
 /** 合并到期提醒：同一事项只保留最新一条，多条提醒合并到同一横幅（不连续弹窗）。 */
 export function mergeDueReminders(
@@ -105,14 +91,19 @@ function noteDisplayTitle(note: Note): string {
   return firstLine(note.body) || (note.coverId ? "图片便签" : "空白便签");
 }
 
-interface DaySummary {
-  total: number;
-  completed: number;
+export interface DaySummary {
+  /** 当日普通便签记录量（不参与待办完成进度与全部完成判定）。 */
+  noteCount: number;
+  /** 当日去重后的待办/任务总数（顺延事项当天只计一次）。 */
+  taskTotal: number;
+  /** 当日已完成待办/任务数。 */
+  taskCompleted: number;
+  /** 仅当存在待办/任务且全部完成时为 true。 */
   allDone: boolean;
 }
 
-/** 与列表渲染同一口径的当日计数（用于主动完成后的全部完成庆祝判定）。 */
-function summarizeDay(
+/** 与列表渲染同一口径的当日计数：记录量与待办完成分开，普通便签不参与全部完成判定。 */
+export function summarizeDay(
   notes: Note[],
   items: Item[],
   view: TodayView | null,
@@ -141,11 +132,14 @@ function summarizeDay(
           (item.completedAt !== null && msToIsoDate(item.completedAt) === selectedDay)),
     );
   }
-  const completedNotes = notesForDay.filter((note) => note.completedAt != null).length;
-  const completedTasks = tasks.filter((task) => task.status === "done").length;
-  const total = notesForDay.length + tasks.length;
-  const completed = completedNotes + completedTasks;
-  return { total, completed, allDone: total > 0 && completed === total };
+  const taskCompleted = tasks.filter((task) => task.status === "done").length;
+  const taskTotal = tasks.length;
+  return {
+    noteCount: notesForDay.length,
+    taskTotal,
+    taskCompleted,
+    allDone: taskTotal > 0 && taskCompleted === taskTotal,
+  };
 }
 
 // 只在卡片靠近可视区时读取原图，避免整天的图片同时进入 WebView。
@@ -372,12 +366,9 @@ type DepartingCard =
     };
 
 export function MainDock({
-  aiMode = "local",
   reduceMotion = false,
-  orbitSeconds = 6,
   initialDay,
   completionSoundEnabled = false,
-  onAiModeChanged,
   onSettingsChanged,
 }: MainDockProps) {
   const [today, setToday] = useState(() => todayIso());
@@ -412,7 +403,6 @@ export function MainDock({
   const bodyRef = useRef<HTMLElement | null>(null);
   const scrollPosRef = useRef(0);
   const composerHasTextRef = useRef(false);
-  const composerAiRef = useRef(false);
   const [composerHasText, setComposerHasText] = useState(false);
   const [toastConsumedId, setToastConsumedId] = useState<number | null>(null);
   const [collapseNotice, setCollapseNotice] = useState<{
@@ -440,10 +430,6 @@ export function MainDock({
   const [pressingKeys, setPressingKeys] = useState<Set<string>>(() => new Set());
   const [departingCards, setDepartingCards] = useState<DepartingCard[]>([]);
   const [celebration, setCelebration] = useState<{ key: string } | null>(null);
-  const [prepByItem, setPrepByItem] = useState<Record<string, PrepResult>>({});
-  const [prepBusyId, setPrepBusyId] = useState<string | null>(null);
-  const [prepCollapsed, setPrepCollapsed] = useState<Record<string, boolean>>({});
-  const [copiedPrepId, setCopiedPrepId] = useState<string | null>(null);
   const [reminders, setReminders] = useState<ReminderView[]>([]);
   const [unhandledOpen, setUnhandledOpen] = useState(false);
   const [reminderEditId, setReminderEditId] = useState<string | null>(null);
@@ -458,8 +444,6 @@ export function MainDock({
     noteId: string | null;
     day: string | null;
   } | null>(null);
-  const [backgroundPrepEnabled, setBackgroundPrepEnabled] = useState(false);
-  const autoPrepAttemptedRef = useRef<Set<string>>(new Set());
   const { toast, show, dismiss } = useToast(5000);
   const aliveRef = useRef(true);
   const busyKeysRef = useRef<Set<string>>(new Set());
@@ -473,8 +457,9 @@ export function MainDock({
   const selectedDayRef = useRef(selectedDay);
   selectedDayRef.current = selectedDay;
   const statsRef = useRef<DaySummary & { selectedDay: string }>({
-    total: 0,
-    completed: 0,
+    noteCount: 0,
+    taskTotal: 0,
+    taskCompleted: 0,
     allDone: false,
     selectedDay,
   });
@@ -589,7 +574,7 @@ export function MainDock({
     (opId: string, summary: DaySummary, selectedDayAtFetch: string) => {
       if (reduceMotion) return;
       if (selectedDayAtFetch !== selectedDayRef.current) return;
-      if (!summary.allDone || summary.total <= 0) return;
+      if (!summary.allDone || summary.taskTotal <= 0) return;
       if (celebratingRef.current) return;
       celebratingRef.current = true;
       setCelebration({ key: `celebrate-${opId}` });
@@ -737,9 +722,8 @@ export function MainDock({
     }
   }, [show]);
 
-  const handleComposerPresence = useCallback((hasText: boolean, aiActive: boolean) => {
+  const handleComposerPresence = useCallback((hasText: boolean) => {
     composerHasTextRef.current = hasText;
-    composerAiRef.current = aiActive;
     setComposerHasText((previous) => (previous === hasText ? previous : hasText));
   }, []);
 
@@ -1004,7 +988,7 @@ export function MainDock({
       return;
     }
     const undoable = toast.tone === "success" && toast.action?.label === "撤销";
-    if (viewMode === "main" && undoable && !composerHasTextRef.current && !composerAiRef.current) {
+    if (viewMode === "main" && undoable && !composerHasTextRef.current) {
       setToastConsumedId(toast.id);
     } else {
       setToastConsumedId(null);
@@ -1051,16 +1035,6 @@ export function MainDock({
       if (!aliveRef.current) return;
       setSettingsEntries(entries);
       setColorConfig(parseColorConfig(entries));
-      const entry = entries.find((item) => item.key === "ai.auto_scope.background_prep");
-      let enabled = false;
-      if (entry) {
-        try {
-          enabled = JSON.parse(entry.valueJson) === true;
-        } catch {
-          enabled = false;
-        }
-      }
-      setBackgroundPrepEnabled(enabled);
     } catch {
       // 设置读取失败保持当前显示
     }
@@ -1167,17 +1141,6 @@ export function MainDock({
     };
   }, [refreshUnhandled]);
 
-  // 纯本地模式：隐藏并清空全部准备建议卡与入口（工作界面零 AI 元素）。
-  useEffect(() => {
-    if (aiMode === "local") {
-      setPrepByItem({});
-      setPrepCollapsed({});
-      setCopiedPrepId(null);
-      setPrepBusyId(null);
-      autoPrepAttemptedRef.current.clear();
-    }
-  }, [aiMode]);
-
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
     let alive = true;
@@ -1190,7 +1153,6 @@ export function MainDock({
           events.onNoteChanged(handleEvent),
           events.onItemChanged(handleEvent),
           events.onOcrDone(handleEvent),
-          events.onProposalChanged(handleEvent),
           events.onPolicyChanged(handleEvent),
         ]);
         if (!alive) {
@@ -1266,7 +1228,12 @@ export function MainDock({
   );
 
   const scheduled = selectedDay === today && todayView
-    ? [...todayView.events, ...todayView.dueToday, ...todayView.planned, ...todayView.completedToday].map((x) => x.item)
+    ? [
+        ...todayView.events,
+        ...todayView.dueToday,
+        ...todayView.planned,
+        ...todayView.completedToday,
+      ].map((x) => x.item)
     : dayHistoryItems;
   const tasks = useMemo(
     () => [...new Map(scheduled.map((item) => [item.id, item])).values()],
@@ -1288,12 +1255,15 @@ export function MainDock({
     () => tasks.filter((task) => task.status !== "done"),
     [tasks],
   );
-  const completedCount = completedNotes.length + completedTasks.length;
-  const totalCount = notesForDay.length + tasks.length;
+  const noteCount = notesForDay.length;
+  const taskCompletedCount = completedTasks.length;
+  const taskTotalCount = tasks.length;
+  const allTasksDone = taskTotalCount > 0 && taskCompletedCount === taskTotalCount;
   statsRef.current = {
-    total: totalCount,
-    completed: completedCount,
-    allDone: totalCount > 0 && completedCount === totalCount,
+    noteCount,
+    taskTotal: taskTotalCount,
+    taskCompleted: taskCompletedCount,
+    allDone: allTasksDone,
     selectedDay,
   };
   const completedEntries = useMemo(() => {
@@ -1387,11 +1357,10 @@ export function MainDock({
       }
       return;
     }
-    const before = { ...statsRef.current };
     markPressing(key, true);
     try {
       await api.updateNote(opId, note.id, note.version, { done: true });
-      const after = await refresh(true);
+      await refresh(true);
       if (!reduceMotion && selectedDayRef.current === selectedDay) {
         cancelDepartingForItem("note", note.id);
         const seenKey = `note:${note.id}:${opId}`;
@@ -1415,10 +1384,7 @@ export function MainDock({
           scheduleDeparture(card);
         }
       }
-      if (after && !before.allDone && after.allDone) {
-        celebrateAllDone(opId, after, after.selectedDay);
-      }
-      maybePlayCompletionSound();
+      // 普通便签仍保留个人勾选与历史状态，但不计入待办进度，也不触发完成庆祝或音效。
       show("已完成", {
         tone: "success",
         durationMs: 5000,
@@ -1501,10 +1467,18 @@ export function MainDock({
           scheduleDeparture(card);
         }
       }
-      if (after && !before.allDone && after.allDone) {
+      // 仅在用户主动完成当日最后一件未完成待办/任务时庆祝一次（礼花 + 可选轻音）。
+      if (
+        after &&
+        after.selectedDay === selectedDay &&
+        selectedDayRef.current === selectedDay &&
+        !before.allDone &&
+        after.allDone &&
+        after.taskTotal > 0
+      ) {
         celebrateAllDone(opId, after, after.selectedDay);
+        maybePlayCompletionSound();
       }
-      maybePlayCompletionSound();
       show("已完成", { tone: "success", durationMs: 5000, action: undoAction(opId) });
     } catch (err) {
       cancelDepartingForItem("item", item.id);
@@ -1596,11 +1570,23 @@ export function MainDock({
 
   const handleReminderComplete = async (reminder: ReminderView) => {
     const item = reminder.item;
+    const before = { ...statsRef.current };
     try {
       const opId = newOperationId();
       await api.completeItem(opId, item.id, item.version);
       await api.reminderResolve(reminder.key, "completed").catch(() => undefined);
-      await refresh(true);
+      const after = await refresh(true);
+      if (
+        after &&
+        after.selectedDay === selectedDay &&
+        selectedDayRef.current === selectedDay &&
+        !before.allDone &&
+        after.allDone &&
+        after.taskTotal > 0
+      ) {
+        celebrateAllDone(opId, after, after.selectedDay);
+        maybePlayCompletionSound();
+      }
       await refreshUnhandled();
       show("已完成提醒事项", { tone: "success", action: undoAction(opId) });
     } catch (err) {
@@ -1716,161 +1702,6 @@ export function MainDock({
       }
     })();
   }, [pendingLocate, openNoteById]);
-
-  // ---------------------------------------------------------------- 助手待办准备（保留既有能力）
-
-  useEffect(() => {
-    if (aiMode !== "smart" || !backgroundPrepEnabled) return;
-    if (!todayView || selectedDay !== today) return;
-    const isCandidate = (entry: TodayItem) =>
-      entry.item.kind === "todo" && entry.item.status === "open";
-    const candidate = todayView.prep.find(isCandidate) ?? todayView.dueToday.find(isCandidate);
-    if (!candidate) return;
-    const item = candidate.item;
-    const key = `${item.id}:${item.version}`;
-    if (autoPrepAttemptedRef.current.has(key)) return;
-    if (prepByItem[item.id]) return;
-    autoPrepAttemptedRef.current.add(key);
-    void api
-      .agentPrep({
-        requestId: newRequestId(),
-        trigger: "auto",
-        task: "prep",
-        itemId: item.id,
-        origin: "today_view_auto",
-      })
-      .then((result) => {
-        if (!aliveRef.current) return;
-        if (result.status === "ok" && result.prep) {
-          const prep = result.prep;
-          setPrepByItem((previous) =>
-            previous[item.id] ? previous : { ...previous, [item.id]: prep },
-          );
-          setPrepCollapsed((previous) => ({ ...previous, [item.id]: true }));
-        }
-      })
-      .catch(() => undefined);
-  }, [aiMode, backgroundPrepEnabled, todayView, selectedDay, today, prepByItem]);
-
-  const handlePrep = async (item: Item) => {
-    if (prepBusyId || aiMode === "local") return;
-    setPrepBusyId(item.id);
-    try {
-      const result = await api.agentPrep({
-        requestId: newRequestId(),
-        trigger: "explicit",
-        task: "prep",
-        itemId: item.id,
-        origin: "main_dock",
-      });
-      if (result.status === "ok" && result.prep) {
-        setPrepByItem((previous) => ({ ...previous, [item.id]: result.prep! }));
-        setPrepCollapsed((previous) => ({ ...previous, [item.id]: false }));
-        if (result.prep.deduplicated) {
-          show("已复用同一版本的有效准备建议", { tone: "info", durationMs: 2200 });
-        }
-      } else if (result.message) {
-        show(result.message, { tone: "info" });
-      }
-    } catch (err) {
-      show("准备失败，原文已保留", { tone: "error", detail: errorText(err) });
-    } finally {
-      setPrepBusyId(null);
-    }
-  };
-
-  const handleCopyPrepDraft = async (itemId: string, draft: string) => {
-    const ok = await copyText(draft);
-    if (!ok) {
-      show("剪贴板不可用，请手动选择文字复制", { tone: "error" });
-      return;
-    }
-    setCopiedPrepId(itemId);
-    show("已复制沟通草稿", { tone: "success", durationMs: 2000 });
-  };
-
-  const handleIgnorePrep = async (item: Item, prep: PrepResult) => {
-    const proposalId = prep.proposalId;
-    if (!proposalId) return;
-    const baseVersion = prep.proposalBaseVersion ?? item.version;
-    try {
-      await api.ignoreProposal(newOperationId(), proposalId, baseVersion);
-      setPrepByItem((previous) => {
-        const next = { ...previous };
-        delete next[item.id];
-        return next;
-      });
-      let paused = false;
-      try {
-        const list = await api.getAssistantPauses();
-        paused = list.some((pause) => pause.kind === "prep" && pause.paused);
-      } catch {
-        paused = false;
-      }
-      if (paused) {
-        show("已忽略准备建议；同类主动建议连续忽略 3 次，已暂缓 7 天", {
-          tone: "info",
-          action: {
-            label: "恢复",
-            onClick: async () => {
-              try {
-                await api.resumeAssistantSuggestions("prep");
-                show("已恢复准备类主动建议", { tone: "success", durationMs: 2000 });
-              } catch (err) {
-                show("恢复失败", { tone: "error", detail: errorText(err) });
-              }
-            },
-          },
-        });
-      } else {
-        show("已忽略准备建议", { tone: "info", durationMs: 2000 });
-      }
-    } catch (err) {
-      show("忽略失败", { tone: "error", detail: errorText(err) });
-    }
-  };
-
-  const renderPrepForItem = (item: Item): ReactNode => {
-    if (aiMode === "local") return null;
-    const prep = prepByItem[item.id];
-    if (!prep) return null;
-    return (
-      <PrepCard
-        prep={prep}
-        title={`准备建议 · ${item.title}`}
-        collapsed={Boolean(prepCollapsed[item.id])}
-        onToggleCollapse={() =>
-          setPrepCollapsed((previous) => ({ ...previous, [item.id]: !previous[item.id] }))
-        }
-        onCopyDraft={(draft) => void handleCopyPrepDraft(item.id, draft)}
-        copied={copiedPrepId === item.id}
-        onIgnore={prep.proposalId ? () => void handleIgnorePrep(item, prep) : undefined}
-        busy={prepBusyId === item.id}
-      />
-    );
-  };
-
-  const handleQuickSource = async (entry: RecallEntry) => {
-    if (entry.noteId) {
-      await openNoteById(entry.noteId);
-      return;
-    }
-    if (entry.sourceKind === "item") {
-      try {
-        const item = await api.getItem(entry.sourceId);
-        if (item.noteId) {
-          await openNoteById(item.noteId);
-        } else {
-          setFocusedItem(item);
-          if (item.planDay) setSelectedDay(item.planDay);
-        }
-      } catch (err) {
-        show("定位来源失败", { tone: "error", detail: errorText(err) });
-      }
-      return;
-    }
-    show("该来源未绑定便签", { tone: "info", detail: entry.title });
-  };
 
   const openStandalone = async (noteId: string) => {
     try {
@@ -2039,7 +1870,6 @@ export function MainDock({
                 note={editingSnapshot}
                 colors={colorConfig.colors}
                 colorDisplay={colorConfig.display}
-                aiMode={aiMode}
                 initialCursor={editingCursor}
                 onClose={closeEditor}
                 onChanged={() => {
@@ -2277,20 +2107,6 @@ export function MainDock({
             </button>
             {moreOpen ? (
               <div className="note-more-menu a3-more-menu" role="menu" aria-label={`待办操作 ${item.title}`}>
-                {showPendingOperations && item.kind === "todo" && aiMode !== "local" ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ai-btn"
-                    disabled={prepBusyId === item.id}
-                    onClick={() => {
-                      setMoreMenuId(null);
-                      void handlePrep(item);
-                    }}
-                  >
-                    {prepBusyId === item.id ? "准备中…" : "帮我准备"}
-                  </button>
-                ) : null}
                 {showPendingOperations && item.kind === "todo" ? (
                   <button
                     type="button"
@@ -2400,7 +2216,6 @@ export function MainDock({
         {!ghost && reminderEditId === item.id && showReminder ? (
           <div className="item-reminder-editor">{reminderEditorFor(item, entry)}</div>
         ) : null}
-        {!ghost && !isDone ? renderPrepForItem(item) : null}
         {!ghost && !isDone && deferOpenId === item.id ? (
           <div className="defer-editor">
             <p className="defer-hint">仅调整计划日，不改变截止时间</p>
@@ -2520,7 +2335,7 @@ export function MainDock({
 
   const renderMainList = () => {
     const title = selectedDay === today ? "今日便签" : "当日便签";
-    const allDone = totalCount > 0 && completedCount === totalCount;
+    const allDone = allTasksDone;
     const showCelebration = Boolean(celebration) && allDone && !reduceMotion;
     const activeNoteCards = (() => {
       const ghosts = departingCards.filter(
@@ -2555,13 +2370,22 @@ export function MainDock({
             {title}
             <span className="count-wrap">
               <span
-                className={`count ${allDone ? "is-all-done" : ""} ${
-                  showCelebration ? "is-celebrating" : ""
-                }`}
-                data-all-done={allDone ? "true" : "false"}
+                className="count note-count"
+                data-note-count={noteCount}
               >
-                已完成 {completedCount} / {totalCount}
+                便签 {noteCount} 条
               </span>
+              {taskTotalCount > 0 ? (
+                <span
+                  className={`count task-count ${allDone ? "is-all-done" : ""} ${
+                    showCelebration ? "is-celebrating" : ""
+                  }`}
+                  data-all-done={allDone ? "true" : "false"}
+                  data-task-progress={`${taskCompletedCount}/${taskTotalCount}`}
+                >
+                  待办 {taskCompletedCount}/{taskTotalCount}
+                </span>
+              ) : null}
               {showCelebration ? (
                 <span
                   className="count-confetti"
@@ -2669,11 +2493,7 @@ export function MainDock({
               <span aria-hidden="true">{completedOpen ? "⌄" : "›"}</span>
               <span>
                 {allDone
-                  ? (selectedDay === today ? "今天" : "当日") +
-                    "已完成 " +
-                    completedCount +
-                    " / " +
-                    totalCount
+                  ? (selectedDay === today ? "今天" : "当日") + "待办全部完成"
                   : "已完成"}
               </span>
               {!allDone && <span className="count">{completedEntries.length} 条</span>}
@@ -2803,7 +2623,6 @@ export function MainDock({
       {collapsedView}
       <div
         className="main-dock"
-        data-ai-mode={aiMode}
         data-reduce-motion={reduceMotion ? "true" : "false"}
         data-collapsed={dockCollapsed ? "true" : "false"}
         hidden={dockCollapsed}
@@ -3007,9 +2826,7 @@ export function MainDock({
               key={`${selectedDay}-${composerKey}`}
               embedded
               suspended={dockCollapsed}
-              aiMode={aiMode}
               reduceMotion={reduceMotion}
-              orbitSeconds={orbitSeconds}
               defaultDay={selectedDay}
               colorConfig={colorConfig}
               onTaskSaved={() => void refresh(true)}
@@ -3019,7 +2836,6 @@ export function MainDock({
               onTextPresenceChange={handleComposerPresence}
               onDraftStatusChange={handleDraftStatusChange}
               onHidden={() => void handleCollapseRight()}
-              onOpenSource={(entry) => void handleQuickSource(entry)}
             />
           </section>
           <main
@@ -3054,7 +2870,6 @@ export function MainDock({
         >
           设置
         </button>
-        <span className="dock-foot-mode">{MODE_LABEL[aiMode]}</span>
       </footer>
 
       {draftsOpen ? (
@@ -3173,11 +2988,6 @@ export function MainDock({
         onClose={() => {
           setSettingsOpen(false);
           void refreshSettings();
-        }}
-        aiMode={aiMode}
-        onAiModeChanged={(mode) => {
-          onAiModeChanged?.(mode);
-          void refresh(true);
         }}
         onSettingsChanged={(entries) => {
           setSettingsEntries(entries);

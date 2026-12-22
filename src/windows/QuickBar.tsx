@@ -1,4 +1,4 @@
-import {Icon, isTodayExport, exportMessage} from "../components/Tools";
+import {Icon} from "../components/Tools";
 import { ComposerAttachments } from "../components/ComposerAttachments";
 import { ColorPicker } from "../components/ColorPicker";
 import { ReminderPicker, type ReminderPickerValue } from "../components/ReminderPicker";
@@ -12,47 +12,21 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from "react";
-import {
-  AssistantActionCard,
-  AssistantClarifyCard,
-  AssistantEvidenceList,
-  AssistantRecordCard,
-  AssistantScheduleCard,
-  FactWarnings,
-  PrepCard,
-  RecallList,
-  ScopeChecklist,
-  TriageCandidateList,
-} from "../components/AgentParts";
-import { OrbitRim } from "../components/OrbitRim";
 import { Tip } from "../components/Tooltip";
 import { ToastBanner } from "../components/ToastBanner";
 import { useToast } from "../hooks/useToast";
 import { api, events } from "../ipc/client";
 import {
   newOperationId,
-  type AgentResult,
-  type AgentTaskInput,
-  type AiMode,
-  type AssistantActionEdits,
-  type AssistantChatInput,
-  type AssistantChatResult,
-  type AssistantChatTurn,
   type Attachment,
   type CreateItemInput,
   type CreateNoteInput,
   type Draft,
   type Note,
-  type OutboundPreview,
   type ParseResult,
   type ParsedCandidate,
-  type PolishStyle,
-  type RecallEntry,
   type SaveDraftInput,
-  type SourceRef,
-  type SuggestionPause,
 } from "../ipc/types";
-import { copyText, explicitAgentKind, newRequestId, styleLabel } from "../lib/agent";
 import {
   clipboardImageName,
   errorText,
@@ -62,7 +36,7 @@ import {
   readFileAsDataUrl,
   undoOperation,
 } from "../lib/errors";
-import { formatDateTime, formatTime, localDateTimeMs, msToIsoDate, relativeDayLabel, todayIso, weekdayLabel } from "../lib/format";
+import { formatTime, localDateTimeMs, msToIsoDate, relativeDayLabel, todayIso, weekdayLabel } from "../lib/format";
 import {
   QUICK_REMINDER_PRESETS,
   formatReminderLabel,
@@ -78,15 +52,11 @@ import { clearEmergencyDraft, loadEmergencyDraft, saveEmergencyDraft } from "../
 import { toolbarDensity, useElementWidth } from "../lib/useContainerWidth";
 
 export interface QuickBarProps {
-  aiMode?: AiMode;
   reduceMotion?: boolean;
-  orbitSeconds?: number;
   /** 嵌入主面板时使用（不调用浮窗隐藏命令）。 */
   embedded?: boolean;
   onHidden?: () => void;
   onSaved?: (note: Note) => void;
-  /** 回捞结果点击「查看来源」时的回调；未提供时便签来源默认打开独立窗口。 */
-  onOpenSource?: (entry: RecallEntry) => void;
   /** 默认归属日（默认今天；浮窗内可改）。 */
   onTaskSaved?: () => void;
   defaultDay?: string | null;
@@ -94,84 +64,13 @@ export interface QuickBarProps {
   colorConfig?: ColorConfig;
   /** 草稿或附件数量变化时通知外层刷新底部草稿入口。 */
   onDraftChanged?: () => void;
-  /** 主面板收边时输入框被隐藏但保持挂载：只收起临时菜单，保留草稿与助手现场。 */
+  /** 主面板收边时输入框被隐藏但保持挂载：只收起临时菜单，保留草稿现场。 */
   suspended?: boolean;
-  /** 正文区是否有内容/AI 态变化时通知外层，决定卡片反馈留在输入框还是来源处。 */
-  onTextPresenceChange?: (hasText: boolean, aiActive: boolean) => void;
+  /** 正文区是否有内容变化时通知外层，决定卡片反馈留在输入框还是来源处。 */
+  onTextPresenceChange?: (hasText: boolean) => void;
   /** 草稿刷盘成功/失败时通知外层清理或保留「草稿未保存」提示。 */
   onDraftStatusChange?: (savedOk: boolean) => void;
   cardFeedback?: { message: string; undo: () => void | Promise<void> };
-}
-
-type AgentPhase =
-  | { kind: "idle" }
-  | { kind: "preview"; preview: OutboundPreview; input: AgentTaskInput; excludedIds: string[] }
-  | { kind: "processing"; requestId: string }
-  | {
-      kind: "result";
-      result: AgentResult;
-      selectedCandidates: number[];
-      selectedSteps: number[];
-      accepted?: boolean;
-      ignored?: boolean;
-      copied?: boolean;
-      copiedDraft?: boolean;
-    }
-  | { kind: "error"; message: string; cancelled?: boolean };
-
-/** 临时多轮对话中的单轮视图（仅内存，不写入便签库/草稿/分拣队列）。 */
-interface AssistantTurnView {
-  id: string;
-  user: string;
-  status: "processing" | "done" | "cancelled";
-  requestId?: string;
-  result?: AssistantChatResult;
-  baseInput?: AssistantChatInput;
-  excludedIds?: string[];
-  selectedOptions?: string[];
-  actionEdits?: AssistantActionEdits;
-  actionOpId?: string;
-  actionBusy?: boolean;
-  actionAccepted?: boolean;
-  actionCancelled?: boolean;
-  actionStale?: boolean;
-  actionMessage?: string | null;
-  copied?: boolean;
-  saved?: boolean;
-}
-
-interface ChatFailureView {
-  message: string;
-  original: string;
-}
-
-interface PreEntrySnapshot {
-  text: string;
-  todo: boolean;
-}
-
-function assistantResultText(result: AssistantChatResult): string {
-  if (result.answer && result.evidence.length === 0) return result.answer;
-  if (result.evidence.length > 0) {
-    const lines = result.evidence.map(
-      (entry) =>
-        `${entry.date ?? "无日期"} 「${entry.quote}」 —— ${entry.title}${entry.localOnly ? "（仅本地）" : ""}`,
-    );
-    return [result.answer, ...lines].filter(Boolean).join("\n");
-  }
-  if (result.record) {
-    return [result.record.title, result.record.body].filter(Boolean).join("\n");
-  }
-  if (result.schedule) {
-    const lines = result.schedule.items.map(
-      (item) => `${item.time ?? "全天"} ${item.title}${item.status === "done" ? "（已完成）" : ""}`,
-    );
-    return [`${result.schedule.day}（${result.schedule.weekday}）`, ...lines].join("\n");
-  }
-  if (result.export) {
-    return result.answer ?? `已导出 ${result.export.count} 条：${result.export.path}`;
-  }
-  return result.answer ?? result.message ?? "";
 }
 
 interface DraftAttachmentView {
@@ -181,23 +80,6 @@ interface DraftAttachmentView {
   name: string;
   attachment?: Attachment;
   error?: string;
-}
-
-function StarIcon() {
-  return (
-    <svg
-      className="mark-icon mark-star"
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      focusable="false"
-      data-testid="quickbar-star"
-    >
-      <path
-        fill="currentColor"
-        d="M10.4 2.2C11.65 9.15 12.9 10.65 19.6 12.2C12.9 13.75 11.65 15.2 10.4 22.2C9.15 15.2 7.9 13.75 1.2 12.2C7.9 10.65 9.15 9.15 10.4 2.2ZM19 1.2Q19.6 4.6 22.7 5.1Q19.6 5.6 19 9Q18.4 5.6 15.3 5.1Q18.4 4.6 19 1.2Z"
-      />
-    </svg>
-  );
 }
 
 function SendIcon() {
@@ -217,14 +99,6 @@ function candidateSummary(candidate: ParsedCandidate): string {
   return [kind, date, time, due, remind].filter(Boolean).join(" · ");
 }
 
-const ASSISTANT_SUGGESTIONS: ReadonlyArray<{ key: string; short: string; label: string }> = [
-  { key: "polish", short: "润色", label: "润色这句话" },
-  { key: "translate", short: "翻译", label: "翻译这段话" },
-  { key: "triage", short: "分拣", label: "分拣这段话" },
-  { key: "recall", short: "找记录", label: "找上周的记录" },
-  { key: "export", short: "导出", label: "导出今日便签 md" },
-];
-
 function CalendarGlyph() {
   return (
     <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true" focusable="false">
@@ -235,8 +109,6 @@ function CalendarGlyph() {
 }
 
 function buildContext(
-  commandActive: boolean,
-  aiMode: AiMode,
   todo = false,
   extra: {
     color?: string;
@@ -251,8 +123,6 @@ function buildContext(
   } = {},
 ): string {
   return JSON.stringify({
-    commandActive,
-    aiMode,
     todo,
     color: extra.color ?? NONE_COLOR,
     day: extra.day ?? "",
@@ -314,13 +184,10 @@ interface InsertUndoState {
 }
 
 export function QuickBar({
-  aiMode: configuredMode = "local",
   reduceMotion = false,
-  orbitSeconds = 6,
   embedded = false,
   onHidden,
   onSaved,
-  onOpenSource,
   defaultDay,
   onTaskSaved,
   colorConfig,
@@ -348,28 +215,14 @@ export function QuickBar({
   const [quickLateConfirm, setQuickLateConfirm] = useState<QuickLateConfirm | null>(null);
   const [timeBoundary, setTimeBoundary] = useState<TimeBoundary | null>(null);
   const [reminderNotice, setReminderNotice] = useState<string | null>(null);
-  const [assistantMoreOpen, setAssistantMoreOpen] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState<SavedFeedback | null>(null);
   const [insertUndo, setInsertUndo] = useState<InsertUndoState | null>(null);
   const [recovered, setRecovered] = useState(false);
   const [text, setText] = useState("");
-  const [active, setActive] = useState(false);
-  const [agent, setAgent] = useState<AgentPhase>({ kind: "idle" });
-  const [turns, setTurns] = useState<AssistantTurnView[]>([]);
-  const threadRef = useRef<HTMLElement>(null);
-  // Scroll only the conversation, keeping the input and the dock in place.
-  useEffect(() => {
-    const thread = threadRef.current;
-    const last = thread?.lastElementChild as HTMLElement | undefined;
-    if (thread && last) thread.scrollTop = last.offsetTop;
-  }, [turns.length, turns.at(-1)?.status]);
-  const [chatFailure, setChatFailure] = useState<ChatFailureView | null>(null);
-  const [pausedNotice, setPausedNotice] = useState<SuggestionPause | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [restoredLocalOnly, setRestoredLocalOnly] = useState(false);
   const localOnly = draft?.localOnly || restoredLocalOnly;
-  const aiMode = localOnly ? "local" : configuredMode;
   const localOnlyRef = useRef(false);
   localOnlyRef.current = localOnly;
   const [attachments, setAttachments] = useState<DraftAttachmentView[]>([]);
@@ -419,20 +272,16 @@ export function QuickBar({
     setTodoCustomOpen(false);
     setQuickLateConfirm(null);
     setTimeBoundary(null);
-    setAssistantMoreOpen(false);
     compositionDeferRef.current?.end();
     compositionDeferRef.current = null;
   }, [suspended]);
   const uploadDataUrlRef = useRef<(dataUrl: string, name: string, replaceKey?: string) => Promise<void>>(async () => undefined);
   const lastQuickBarHeightRef = useRef(0);
   const textRef = useRef("");
-  const activeRef = useRef(false);
-  const aiModeRef = useRef(aiMode);
   const draftRef = useRef<Draft | null>(null);
   const draftFailedRef = useRef(false);
   const attachmentsRef = useRef<DraftAttachmentView[]>([]);
   const composingRef = useRef(false);
-  const suppressAutoRef = useRef(false);
   const busyRef = useRef(false);
   const lastSavedRef = useRef<{ body: string; contextJson: string } | null>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -442,23 +291,11 @@ export function QuickBar({
   const hydratedRef = useRef(false);
   const onHiddenRef = useRef(onHidden);
   const onSavedRef = useRef(onSaved);
-  const onOpenSourceRef = useRef(onOpenSource);
   const embeddedRef = useRef(embedded);
   const defaultDayRef = useRef(defaultDay);
-  const agentRef = useRef<AgentPhase>({ kind: "idle" });
-  const agentSeqRef = useRef(0);
-  const agentPreparingRef = useRef(false);
-  const cancelledRequestsRef = useRef<Set<string>>(new Set());
-  const turnsRef = useRef<AssistantTurnView[]>([]);
-  const chatFailureRef = useRef<ChatFailureView | null>(null);
-  const preEntryRef = useRef<PreEntrySnapshot | null>(null);
-  const conversationIdRef = useRef<string | null>(null);
-  const modelHistoryRef = useRef<AssistantChatTurn[]>([]);
-  const contextRefsRef = useRef<SourceRef[]>([]);
   const todoRef = useRef(false);
   const onTaskSavedRef = useRef(onTaskSaved);
 
-  aiModeRef.current = aiMode;
   attachmentsRef.current = attachments;
   entryDayRef.current = entryDay;
   todoDayRef.current = todoDay;
@@ -474,51 +311,13 @@ export function QuickBar({
   onDraftStatusChangeRef.current = onDraftStatusChange;
   onHiddenRef.current = onHidden;
   onSavedRef.current = onSaved;
-  onOpenSourceRef.current = onOpenSource;
   embeddedRef.current = embedded;
   defaultDayRef.current = defaultDay;
   hydratedRef.current = hydrated;
   todoRef.current = todo;
   onTaskSavedRef.current = onTaskSaved;
 
-  const aiActive = active && aiMode !== "local";
-  const agentProcessing = agent.kind === "processing";
-  const agentBlocking = agentProcessing || agent.kind === "preview";
-  const chatBusy = turns.some((turn) => turn.status === "processing");
-  const entryBusy = busy || agentProcessing || chatBusy;
-
-  const setAgentBoth = useCallback((next: AgentPhase) => {
-    agentRef.current = next;
-    setAgent(next);
-  }, []);
-
-  const updateAgent = useCallback(
-    (updater: (previous: AgentPhase) => AgentPhase) => {
-      const next = updater(agentRef.current);
-      agentRef.current = next;
-      setAgent(next);
-    },
-    [],
-  );
-
-  const setTurnsBoth = useCallback((next: AssistantTurnView[]) => {
-    turnsRef.current = next;
-    setTurns(next);
-  }, []);
-
-  const setChatFailureBoth = useCallback((next: ChatFailureView | null) => {
-    chatFailureRef.current = next;
-    setChatFailure(next);
-  }, []);
-
-  const updateTurn = useCallback(
-    (turnId: string, updater: (previous: AssistantTurnView) => AssistantTurnView) => {
-      const next = turnsRef.current.map((turn) => (turn.id === turnId ? updater(turn) : turn));
-      turnsRef.current = next;
-      setTurns(next);
-    },
-    [],
-  );
+  const entryBusy = busy;
 
   const clearTimers = useCallback(() => {
     if (saveTimerRef.current !== null) {
@@ -531,51 +330,8 @@ export function QuickBar({
     }
   }, []);
 
-  const setActiveBoth = useCallback((next: boolean) => {
-    activeRef.current = next;
-    setActive(next);
-  }, []);
-
-  // 模式降级：切到纯本地立即关闭对话/指令态与一切 AI 视觉元素，取消在途请求并恢复进入前草稿。
-  useEffect(() => {
-    if (aiMode === "local") {
-      const phase = agentRef.current;
-      if (phase.kind === "processing") {
-        cancelledRequestsRef.current.add(phase.requestId);
-        void api.cancelAgentRequest(phase.requestId).catch(() => undefined);
-      }
-      for (const turn of turnsRef.current) {
-        if (turn.status === "processing" && turn.requestId) {
-          cancelledRequestsRef.current.add(turn.requestId);
-          void api.cancelAgentRequest(turn.requestId).catch(() => undefined);
-        }
-      }
-      if (activeRef.current) {
-        const pre = preEntryRef.current;
-        if (pre) {
-          textRef.current = pre.text;
-          setText(pre.text);
-          setTodo(pre.todo);
-        }
-        setActiveBoth(false);
-      }
-      preEntryRef.current = null;
-      conversationIdRef.current = null;
-      modelHistoryRef.current = [];
-      contextRefsRef.current = [];
-      turnsRef.current = [];
-      setTurns([]);
-      chatFailureRef.current = null;
-      setChatFailure(null);
-      agentSeqRef.current += 1;
-      agentRef.current = { kind: "idle" };
-      setAgent({ kind: "idle" });
-      setPausedNotice(null);
-    }
-  }, [aiMode, setActiveBoth]);
-
   // 浮动窗口态：根据内容容器（.quickbar-screen）高度变化平滑同步窗口高度，
-  // 避免范围核对条/结果卡片/附件被固定 236px 截断；嵌入主面板时不调用窗口命令。
+  // 避免候选条/附件等被固定 236px 截断；嵌入主面板时不调用窗口命令。
   const syncQuickBarHeight = useCallback(() => {
     if (embedded) return;
     const element = screenRef.current;
@@ -620,7 +376,7 @@ export function QuickBar({
     };
   }, [embedded, syncQuickBarHeight]);
 
-  // 内容变化（候选条、核对条、结果卡片、附件缩略图等）后同步一次高度。
+  // 内容变化（候选条、附件缩略图等）后同步一次高度。
   useEffect(() => {
     syncQuickBarHeight();
   });
@@ -645,7 +401,7 @@ export function QuickBar({
     }
   }, []);
 
-  // 连续输入优先：组词开始、输入、粘贴、添加附件或进入助手时，短暂反馈立即让位。
+  // 连续输入优先：组词开始、输入、粘贴或添加附件时，短暂反馈立即让位。
   const dismissTransientFeedback = useCallback(() => {
     clearSavedFeedbackTimers();
     savedFeedbackRef.current = null;
@@ -681,12 +437,12 @@ export function QuickBar({
   }, []);
 
   useEffect(() => {
-    onTextPresenceChangeRef.current?.(text !== "" || attachments.length > 0, aiActive);
-  }, [text, attachments.length, aiActive]);
+    onTextPresenceChangeRef.current?.(text !== "" || attachments.length > 0);
+  }, [text, attachments.length]);
 
   const currentContextJson = useCallback(
-    (commandActive: boolean) =>
-      buildContext(commandActive, aiModeRef.current, todoRef.current, {
+    () =>
+      buildContext(todoRef.current, {
         color: colorRef.current,
         day: entryDayRef.current,
         todoDay: todoDayRef.current,
@@ -701,12 +457,8 @@ export function QuickBar({
 
   const persistDraft = useCallback(
     (force = false): Promise<void> => {
-      // 助手临时对话内容默认不入库：进入助手态后不把输入/回答写入草稿。
-      if (activeRef.current) {
-        return Promise.resolve();
-      }
       const body = textRef.current;
-      const contextJson = currentContextJson(activeRef.current);
+      const contextJson = currentContextJson();
       const ownerKey = draftOwnerRef.current;
       const current = draftRef.current;
       const last = lastSavedRef.current;
@@ -770,9 +522,8 @@ export function QuickBar({
   const ensureDraft = useCallback((): Promise<Draft> => {
     return runDraftWrite(async () => {
       if (draftRef.current) return draftRef.current;
-      // 助手态里的截图附件草稿不带入对话文字。
-      const body = activeRef.current ? "" : textRef.current;
-      const contextJson = currentContextJson(false);
+      const body = textRef.current;
+      const contextJson = currentContextJson();
       const saved = await api.saveDraft(newOperationId(), {
         ownerKey: draftOwnerRef.current,
         body,
@@ -791,874 +542,6 @@ export function QuickBar({
       return saved;
     });
   }, [runDraftWrite, currentContextJson]);
-
-  // ---------------------------------------------------------------- 助手临时对话（第一阶段）
-
-  const enterAssistant = useCallback(
-    (preEntryText: string) => {
-      if (activeRef.current) return;
-      const snapshot: PreEntrySnapshot = { text: preEntryText, todo: todoRef.current };
-      preEntryRef.current = snapshot;
-      dismissTransientFeedback();
-      clearTimers();
-      // 先把进入前的普通草稿保存在本机（若原本有正文），对话内容之后不再写入草稿。
-      if (preEntryText.trim() !== "") {
-        void persistDraft(false);
-      }
-      // 进入助手时把原草稿暂存到内存并清空输入框，Esc 时原样恢复。
-      textRef.current = "";
-      setText("");
-      if (textareaRef.current) textareaRef.current.style.height = "auto";
-      agentSeqRef.current += 1;
-      agentPreparingRef.current = false;
-      agentRef.current = { kind: "idle" };
-      setAgent({ kind: "idle" });
-      setPausedNotice(null);
-      setError(null);
-      turnsRef.current = [];
-      setTurns([]);
-      chatFailureRef.current = null;
-      setChatFailure(null);
-      modelHistoryRef.current = [];
-      contextRefsRef.current = [];
-      conversationIdRef.current = `chat-${newOperationId()}`;
-      setTodo(false);
-      setParse(null);
-      setActiveBoth(true);
-    },
-    [clearTimers, persistDraft, setActiveBoth],
-  );
-
-  const exitAssistant = useCallback(
-    (restore: boolean, keepText?: string, suppressAuto?: boolean) => {
-      const phase = agentRef.current;
-      if (phase.kind === "processing") {
-        cancelledRequestsRef.current.add(phase.requestId);
-        void api.cancelAgentRequest(phase.requestId).catch(() => undefined);
-      }
-      for (const turn of turnsRef.current) {
-        if (turn.status === "processing" && turn.requestId) {
-          cancelledRequestsRef.current.add(turn.requestId);
-          void api.cancelAgentRequest(turn.requestId).catch(() => undefined);
-        }
-      }
-      agentSeqRef.current += 1;
-      agentPreparingRef.current = false;
-      agentRef.current = { kind: "idle" };
-      setAgent({ kind: "idle" });
-      setPausedNotice(null);
-      turnsRef.current = [];
-      setTurns([]);
-      chatFailureRef.current = null;
-      setChatFailure(null);
-      modelHistoryRef.current = [];
-      contextRefsRef.current = [];
-      conversationIdRef.current = null;
-      const pre = preEntryRef.current;
-      preEntryRef.current = null;
-      if (restore) {
-        const nextText = pre?.text ?? "";
-        textRef.current = nextText;
-        setText(nextText);
-        setTodo(pre?.todo ?? false);
-        setParse(null);
-        suppressAutoRef.current = false;
-      } else if (keepText !== undefined) {
-        textRef.current = keepText;
-        setText(keepText);
-        if (suppressAuto) suppressAutoRef.current = true;
-      }
-      if (textareaRef.current) {
-        textareaRef.current.style.height = "auto";
-      }
-      setActiveBoth(false);
-      setComposeTick((tick) => tick + 1);
-      textareaRef.current?.focus();
-    },
-    [setActiveBoth],
-  );
-
-  const updateContextFromResult = useCallback((result: AssistantChatResult) => {
-    const refs: SourceRef[] = [];
-    if (result.evidence.length > 0) {
-      for (const entry of result.evidence) {
-        refs.push({
-          kind: entry.sourceKind,
-          id: entry.sourceId,
-          version: entry.sourceVersion,
-        });
-      }
-    }
-    if (result.record) {
-      refs.push({ kind: result.record.kind, id: result.record.id, version: result.record.version });
-    }
-    if (result.schedule && result.schedule.items.length > 0) {
-      for (const item of result.schedule.items) {
-        refs.push({ kind: "item", id: item.id, version: item.version });
-      }
-    }
-    if (refs.length === 0) {
-      if (["search", "read", "schedule"].includes(result.kind)) contextRefsRef.current = [];
-      return;
-    }
-    const deduped: SourceRef[] = [];
-    for (const reference of refs) {
-      if (!deduped.some((existing) => existing.kind === reference.kind && existing.id === reference.id)) {
-        deduped.push(reference);
-      }
-    }
-    contextRefsRef.current = deduped.slice(0, 12);
-  }, []);
-
-  const restoreFailedMessage = useCallback((message: string, detail: string) => {
-    const failure: ChatFailureView = { message: detail, original: message };
-    chatFailureRef.current = failure;
-    setChatFailure(failure);
-    if (!textRef.current) {
-      textRef.current = message;
-      setText(message);
-    }
-  }, []);
-
-  const runTurnRequest = useCallback(
-    async (turnId: string, input: AssistantChatInput) => {
-      const requestId = input.requestId ?? newRequestId();
-      const finalInput: AssistantChatInput = { ...input, requestId };
-      const seq = (agentSeqRef.current += 1);
-      const existingTurn = turnsRef.current.find((turn) => turn.id === turnId);
-      const userMessage = existingTurn?.user ?? finalInput.message;
-      updateTurn(turnId, (previous) => ({
-        ...previous,
-        status: "processing",
-        requestId,
-        result: undefined,
-        baseInput: finalInput,
-        actionMessage: null,
-      }));
-      try {
-        const result = await api.agentChat(finalInput);
-        if (seq !== agentSeqRef.current || cancelledRequestsRef.current.has(requestId)) return;
-        updateTurn(turnId, (previous) => {
-          const next: AssistantTurnView = {
-            ...previous,
-            status: result.status === "cancelled" ? "cancelled" : "done",
-            requestId: undefined,
-            result,
-            baseInput: finalInput,
-          };
-          if (result.kind === "action" && result.action) {
-            next.actionEdits = {};
-            next.actionOpId = newOperationId();
-            next.actionBusy = false;
-            next.actionAccepted = false;
-            next.actionCancelled = false;
-            next.actionStale = false;
-            next.actionMessage = null;
-          }
-          if (result.kind === "clarify") {
-            next.selectedOptions = [];
-            next.baseInput = { ...finalInput, selectedTargets: undefined };
-          }
-          if (result.kind === "scope") {
-            next.excludedIds = [];
-          }
-          if (result.kind === "chat") {
-            next.copied = false;
-            next.saved = false;
-          }
-          return next;
-        });
-        updateContextFromResult(result);
-        if (result.kind === "chat" && result.usedModel && !finalInput.confirmContext && result.answer) {
-          modelHistoryRef.current = [
-            ...modelHistoryRef.current,
-            { role: "user", content: finalInput.message },
-            { role: "assistant", content: result.answer },
-          ].slice(-12);
-        }
-        if (result.status === "cancelled" && !textRef.current) {
-          textRef.current = userMessage;
-          setText(userMessage);
-        }
-      } catch (err) {
-        if (seq !== agentSeqRef.current) return;
-        if (cancelledRequestsRef.current.has(requestId) || isIpcCode(err, "REQUEST_CANCELLED")) {
-          setTurnsBoth(turnsRef.current.filter((turn) => turn.id !== turnId));
-          if (!textRef.current) {
-            textRef.current = userMessage;
-            setText(userMessage);
-          }
-          return;
-        }
-        setTurnsBoth(turnsRef.current.filter((turn) => turn.id !== turnId));
-        restoreFailedMessage(userMessage, errorText(err));
-        textareaRef.current?.focus();
-      }
-    },
-    [restoreFailedMessage, setTurnsBoth, updateContextFromResult, updateTurn],
-  );
-
-  const submitChatMessage = useCallback(
-    async (rawMessage: string) => {
-      const message = rawMessage.trim();
-      if (!message) return;
-      if (!conversationIdRef.current) {
-        conversationIdRef.current = `chat-${newOperationId()}`;
-      }
-      const turnId = newOperationId();
-      const input: AssistantChatInput = {
-        requestId: newRequestId(),
-        conversationId: conversationIdRef.current,
-        message,
-        history: modelHistoryRef.current.length > 0 ? [...modelHistoryRef.current] : undefined,
-        contextRefs: contextRefsRef.current.length > 0 ? [...contextRefsRef.current] : undefined,
-        origin: embeddedRef.current ? "dock_home" : "quick_bar",
-      };
-      textRef.current = "";
-      setText("");
-      if (textareaRef.current) textareaRef.current.style.height = "auto";
-      setChatFailureBoth(null);
-      const turn: AssistantTurnView = {
-        id: turnId,
-        user: message,
-        status: "processing",
-        requestId: input.requestId,
-        baseInput: input,
-      };
-      setTurnsBoth([...turnsRef.current, turn]);
-      await runTurnRequest(turnId, input);
-    },
-    [runTurnRequest, setChatFailureBoth, setTurnsBoth],
-  );
-
-  const cancelChatTurn = useCallback(
-    (turnId: string) => {
-      const turn = turnsRef.current.find((entry) => entry.id === turnId);
-      if (!turn || turn.status !== "processing") return;
-      if (turn.requestId) {
-        cancelledRequestsRef.current.add(turn.requestId);
-        void api.cancelAgentRequest(turn.requestId).catch(() => undefined);
-      }
-      agentSeqRef.current += 1;
-      setTurnsBoth(turnsRef.current.filter((entry) => entry.id !== turnId));
-      if (!textRef.current) {
-        textRef.current = turn.user;
-        setText(turn.user);
-      }
-      show("请求已取消，原文已保留。", { tone: "info", durationMs: 2000 });
-      textareaRef.current?.focus();
-    },
-    [setTurnsBoth, show],
-  );
-
-  const retryChat = useCallback(() => {
-    const failure = chatFailureRef.current;
-    if (!failure) return;
-    setChatFailureBoth(null);
-    if (!textRef.current) {
-      textRef.current = failure.original;
-      setText(failure.original);
-    }
-    void submitChatMessage(failure.original);
-  }, [setChatFailureBoth, submitChatMessage]);
-
-  const saveTextAsNote = useCallback(
-    async (textValue: string, onSaved?: () => void, localOnly = false): Promise<boolean> => {
-      const opId = newOperationId();
-      try {
-        const day = defaultDayRef.current === undefined ? todayIso() : defaultDayRef.current;
-        const note = await api.createNote(opId, {
-          title: "",
-          body: textValue,
-          day,
-          color: "ivory",
-          localOnly,
-          searchable: true,
-        } satisfies CreateNoteInput);
-        onSaved?.();
-        show("已记为便签", {
-          tone: "success",
-          action: {
-            label: "撤销",
-            onClick: async () => {
-              try {
-                await undoOperation(opId);
-                dismiss();
-              } catch (err) {
-                show("撤销失败", { tone: "error", detail: errorText(err) });
-              }
-            },
-          },
-        });
-        onSavedRef.current?.(note);
-        return true;
-      } catch (err) {
-        show("记为便签失败", { tone: "error", detail: errorText(err) });
-        return false;
-      }
-    },
-    [dismiss, show],
-  );
-
-  const copyTurnText = useCallback(
-    async (turnId: string, textValue: string) => {
-      const ok = await copyText(textValue);
-      if (ok) {
-        show("已复制回答", { tone: "success", durationMs: 2000 });
-        updateTurn(turnId, (previous) => ({ ...previous, copied: true }));
-      } else {
-        show("剪贴板不可用，请手动选择文字复制", { tone: "error" });
-      }
-    },
-    [show, updateTurn],
-  );
-
-  const saveTurnAsNote = useCallback(
-    async (turnId: string, textValue: string) => {
-      const turn = turnsRef.current.find(t => t.id === turnId);
-      if (!turn?.result || turn.saved) return;
-      const {record, evidence, schedule} = turn.result;
-      const localOnly = !!(record?.localOnly || evidence.some(e => e.localOnly) ||
-        schedule?.items.some(item => item.localOnly));
-      updateTurn(turnId, previous => ({ ...previous, saved: true }));
-      if (!await saveTextAsNote(textValue, undefined, localOnly)) {
-        updateTurn(turnId, previous => ({ ...previous, saved: false }));
-      }
-    },
-    [saveTextAsNote, updateTurn],
-  );
-
-  const continueAsking = useCallback(() => {
-    setChatFailureBoth(null);
-    textareaRef.current?.focus();
-  }, [setChatFailureBoth]);
-
-  const toggleClarifyOption = useCallback(
-    (turnId: string, key: string) => {
-      updateTurn(turnId, (previous) => {
-        const current = previous.selectedOptions ?? [];
-        const multi = previous.result?.clarify?.multiSelect ?? false;
-        if (multi) {
-          return {
-            ...previous,
-            selectedOptions: current.includes(key)
-              ? current.filter((value) => value !== key)
-              : [...current, key],
-          };
-        }
-        return { ...previous, selectedOptions: [key] };
-      });
-    },
-    [updateTurn],
-  );
-
-  const submitClarify = useCallback(
-    (turnId: string) => {
-      const turn = turnsRef.current.find((entry) => entry.id === turnId);
-      if (!turn || !turn.baseInput || !turn.result?.clarify || turnsRef.current.some(t=>t.status === "processing")) return;
-      const clarify = turn.result.clarify;
-      const selected = turn.selectedOptions ?? [];
-      if (clarify.options.length > 0 && selected.length === 0) return;
-      const targets = selected.map((key) => {
-        const separator = key.indexOf(":");
-        return { kind: key.slice(0, separator), id: key.slice(separator + 1) };
-      });
-      const nextInput: AssistantChatInput = {
-        ...turn.baseInput,
-        requestId: newRequestId(),
-        selectedTargets: targets.length > 0 ? targets : undefined,
-      };
-      void runTurnRequest(turnId, nextInput);
-    },
-    [runTurnRequest],
-  );
-
-  const confirmScope = useCallback(
-    (turnId: string) => {
-      const turn = turnsRef.current.find((entry) => entry.id === turnId);
-      if (!turn || !turn.baseInput || turnsRef.current.some(t=>t.status === "processing")) return;
-      const excluded = turn.excludedIds ?? [];
-      const preview = turn.result?.preview;
-      if (!preview) return;
-      const nextInput: AssistantChatInput = {
-        ...turn.baseInput,
-        contextRefs: preview.items.map(({kind,id,version}) => ({kind,id,version})),
-        history: undefined,
-        requestId: newRequestId(),
-        excludeSourceIds: excluded.length > 0 ? excluded : undefined,
-        confirmContext: true,
-      };
-      void runTurnRequest(turnId, nextInput);
-    },
-    [runTurnRequest],
-  );
-
-  const cancelScopeTurn = useCallback(
-    (turnId: string) => {
-      const turn = turnsRef.current.find((entry) => entry.id === turnId);
-      setTurnsBoth(turnsRef.current.filter((entry) => entry.id !== turnId));
-      if (turn && !textRef.current) {
-        textRef.current = turn.user;
-        setText(turn.user);
-      }
-      textareaRef.current?.focus();
-    },
-    [setTurnsBoth],
-  );
-
-  const toggleScopeExclusion = useCallback(
-    (turnId: string, id: string) => {
-      updateTurn(turnId, (previous) => {
-        const current = previous.excludedIds ?? [];
-        return {
-          ...previous,
-          excludedIds: current.includes(id)
-            ? current.filter((value) => value !== id)
-            : [...current, id],
-        };
-      });
-    },
-    [updateTurn],
-  );
-
-  const updateActionEdits = useCallback(
-    (turnId: string, patch: Partial<AssistantActionEdits>) => {
-      updateTurn(turnId, (previous) => ({
-        ...previous,
-        actionEdits: { ...(previous.actionEdits ?? {}), ...patch },
-        actionMessage: null,
-      }));
-    },
-    [updateTurn],
-  );
-
-  const confirmActionTurn = useCallback(
-    async (turnId: string) => {
-      const turn = turnsRef.current.find((entry) => entry.id === turnId);
-      const action = turn?.result?.action;
-      if (!turn || !action || turn.actionBusy || turn.actionStale || turn.actionAccepted || turn.actionCancelled) return;
-      const opId = turn.actionOpId ?? newOperationId();
-      const edits =
-        turn.actionEdits && Object.keys(turn.actionEdits).length > 0 ? turn.actionEdits : undefined;
-      updateTurn(turnId, (previous) => ({
-        ...previous,
-        actionOpId: opId,
-        actionBusy: true,
-        actionMessage: null,
-      }));
-      try {
-        const confirmed = await api.confirmAssistantAction(
-          opId,
-          action.actionId,
-          action.baseVersion,
-          edits,
-        );
-        updateTurn(turnId, (previous) => ({
-          ...previous,
-          actionBusy: false,
-          actionAccepted: true,
-          actionStale: false,
-          actionMessage: confirmed.summary,
-        }));
-        onTaskSavedRef.current?.();
-        if (confirmed.note) onSavedRef.current?.(confirmed.note);
-        show("已执行", {
-          tone: "success",
-          detail: confirmed.summary,
-          action: {
-            label: "撤销",
-            onClick: async () => {
-              try {
-                await undoOperation(opId);
-                dismiss();
-                show("已撤销", { tone: "info", durationMs: 2000 });
-              } catch (err) {
-                show("撤销失败", { tone: "error", detail: errorText(err) });
-              }
-            },
-          },
-        });
-      } catch (err) {
-        const conflict = isIpcCode(err, "VERSION_CONFLICT");
-        updateTurn(turnId, (previous) => ({
-          ...previous,
-          actionBusy: false,
-          actionStale: conflict || previous.actionStale,
-          actionMessage: conflict
-            ? "目标版本已变化，请点击「重新预览」核对最新版本后再确认。"
-            : errorText(err),
-        }));
-      }
-    },
-    [dismiss, show, updateTurn],
-  );
-
-  const refreshActionTurn = useCallback(
-    async (turnId: string) => {
-      const turn = turnsRef.current.find((entry) => entry.id === turnId);
-      const action = turn?.result?.action;
-      if (!turn || !action || turn.actionBusy) return;
-      const edits =
-        turn.actionEdits && Object.keys(turn.actionEdits).length > 0 ? turn.actionEdits : undefined;
-      updateTurn(turnId, (previous) => ({ ...previous, actionBusy: true, actionMessage: null }));
-      try {
-        const refreshed = await api.refreshAssistantAction(action.actionId, edits);
-        updateTurn(turnId, (previous) =>
-          previous.result?.action
-            ? {
-                ...previous,
-                actionBusy: false,
-                actionStale: false,
-                actionMessage: "已按最新版本重新生成预览，请核对后再次确认。",
-                result: { ...previous.result, action: refreshed },
-              }
-            : { ...previous, actionBusy: false },
-        );
-      } catch (err) {
-        updateTurn(turnId, (previous) => ({
-          ...previous,
-          actionBusy: false,
-          actionMessage: errorText(err),
-        }));
-      }
-    },
-    [updateTurn],
-  );
-
-  const cancelActionTurn = useCallback(
-    async (turnId: string) => {
-      const turn = turnsRef.current.find((entry) => entry.id === turnId);
-      const action = turn?.result?.action;
-      if (!turn || !action || turn.actionBusy || turn.actionAccepted || turn.actionCancelled) return;
-      updateTurn(turnId, (previous) => ({ ...previous, actionBusy: true, actionMessage: null }));
-      try {
-        await api.cancelAssistantAction(newOperationId(), action.actionId);
-        updateTurn(turnId, (previous) => ({
-          ...previous,
-          actionBusy: false,
-          actionCancelled: true,
-          actionMessage: null,
-        }));
-      } catch (err) {
-        updateTurn(turnId, (previous) => ({
-          ...previous,
-          actionBusy: false,
-          actionMessage: errorText(err),
-        }));
-      }
-    },
-    [updateTurn],
-  );
-
-  // ---------------------------------------------------------------- WP-04 显式指令闭环
-
-  const runAgentRequest = useCallback(
-    async (kind: "command" | "polish", input: AgentTaskInput) => {
-      const requestId = input.requestId ?? newRequestId();
-      const finalInput: AgentTaskInput = { ...input, requestId };
-      const seq = (agentSeqRef.current += 1);
-      setAgentBoth({ kind: "processing", requestId });
-      clearTimers();
-      void persistDraft(false);
-      try {
-        const result =
-          kind === "command"
-            ? await api.agentRunCommand(finalInput)
-            : await api.agentPolish(finalInput);
-        if (seq !== agentSeqRef.current || cancelledRequestsRef.current.has(requestId)) return;
-        if (result.status === "cancelled" || result.status === "discarded") {
-          setAgentBoth({
-            kind: "error",
-            message:
-              result.message ??
-              (result.status === "cancelled"
-                ? "请求已取消，原文已保留。"
-                : "结果已失效，原文已保留。"),
-            cancelled: result.status === "cancelled",
-          });
-          return;
-        }
-        if (result.recall?.results?.length) {
-          const refs: SourceRef[] = [];
-          for (const entry of result.recall.results) {
-            if (
-              !refs.some(
-                (existing) => existing.kind === entry.sourceKind && existing.id === entry.sourceId,
-              )
-            ) {
-              refs.push({
-                kind: entry.sourceKind,
-                id: entry.sourceId,
-                version: entry.sourceVersion,
-              });
-            }
-          }
-          contextRefsRef.current = refs.slice(0, 12);
-        }
-        setAgentBoth({
-          kind: "result",
-          result,
-          selectedCandidates: result.triage ? result.triage.candidates.map((_, index) => index) : [],
-          selectedSteps: result.prep ? result.prep.steps.map((_, index) => index) : [],
-        });
-      } catch (err) {
-        if (seq !== agentSeqRef.current || cancelledRequestsRef.current.has(requestId)) return;
-        const cancelled = isIpcCode(err, "REQUEST_CANCELLED");
-        setAgentBoth({
-          kind: "error",
-          message: cancelled ? "请求已取消，原文已保留。" : errorText(err),
-          cancelled,
-        });
-      }
-    },
-    [clearTimers, persistDraft, setAgentBoth],
-  );
-
-  const submitAgentCommand = useCallback(async () => {
-    const phase = agentRef.current;
-    if (phase.kind === "processing" || phase.kind === "preview" || agentPreparingRef.current) return;
-    if (turnsRef.current.some((turn) => turn.status === "processing")) return;
-    if (busyRef.current) return;
-    const raw = textRef.current.trim();
-    const savedAttachment = attachmentsRef.current.find(
-      (item) => item.status === "saved" && item.attachment,
-    );
-    // 空指令 Enter 不发送。
-    if (!raw && !savedAttachment) return;
-    if (isTodayExport(raw)) {
-      agentPreparingRef.current = true;
-      try {
-        show(await exportMessage(), { tone:"success", durationMs:8000 });
-        if (activeRef.current && textRef.current.trim() === raw) {
-          textRef.current = "";
-          setText("");
-          if (textareaRef.current) textareaRef.current.style.height = "auto";
-        }
-      }
-      catch(e){setError(errorText(e))}
-      finally { agentPreparingRef.current=false; }
-      return;
-    }
-    if (/^(?:请|帮我)?(?:导入|导出)/.test(raw)) {
-      setError("可输入「导出今日便签 md」生成本地文件。暂不支持导入，指令未发送。"); return;
-    }
-    // 普通问答、本地检索/日程/读取、新建/修改提案统一走临时多轮对话；
-    // 只有明确写出「润色/翻译/准备/分拣」的指令沿用旧受限流程。
-    if (raw && explicitAgentKind(raw) === null) {
-      await submitChatMessage(raw);
-      return;
-    }
-    agentPreparingRef.current = true;
-    clearTimers();
-    await persistDraft(false);
-    if (!activeRef.current || raw!==textRef.current.trim()) { agentPreparingRef.current=false;return; }
-    const requestId = newRequestId();
-    const baseInput: AgentTaskInput = {
-      requestId,
-      trigger: "explicit",
-      command: raw || undefined,
-      draftId: draftRef.current?.id ?? undefined,
-      attachmentId: savedAttachment?.attachment?.id ?? undefined,
-      origin: "quick_bar",
-    };
-    try {
-      // 先做本地范围预览（0 模型请求）：涉及 OCR 文本或多条历史来源时展示「将发送…」核对条。
-      const preview = await api.previewOutboundScope(baseInput);
-      agentPreparingRef.current = false;
-      if (preview.requiresConfirmation) {
-        setAgentBoth({ kind: "preview", preview, input: baseInput, excludedIds: [] });
-        return;
-      }
-      await runAgentRequest("command", baseInput);
-    } catch (err) {
-      agentPreparingRef.current = false;
-      setAgentBoth({ kind: "error", message: errorText(err) });
-    }
-  }, [clearTimers, persistDraft, runAgentRequest, setAgentBoth, submitChatMessage]);
-
-  const submitAgentCommandRef = useRef(submitAgentCommand);
-  submitAgentCommandRef.current = submitAgentCommand;
-
-  const confirmPreview = useCallback(() => {
-    const phase = agentRef.current;
-    if (phase.kind !== "preview") return;
-    const input: AgentTaskInput =
-      phase.excludedIds.length > 0
-        ? { ...phase.input, excludeSourceIds: phase.excludedIds }
-        : { ...phase.input };
-    void runAgentRequest("command", input);
-  }, [runAgentRequest]);
-
-  const cancelAgent = useCallback(
-    (requestId: string) => {
-      cancelledRequestsRef.current.add(requestId);
-      agentSeqRef.current += 1;
-      void api.cancelAgentRequest(requestId).catch(() => undefined);
-      setAgentBoth({ kind: "error", message: "请求已取消，原文已保留。", cancelled: true });
-    },
-    [setAgentBoth],
-  );
-
-  const retryAgent = useCallback(() => {
-    setAgentBoth({ kind: "idle" });
-    void submitAgentCommandRef.current?.();
-  }, [setAgentBoth]);
-
-  const copyAgentText = useCallback(
-    async (value: string, successLabel: string): Promise<boolean> => {
-      const ok = await copyText(value);
-      if (ok) {
-        show(successLabel, { tone: "success", durationMs: 2000 });
-      } else {
-        show("剪贴板不可用，请手动选择文字复制", { tone: "error" });
-      }
-      return ok;
-    },
-    [show],
-  );
-
-  const runPolishAgain = useCallback(
-    (result: AgentResult, style: PolishStyle) => {
-      const polish = result.polish;
-      if (!polish) return;
-      void runAgentRequest("polish", {
-        requestId: newRequestId(),
-        trigger: "explicit",
-        task: "polish",
-        text: polish.polished,
-        style,
-        origin: "quick_bar",
-      });
-    },
-    [runAgentRequest],
-  );
-
-  const refreshPausedNotice = useCallback(async (kind: string) => {
-    try {
-      const pauses = await api.getAssistantPauses();
-      const paused = pauses.find((pause) => pause.kind === kind && pause.paused) ?? null;
-      setPausedNotice(paused);
-      return paused;
-    } catch {
-      setPausedNotice(null);
-      return null;
-    }
-  }, []);
-
-  const adoptTriageResult = useCallback(
-    async (result: AgentResult, selected: number[]) => {
-      const proposalId = result.proposalId ?? result.triage?.proposalId;
-      if (!proposalId) {
-        show("没有可采纳的提案", { tone: "info" });
-        return;
-      }
-      if (selected.length === 0) {
-        show("请至少勾选一项候选", { tone: "info" });
-        return;
-      }
-      const opId = newOperationId();
-      try {
-        const adopted = await api.adoptTriageCandidates(
-          opId,
-          proposalId,
-          result.proposalBaseVersion ?? 0,
-          selected,
-        );
-        updateAgent((previous) =>
-          previous.kind === "result" ? { ...previous, accepted: true } : previous,
-        );
-        show(
-          `已采纳 ${adopted.items.length} 项${
-            adopted.skippedDuplicates > 0 ? `（跳过重复 ${adopted.skippedDuplicates} 项）` : ""
-          }`,
-          {
-            tone: "success",
-            action: {
-              label: "撤销",
-              onClick: async () => {
-                try {
-                  await undoOperation(opId);
-                  dismiss();
-                } catch (err) {
-                  show("撤销失败", { tone: "error", detail: errorText(err) });
-                }
-              },
-            },
-          },
-        );
-      } catch (err) {
-        show("采纳失败", { tone: "error", detail: errorText(err) });
-      }
-    },
-    [dismiss, show, updateAgent],
-  );
-
-  const acceptPrepProposal = useCallback(
-    async (proposalId: string, baseVersion: number) => {
-      try {
-        await api.acceptProposal(newOperationId(), proposalId, baseVersion);
-        updateAgent((previous) =>
-          previous.kind === "result" ? { ...previous, accepted: true } : previous,
-        );
-        show("已采纳准备建议", { tone: "success" });
-      } catch (err) {
-        show("采纳失败", { tone: "error", detail: errorText(err) });
-      }
-    },
-    [show, updateAgent],
-  );
-
-  const ignoreAgentProposal = useCallback(
-    async (kind: string, proposalId: string, baseVersion: number) => {
-      try {
-        await api.ignoreProposal(newOperationId(), proposalId, baseVersion);
-      } catch (err) {
-        show("忽略失败", { tone: "error", detail: errorText(err) });
-        return;
-      }
-      updateAgent((previous) =>
-        previous.kind === "result" ? { ...previous, ignored: true } : previous,
-      );
-      const paused = await refreshPausedNotice(kind);
-      if (paused) {
-        show("已忽略；同类主动建议连续忽略 3 次，已暂缓 7 天", {
-          tone: "info",
-          detail: "可在结果区或提案槽手动恢复",
-        });
-      } else {
-        show("已忽略", { tone: "info", durationMs: 2000 });
-      }
-    },
-    [refreshPausedNotice, show, updateAgent],
-  );
-
-  const resumePausedSuggestions = useCallback(async () => {
-    if (!pausedNotice) return;
-    try {
-      await api.resumeAssistantSuggestions(pausedNotice.kind);
-      setPausedNotice(null);
-      show("已恢复该类主动建议", { tone: "success", durationMs: 2000 });
-    } catch (err) {
-      show("恢复失败", { tone: "error", detail: errorText(err) });
-    }
-  }, [pausedNotice, show]);
-
-  const openRecallSource = useCallback(
-    (entry: RecallEntry) => {
-      if (onOpenSourceRef.current) {
-        onOpenSourceRef.current(entry);
-        return;
-      }
-      if (entry.noteId) {
-        void api
-          .openNoteWindow(entry.noteId, false)
-          .catch((err) => show("打开来源失败", { tone: "error", detail: errorText(err) }));
-        return;
-      }
-      show("该来源是独立待办，无关联便签", { tone: "info", detail: entry.title });
-    },
-    [show],
-  );
 
   const attachmentRead = useRef(0);
   const refreshAttachments = useCallback(async (draftId: string) => {
@@ -1721,7 +604,8 @@ export function QuickBar({
         todoRemindAt?: number | null;
         todoRemindOffsetMin?: number | null;
       }>(existing.contextJson, {});
-      setTodo(Boolean(context.todo) && !context.commandActive);
+      // 兼容旧草稿：contextJson 中的 commandActive/aiMode 字段一律忽略，按普通便签/待办完整恢复。
+      setTodo(Boolean(context.todo));
       if (typeof context.color === "string" && context.color) {
         setColor(context.color === NONE_COLOR ? NONE_COLOR : context.color);
       }
@@ -1773,9 +657,6 @@ export function QuickBar({
       setRecovered(markRecovered);
       lastCursorRef.current = { start: existing.body.length, end: existing.body.length };
 
-      const restoreActive = !existing.localOnly && Boolean(context.commandActive) && aiModeRef.current !== "local";
-      activeRef.current = restoreActive;
-      setActive(restoreActive);
       lastSavedRef.current = { body: existing.body, contextJson: existing.contextJson };
       setSaveState("saved");
       void refreshAttachments(existing.id);
@@ -1864,8 +745,6 @@ export function QuickBar({
       setText("");
       lastCheckedValueRef.current = "";
       lastCursorRef.current = { start: 0, end: 0 };
-      activeRef.current = false;
-      setActive(false);
       setTodo(false);
       setColor(NONE_COLOR);
       setTodoDay(day);
@@ -1885,7 +764,6 @@ export function QuickBar({
       setQuickLateConfirm(null);
       setTimeBoundary(null);
       setReminderNotice(null);
-      setAssistantMoreOpen(false);
       setParse(null);
       setRecovered(false);
       setSaveState("idle");
@@ -1893,20 +771,6 @@ export function QuickBar({
       setSavedFeedback(null);
       setInsertUndo(null);
       lastSavedRef.current = null;
-      agentPreparingRef.current = false;
-      agentSeqRef.current += 1;
-      agentRef.current = { kind: "idle" };
-      setAgent({ kind: "idle" });
-      setPausedNotice(null);
-      preEntryRef.current = null;
-      conversationIdRef.current = null;
-      modelHistoryRef.current = [];
-      contextRefsRef.current = [];
-      turnsRef.current = [];
-      setTurns([]);
-      chatFailureRef.current = null;
-      setChatFailure(null);
-      suppressAutoRef.current = false;
     },
     [clearTimers],
   );
@@ -1954,7 +818,7 @@ export function QuickBar({
       const nextOwner = draftOwnerRef.current;
       lastSavedRef.current = {
         body: "",
-        contextJson: buildContext(false, aiModeRef.current, false, {
+        contextJson: buildContext(false, {
           color: NONE_COLOR,
           day: nextDay,
           todoDay: nextDay,
@@ -2005,7 +869,7 @@ export function QuickBar({
             lastCheckedValueRef.current = "";
             lastSavedRef.current = {
               body: "",
-              contextJson: currentContextJson(false),
+              contextJson: currentContextJson(),
             };
           }
         }
@@ -2082,7 +946,7 @@ export function QuickBar({
   useEffect(() => {
     if (!hydrated) return undefined;
     if (composingRef.current) return undefined;
-    const contextJson = buildContext(active, aiMode, todo, {
+    const contextJson = buildContext(todo, {
       color,
       day: entryDay,
       todoDay,
@@ -2112,7 +976,7 @@ export function QuickBar({
         saveTimerRef.current = null;
       }
     };
-  }, [text, todo, active, aiMode, hydrated, attachments.length, composeTick, color, entryDay, todoDay, todoDueAt, todoQuick, todoRemind, todoRemindAt, todoRemindOffsetMin]);
+  }, [text, todo, hydrated, attachments.length, composeTick, color, entryDay, todoDay, todoDueAt, todoQuick, todoRemind, todoRemindAt, todoRemindOffsetMin]);
 
   // OCR 完成/删除等事件后刷新当前草稿附件（绑定附件 ID 与版本，迟到结果不会写入其它便签）
   useEffect(() => {
@@ -2171,12 +1035,8 @@ export function QuickBar({
     };
   }, []);
 
-  // 普通输入时防抖调用本地时间解析（仅本地，不触发模型）
+  // 普通输入时防抖调用本地时间解析（仅本机，不触发任何网络请求）
   useEffect(() => {
-    if (aiActive || active) {
-      setParse(null);
-      return undefined;
-    }
     const value = text.trim();
     if (!value) {
       setParse(null);
@@ -2197,7 +1057,7 @@ export function QuickBar({
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [text, aiActive, active]);
+  }, [text]);
 
   const insertTextAtCursor = useCallback((insertion: string) => {
     dismissSavedFeedback();
@@ -2385,8 +1245,7 @@ export function QuickBar({
 
   const runCommandDetection = useCallback(
     (previous: string, next: string): boolean => {
-      if (activeRef.current) return false;
-      const match = detectTypedCommand(previous, next, aiModeRef.current);
+      const match = detectTypedCommand(previous, next);
       if (!match) return false;
       textRef.current = match.nextText;
       setText(match.nextText);
@@ -2397,31 +1256,9 @@ export function QuickBar({
         void startScreenshot();
         return true;
       }
-      if (match.kind === "assistant" && aiModeRef.current !== "local") {
-        // 新行行首的命令只消费命令本身：命令前的正文作为进入前草稿保留，
-        // 同一行命令后的剩余（如输入法一次上屏 //你好 的“你好”）成为助手输入。
-        const prefix = match.nextText.slice(0, match.lineStart);
-        const suffix = match.nextText.slice(match.lineStart);
-        enterAssistant(prefix);
-        if (suffix) {
-          textRef.current = suffix;
-          setText(suffix);
-          lastCheckedValueRef.current = suffix;
-        }
-        requestAnimationFrame(() => {
-          const element = textareaRef.current;
-          if (!element) return;
-          // 不把光标重置到命令行首：若用户已在下一帧前继续输入，保持光标在文本末尾。
-          const caret = textRef.current.length;
-          element.focus();
-          element.setSelectionRange(caret, caret);
-          lastCursorRef.current = { start: caret, end: caret };
-        });
-        return true;
-      }
       return false;
     },
-    [enterAssistant, startScreenshot],
+    [startScreenshot],
   );
 
   const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
@@ -2448,8 +1285,6 @@ export function QuickBar({
       !composing &&
       typed &&
       notPaste &&
-      !activeRef.current &&
-      !suppressAutoRef.current &&
       runCommandDetection(lastCheckedValueRef.current, value)
     ) {
       return;
@@ -2461,18 +1296,6 @@ export function QuickBar({
       start: event.target.selectionStart ?? value.length,
       end: event.target.selectionEnd ?? value.length,
     };
-    if (value === "") {
-      suppressAutoRef.current = false;
-    }
-    if (chatFailureRef.current) {
-      chatFailureRef.current = null;
-      setChatFailure(null);
-    }
-    // 继续编辑会开启新的问题：收起上一轮结果/失败提示（不打断处理中与范围核对）。
-    if (agentRef.current.kind === "result" || agentRef.current.kind === "error") {
-      agentSeqRef.current += 1;
-      setAgentBoth({ kind: "idle" });
-    }
     const element = event.target;
     element.style.height = "auto";
     element.style.height = `${Math.min(144, element.scrollHeight || 48)}px`;
@@ -2491,11 +1314,7 @@ export function QuickBar({
     endComposingDefer();
     const value = event.currentTarget.value;
     const previous = compositionStartValueRef.current;
-    if (
-      !activeRef.current &&
-      !suppressAutoRef.current &&
-      runCommandDetection(previous, value)
-    ) {
+    if (runCommandDetection(previous, value)) {
       setComposeTick((tick) => tick + 1);
       return;
     }
@@ -2525,36 +1344,12 @@ export function QuickBar({
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      // Esc 先收起当前展开的日期/自定义提醒/确认浮层，再处理助手/收起窗口。
-      if (
-        !activeRef.current &&
-        (dateOpen || todoCustomOpen || quickLateConfirm !== null)
-      ) {
+      // Esc 先收起当前展开的日期/自定义提醒/确认浮层，再收起浮窗。
+      if (dateOpen || todoCustomOpen || quickLateConfirm !== null) {
         setDateOpen(false);
         setTodoCustomOpen(false);
         setQuickLateConfirm(null);
         textareaRef.current?.focus();
-        return;
-      }
-      const phase = agentRef.current;
-      // 处理中 Esc 取消当前请求，原文保留。
-      if (phase.kind === "processing") {
-        cancelAgent(phase.requestId);
-        return;
-      }
-      // 范围核对条属于浮层：先收起核对条、保留助手现场，不直接退出助手。
-      if (phase.kind === "preview") {
-        setAgentBoth({ kind: "idle" });
-        return;
-      }
-      const processingTurn = turnsRef.current.find((turn) => turn.status === "processing");
-      if (processingTurn) {
-        cancelChatTurn(processingTurn.id);
-        return;
-      }
-      if (activeRef.current) {
-        // Esc 返回普通输入，恢复进入助手前的草稿；对话内容不入库。
-        exitAssistant(true);
         return;
       }
       clearTimers();
@@ -2567,18 +1362,6 @@ export function QuickBar({
         }
         onHiddenRef.current?.();
       });
-      return;
-    }
-    if (
-      event.key === "Backspace" &&
-      textRef.current === "" &&
-      activeRef.current &&
-      !busyRef.current &&
-      !agentBlocking &&
-      !chatBusy
-    ) {
-      event.preventDefault();
-      exitAssistant(true);
       return;
     }
     if (event.key === "Enter") {
@@ -2633,7 +1416,7 @@ export function QuickBar({
     clearEmergencyDraft(draftOwnerRef.current);
     lastSavedRef.current = {
       body: "",
-      contextJson: buildContext(false, aiModeRef.current, false, {
+      contextJson: buildContext(false, {
         color: NONE_COLOR,
         day: entryDayRef.current,
         todoDay: entryDayRef.current,
@@ -2653,7 +1436,7 @@ export function QuickBar({
     if (typeof requestAnimationFrame === "function") {
       requestAnimationFrame(() => {
         const element = textareaRef.current;
-        if (!element || activeRef.current) return;
+        if (!element) return;
         try {
           element.focus({ preventScroll: true });
           element.setSelectionRange(0, 0);
@@ -2822,10 +1605,6 @@ export function QuickBar({
         setOwnerOverride(null);
         draftOwnerRef.current = `new:${embeddedRef.current ? "dock" : "quick"}:${day}`;
         if (textareaRef.current) textareaRef.current.style.height = "auto";
-        agentPreparingRef.current = false;
-        agentSeqRef.current += 1;
-        setAgentBoth({ kind: "idle" });
-        setPausedNotice(null);
       };
 
       if (todo && !candidate && attachmentsRef.current.length === 0) {
@@ -2957,18 +1736,6 @@ export function QuickBar({
         snapshot,
       });
       void api.runOcrJobs(4).catch(() => undefined);
-      // 智能模式普通提交：本地保存成功后，非侵入式异步触发后台分拣提案（不亮流光、不阻塞、失败静默）。
-      if (aiModeRef.current === "smart" && !note.localOnly && note.body.trim().length >= 4) {
-        void api
-          .agentTriage({
-            requestId: newRequestId(),
-            trigger: "auto",
-            noteId: note.id,
-            baseVersion: note.version,
-            origin: "quick_bar_auto",
-          })
-          .catch(() => undefined);
-      }
     } catch (err) {
       setSaveState("error");
       setError(`保存失败，原文已保留：${errorText(err)}`);
@@ -2981,407 +1748,22 @@ export function QuickBar({
   const submitPlainRef = useRef(submitPlain);
   submitPlainRef.current = submitPlain;
 
-  /** 按钮与物理键盘共用的唯一提交入口（普通保存 / 待办添加 / 助手发送）。 */
+  /** 按钮与物理键盘共用的唯一提交入口（普通保存 / 待办添加）。 */
   const submitEntry = () => {
-    if (busyRef.current || chatBusy) return;
-    if (aiModeRef.current !== "local" && activeRef.current) {
-      const phase = agentRef.current;
-      const hasAttachment = attachmentsRef.current.some(
-        (item) => item.status === "saved" && item.attachment,
-      );
-      if (!textRef.current.trim() && !hasAttachment) return;
-      if (phase.kind === "processing" || phase.kind === "preview" || agentPreparingRef.current) {
-        return;
-      }
-      if (phase.kind === "result" || phase.kind === "error") {
-        updateAgent(() => ({ kind: "idle" }));
-      }
-      void submitAgentCommandRef.current?.();
-      return;
-    }
+    if (busyRef.current) return;
     void submitPlainRef.current();
   };
   const submitEntryRef = useRef(submitEntry);
   submitEntryRef.current = submitEntry;
 
-  const latestParse = !aiActive && !active ? parse : null;
+  const latestParse = parse;
   const hasDraftSurface = Boolean(draft) || text !== "" || attachments.length > 0;
-  const statusText = aiActive
-    ? agent.kind === "processing" || chatBusy
-      ? "正在处理 · Esc 取消"
-      : agent.kind === "preview"
-        ? "需核对范围 · 尚未发送"
-        : agent.kind === "result"
-          ? "已处理 · 原文仍保留"
-          : agent.kind === "error" || chatFailure
-            ? "原文已保留"
-            : turns.length > 0
-              ? "继续追问，或按 Esc 恢复原草稿"
-              : "已唤醒 · Enter 提交，Esc 退出"
-    : aiMode === "local"
-      ? "仅在本机记录，// 原样保留"
-      : "普通输入仅在本机保存 · 输入 // 可唤醒 AI";
-
-  const renderAgentResult = () => {
-    if (agent.kind !== "result") return null;
-    const phase = agent;
-    const { result } = phase;
-    if (result.polish) {
-      return (
-        <section className="agent-result" aria-label="润色结果">
-          <div className="agent-result-head">
-            <span className="ai-tag">✦ {result.polish.style==="translate"?"翻译":"润色 · "+styleLabel(result.polish.style)}</span>
-            <span className="muted small">{result.polish.style==="translate"?"中英互译 · 核对后复制":"仅改写选中短句，默认复制由你发送"}</span>
-          </div>
-          <p className="polish-output" data-testid="polish-text">
-            {result.polish.polished}
-          </p>
-          <details className="polish-original">
-            <summary>查看原文</summary>
-            <p>{result.polish.original}</p>
-          </details>
-          <FactWarnings warnings={result.polish.factWarnings} />
-          <div className="agent-result-actions">
-            <button
-              type="button"
-              className="btn tiny primary"
-              onClick={() => {
-                const textValue = result.polish?.polished ?? "";
-                void copyAgentText(textValue, result.polish?.style==="translate"?"已复制译文":"已复制润色稿").then((ok) => {
-                  if (ok) {
-                    updateAgent((previous) =>
-                      previous.kind === "result" ? { ...previous, copied: true } : previous,
-                    );
-                  }
-                });
-              }}
-            >
-              {phase.copied ? "已复制" : "复制"}
-            </button>
-            <button
-              hidden={result.polish.style==="translate"}
-              type="button"
-              className="btn tiny"
-              onClick={() => runPolishAgain(result, "concise")}
-            >
-              再简短些
-            </button>
-          </div>
-        </section>
-      );
-    }
-    if (result.recall) {
-      return (
-        <section className="agent-result" aria-label="回捞结果">
-          <div className="agent-result-head">
-            <span className="ai-tag">✦ 回捞</span>
-            <span className="muted small">问题：{result.recall.query}</span>
-          </div>
-          <RecallList result={result.recall} onOpenSource={openRecallSource} />
-        </section>
-      );
-    }
-    if (result.triage) {
-      const triage = result.triage;
-      const proposalId = result.proposalId ?? triage.proposalId;
-      return (
-        <section className="agent-result" aria-label="分拣结果">
-          <div className="agent-result-head">
-            <span className="ai-tag">✦ 分拣</span>
-            <span className="muted small">
-              {triage.summary || `识别到 ${triage.candidates.length} 项候选`}
-              {triage.deduplicated > 0 ? ` · 已去重 ${triage.deduplicated} 项` : ""}
-            </span>
-          </div>
-          <TriageCandidateList
-            candidates={triage.candidates}
-            selected={phase.selectedCandidates}
-            disabled={phase.accepted || phase.ignored}
-            onToggle={(index) =>
-              updateAgent((previous) =>
-                previous.kind === "result"
-                  ? {
-                      ...previous,
-                      selectedCandidates: previous.selectedCandidates.includes(index)
-                        ? previous.selectedCandidates.filter((value) => value !== index)
-                        : [...previous.selectedCandidates, index],
-                    }
-                  : previous,
-              )
-            }
-          />
-          {phase.accepted ? (
-            <p className="inline-status" role="status">
-              已采纳所选候选并创建对应待办。
-            </p>
-          ) : phase.ignored ? (
-            <p className="inline-status" role="status">
-              已忽略本次分拣建议。
-            </p>
-          ) : null}
-          {!phase.accepted && !phase.ignored && triage.candidates.length > 0 && proposalId ? (
-            <div className="agent-result-actions">
-              <button
-                type="button"
-                className="btn tiny primary"
-                disabled={phase.selectedCandidates.length === 0}
-                onClick={() => void adoptTriageResult(result, phase.selectedCandidates)}
-              >
-                采纳所选
-              </button>
-              <button
-                type="button"
-                className="btn tiny"
-                onClick={() =>
-                  void ignoreAgentProposal(
-                    "triage",
-                    proposalId,
-                    result.proposalBaseVersion ?? 0,
-                  )
-                }
-              >
-                忽略
-              </button>
-            </div>
-          ) : null}
-        </section>
-      );
-    }
-    if (result.prep) {
-      const prep = result.prep;
-      const proposalId = result.proposalId ?? prep.proposalId;
-      const baseVersion = result.proposalBaseVersion ?? prep.proposalBaseVersion ?? 0;
-      return (
-        <section className="agent-result" aria-label="准备建议">
-          <PrepCard
-            prep={prep}
-            selectedSteps={phase.selectedSteps}
-            onToggleStep={(index) =>
-              updateAgent((previous) =>
-                previous.kind === "result"
-                  ? {
-                      ...previous,
-                      selectedSteps: previous.selectedSteps.includes(index)
-                        ? previous.selectedSteps.filter((value) => value !== index)
-                        : [...previous.selectedSteps, index],
-                    }
-                  : previous,
-              )
-            }
-            onCopyDraft={(draft) => {
-              void copyAgentText(draft, "已复制沟通草稿").then((ok) => {
-                if (ok) {
-                  updateAgent((previous) =>
-                    previous.kind === "result" ? { ...previous, copiedDraft: true } : previous,
-                  );
-                }
-              });
-            }}
-            copied={phase.copiedDraft}
-          />
-          {phase.accepted ? (
-            <p className="inline-status" role="status">
-              已采纳准备建议。
-            </p>
-          ) : phase.ignored ? (
-            <p className="inline-status" role="status">
-              已忽略本次准备建议。
-            </p>
-          ) : null}
-          {!phase.accepted && !phase.ignored && proposalId ? (
-            <div className="agent-result-actions">
-              <button
-                type="button"
-                className="btn tiny primary"
-                onClick={() => void acceptPrepProposal(proposalId, baseVersion)}
-              >
-                采纳所选
-              </button>
-              <button
-                type="button"
-                className="btn tiny"
-                onClick={() => void ignoreAgentProposal("prep", proposalId, baseVersion)}
-              >
-                忽略
-              </button>
-            </div>
-          ) : null}
-        </section>
-      );
-    }
-    return (
-      <section className="agent-result" aria-label="助手结果">
-        <p>{result.message ?? "没有可处理的结果"}</p>
-      </section>
-    );
-  };
-
-  const renderTurnActions = (turn: AssistantTurnView, noteText: string) => (
-    <div className="agent-result-actions assistant-turn-actions">
-      <button
-        type="button"
-        className="btn tiny primary"
-        onClick={() => void copyTurnText(turn.id, noteText)}
-      >
-        {turn.copied ? "已复制" : "复制"}
-      </button>
-      <button
-        type="button"
-        className="btn tiny"
-        disabled={turn.saved || !noteText.trim()}
-        onClick={() => void saveTurnAsNote(turn.id, noteText)}
-      >
-        {turn.saved ? "已记为便签" : "记为便签"}
-      </button>
-      <button type="button" className="btn tiny" onClick={continueAsking}>
-        继续追问
-      </button>
-    </div>
-  );
-
-  const renderAssistantTurn = (turn: AssistantTurnView) => {
-    const result = turn.result;
-    if (!result) return null;
-    if (result.kind === "scope" && result.status === "needs_scope_confirm" && result.preview) {
-      return (
-        <div className="assistant-bubble" data-kind="scope">
-          {result.message ? <p className="assistant-message">{result.message}</p> : null}
-          <ScopeChecklist
-            preview={result.preview}
-            excludedIds={turn.excludedIds ?? []}
-            busy={chatBusy}
-            onToggle={(id) => toggleScopeExclusion(turn.id, id)}
-            onConfirm={() => confirmScope(turn.id)}
-            onCancel={() => cancelScopeTurn(turn.id)}
-          />
-        </div>
-      );
-    }
-    if (result.kind === "clarify" && result.clarify) {
-      return (
-        <div className="assistant-bubble" data-kind="clarify">
-          {result.message ? <p className="assistant-message">{result.message}</p> : null}
-          <AssistantClarifyCard
-            clarify={result.clarify}
-            selected={turn.selectedOptions ?? []}
-            disabled={chatBusy}
-            onToggle={(key) => toggleClarifyOption(turn.id, key)}
-            onSubmit={() => submitClarify(turn.id)}
-          />
-        </div>
-      );
-    }
-    if (result.kind === "action" && result.action) {
-      return (
-        <div className="assistant-bubble" data-kind="action">
-          {result.message ? <p className="assistant-message">{result.message}</p> : null}
-          <AssistantActionCard
-            action={result.action}
-            edits={turn.actionEdits ?? {}}
-            accepted={turn.actionAccepted}
-            cancelled={turn.actionCancelled}
-            busy={turn.actionBusy}
-            stale={turn.actionStale}
-            message={turn.actionMessage}
-            onEdit={(patch) => updateActionEdits(turn.id, patch)}
-            onConfirm={() => void confirmActionTurn(turn.id)}
-            onCancel={() => void cancelActionTurn(turn.id)}
-            onRefresh={() => void refreshActionTurn(turn.id)}
-          />
-        </div>
-      );
-    }
-    const noteText = assistantResultText(result);
-    if (result.status === "discarded" || result.status === "cancelled") {
-      return (
-        <div className="assistant-bubble" data-kind={result.kind}>
-          <p className="inline-status" role="status">
-            {result.message ?? (result.status === "cancelled" ? "请求已取消，原文已保留。" : "结果已丢弃。")}
-          </p>
-        </div>
-      );
-    }
-    return (
-      <div className="assistant-bubble" data-kind={result.kind}>
-        {result.kind === "chat" ? (
-          result.answer ? (
-            <p className="assistant-answer" data-testid="assistant-answer">
-              {result.answer}
-            </p>
-          ) : (
-            <p className="assistant-message">{result.message ?? "没有可处理的回答"}</p>
-          )
-        ) : null}
-        {result.kind === "search" ? (
-          <>
-            {result.answer ? <p className="assistant-message">{result.answer}</p> : null}
-            {result.evidence.length === 0 ? (
-              <p className="recall-empty" role="status">
-                {result.message ?? "未找到相关记录"}
-              </p>
-            ) : (
-              <AssistantEvidenceList evidence={result.evidence} onOpenSource={openRecallSource} />
-            )}
-          </>
-        ) : null}
-        {result.kind === "read" && result.record ? (
-          <AssistantRecordCard record={result.record} />
-        ) : null}
-        {result.kind === "schedule" && result.schedule ? (
-          <>
-            <AssistantScheduleCard schedule={result.schedule} />
-            {result.status === "no_result" && result.message ? (
-              <p className="muted small">{result.message}</p>
-            ) : null}
-          </>
-        ) : null}
-        {result.kind === "export" ? (
-          <div className="assistant-export" role="status">
-            <p>{result.answer ?? `已导出今日便签 ${result.export?.count ?? 0} 条`}</p>
-            {result.export ? (
-              <p className="muted small">
-                文件位置：{result.export.path}
-                {result.export.skipped > 0 ? ` · 已跳过仅本地 ${result.export.skipped} 条` : ""}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-        {noteText.trim() ? renderTurnActions(turn, noteText) : null}
-      </div>
-    );
-  };
-
-  // 助手态下窗口内任意元素聚焦时按 Esc 都能返回普通输入（textarea 自身由 onKeyDown 处理）。
-  useEffect(() => {
-    const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || suspendedRef.current) return;
-      if (!activeRef.current || aiModeRef.current === "local") return;
-      const target = event.target as HTMLElement | null;
-      if (target && target.classList.contains("quickbar-input")) return;
-      if (composingRef.current) return;
-      event.preventDefault();
-      const phase = agentRef.current;
-      if (phase.kind === "processing") {
-        cancelAgent(phase.requestId);
-        return;
-      }
-      const processingTurn = turnsRef.current.find((turn) => turn.status === "processing");
-      if (processingTurn) {
-        cancelChatTurn(processingTurn.id);
-        return;
-      }
-      exitAssistant(true);
-    };
-    window.addEventListener("keydown", onWindowKeyDown);
-    return () => window.removeEventListener("keydown", onWindowKeyDown);
-  }, [cancelAgent, cancelChatTurn, exitAssistant]);
 
   // 焦点在日期/时间/提醒面板内时按 Esc 也只收起当前弹层，不退出或隐藏整个浮窗。
   useEffect(() => {
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (suspendedRef.current) return;
-      if (activeRef.current) return;
       if (!(dateOpen || todoCustomOpen || quickLateConfirm !== null)) return;
       event.preventDefault();
       setDateOpen(false);
@@ -3422,7 +1804,6 @@ export function QuickBar({
     setDateOpen(false);
     setTodoCustomOpen(false);
     setQuickLateConfirm(null);
-    setAssistantMoreOpen(false);
     releaseFileDialogDefer();
     const fileDefer = beginDockDefer("file_dialog");
     const release = () => {
@@ -3439,7 +1820,7 @@ export function QuickBar({
   const dayLabelText = relativeDayLabel(entryDay || todayIso());
   const todayRef = todayIso();
   const todoPlanDay = todoDay || todayRef;
-  const todoToolActive = todo && !aiActive;
+  const todoToolActive = todo;
   const todoEffectiveRemindAt = !todoRemind
     ? null
     : todoRemindOffsetMin !== null
@@ -3588,26 +1969,6 @@ export function QuickBar({
     setTodoCustomOpen(true);
   };
 
-  const applyAssistantSuggestion = (label: string) => {
-    const current = textRef.current;
-    const next = /^(润色|翻译|分拣)/.test(label)
-      ? `${label.replace(/这句话|这段话/, "")}：${current.replace(
-          /^(润色这句话|翻译这段话|分拣这段话)：/,
-          "",
-        )}`
-      : label;
-    textRef.current = next;
-    setText(next);
-    lastCheckedValueRef.current = next;
-    setRecovered(false);
-    if (agentRef.current.kind === "result" || agentRef.current.kind === "error") {
-      agentSeqRef.current += 1;
-      setAgentBoth({ kind: "idle" });
-    }
-    setAssistantMoreOpen(false);
-    requestAnimationFrame(() => textareaRef.current?.focus());
-  };
-
   const quickPastHints = todoToolActive
     ? QUICK_REMINDER_PRESETS.map((preset) => ({
         kind: preset.kind,
@@ -3665,30 +2026,18 @@ export function QuickBar({
   ) : null;
 
   const submitButton = (
-    <Tip
-      text={
-        aiActive
-          ? "发送 · Enter"
-          : todo
-            ? "添加待办 · Enter"
-            : "保存便签 · Enter"
-      }
-    >
+    <Tip text={todo ? "添加待办 · Enter" : "保存便签 · Enter"}>
       <button
         type="button"
         className="tool save-btn quickbar-submit"
-        aria-label={aiActive ? "发送" : todo ? "添加待办" : "保存便签"}
-        disabled={entryBusy || agent.kind === "preview"}
+        aria-label={todo ? "添加待办" : "保存便签"}
+        disabled={entryBusy}
         onClick={() => submitEntryRef.current?.()}
       >
         <SendIcon />
       </button>
     </Tip>
   );
-
-  const assistantVisibleSuggestions =
-    density === "wide" ? ASSISTANT_SUGGESTIONS : ASSISTANT_SUGGESTIONS.slice(0, 2);
-  const assistantExtraSuggestions = ASSISTANT_SUGGESTIONS.slice(2);
 
   return (
     <div
@@ -3745,26 +2094,14 @@ export function QuickBar({
       )}
       <div className="quickbar-card">
         <div
-          className={`entry ${aiActive ? "ai" : ""} ${entryBusy ? "busy" : ""} ${
-            !aiActive && (insertUndo || cardFeedback || savedFeedback) && text === ""
+          className={`entry ${entryBusy ? "busy" : ""} ${
+            (insertUndo || cardFeedback || savedFeedback) && text === ""
               ? "has-saved-feedback"
               : ""
           }`}
-          data-ai-active={aiActive ? "true" : "false"}
           onDrop={handleDrop}
           onDragOver={handleDragOver}
         >
-          <OrbitRim
-            active={aiActive && agent.kind !== "result" && agent.kind !== "error"}
-            busy={entryBusy}
-            reduceMotion={reduceMotion}
-            seconds={orbitSeconds}
-          />
-          {aiActive ? (
-            <span className="mark is-ai" aria-hidden="true">
-              <StarIcon />
-            </span>
-          ) : null}
           <textarea
             ref={textareaRef}
             className="quickbar-input"
@@ -3773,13 +2110,7 @@ export function QuickBar({
             spellCheck={false}
             value={text}
             readOnly={entryBusy || !hydrated}
-            placeholder={
-              aiActive
-                ? "想让我帮你做什么？"
-                : todo
-                  ? "写下要完成的事…"
-                  : "随手记点什么…"
-            }
+            placeholder={todo ? "写下要完成的事…" : "随手记点什么…"}
             onChange={handleChange}
             onKeyDown={handleKeyDown}
             onKeyUp={(event) => rememberCursor(event.currentTarget)}
@@ -3793,21 +2124,21 @@ export function QuickBar({
               void flushRef.current();
             }}
           />
-          {!aiActive && insertUndo ? (
+          {insertUndo ? (
             <div className="saved-feedback in-place insert-feedback-inline" role="status">
               <span>已插入识别文字</span>
               <button type="button" className="link-btn" onClick={undoInsert}>
                 撤销插入
               </button>
             </div>
-          ) : !aiActive && text === "" && attachments.length === 0 && cardFeedback ? (
+          ) : text === "" && attachments.length === 0 && cardFeedback ? (
             <div className="saved-feedback in-place" role="status">
               <span>{cardFeedback.message}</span>
               <button type="button" className="link-btn" onClick={() => void cardFeedback.undo()}>
                 撤销
               </button>
             </div>
-          ) : !aiActive && text === "" && attachments.length === 0 && savedFeedback ? (
+          ) : text === "" && attachments.length === 0 && savedFeedback ? (
             <div className="saved-feedback in-place" role="status">
               <span>已保存</span>
               <button type="button" className="link-btn" onClick={() => void undoNewSave()}>
@@ -3817,182 +2148,111 @@ export function QuickBar({
           ) : null}
         </div>
 
-        {/* 保持同一个 DOM 节点，让 ResizeObserver 在切换助手后继续测量当前工具栏。 */}
         <div
           ref={toolsRef}
-          className={`composer-tools ${aiActive ? "assistant-tools " : ""}density-${density}`}
+          className={`composer-tools density-${density}`}
           role="toolbar"
-          aria-label={aiActive ? "助手工具栏" : "输入工具"}
+          aria-label="输入工具"
         >
-          {aiActive ? (
-            <div className="assistant-suggestions" role="group" aria-label="快捷建议">
-              {assistantVisibleSuggestions.map((suggestion) => (
-                <button
-                  key={suggestion.key}
-                  type="button"
-                  className="tool assistant-suggestion"
-                  title={suggestion.label}
-                  onClick={() => applyAssistantSuggestion(suggestion.label)}
-                >
-                  {suggestion.short}
-                </button>
-              ))}
-              {density !== "wide" ? (
-                <div className="assistant-more-wrap">
-                  <button
-                    type="button"
-                    className="tool assistant-more-btn"
-                    aria-haspopup="menu"
-                    aria-expanded={assistantMoreOpen}
-                    onClick={() => setAssistantMoreOpen((open) => !open)}
-                  >
-                    更多
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            <>
-              <Tip text={density === "wide" ? null : todo ? "切回便签" : "加待办"}>
-                <button
-                  type="button"
-                  className="tool todo-toggle"
-                  aria-label={todo ? "记便签" : "加待办"}
-                  aria-pressed={todo}
-                  onClick={() => {
-                    const nextTodo = !todo;
-                    setTodo(nextTodo);
-                    setDateOpen(false);
-                    setTodoCustomOpen(false);
-                    setQuickLateConfirm(null);
-                    setTimeBoundary(null);
-                    setReminderNotice(null);
-                    if (nextTodo) {
-                      setTodoDay(entryDayRef.current || todayIso());
-                    } else {
-                      // 退出待办恢复普通便签原来的归属日；未保存的待办专用时间不混入普通便签。
-                      setTodoDay(entryDayRef.current || todayIso());
-                      todoDayRef.current = entryDayRef.current || todayIso();
-                      setTodoDueAt(null);
-                      todoDueAtRef.current = null;
-                      clearTodoReminder();
-                    }
-                    textareaRef.current?.focus();
-                  }}
-                >
-                  <Icon name="check" />
-                  {density === "wide" ? <span className="tool-label">{todo ? "待办 ✓" : "待办"}</span> : null}
-                </button>
-              </Tip>
-              <div className="shot-split">
-                <Tip text={density === "wide" ? "输入 /." : "截图 · /."}>
-                  <button
-                    type="button"
-                    className="tool shot-main"
-                    aria-label="截图"
-                    disabled={entryBusy || !hydrated}
-                    onClick={() => void startScreenshot()}
-                  >
-                    <Icon name="scan" />
-                    {density === "wide" ? <span className="tool-label">截图</span> : null}
-                  </button>
-                </Tip>
-                <Tip text="选择本地图片">
-                  <button
-                    type="button"
-                    className="tool shot-caret"
-                    aria-label="选择本地图片"
-                    disabled={entryBusy || !hydrated}
-                    onClick={openLocalImagePicker}
-                  >
-                    ▾
-                  </button>
-                </Tip>
-              </div>
-              <ColorPicker
-                color={color}
-                colors={colors.colors}
-                display={colors.display}
-                onChange={(next) => {
-                  setColor(next);
-                  textareaRef.current?.focus();
-                }}
-              />
-            </>
-          )}
+          <Tip text={density === "wide" ? null : todo ? "切回便签" : "加待办"}>
+            <button
+              type="button"
+              className="tool todo-toggle"
+              aria-label={todo ? "记便签" : "加待办"}
+              aria-pressed={todo}
+              onClick={() => {
+                const nextTodo = !todo;
+                setTodo(nextTodo);
+                setDateOpen(false);
+                setTodoCustomOpen(false);
+                setQuickLateConfirm(null);
+                setTimeBoundary(null);
+                setReminderNotice(null);
+                if (nextTodo) {
+                  setTodoDay(entryDayRef.current || todayIso());
+                } else {
+                  // 退出待办恢复普通便签原来的归属日；未保存的待办专用时间不混入普通便签。
+                  setTodoDay(entryDayRef.current || todayIso());
+                  todoDayRef.current = entryDayRef.current || todayIso();
+                  setTodoDueAt(null);
+                  todoDueAtRef.current = null;
+                  clearTodoReminder();
+                }
+                textareaRef.current?.focus();
+              }}
+            >
+              <Icon name="check" />
+              {density === "wide" ? <span className="tool-label">{todo ? "待办 ✓" : "待办"}</span> : null}
+            </button>
+          </Tip>
+          <div className="shot-split">
+            <Tip text={density === "wide" ? "输入 /." : "截图 · /."}>
+              <button
+                type="button"
+                className="tool shot-main"
+                aria-label="截图"
+                disabled={entryBusy || !hydrated}
+                onClick={() => void startScreenshot()}
+              >
+                <Icon name="scan" />
+                {density === "wide" ? <span className="tool-label">截图</span> : null}
+              </button>
+            </Tip>
+            <Tip text="选择本地图片">
+              <button
+                type="button"
+                className="tool shot-caret"
+                aria-label="选择本地图片"
+                disabled={entryBusy || !hydrated}
+                onClick={openLocalImagePicker}
+              >
+                ▾
+              </button>
+            </Tip>
+          </div>
+          <ColorPicker
+            color={color}
+            colors={colors.colors}
+            display={colors.display}
+            onChange={(next) => {
+              setColor(next);
+              textareaRef.current?.focus();
+            }}
+          />
           <span className="tools-spacer" aria-hidden="true" />
           <div className="tools-right">
-            {!aiActive ? (
-              <>
-                <div className="inline-pop-wrap">
-                  <Tip
-                    text={
-                      todo
-                        ? `计划日 ${todoPlanDay}（${weekdayLabel(todoPlanDay)}）`
-                        : `保存到 ${entryDay}（${weekdayLabel(entryDay)}）`
-                    }
-                  >
-                    <button
-                      type="button"
-                      className="tool day-btn"
-                      aria-label={todo ? "计划日期" : "保存日期"}
-                      aria-expanded={dateOpen}
-                      onClick={() => {
-                        setDateOpen((open) => !open);
-                        setTodoCustomOpen(false);
-                        setQuickLateConfirm(null);
-                      }}
-                    >
-                      {density === "wide" ? (
-                        <span className="day-label">
-                          {todo ? relativeDayLabel(todoPlanDay, todayRef) : dayLabelText}
-                        </span>
-                      ) : (
-                        <CalendarGlyph />
-                      )}
-                    </button>
-                  </Tip>
-                </div>
-                {aiMode !== "local" ? (
-                  <Tip text={density === "wide" ? "输入 //" : "唤醒助手 · //"}>
-                    <button
-                      type="button"
-                      className="tool spark assistant-star"
-                      aria-label="✦ 助手"
-                      onClick={() => {
-                        setDateOpen(false);
-                        setTodoCustomOpen(false);
-                        setQuickLateConfirm(null);
-                        if (!activeRef.current) enterAssistant(textRef.current);
-                        textareaRef.current?.focus();
-                      }}
-                    >
-                      <StarIcon />
-                      {density === "wide" ? <span className="tool-label">助手</span> : null}
-                    </button>
-                  </Tip>
-                ) : null}
-              </>
-            ) : null}
+            <div className="inline-pop-wrap">
+              <Tip
+                text={
+                  todo
+                    ? `计划日 ${todoPlanDay}（${weekdayLabel(todoPlanDay)}）`
+                    : `保存到 ${entryDay}（${weekdayLabel(entryDay)}）`
+                }
+              >
+                <button
+                  type="button"
+                  className="tool day-btn"
+                  aria-label={todo ? "计划日期" : "保存日期"}
+                  aria-expanded={dateOpen}
+                  onClick={() => {
+                    setDateOpen((open) => !open);
+                    setTodoCustomOpen(false);
+                    setQuickLateConfirm(null);
+                  }}
+                >
+                  {density === "wide" ? (
+                    <span className="day-label">
+                      {todo ? relativeDayLabel(todoPlanDay, todayRef) : dayLabelText}
+                    </span>
+                  ) : (
+                    <CalendarGlyph />
+                  )}
+                </button>
+              </Tip>
+            </div>
             {submitButton}
           </div>
         </div>
-        {aiActive && density !== "wide" && assistantMoreOpen ? (
-          <div className="assistant-more-row" role="menu" aria-label="更多快捷建议">
-            {assistantExtraSuggestions.map((suggestion) => (
-              <button
-                key={suggestion.key}
-                type="button"
-                role="menuitem"
-                title={suggestion.label}
-                onClick={() => applyAssistantSuggestion(suggestion.label)}
-              >
-                {suggestion.short}
-              </button>
-            ))}
-          </div>
-        ) : null}
-
         {todoPanel}
         {todoToolActive && quickPastHints.length > 0 ? (
           <div className="reminder-past-hints">
@@ -4066,7 +2326,7 @@ export function QuickBar({
             />
           </div>
         ) : null}
-        {!aiActive && dateOpen ? (
+        {dateOpen ? (
           <div
             className="popover-row date-panel"
             role="dialog"
@@ -4097,141 +2357,6 @@ export function QuickBar({
               }}
             >
               今天
-            </button>
-          </div>
-        ) : null}
-
-        {aiActive && turns.length > 0 ? (
-          <section ref={threadRef} className="assistant-thread" aria-label="助手对话">
-            {turns.map((turn) => (
-              <article key={turn.id} className="assistant-turn" data-testid="assistant-turn">
-                <div className="assistant-user-msg">
-                  <span className="assistant-role">你</span>
-                  <p>{turn.user}</p>
-                </div>
-                {turn.status === "processing" ? (
-                  <div className="agent-processing" role="status">
-                    <span className="agent-processing-text">正在处理 · Esc 取消</span>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      onClick={() => cancelChatTurn(turn.id)}
-                    >
-                      取消
-                    </button>
-                  </div>
-                ) : null}
-                {turn.status === "cancelled" && !turn.result ? (
-                  <p className="inline-status" role="status">
-                    已取消，原文已保留。
-                  </p>
-                ) : null}
-                {renderAssistantTurn(turn)}
-              </article>
-            ))}
-          </section>
-        ) : null}
-
-        {aiActive && chatFailure ? (
-          <div className="agent-failure" role="alert">
-            <p className="agent-failure-title">原文已保留，暂时无法处理</p>
-            <p className="agent-failure-reason">{chatFailure.message}</p>
-            <div className="ai-notice-actions">
-              <button type="button" className="btn tiny primary" onClick={retryChat}>
-                重试
-              </button>
-              <button
-                type="button"
-                className="btn tiny"
-                disabled={busy}
-                onClick={() => {
-                  const original = chatFailure.original;
-                  void saveTextAsNote(original).then((ok) => {
-                    if (!ok) return;
-                    setChatFailureBoth(null);
-                    if (textRef.current === original) {
-                      textRef.current = "";
-                      setText("");
-                    }
-                  });
-                }}
-              >
-                存为便签
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        {aiActive && agent.kind === "preview" ? (
-          <ScopeChecklist
-            preview={agent.preview}
-            excludedIds={agent.excludedIds}
-            onToggle={(id) =>
-              updateAgent((previous) =>
-                previous.kind === "preview"
-                  ? {
-                      ...previous,
-                      excludedIds: previous.excludedIds.includes(id)
-                        ? previous.excludedIds.filter((value) => value !== id)
-                        : [...previous.excludedIds, id],
-                    }
-                  : previous,
-              )
-            }
-            onConfirm={confirmPreview}
-            onCancel={() => {
-              updateAgent(() => ({ kind: "idle" }));
-              textareaRef.current?.focus();
-            }}
-          />
-        ) : null}
-
-        {aiActive && agent.kind === "processing" ? (
-          <div className="agent-processing" role="status">
-            <span className="agent-processing-text">正在处理 · Esc 取消</span>
-            <button
-              type="button"
-              className="btn tiny"
-              onClick={() => cancelAgent(agent.requestId)}
-            >
-              取消
-            </button>
-          </div>
-        ) : null}
-
-        {aiActive && agent.kind === "error" ? (
-          <div className="agent-failure" role="alert">
-            <p className="agent-failure-title">原文已保留，暂时无法处理</p>
-            <p className="agent-failure-reason">{agent.message}</p>
-            <div className="ai-notice-actions">
-              <button type="button" className="btn tiny primary" onClick={retryAgent}>
-                重试
-              </button>
-              <button
-                type="button"
-                className="btn tiny"
-                disabled={busy}
-                onClick={() => void submitPlainRef.current()}
-              >
-                存为便签
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        {aiActive && agent.kind === "result" ? renderAgentResult() : null}
-
-        {aiActive && pausedNotice ? (
-          <div className="pause-notice" role="status">
-            <span>
-              同类主动建议已暂缓 7 天（至 {formatDateTime(pausedNotice.pausedUntil)}）
-            </span>
-            <button
-              type="button"
-              className="link-btn"
-              onClick={() => void resumePausedSuggestions()}
-            >
-              恢复
             </button>
           </div>
         ) : null}
@@ -4285,39 +2410,11 @@ export function QuickBar({
             if (files.length > 0) void uploadFiles(files);
           }}
         />
-        <div className="quickbar-footer" hidden={!aiActive && !hasDraftSurface}>
+        <div className="quickbar-footer" hidden={!hasDraftSurface}>
           <span className="quickbar-status" role="status" aria-live="polite">
-            {aiActive ? statusText : recovered ? "已恢复草稿" : ""}
+            {recovered ? "已恢复草稿" : ""}
           </span>
           <div className="quickbar-footer-actions">
-            {aiActive ? (
-              <>
-                <button
-                  type="button"
-                  className="link-btn"
-                  aria-label="保留 //" title="把 // 前缀与当前文字带回普通输入，不直接保存便签" disabled={entryBusy}
-                  onClick={() => {
-                    const current = textRef.current;
-                    const restored = current.startsWith("//") ? current : `//${current}`;
-                    exitAssistant(false, restored, true);
-                  }}
-                >
-                  保留 //
-                </button>
-                <button
-                  type="button"
-                  className="link-btn"
-                  aria-label="退出 AI" title="只把当前文字带回普通输入（去掉 // 前缀），不恢复进入前草稿也不直接保存"
-                  onClick={() => {
-                    const current = textRef.current;
-                    const restored = current.replace(/^\/\/ ?/, "");
-                    exitAssistant(false, restored, true);
-                  }}
-                >
-                  退出 AI
-                </button>
-              </>
-            ) : null}
             {hasDraftSurface ? (
               <button type="button" className="link-btn danger" onClick={() => void discardDraft()}>
                 丢弃草稿

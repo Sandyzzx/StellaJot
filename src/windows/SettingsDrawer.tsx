@@ -2,16 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../ipc/client";
 import {
   newOperationId,
-  type AiConfigStatus,
-  type AiMode,
   type AppVersionInfo,
   type AutostartStatus,
   type BackupEntry,
+  type LegacyCredentialStatus,
   type OcrHealth,
   type RestoreReport,
   type SettingEntry,
   type ShortcutStatus,
-  type VerifyConnectionResult,
 } from "../ipc/types";
 import { errorText, parseJsonSafe } from "../lib/errors";
 import {
@@ -28,31 +26,11 @@ export interface SettingsDrawerProps {
   suspended?: boolean;
   onClose: () => void;
   settings?: SettingEntry[];
-  aiMode?: AiMode;
   onSettingsChanged?: (entries: SettingEntry[]) => void;
-  onAiModeChanged?: (mode: AiMode) => void;
   onOpenTrash?: () => void;
 }
 
 type SettingMap = Record<string, unknown>;
-
-const AI_MODES: Array<{ value: AiMode; title: string; description: string }> = [
-  {
-    value: "smart",
-    title: "智能模式",
-    description: "自动整理记录，适时准备材料；仅处理已授权内容。",
-  },
-  {
-    value: "ondemand",
-    title: "按需模式（推荐）",
-    description: "普通输入留在本机，主动唤醒（//）才调用；当前为推荐默认。",
-  },
-  {
-    value: "local",
-    title: "纯本地模式",
-    description: "全部便签操作在本机完成，工作界面隐藏 AI 视觉元素与入口。",
-  },
-];
 
 function toMap(entries: SettingEntry[]): SettingMap {
   const map: SettingMap = {};
@@ -69,18 +47,12 @@ function toEntries(map: SettingMap): SettingEntry[] {
   }));
 }
 
-function asAiMode(value: unknown): AiMode {
-  return value === "smart" || value === "ondemand" || value === "local" ? value : "local";
-}
-
 export function SettingsDrawer({
   open,
   suspended = false,
   onClose,
   settings,
-  aiMode,
   onSettingsChanged,
-  onAiModeChanged,
   onOpenTrash,
 }: SettingsDrawerProps) {
   const [map, setMap] = useState<SettingMap>(() => toMap(settings ?? []));
@@ -102,18 +74,9 @@ export function SettingsDrawer({
   const [exportNote, setExportNote] = useState<string | null>(null);
   const [shortcut, setShortcut] = useState<ShortcutStatus | null>(null);
   const [busy, setBusy] = useState(false);
-  const [aiConfig, setAiConfig] = useState<AiConfigStatus | null>(null);
-  const [aiProvider, setAiProvider] = useState("deepseek");
-  const [aiBaseUrl, setAiBaseUrl] = useState("https://api.deepseek.com");
-  const [aiModel, setAiModel] = useState("deepseek-flash");
-  const [aiKeyInput, setAiKeyInput] = useState("");
-  const [aiBusy, setAiBusy] = useState(false);
-  const [aiNote, setAiNote] = useState<string | null>(null);
-  const [aiTestResult, setAiTestResult] = useState<VerifyConnectionResult | null>(null);
-  const [modelOptions, setModelOptions] = useState<string[]>([]);
-  const [modelsNote, setModelsNote] = useState<{ text: string; ok: boolean } | null>(null);
-  const [modelsBusy, setModelsBusy] = useState(false);
-  const [smartNoticeDismissed, setSmartNoticeDismissed] = useState(false);
+  const [legacyCredential, setLegacyCredential] = useState<LegacyCredentialStatus | null>(null);
+  const [legacyCredentialNote, setLegacyCredentialNote] = useState<string | null>(null);
+  const [legacyCredentialBusy, setLegacyCredentialBusy] = useState(false);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [autostartNote, setAutostartNote] = useState<string | null>(null);
   const [autostartBusy, setAutostartBusy] = useState(false);
@@ -193,20 +156,17 @@ export function SettingsDrawer({
         // 测试或旧后端忽略
       }
       try {
-        const status = await api.getAiConfigStatus();
+        const status = await api.getLegacyCredentialStatus();
         if (alive) {
-          setAiConfig(status);
-          setAiProvider(status.provider);
-          setAiBaseUrl(status.baseUrl);
-          setAiModel(status.model);
-          setAiKeyInput("");
-          setAiNote(null);
-          setAiTestResult(null);
-          setModelOptions([]);
-          setModelsNote(null);
+          setLegacyCredential(status);
+          setLegacyCredentialNote(null);
         }
       } catch {
-        // 浏览器预览或非 Tauri 环境：保持默认表单值
+        // 浏览器预览或非 Tauri 环境：不展示旧凭据入口
+        if (alive) {
+          setLegacyCredential(null);
+          setLegacyCredentialNote(null);
+        }
       }
     })();
     return () => {
@@ -229,24 +189,6 @@ export function SettingsDrawer({
 
   if (!open) return null;
 
-  const currentMode = asAiMode(map["ai.mode"] ?? aiMode ?? "local");
-  const aiConfigured = aiConfig?.configured ?? false;
-  const aiMaskedKey = aiConfig?.maskedKey ?? "";
-  const autoScopeHistory = Boolean(map["ai.auto_scope.history"] ?? aiConfig?.autoScope.history ?? false);
-
-  const autoScopePrep = Boolean(
-    map["ai.auto_scope.background_prep"] ?? aiConfig?.autoScope.backgroundPrep ?? false,
-  );
-  const quietStart = String(map["assistant.quiet_start"] ?? aiConfig?.quietStart ?? "21:00");
-  const quietEnd = String(map["assistant.quiet_end"] ?? aiConfig?.quietEnd ?? "08:30");
-  const dailyLimitRaw = Number(map["assistant.auto_call_daily_limit"] ?? aiConfig?.dailyAutoLimit ?? 20);
-  const dailyLimit = Number.isFinite(dailyLimitRaw) ? dailyLimitRaw : 20;
-  const dailyUsed = aiConfig?.dailyAutoUsed ?? 0;
-  const providerPreset = ["deepseek", "opencode-go", "custom"].includes(aiProvider)
-    ? aiProvider
-    : "custom";
-  const hasUsableKey = aiConfigured || aiKeyInput.trim().length > 0;
-
   const updateSetting = async (key: string, value: unknown) => {
     setError(null);
     setStatus(null);
@@ -256,32 +198,6 @@ export function SettingsDrawer({
         const next = { ...previous, [key]: value };
         onSettingsChanged?.(toEntries(next));
         return next;
-      });
-      // 同步个人助手控制项的本地展示（避免重新打开抽屉才看到今日统计/开关变化）。
-      setAiConfig((previous) => {
-        if (!previous) return previous;
-        if (key === "assistant.quiet_start" && typeof value === "string") {
-          return { ...previous, quietStart: value };
-        }
-        if (key === "assistant.quiet_end" && typeof value === "string") {
-          return { ...previous, quietEnd: value };
-        }
-        if (key === "assistant.auto_call_daily_limit" && typeof value === "number") {
-          return { ...previous, dailyAutoLimit: value };
-        }
-        if (key === "ai.auto_scope.history") {
-          return { ...previous, autoScope: { ...previous.autoScope, history: Boolean(value) } };
-        }
-        if (key === "ai.auto_scope.ocr_text") {
-          return { ...previous, autoScope: { ...previous.autoScope, ocrText: Boolean(value) } };
-        }
-        if (key === "ai.auto_scope.background_prep") {
-          return {
-            ...previous,
-            autoScope: { ...previous.autoScope, backgroundPrep: Boolean(value) },
-          };
-        }
-        return previous;
       });
       setStatus(`已更新设置：${key}`);
     } catch (err) {
@@ -375,166 +291,23 @@ export function SettingsDrawer({
     void persistColors(next);
   };
 
-  const changeAiMode = async (mode: AiMode) => {
+  const handleClearLegacyCredential = async () => {
     setError(null);
     setStatus(null);
+    setLegacyCredentialNote(null);
+    setLegacyCredentialBusy(true);
     try {
-      await api.setAiMode(newOperationId(), mode);
-      setMap((previous) => {
-        const next = { ...previous, "ai.mode": mode };
-        onSettingsChanged?.(toEntries(next));
-        return next;
-      });
-      setAiConfig((previous) => (previous ? { ...previous, mode } : previous));
-      if (mode !== "smart") setSmartNoticeDismissed(false);
-      onAiModeChanged?.(mode);
-      setStatus(
-        `AI 介入模式已切换为「${AI_MODES.find((item) => item.value === mode)?.title ?? mode}」，对所有窗口立即生效`,
+      const next = await api.clearLegacyCredentials(newOperationId());
+      setLegacyCredential(next);
+      setLegacyCredentialNote(
+        "已清理旧凭据：已删除系统凭据库中的旧 API Key，并清空本地设置里的 ai.key_ref / ai.key_mask。",
       );
     } catch (err) {
-      setError(`切换 AI 模式失败：${errorText(err)}`);
-    }
-  };
-
-  const applyAiConfigStatus = (status: AiConfigStatus) => {
-    setAiConfig(status);
-    setAiProvider(status.provider);
-    setAiBaseUrl(status.baseUrl);
-    setAiModel(status.model);
-    setModelOptions([]);
-    setModelsNote(null);
-    setMap((previous) => {
-      const next = {
-        ...previous,
-        "ai.mode": status.mode,
-        "ai.provider": status.provider,
-        "ai.base_url": status.baseUrl,
-        "ai.model": status.model,
-        "ai.key_mask": status.maskedKey,
-        "assistant.quiet_start": status.quietStart,
-        "assistant.quiet_end": status.quietEnd,
-        "assistant.auto_call_daily_limit": status.dailyAutoLimit,
-        "ai.auto_scope.history": status.autoScope.history,
-        "ai.auto_scope.ocr_text": status.autoScope.ocrText,
-        "ai.auto_scope.background_prep": status.autoScope.backgroundPrep,
-      };
-      onSettingsChanged?.(toEntries(next));
-      return next;
-    });
-  };
-
-  const handleSaveAiConfig = async () => {
-    setError(null);
-    setAiNote(null);
-    setAiBusy(true);
-    const previousMode = currentMode;
-    try {
-      const keyValue = aiKeyInput.trim();
-      const status = await api.saveAiConfig(
-        newOperationId(),
-        aiProvider.trim() || "deepseek",
-        aiBaseUrl.trim(),
-        aiModel.trim(),
-        keyValue || undefined,
-      );
-      applyAiConfigStatus(status);
-      setAiKeyInput("");
-      setAiTestResult(null);
-      if (status.mode !== previousMode) onAiModeChanged?.(status.mode);
-      if (status.configured) {
-        setAiNote(
-          `配置已保存：API Key 仅写入系统凭据库，界面只显示掩码 ${status.maskedKey}${
-            status.mode !== previousMode ? "；已默认切换到按需模式" : ""
-          }`,
-        );
-      } else {
-        setAiNote("配置已保存（尚未配置 API Key，仍为纯本地，不发起任何模型请求）");
-      }
-    } catch (err) {
-      setError(`保存 AI 配置失败：${errorText(err)}`);
+      const message = `清理旧凭据失败：${errorText(err)}`;
+      setLegacyCredentialNote(message);
+      setError(message);
     } finally {
-      setAiBusy(false);
-    }
-  };
-
-  const handleClearAiKey = async () => {
-    setError(null);
-    setAiNote(null);
-    setAiTestResult(null);
-    setAiBusy(true);
-    try {
-      const status = await api.clearAiKey(newOperationId());
-      applyAiConfigStatus(status);
-      setAiKeyInput("");
-      onAiModeChanged?.("local");
-      setAiNote("已清除系统凭据与掩码，并自动退回纯本地模式（在途与排队任务已作废）");
-    } catch (err) {
-      setError(`清除 API Key 失败：${errorText(err)}`);
-    } finally {
-      setAiBusy(false);
-    }
-  };
-
-  const handleTestAiConnection = async () => {
-    setError(null);
-    setAiNote(null);
-    setAiTestResult(null);
-    setAiBusy(true);
-    try {
-      // 直接携带当前表单值（包括尚未保存的 Base URL / 模型 / API Key），无需先保存或切换模式。
-      const result = await api.verifyAiConnection(
-        aiBaseUrl.trim(),
-        aiModel.trim(),
-        aiKeyInput.trim() || undefined,
-      );
-      setAiTestResult(result);
-    } catch (err) {
-      setAiTestResult({
-        ok: false,
-        message: errorText(err),
-        latencyMs: 0,
-        statusCode: null,
-        model: aiModel.trim(),
-      });
-    } finally {
-      setAiBusy(false);
-    }
-  };
-
-  const handleListAiModels = async () => {
-    setError(null);
-    setModelsNote(null);
-    setAiTestResult(null);
-    setModelsBusy(true);
-    try {
-      const result = await api.listAiModels(aiBaseUrl.trim(), aiKeyInput.trim() || undefined);
-      setModelOptions(result.models);
-      setModelsNote({
-        ok: true,
-        text: `已获取 ${result.models.length} 个模型（${result.endpoint} · ${result.latencyMs} ms）${
-          result.models.length > 0 ? "，可在下拉中点选或继续手输" : "，该服务商未返回任何模型，可继续手输模型名"
-        }`,
-      });
-    } catch (err) {
-      setModelOptions([]);
-      setModelsNote({ ok: false, text: `获取模型列表失败：${errorText(err)}` });
-    } finally {
-      setModelsBusy(false);
-    }
-  };
-
-  const applyProviderPreset = (value: string) => {
-    setModelOptions([]);
-    setModelsNote(null);
-    setAiTestResult(null);
-    if (value === "deepseek") {
-      setAiProvider("deepseek");
-      setAiBaseUrl("https://api.deepseek.com");
-    } else if (value === "opencode-go") {
-      setAiProvider("opencode-go");
-      setAiBaseUrl("https://opencode.ai/zen/go/v1");
-    } else {
-      setAiProvider("custom");
+      setLegacyCredentialBusy(false);
     }
   };
 
@@ -1102,287 +875,60 @@ export function SettingsDrawer({
             ) : null}
           </section>
 
-          {/* 3. 个人助手 */}
-          <section className="settings-group" aria-label="个人助手">
-            <h3>个人助手</h3>
-            <fieldset className="mode-fieldset">
-              <legend>AI 介入模式（三档互斥，对所有窗口即时生效）</legend>
-              {AI_MODES.map((item) => (
-                <label key={item.value} className={`mode-option ${currentMode === item.value ? "active" : ""}`}>
-                  <input
-                    type="radio"
-                    name="ai-mode"
-                    value={item.value}
-                    aria-label={item.title}
-                    checked={currentMode === item.value}
-                    onChange={() => void changeAiMode(item.value)}
-                  />
-                  <span className="mode-text">
-                    <strong>{item.title}</strong>
-                    <small>{item.description}</small>
-                  </span>
-                </label>
-              ))}
-            </fieldset>
-            {currentMode === "smart" && !smartNoticeDismissed ? (
-              <div className="smart-notice" role="note" aria-label="智能模式说明">
-                <strong>智能模式已开启 · 明示说明</strong>
-                <ul>
-                  <li>
-                    服务商：{aiProvider}（Base URL：{aiBaseUrl}，模型：{aiModel}）
-                  </li>
-                  <li>
-                    自动处理开启后新提交的普通文字。历史记录、后台准备默认关闭，需要分别授权。截图原图、未插入的识别文字与「仅本地」记录不参与自动处理。
-                  </li>
-                  <li>
-                    触发条件：普通记录本地保存后、OCR 完成后、查看今日卡/进入提前准备窗口；静默时段（
-                    {quietStart}–{quietEnd}）与每日自动上限（{dailyLimit}
-                    次）内暂停自动调用；显式 // 指令与主动点击不受影响。
-                  </li>
-                </ul>
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => setSmartNoticeDismissed(true)}
-                >
-                  我知道了
-                </button>
-              </div>
-            ) : null}
-
-            <div className="ai-config-form" aria-label="模型服务与凭据">
-              <h4>模型服务与系统凭据</h4>
-              <label className="field-row">
-                <span>服务商</span>
-                <select
-                  aria-label="服务商"
-                  value={providerPreset}
-                  onChange={(event) => applyProviderPreset(event.target.value)}
-                >
-                  <option value="deepseek">DeepSeek 官方</option>
-                  <option value="opencode-go">OpenCode Go</option>
-                  <option value="custom">自定义 OpenAI 兼容</option>
-                </select>
-              </label>
-              <p className="field-hint">
-                {providerPreset === "opencode-go"
-                  ? "OpenCode Go 会自动附加 x-opencode-session 标记，支持 /zen/go/v1 与 /inference/go/openai/v1 等地址。"
-                  : "选择预设后会自动填入服务地址，也可以手动修改。"}
+          {/* 3. 旧助手凭据：仅检测到遗留痕迹或刚完成清理时出现 */}
+          {legacyCredential?.present || legacyCredentialNote ? (
+            <section className="settings-group" aria-label="旧助手凭据">
+              <h3>旧助手凭据</h3>
+              <p className="field-hint" role="note">
+                内置云端助手已退场，星便签不会再发起任何云端模型请求或后台 AI 作业。
               </p>
-              <label className="field-row field-row-stack">
-                <span>Base URL</span>
-                <input
-                  aria-label="Base URL"
-                  placeholder="https://api.deepseek.com"
-                  value={aiBaseUrl}
-                  onChange={(event) => {
-                    setAiBaseUrl(event.target.value);
-                    setModelOptions([]);
-                    setModelsNote(null);
-                  }}
-                />
-              </label>
-              <div className="model-field">
-                <div className="model-field-head">
-                  <label className="field-label" htmlFor="ai-model-name">
-                    模型名
-                  </label>
-                  <button
-                    type="button"
-                    className="btn tiny model-list-btn"
-                    disabled={aiBusy || modelsBusy || !aiBaseUrl.trim() || !hasUsableKey}
-                    onClick={() => void handleListAiModels()}
-                  >
-                    {modelsBusy ? "获取中…" : "获取模型列表"}
-                  </button>
-                </div>
-                <input
-                  id="ai-model-name"
-                  aria-label="模型名"
-                  placeholder="deepseek-flash"
-                  value={aiModel}
-                  onChange={(event) => setAiModel(event.target.value)}
-                />
-              </div>
-              {modelOptions.length > 0 ? (
-                <label className="field-row field-row-stack">
-                  <span>可选模型</span>
-                  <select
-                    aria-label="可用模型"
-                    value={modelOptions.includes(aiModel.trim()) ? aiModel.trim() : ""}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      if (value) setAiModel(value);
-                    }}
-                  >
-                    <option value="">选择已获取的模型（{modelOptions.length}）</option>
-                    {modelOptions.map((model) => (
-                      <option key={model} value={model}>
-                        {model}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              {legacyCredential?.present ? (
+                <>
+                  <p className="field-hint">
+                    检测到升级前遗留的旧 API Key 痕迹。旧凭据保存位置：系统凭据库 /
+                    Windows 凭据管理器：<code>{legacyCredential.service}</code> ·{" "}
+                    <code>{legacyCredential.account}</code>
+                  </p>
+                  <ul className="legacy-credential-detail">
+                    <li>
+                      系统凭据库：
+                      {legacyCredential.hasKeyringSecret ? "仍存在旧 Key 条目" : "未检测到旧 Key 条目"}
+                    </li>
+                    <li>
+                      本地设置：
+                      {legacyCredential.hasSettingsResidue
+                        ? "残留 ai.key_ref / ai.key_mask"
+                        : "无残留引用或掩码"}
+                    </li>
+                  </ul>
+                  <p className="field-hint">
+                    启动与升级不会静默删除系统凭据库中的旧 Key；只有你主动点击「清理旧凭据」，
+                    才会删除系统凭据并清空 ai.key_ref / ai.key_mask。清理结果不会写入日志或导出。
+                  </p>
+                  {legacyCredential.keyringError ? (
+                    <p className="inline-warn" role="status">
+                      读取系统凭据库失败：{legacyCredential.keyringError}
+                    </p>
+                  ) : null}
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="btn tiny danger"
+                      disabled={legacyCredentialBusy}
+                      onClick={() => void handleClearLegacyCredential()}
+                    >
+                      {legacyCredentialBusy ? "正在清理…" : "清理旧凭据"}
+                    </button>
+                  </div>
+                </>
               ) : null}
-              {modelsNote ? (
-                <p className={modelsNote.ok ? "inline-status" : "inline-warn"} role="status">
-                  {modelsNote.text}
-                </p>
-              ) : null}
-              <label className="field-row field-row-stack">
-                <span>API Key（仅写入系统凭据库）</span>
-                <input
-                  type="password"
-                  aria-label="API Key"
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder={aiConfigured ? "输入新 Key 可替换" : "输入 API Key"}
-                  value={aiKeyInput}
-                  onChange={(event) => setAiKeyInput(event.target.value)}
-                />
-              </label>
-              <p className="ai-cred-status" role="status">
-                凭据状态：
-                {aiConfigured ? `已配置（${aiMaskedKey}）` : "未配置"}
-                {" · "}明文 Key 只保存在系统凭据库，设置表只保存引用与掩码，界面永不回显明文。
-              </p>
-              <div className="button-row">
-                <button
-                  type="button"
-                  className="btn tiny primary"
-                  disabled={aiBusy || !aiBaseUrl.trim() || !aiModel.trim()}
-                  onClick={() => void handleSaveAiConfig()}
-                >
-                  保存配置
-                </button>
-                <button
-                  type="button"
-                  className="btn tiny danger"
-                  disabled={aiBusy || !aiConfigured}
-                  onClick={() => void handleClearAiKey()}
-                >
-                  清除 Key
-                </button>
-                <button
-                  type="button"
-                  className="btn tiny"
-                  disabled={aiBusy || !aiBaseUrl.trim() || !aiModel.trim() || !hasUsableKey}
-                  onClick={() => void handleTestAiConnection()}
-                >
-                  测试连接
-                </button>
-              </div>
-              <p className="field-hint">
-                「测试连接」仅由你主动点击触发，只发送固定 ping 探测，不携带任何便签、待办、截图或历史文本；「获取模型列表」同样仅在主动点击时发送 GET /models。两者都可直接使用表单中尚未保存的地址、模型与 Key。
-              </p>
-              {aiNote ? (
+              {legacyCredentialNote ? (
                 <p className="inline-status" role="status">
-                  {aiNote}
+                  {legacyCredentialNote}
                 </p>
               ) : null}
-              {aiTestResult ? (
-                <p
-                  className={aiTestResult.ok ? "inline-status" : "inline-warn"}
-                  role="status"
-                >
-                  {aiTestResult.ok
-                    ? `连接成功（${aiTestResult.latencyMs} ms · 模型 ${aiTestResult.model}）`
-                    : `连接失败（${aiTestResult.latencyMs} ms${
-                        aiTestResult.statusCode !== null
-                          ? ` · HTTP ${aiTestResult.statusCode}`
-                          : ""
-                      } · 模型 ${aiTestResult.model || "未填写"}）：${aiTestResult.message}`}
-                </p>
-              ) : null}
-            </div>
-
-            <fieldset className="auto-scope-fieldset">
-              <legend>细分自动授权（仅智能模式自动调用生效，默认全部关闭）</legend>
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  aria-label="自动授权：历史记录"
-                  checked={autoScopeHistory}
-                  onChange={(event) =>
-                    void updateSetting("ai.auto_scope.history", event.target.checked)
-                  }
-                />
-                <span>历史记录（允许自动请求附带本地检索命中的历史片段）</span>
-              </label>
-              <p className="muted small">未插入正文的截图识别文字不参与自动处理。</p>
-              <label className="check-row">
-                <input
-                  type="checkbox"
-                  aria-label="自动授权：后台准备"
-                  checked={autoScopePrep}
-                  onChange={(event) =>
-                    void updateSetting("ai.auto_scope.background_prep", event.target.checked)
-                  }
-                />
-                <span>后台准备（允许为待办在后台生成准备建议）</span>
-              </label>
-            </fieldset>
-
-            <div className="assistant-limits">
-              <h4>静默时段与每日自动调用上限</h4>
-              <div className="quiet-row">
-                <label className="field-row">
-                  <span>静默开始</span>
-                  <input
-                    type="time"
-                    aria-label="静默开始时间"
-                    value={quietStart}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      if (/^\d{2}:\d{2}$/.test(value)) {
-                        void updateSetting("assistant.quiet_start", value);
-                      }
-                    }}
-                  />
-                </label>
-                <label className="field-row">
-                  <span>静默结束</span>
-                  <input
-                    type="time"
-                    aria-label="静默结束时间"
-                    value={quietEnd}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      if (/^\d{2}:\d{2}$/.test(value)) {
-                        void updateSetting("assistant.quiet_end", value);
-                      }
-                    }}
-                  />
-                </label>
-              </div>
-              <p className="field-hint">
-                静默时段（默认 21:00–08:30，支持跨午夜）只拦截自动调用，不拦截显式 // 指令与用户设置的提醒；起止相同视为关闭静默。
-              </p>
-              <label className="field-row">
-                <span>每日自动调用上限（0 表示关闭自动调用，默认 20）</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={200}
-                  aria-label="每日自动调用上限"
-                  value={String(dailyLimit)}
-                  onChange={(event) => {
-                    const parsed = Number(event.target.value);
-                    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 200) {
-                      void updateSetting("assistant.auto_call_daily_limit", parsed);
-                    }
-                  }}
-                />
-              </label>
-              <p className="ai-usage" role="status">
-                今日自动调用：{dailyUsed} / {dailyLimit} 次 · 同一时间最多 1 个自动请求 · 模型故障不阻断本地保存
-              </p>
-            </div>
-
-            <p className="privacy-note" role="note">
-              私密/仅本地便签禁止 AI 访问
-            </p>
-          </section>
+            </section>
+          ) : null}
 
           {/* 4. 数据与备份 */}
           <section className="settings-group" aria-label="数据与备份">
@@ -1570,7 +1116,7 @@ export function SettingsDrawer({
                 onChange={(event) => void updateSetting("window.reduce_motion", event.target.value)}
               >
                 <option value="system">跟随系统</option>
-                <option value="true">开启（隐藏流光）</option>
+                <option value="true">开启（减少动效）</option>
                 <option value="false">关闭</option>
               </select>
             </label>

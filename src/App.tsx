@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, events } from "./ipc/client";
-import type { AiMode, SettingEntry } from "./ipc/types";
+import type { SettingEntry } from "./ipc/types";
 import { parseJsonSafe } from "./lib/errors";
 import { parseColorConfig } from "./lib/colors";
 import { MainDock } from "./windows/MainDock";
@@ -115,11 +115,6 @@ export default function App() {
     };
   }, []);
 
-  const aiMode = useMemo<AiMode>(() => {
-    const value = readSetting<string>(settings, "ai.mode", "local");
-    return value === "smart" || value === "ondemand" || value === "local" ? value : "local";
-  }, [settings]);
-
   const palette = resolveThemePalette(settings, systemDark);
   const effectiveTheme = palette === "dusk" ? "dark" : "light";
 
@@ -152,11 +147,6 @@ export default function App() {
 
   const colorConfig = useMemo(() => parseColorConfig(settings), [settings]);
 
-  const orbitSeconds = (() => {
-    const value = readSetting<number>(settings, "window.ai_orbit_seconds", 6);
-    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 6;
-  })();
-
   useEffect(() => {
     if (typeof document === "undefined") return;
     const root = document.documentElement;
@@ -165,21 +155,11 @@ export default function App() {
     root.dataset.reduceMotion = reduceMotion ? "true" : "false";
   }, [effectiveTheme, palette, reduceMotion]);
 
-  const updateAiModeLocal = (mode: AiMode) => {
-    setSettings((previous) => {
-      const next = previous.filter((entry) => entry.key !== "ai.mode");
-      next.push({ key: "ai.mode", valueJson: JSON.stringify(mode) });
-      return next;
-    });
-  };
-
   if (route.kind === "quick-bar") {
     return (
       <div className="app-shell quickbar-shell">
         <QuickBar
-          aiMode={aiMode}
           reduceMotion={reduceMotion}
-          orbitSeconds={orbitSeconds}
           colorConfig={colorConfig}
         />
       </div>
@@ -205,7 +185,6 @@ export default function App() {
           key={route.noteId}
           noteId={route.noteId}
           standalone
-          aiMode={aiMode}
           reduceMotion={reduceMotion}
           colorConfig={colorConfig}
           windowLabel={`note-win-${route.noteId}`}
@@ -217,11 +196,8 @@ export default function App() {
   return (
     <div className="app-shell dock-shell">
       <MainDock
-        aiMode={aiMode}
         reduceMotion={reduceMotion}
-        orbitSeconds={orbitSeconds}
         completionSoundEnabled={completionSoundEnabled}
-        onAiModeChanged={updateAiModeLocal}
         onSettingsChanged={(entries) => setSettings(entries)}
       />
     </div>

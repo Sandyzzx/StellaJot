@@ -2229,7 +2229,7 @@ impl Database {
                 "UPDATE proposals SET status='accepted' WHERE id=?1",
                 params![proposal_id],
             )?;
-            crate::agent::gate::record_proposal_accepted(tx, &proposal.kind)?;
+            crate::storage::policy::record_proposal_accepted(tx, &proposal.kind)?;
             policy::invalidate_pending_proposals_for_target(
                 tx,
                 &proposal.target_kind,
@@ -2278,7 +2278,7 @@ impl Database {
                 params![proposal_id],
             )?;
             // 连续忽略同类主动建议 3 次后本地暂停该类建议 7 天（可由用户手动恢复）。
-            crate::agent::gate::record_proposal_ignored(tx, &before.kind, now_ms())?;
+            crate::storage::policy::record_proposal_ignored(tx, &before.kind, now_ms())?;
             let after = fetch_proposal(tx, &proposal_id)?.expect("提案必须存在");
             record_history(
                 tx,

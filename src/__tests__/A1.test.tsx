@@ -143,15 +143,12 @@ function baseApi(overrides: Record<string, unknown> = {}) {
     snoozeReminder: vi.fn().mockResolvedValue(makeItem({ version: 2 })),
     getBatchForOperation: vi.fn().mockResolvedValue("batch-1"),
     undoBatch: vi.fn().mockResolvedValue({ sourceBatchId: "batch-1", undoBatchId: "batch-2", restored: [] }),
-    agentTriage: vi.fn().mockResolvedValue({}),
     openNoteWindow: vi.fn().mockResolvedValue("note-win-note-1"),
     setWindowAlwaysOnTop: vi.fn().mockResolvedValue(true),
     dockCollapseRight: vi.fn().mockResolvedValue(undefined),
     dockExpandRight: vi.fn().mockResolvedValue(undefined),
     dockMoveHandle: vi.fn().mockResolvedValue(undefined),
     getDockCollapsed: vi.fn().mockResolvedValue(false),
-    listProposals: vi.fn().mockResolvedValue([]),
-    getAssistantPauses: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
   installApi(mocks);
@@ -173,7 +170,7 @@ describe("A.1 快捷窗与首页统一输入", () => {
   it("默认高度 96；单一截图入口：主按钮直接框选，小三角直接打开本地选图且不弹菜单", async () => {
     const mocks = baseApi();
     const user = userEvent.setup();
-    render(<QuickBar aiMode="ondemand" />);
+    render(<QuickBar />);
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
     expect(QUICK_BAR_DEFAULT_HEIGHT).toBe(96);
     expect((screen.getByLabelText("快捷输入") as HTMLTextAreaElement).placeholder).toBe(
@@ -191,12 +188,9 @@ describe("A.1 快捷窗与首页统一输入", () => {
     await user.click(screen.getByRole("button", { name: "截图" }));
     await waitFor(() => expect(mocks.captureRegion).toHaveBeenCalledTimes(1));
     // A.2：同一控件只保留单一自绘提示，不再同时挂原生 title/data-tip；键盘聚焦立即可见
-    const star = screen.getByRole("button", { name: "✦ 助手" });
-    expect(star).not.toHaveAttribute("title");
-    expect(star).not.toHaveAttribute("data-tip");
-    fireEvent.focus(star);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("输入 //");
-    fireEvent.blur(star);
+    // 内置助手已退场：不渲染星形助手按钮与流光元素
+    expect(screen.queryByRole("button", { name: "✦ 助手" })).toBeNull();
+    expect(document.querySelector(".orbit-rim")).toBeNull();
     const shot = screen.getByRole("button", { name: "截图" });
     expect(shot).not.toHaveAttribute("title");
     expect(shot).not.toHaveAttribute("data-tip");
@@ -220,7 +214,7 @@ describe("A.1 快捷窗与首页统一输入", () => {
       display: "tag" as const,
       sort: "time" as const,
     };
-    const { container } = render(<QuickBar aiMode="local" colorConfig={custom} />);
+    const { container } = render(<QuickBar colorConfig={custom} />);
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
     const picker = container.querySelector(".composer-tools .color-picker") as HTMLElement;
     expect(picker).not.toBeNull();
@@ -256,16 +250,16 @@ describe("A.1 快捷窗与首页统一输入", () => {
     const today = todayIso();
     const tomorrow = addDays(today, 1);
     const nextYear = `${Number(today.slice(0, 4)) + 1}-01-02`;
-    const first = render(<QuickBar aiMode="local" defaultDay={today} />);
+    const first = render(<QuickBar defaultDay={today} />);
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
     expect(screen.getByRole("button", { name: "保存日期" })).toHaveTextContent("今天");
     expect(screen.queryByLabelText("选择保存日期")).toBeNull();
     first.unmount();
-    const second = render(<QuickBar aiMode="local" defaultDay={tomorrow} />);
+    const second = render(<QuickBar defaultDay={tomorrow} />);
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
     expect(screen.getByRole("button", { name: "保存日期" })).toHaveTextContent("明天");
     second.unmount();
-    render(<QuickBar aiMode="local" defaultDay={nextYear} />);
+    render(<QuickBar defaultDay={nextYear} />);
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
     expect(screen.getByRole("button", { name: "保存日期" })).toHaveTextContent(
       `${nextYear.slice(0, 4)} 年 1 月 2 日`,
@@ -282,7 +276,7 @@ describe("A.1 快捷窗与首页统一输入", () => {
   it("保存成功后框内占位区显示「已保存 撤销」，新输入开始时让位", async () => {
     baseApi();
     const user = userEvent.setup();
-    render(<QuickBar aiMode="local" defaultDay="2026-12-21" />);
+    render(<QuickBar defaultDay="2026-12-21" />);
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     fireEvent.change(input, { target: { value: "框内反馈" } });
@@ -304,7 +298,7 @@ describe("A.1 快捷窗与首页统一输入", () => {
       saveDraft: vi.fn().mockRejectedValue(new Error("磁盘暂时不可写")),
     });
     const user = userEvent.setup();
-    const first = render(<QuickBar aiMode="local" defaultDay="2026-12-21" />);
+    const first = render(<QuickBar defaultDay="2026-12-21" />);
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     await user.type(input, "收边前的输入");
@@ -317,7 +311,7 @@ describe("A.1 快捷窗与首页统一输入", () => {
     ).toContain("收边前的输入");
     first.unmount();
     // 重新打开（如立即收边后再次唤出）：后端无草稿时从本机暂存恢复
-    render(<QuickBar aiMode="local" defaultDay="2026-12-21" />);
+    render(<QuickBar defaultDay="2026-12-21" />);
     const restored = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(restored.value).toBe("收边前的输入"));
     expect(screen.getByRole("alert")).toHaveTextContent("本机暂存恢复");
@@ -329,7 +323,7 @@ describe("A.1 快捷窗与首页统一输入", () => {
     const futureDay = addDays(today, 2);
     const mocks = baseApi();
     const user = userEvent.setup();
-    render(<QuickBar aiMode="local" defaultDay={today} />);
+    render(<QuickBar defaultDay={today} />);
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     await user.click(screen.getByRole("button", { name: "加待办" }));
@@ -450,7 +444,7 @@ describe("A.1 卡片原位编辑（单一正文、Enter 保存、Shift+Enter 换
   it("点击正文原位出现唯一可编辑正文，工具行含 5 个色点/单一截图入口，更多菜单收纳放弃与删除", async () => {
     const { mocks } = dockMocks();
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await screen.findByText("原正文");
     await user.click(screen.getByRole("button", { name: "编辑便签 原正文" }));
     const editor = (await screen.findByLabelText("编辑便签正文")) as HTMLTextAreaElement;
@@ -483,7 +477,7 @@ describe("A.1 卡片原位编辑（单一正文、Enter 保存、Shift+Enter 换
   it("Enter 保存并原位恢复阅读且显示「已保存 撤销」；Shift+Enter 换行、IME 组词不提交；Esc 保留草稿标记", async () => {
     const { mocks } = dockMocks();
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await screen.findByText("原正文");
     await user.click(screen.getByRole("button", { name: "编辑便签 原正文" }));
     const editor = (await screen.findByLabelText("编辑便签正文")) as HTMLTextAreaElement;
@@ -531,7 +525,7 @@ describe("A.1 卡片原位编辑（单一正文、Enter 保存、Shift+Enter 换
       return makeNote({ id: noteId, day: tomorrow, body: patch.body, version: 2 });
     });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await screen.findByText("原正文");
     await user.click(screen.getByRole("button", { name: "编辑便签 原正文" }));
     const editor = await screen.findByLabelText("编辑便签正文");
@@ -738,7 +732,7 @@ describe("A.1 独立提醒小窗与未处理入口", () => {
       reminderUnhandled: vi.fn().mockResolvedValue([makeReminder(item, { key: "u-key", state: "displayed", displayCount: 1 })]),
     });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     expect(await screen.findByRole("button", { name: /未处理提醒 \(1\)/ })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "收起到右侧" }));
     await waitFor(() => expect(mocks.dockCollapseRight).toHaveBeenCalled());
@@ -765,7 +759,7 @@ describe("A.1 已保存待办直接修改提醒", () => {
       reminderUnhandled: vi.fn().mockResolvedValue([]),
     });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     const button = await screen.findByRole("button", { name: "修改提醒 既有待办" });
     expect(button).toHaveTextContent("添加提醒");
     await user.click(button);

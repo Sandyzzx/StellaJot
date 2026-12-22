@@ -139,11 +139,19 @@ impl Database {
             ));
         }
         records.sort_by_key(|row| row.0);
-        let mut body = format!(
-            "# 星便签 · {day}\n\n完成 {} / {}　·　按记录时间排列\n\n",
-            records.iter().filter(|r| r.1).count(),
-            records.len()
-        );
+        // 记录量与待办完成分开统计：普通便签不参与待办分子/分母；当日没有待办时不显示 0/0。
+        let note_count = records.iter().filter(|row| row.2 == "便签").count();
+        let task_total = records.len().saturating_sub(note_count);
+        let task_done = records
+            .iter()
+            .filter(|row| row.2 != "便签" && row.1)
+            .count();
+        let header_stats = if task_total > 0 {
+            format!("便签 {note_count} 条　·　待办 {task_done}/{task_total}")
+        } else {
+            format!("便签 {note_count} 条")
+        };
+        let mut body = format!("# 星便签 · {day}\n\n{header_stats}　·　按记录时间排列\n\n");
         for (time, done, kind, text) in &records {
             let text = text
                 .trim()
@@ -184,6 +192,63 @@ impl Database {
 mod tests {
     use super::*;
     use crate::storage::models::{CreateNoteInput, NotePatch};
+    #[test]
+    fn export_header_separates_note_count_and_task_progress() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory(root.path()).unwrap();
+        let day = db.query_today_view(None, None, None, None).unwrap().today;
+        db.create_note(
+            "h-note",
+            CreateNoteInput {
+                day: Some(day.clone()),
+                body: "只是参考资料".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // 仅普通便签：只显示记录量，不出现待办进度。
+        let notes_only = db.export_day(&day, 1_795_000_000_000).unwrap();
+        let md = fs::read_to_string(&notes_only.path).unwrap();
+        assert!(md.contains("便签 1 条"), "{md}");
+        assert!(!md.contains("待办"), "无待办时不得显示待办进度：{md}");
+        assert!(!md.contains("完成 0 / 1"), "{md}");
+
+        // 增加待办：便签数与待办完成数分开显示。
+        let todo = db
+            .create_item(
+                "h-todo-1",
+                crate::storage::models::CreateItemInput {
+                    kind: crate::storage::models::ItemKind::Todo,
+                    title: "发报价".into(),
+                    original_day: Some(day.clone()),
+                    plan_day: Some(day.clone()),
+                    tz: "Asia/Shanghai".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        db.create_item(
+            "h-todo-2",
+            crate::storage::models::CreateItemInput {
+                kind: crate::storage::models::ItemKind::Todo,
+                title: "整理发票".into(),
+                original_day: Some(day.clone()),
+                plan_day: Some(day.clone()),
+                tz: "Asia/Shanghai".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db.complete_item("h-complete", &todo.id, todo.version).unwrap();
+        let mixed = db.export_day(&day, 1_795_000_000_001).unwrap();
+        let md = fs::read_to_string(&mixed.path).unwrap();
+        assert!(md.contains("便签 1 条"), "{md}");
+        assert!(md.contains("待办 1/2"), "{md}");
+        // 适用完成状态仍保留在每条记录上。
+        assert!(md.contains("- [x] "), "{md}");
+        assert!(md.contains("- [ ] "), "{md}");
+    }
+
     #[test]
     fn export_has_time_state_and_no_private_notes() {
         let root = tempfile::tempdir().unwrap();

@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { IpcError } from "../ipc/client";
 import { QuickBar } from "../windows/QuickBar";
 import { todayIso } from "../lib/format";
 import {
@@ -52,206 +51,62 @@ function setupMocks(overrides: Record<string, unknown> = {}) {
   return mocks as typeof mocks & Record<string, ReturnType<typeof vi.fn>>;
 }
 
-describe("QuickBar 快捷输入（三档 AI 模式 / 靛紫流光 / 防误触）", () => {
-  it("纯本地模式隐藏星标、流光与 AI 按钮，输入 // 原样保存为普通文字", async () => {
+describe("QuickBar 快捷输入（记录、截图命令与防误触；内置助手已退场）", () => {
+  it("手输 // 及全半角变体保持普通文本并原样保存，不渲染内置助手入口", async () => {
     const mocks = setupMocks();
-    render(<QuickBar aiMode="local" />);
+    render(<QuickBar />);
     const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
     await waitFor(() => expect(mocks.getDraft).toHaveBeenCalled());
 
-    fireEvent.change(input, { target: { value: "/" } });
-    fireEvent.change(input, { target: { value: "//" } });
-    expect(input.value).toBe("//");
-    expect(screen.queryByTestId("quickbar-star")).toBeNull();
-    expect(document.querySelector(".orbit-arc")).toBeNull();
-    expect(screen.queryByRole("button", { name: /AI/ })).toBeNull();
-    expect(screen.queryByText(/退出 AI/)).toBeNull();
+    for (const variant of ["//", "／／", "／/", "/／"]) {
+      fireEvent.change(input, { target: { value: "/" } });
+      fireEvent.change(input, { target: { value: variant } });
+      expect(input.value).toBe(variant);
+      expect(screen.queryByTestId("quickbar-star")).toBeNull();
+      expect(document.querySelector(".orbit-rim")).toBeNull();
+      expect(document.querySelector(".orbit-arc")).toBeNull();
+      expect(screen.queryByRole("button", { name: /助手|退出 AI/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: "保留 //" })).toBeNull();
+    }
 
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.change(input, { target: { value: "//" } });
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
     await waitFor(() => expect(mocks.createNote).toHaveBeenCalledTimes(1));
     expect(mocks.createNote.mock.calls[0]?.[1]).toMatchObject({ body: "//" });
     expect(mocks.commitDraftToNote).not.toHaveBeenCalled();
   });
 
-  it("按需模式手输 // 唤醒星标与靛紫流光，Esc 返回普通输入并恢复进入前草稿，空框 Backspace 退出", async () => {
+
+
+
+  it("粘贴 // 注释、https:// 链接均保持普通文本，不出现任何助手元素", async () => {
     const mocks = setupMocks();
     const user = userEvent.setup();
-    render(<QuickBar aiMode="ondemand" />);
-    const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
-    await waitFor(() => expect(mocks.getDraft).toHaveBeenCalled());
-
-    await user.type(input, "//");
-    expect(input.value).toBe("");
-    expect(screen.getByTestId("quickbar-star")).toBeInTheDocument();
-    expect(document.querySelector(".orbit-arc")).not.toBeNull();
-    expect(document.querySelector(".orbit-rim")).toHaveClass("is-ai");
-    expect(input).toHaveAttribute("placeholder", "想让我帮你做什么？");
-
-    await user.type(input, "帮我整理周五评审");
-    expect(input.value).toBe("帮我整理周五评审");
-
-    await user.keyboard("{Escape}");
-    // Esc 返回普通输入并恢复进入前的草稿（通过 // 进入时原草稿为空，不保存对话文字）。
-    expect(input.value).toBe("");
-    expect(document.querySelector(".entry")?.getAttribute("data-ai-active")).toBe("false");
-    // 助手可用时星标常显在工具行（带「输入 // 唤醒 AI」提示），但不自动进入对话态
-    expect(screen.getByTestId("quickbar-star")).toBeInTheDocument();
-    expect(document.querySelector(".orbit-arc")).toBeNull();
-
-    // 清空后重新手输 // 再用 Backspace 退出 AI
-    await user.clear(input);
-    await user.type(input, "//");
-    expect(input.value).toBe("");
-    expect(screen.getByTestId("quickbar-star")).toBeInTheDocument();
-    await user.keyboard("{Backspace}");
-    expect(document.querySelector(".entry")?.getAttribute("data-ai-active")).toBe("false");
-    expect(screen.getByTestId("quickbar-star")).toBeInTheDocument();
-    expect(input.value).toBe("");
-  });
-
-  it("智能模式手输 // 进入指令态；提交指令先预览范围，失败时保留原文并可重试或存为便签", async () => {
-    const mocks = setupMocks({
-      previewOutboundScope: vi.fn().mockResolvedValue({
-        task: "triage",
-        trigger: "explicit",
-        mode: "smart",
-        scopeSummary: "将发送输入文字",
-        items: [
-          {
-            kind: "input",
-            id: "req-1",
-            version: 0,
-            label: "输入文字",
-            excerpt: "帮我润色报价说明",
-            chars: 8,
-            removable: true,
-            reason: null,
-          },
-        ],
-        totalChars: 8,
-        requiresConfirmation: false,
-        usesHistory: false,
-        usesOcrText: false,
-        usesBackgroundPrep: false,
-      }),
-      agentRunCommand: vi
-        .fn()
-        .mockRejectedValueOnce(
-          new IpcError({
-            code: "AGENT_NETWORK",
-            message: "无法连接模型服务，请检查网络或服务地址",
-            currentVersion: null,
-            details: null,
-          }),
-        )
-        .mockResolvedValue({
-          requestId: "req-1",
-          task: "polish",
-          trigger: "explicit",
-          status: "ok",
-          message: null,
-          preview: null,
-          policyVersion: 1,
-          triage: null,
-          recall: null,
-          prep: null,
-          polish: {
-            original: "帮我润色报价说明",
-            polished: "请帮我润色一下报价说明。",
-            style: "natural",
-            factWarnings: [],
-            target: null,
-            notes: null,
-          },
-          proposalId: null,
-          proposalBaseVersion: null,
-          usedAuto: false,
-          dailyAutoUsed: 0,
-          dailyAutoLimit: 20,
-        }),
-    });
-    const user = userEvent.setup();
-    render(<QuickBar aiMode="smart" />);
-    const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
-    await waitFor(() => expect(mocks.getDraft).toHaveBeenCalled());
-
-    await user.type(input, "//");
-    expect(document.querySelector(".orbit-rim")).toHaveClass("is-ai");
-    await user.type(input, "帮我润色报价说明");
-    await user.keyboard("{Enter}");
-
-    await waitFor(() =>
-      expect(screen.getByText("原文已保留，暂时无法处理")).toBeInTheDocument(),
-    );
-    expect(mocks.previewOutboundScope).toHaveBeenCalledTimes(1);
-    expect(mocks.agentRunCommand).toHaveBeenCalledTimes(1);
-    expect(mocks.createNote).not.toHaveBeenCalled();
-    expect(mocks.commitDraftToNote).not.toHaveBeenCalled();
-    expect(screen.getByText(/无法连接模型服务/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "存为便签" })).toBeInTheDocument();
-    expect(input.value).toBe("帮我润色报价说明");
-
-    // 重试成功：原地展示结果，原文仍在输入框；不会自动保存为便签。
-    await user.click(screen.getByRole("button", { name: "重试" }));
-    await waitFor(() => expect(mocks.agentRunCommand).toHaveBeenCalledTimes(2));
-    expect(await screen.findByTestId("polish-text")).toHaveTextContent("请帮我润色一下报价说明。");
-    expect(mocks.createNote).not.toHaveBeenCalled();
-    expect(mocks.commitDraftToNote).not.toHaveBeenCalled();
-    expect(input.value).toBe("帮我润色报价说明");
-  });
-
-  it("「按原文输入」还原 // 且本行不再自动识别；清空后重新手输可再次唤醒", async () => {
-    const mocks = setupMocks();
-    const user = userEvent.setup();
-    render(<QuickBar aiMode="ondemand" />);
-    const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
-    await waitFor(() => expect(mocks.getDraft).toHaveBeenCalled());
-
-    await user.type(input, "//");
-    expect(screen.getByTestId("quickbar-star")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "保留 //" }));
-    expect(input.value).toBe("//");
-    expect(document.querySelector(".entry")?.getAttribute("data-ai-active")).toBe("false");
-    await user.type(input, " 注释");
-    expect(input.value).toBe("// 注释");
-    expect(document.querySelector(".entry")?.getAttribute("data-ai-active")).toBe("false");
-    expect(screen.getByTestId("quickbar-star")).toBeInTheDocument();
-
-    // 清空本行后重新手输 // 可再次唤醒
-    await user.clear(input);
-    await user.type(input, "//");
-    expect(input.value).toBe("");
-    expect(screen.getByTestId("quickbar-star")).toBeInTheDocument();
-  });
-
-  it("粘贴 // 注释、https:// 链接或粘贴恰好 // 不误触发 AI 指令态", async () => {
-    const mocks = setupMocks();
-    const user = userEvent.setup();
-    render(<QuickBar aiMode="ondemand" />);
+    render(<QuickBar />);
     const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
     await waitFor(() => expect(mocks.getDraft).toHaveBeenCalled());
 
     await user.click(input);
     await user.paste("// 注释");
     expect(input.value).toBe("// 注释");
-    expect(document.querySelector(".orbit-rim")).not.toHaveClass("is-ai");
-    expect(document.querySelector(".entry")?.getAttribute("data-ai-active")).toBe("false");
-    expect(screen.getByTestId("quickbar-star")).toBeInTheDocument();
+    expect(document.querySelector(".orbit-rim")).toBeNull();
+    expect(screen.queryByTestId("quickbar-star")).toBeNull();
 
     await user.clear(input);
     await user.paste("https://example.com/path");
     expect(input.value).toBe("https://example.com/path");
-    expect(document.querySelector(".orbit-rim")).not.toHaveClass("is-ai");
+    expect(document.querySelector(".orbit-rim")).toBeNull();
 
     await user.clear(input);
     await user.paste("//");
     expect(input.value).toBe("//");
-    expect(document.querySelector(".entry")?.getAttribute("data-ai-active")).toBe("false");
+    expect(document.querySelector(".entry")).not.toHaveAttribute("data-ai-active");
   });
 
   it("IME 组合态 / keyCode 229 期间按 Enter 不提交，组合结束后才正常提交", async () => {
     const mocks = setupMocks();
-    render(<QuickBar aiMode="ondemand" />);
+    render(<QuickBar />);
     const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
     await waitFor(() => expect(mocks.getDraft).toHaveBeenCalled());
 
@@ -268,27 +123,23 @@ describe("QuickBar 快捷输入（三档 AI 模式 / 靛紫流光 / 防误触）
     expect(mocks.createNote.mock.calls[0]?.[1]).toMatchObject({ body: "明天找老王" });
   });
 
-  it("减少动效时隐藏流光但保留星标与静态靛紫边线", async () => {
+  it("减少动效时仅保留静态界面，不再渲染任何流光元素", async () => {
     const mocks = setupMocks();
-    const user = userEvent.setup();
-    render(<QuickBar aiMode="ondemand" reduceMotion />);
-    const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
+    render(<QuickBar reduceMotion />);
     await waitFor(() => expect(mocks.getDraft).toHaveBeenCalled());
-
-    await user.type(input, "//");
-    expect(screen.getByTestId("quickbar-star")).toBeInTheDocument();
-    expect(document.querySelector(".orbit-rim")).toHaveClass("is-ai");
+    expect(document.querySelector(".quickbar-screen")).toHaveAttribute("data-reduce-motion", "true");
+    expect(document.querySelector(".orbit-rim")).toBeNull();
     expect(document.querySelector(".orbit-arc")).toBeNull();
   });
 
-  it("普通态 Esc 仅隐藏浮窗并保留草稿正文；空指令 Enter 不发送", async () => {
+  it("普通态 Esc 仅隐藏浮窗并保留草稿正文；空输入 Enter 不发送", async () => {
     const mocks = setupMocks();
     const user = userEvent.setup();
-    render(<QuickBar aiMode="local" />);
+    render(<QuickBar />);
     const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
     await waitFor(() => expect(mocks.getDraft).toHaveBeenCalled());
 
-    // 空指令 Enter 不调用任何保存
+    // 空输入 Enter 不调用任何保存
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
     expect(mocks.createNote).not.toHaveBeenCalled();
 
@@ -303,7 +154,7 @@ describe("QuickBar 快捷输入（三档 AI 模式 / 靛紫流光 / 防误触）
 
   it("Ctrl+V 粘贴截图立即显示缩略图并挂载到草稿（addAttachmentBytes）", async () => {
     const mocks = setupMocks();
-    render(<QuickBar aiMode="local" />);
+    render(<QuickBar />);
     const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
     await waitFor(() => expect(mocks.getDraft).toHaveBeenCalled());
 
@@ -327,7 +178,7 @@ describe("QuickBar 快捷输入（三档 AI 模式 / 靛紫流光 / 防误触）
 
   it("提交成功后显示 4 秒「已保存 · 撤销」Toast，撤销真实调用 getBatchForOperation + undoBatch", async () => {
     const mocks = setupMocks();
-    render(<QuickBar aiMode="local" />);
+    render(<QuickBar />);
     const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
     await waitFor(() => expect(mocks.getDraft).toHaveBeenCalled());
 
@@ -351,7 +202,7 @@ describe("QuickBar 快捷输入（三档 AI 模式 / 靛紫流光 / 防误触）
     const mocks = setupMocks();
     vi.useFakeTimers();
     try {
-      render(<QuickBar aiMode="local" />);
+      render(<QuickBar />);
       const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
       await act(async () => {
         await Promise.resolve();
@@ -382,7 +233,7 @@ describe("QuickBar 快捷输入（三档 AI 模式 / 靛紫流光 / 防误触）
       getDraft: vi.fn().mockResolvedValueOnce(makeDraft({ body: "旧草稿", version: 3 })),
       listAttachments: vi.fn().mockResolvedValue([]),
     });
-    render(<QuickBar aiMode="local" />);
+    render(<QuickBar />);
     const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
     await waitFor(() => expect(input.value).toBe("旧草稿"));
     const discard = screen.getByRole("button", { name: "丢弃草稿" });
@@ -397,7 +248,7 @@ describe("QuickBar 快捷输入（三档 AI 模式 / 靛紫流光 / 防误触）
     const mocks = setupMocks();
     vi.useFakeTimers();
     try {
-      render(<QuickBar aiMode="local" />);
+      render(<QuickBar />);
       const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
       await act(async () => {
         await Promise.resolve();
@@ -450,7 +301,7 @@ describe("QuickBar 快捷输入（三档 AI 模式 / 靛紫流光 / 防误触）
         }),
       ),
     });
-    render(<QuickBar aiMode="local" />);
+    render(<QuickBar />);
     const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
     await waitFor(() => expect(mocks.getDraft).toHaveBeenCalled());
 
@@ -468,16 +319,16 @@ describe("QuickBar 快捷输入（三档 AI 模式 / 靛紫流光 / 防误触）
   });
 });
 
-it("首页草稿单独保存，助手导出不发送任何模型请求",async()=>{
-  const exportToday=vi.fn().mockResolvedValue({path:"today.md",count:1,skipped:0});
-  const previewOutboundScope=vi.fn();
-  const mocks=setupMocks({exportToday,previewOutboundScope});
-  const user=userEvent.setup();
-  render(<QuickBar embedded aiMode="ondemand"/>);
-  await waitFor(()=>expect(mocks.getDraft).toHaveBeenCalledWith(`new:dock:${todayIso()}`));
-  await user.type(screen.getByLabelText("快捷输入"),"//导出今日便签md{Enter}");
-  await waitFor(()=>expect(exportToday).toHaveBeenCalledTimes(1));
-  expect(previewOutboundScope).not.toHaveBeenCalled();
+it("首页草稿单独保存；手输以 // 开头的文字作为普通便签保存，不触发任何导出或模型请求", async () => {
+  const exportToday = vi.fn().mockResolvedValue({ path: "today.md", count: 1, skipped: 0 });
+  const mocks = setupMocks({ exportToday });
+  const user = userEvent.setup();
+  render(<QuickBar embedded />);
+  await waitFor(() => expect(mocks.getDraft).toHaveBeenCalledWith(`new:dock:${todayIso()}`));
+  await user.type(screen.getByLabelText("快捷输入"), "//导出今日便签md{Enter}");
+  await waitFor(() => expect(mocks.createNote).toHaveBeenCalledTimes(1));
+  expect(mocks.createNote.mock.calls[0]?.[1]).toMatchObject({ body: "//导出今日便签md" });
+  expect(exportToday).not.toHaveBeenCalled();
 });
 it("截图先写入草稿并立即显示缩略图，OCR 完成后可校对并只插入选中文字，支持撤销插入", async()=>{
   const draft = makeDraft({ id: "draft-shot", ownerKey: "new:dock:2026-12-21" });
@@ -510,7 +361,7 @@ it("截图先写入草稿并立即显示缩略图，OCR 完成后可校对并只
     runOcrJobs: vi.fn().mockResolvedValue([]),
   });
   const user = userEvent.setup();
-  render(<QuickBar embedded aiMode="local" defaultDay="2026-12-21" />);
+  render(<QuickBar embedded defaultDay="2026-12-21" />);
   const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
   await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
 
@@ -545,7 +396,7 @@ it("六种全半角截图命令均触发且只消费命令本身，粘贴路径�
     addAttachmentBytes: vi.fn().mockResolvedValue(attachment),
     listAttachments: vi.fn().mockResolvedValue([attachment]),
   });
-  render(<QuickBar embedded aiMode="local" defaultDay="2026-12-21" />);
+  render(<QuickBar embedded defaultDay="2026-12-21" />);
   const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
   await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
 
@@ -577,21 +428,23 @@ it("六种全半角截图命令均触发且只消费命令本身，粘贴路径�
   expect(captureRegion).not.toHaveBeenCalled();
 });
 
-it("输入全半角混合双斜线 // 可唤醒助手", async()=>{
+it("输入全半角混合双斜线 // 保持为普通文本，不触发内置助手", async () => {
   setupMocks();
-  render(<QuickBar aiMode="ondemand" />);
+  render(<QuickBar />);
   const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
   await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
   fireEvent.change(input, { target: { value: "／" } });
   fireEvent.change(input, { target: { value: "／／" } });
-  expect(input.value).toBe("");
-  expect(screen.getByTestId("quickbar-star")).toBeInTheDocument();
+  expect(input.value).toBe("／／");
+  expect(screen.queryByTestId("quickbar-star")).toBeNull();
+  expect(document.querySelector(".orbit-rim")).toBeNull();
+  expect(screen.queryByRole("button", { name: /助手|退出 AI/ })).toBeNull();
 });
 
 it("IME 组合态输入全角截图命令，上屏后只触发一次", async()=>{
   const captureRegion = vi.fn().mockResolvedValue(null);
   setupMocks({ captureRegion });
-  render(<QuickBar aiMode="local" />);
+  render(<QuickBar />);
   const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
   await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
   fireEvent.compositionStart(input);
@@ -621,7 +474,7 @@ it("OCR 失败仅在图片下显示「文字识别失败 重试」，重试复�
     deleteAttachment,
   });
   const user = userEvent.setup();
-  render(<QuickBar embedded aiMode="local" defaultDay="2026-12-21" />);
+  render(<QuickBar embedded defaultDay="2026-12-21" />);
   const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
   await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
   await waitFor(() => expect(screen.getByText("文字识别失败")).toBeInTheDocument());

@@ -1,8 +1,8 @@
-pub mod agent;
 pub mod autostart;
 pub mod commands;
 #[cfg(windows)]
 mod capture;
+pub mod credentials;
 pub mod error;
 pub mod ocr;
 pub mod schedule;
@@ -20,14 +20,14 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::agent::AgentService;
+use crate::credentials::LegacyCredentialService;
 use crate::error::{ApiError, Result};
 use crate::ocr::{OcrConfig, OcrService};
 use crate::storage::models::DomainEvent;
 use crate::storage::{Database, EventSink};
 use crate::window::ShortcutStatus;
 
-/// 应用共享状态：唯一写入口的 SQLite 存储 + OCR 宿主服务 + 全局快捷键状态 + 助手服务。
+/// 应用共享状态：唯一写入口的 SQLite 存储 + OCR 宿主服务 + 全局快捷键状态 + 旧凭据检查/清理服务。
 ///
 /// 所有 Tauri command 通过 `State<'_, Arc<AppState>>` 访问；数据库内部为
 /// 单个串行写连接（`Mutex<Connection>`），OCR 子进程由独立互斥量串行驱动。
@@ -36,8 +36,8 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub ocr: Arc<OcrService>,
     pub shortcut: Mutex<ShortcutStatus>,
-    /// 隐身个人助手内核：系统凭据库 + 门控/预算 + DeepSeek 兼容客户端。
-    pub agent: Arc<AgentService>,
+    /// 旧内置云端助手凭据的只读状态检查与显式清理（不发起任何网络请求）。
+    pub credentials: Arc<LegacyCredentialService>,
     /// 非阻塞唤醒后台 OCR 消费线程的通道（容量 1，写满即合并信号）。
     ocr_kick: SyncSender<()>,
     /// 非阻塞唤醒提醒调度线程（写事务提交后、醒来/恢复时重新计算最近提醒）。
@@ -52,7 +52,7 @@ impl AppState {
     /// 打开（必要时迁移）数据库、执行启动自检与温和回收站清理，并启动后台调度线程：
     /// - OCR 队列后台消费（`ocr.auto_enabled=true` 时新附件入队后非阻塞识别）；
     /// - 每日首次持久化变更后的自动一致性备份；
-    /// - 到期提醒检查（每 10 秒，用户提醒独立于助手静默时段）。
+    /// - 到期提醒检查（每 10 秒，全部在本机完成）。
     pub fn initialize(
         data_dir: PathBuf,
         ocr_exe: PathBuf,
@@ -72,9 +72,9 @@ impl AppState {
             attachments_root: data_dir.join("attachments"),
             idle_timeout_sec: 90,
         }));
-        let agent = Arc::new(AgentService::production());
+        let credentials = Arc::new(LegacyCredentialService::production());
 
-        // 后台 OCR 消费线程：入队后非阻塞识别；写回成功后按智能模式授权挂接自动分拣。
+        // 后台 OCR 消费线程：入队后非阻塞识别；结果仅供用户校对插入，不派生任何云端请求。
         let (ocr_kick, ocr_rx) = sync_channel::<()>(1);
         {
             let db = db.clone();
@@ -84,7 +84,6 @@ impl AppState {
                 .spawn(move || {
                     while ocr_rx.recv().is_ok() {
                         while ocr_rx.try_recv().is_ok() {}
-                        // 阶段 A：OCR 结果仅供用户校对插入；未插入前不派生任何模型请求。
                         match ocr.run_pending(&db, 8) {
                             Ok(_) => {}
                             Err(error) => {
@@ -130,7 +129,7 @@ impl AppState {
             db,
             ocr,
             shortcut: Mutex::new(ShortcutStatus::default()),
-            agent,
+            credentials,
             ocr_kick,
             reminder_kick,
             reminder_rx: Mutex::new(Some(reminder_rx)),
@@ -627,7 +626,6 @@ pub fn run() {
             commands::data_location,
             commands::get_settings,
             commands::set_setting,
-            commands::set_ai_mode,
             commands::reconcile_on_startup,
             commands::create_note,
             commands::get_note,
@@ -655,10 +653,6 @@ pub fn run() {
             commands::ocr_unload,
             commands::search,
             commands::rebuild_search_index,
-            commands::list_proposals,
-            commands::create_proposal,
-            commands::accept_proposal,
-            commands::ignore_proposal,
             commands::get_batch_for_operation,
             commands::undo_batch,
             commands::list_trash,
@@ -680,36 +674,19 @@ pub fn run() {
             commands::set_window_always_on_top,
             commands::restore_windows_to_primary,
             commands::get_shortcut_status,
-            commands::get_ai_config_status,
-            commands::save_ai_config,
-            commands::clear_ai_key,
-            commands::verify_ai_connection,
-            commands::preview_outbound_scope,
-            commands::agent_triage,
-            commands::agent_recall,
-            commands::agent_prep,
-            commands::agent_polish,
-            commands::agent_run_command,
-            commands::cancel_agent_request,
-            commands::adopt_triage_candidates,
-            commands::get_assistant_pauses,
-            commands::resume_assistant_suggestions,
-            // 第一阶段：临时多轮对话、本地受限工具与待确认写入提案
-            commands::agent_chat,
-            commands::confirm_assistant_action,
-            commands::cancel_assistant_action,
-            commands::refresh_assistant_action,
+            // 第一阶段：旧云端助手凭据状态检查与显式清理（不发起任何网络请求）
+            commands::get_legacy_credential_status,
+            commands::clear_legacy_credentials,
             // WP-05 收尾：提醒处置/检查与快捷浮窗自适应高度
             commands::snooze_reminder,
             commands::check_due_reminders,
             commands::resize_quick_bar,
-            // WP-06：主面板右侧停靠/缩边/隐藏到托盘 + 模型列表获取
+            // WP-06：主面板右侧停靠/缩边/隐藏到托盘
             commands::hide_main_dock,
             commands::dock_collapse_right,
             commands::dock_expand_right,
             commands::toggle_dock_collapsed,
             commands::get_dock_collapsed,
-            commands::list_ai_models,
             // v1.3 阶段 A：草稿列表、编辑草稿原子提交、单附件删除、空闲守卫、登录启动、浮窗变换
             commands::list_drafts,
             commands::commit_draft_to_note_update,

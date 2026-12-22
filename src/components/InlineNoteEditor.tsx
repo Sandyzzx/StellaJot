@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent,
 import { api, events } from "../ipc/client";
 import {
   newOperationId,
-  type AiMode,
   type Attachment,
   type CreateNoteInput,
   type Draft,
@@ -26,7 +25,6 @@ export interface InlineNoteEditorProps {
   note: Note;
   colors: ColorDef[];
   colorDisplay: "dot" | "tag";
-  aiMode?: AiMode;
   initialCursor?: number | null;
   onClose: () => void;
   onChanged: () => void | Promise<void>;
@@ -82,7 +80,6 @@ export function InlineNoteEditor({
   note,
   colors,
   colorDisplay,
-  aiMode = "local",
   initialCursor,
   onClose,
   onChanged,
@@ -1269,8 +1266,8 @@ export function InlineNoteEditor({
         </div>
       ) : null}
 
-      {hasAttachments && aiMode === "local" ? (
-        <span className="visually-hidden">图片仅在本机识别</span>
+      {hasAttachments ? (
+        <span className="visually-hidden">图片仅在本机识别，结果可校对后插入</span>
       ) : null}
     </div>
   );

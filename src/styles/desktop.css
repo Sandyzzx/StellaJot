@@ -1,4 +1,4 @@
-/* 桌面纸面 · 墨绿用于操作，靛紫留给助手 */
+/* 桌面纸面 · 墨绿用于操作 */
 :root {
   --bg-panel:#f7f8f5; --surface:#fff; --bg-elevated:#fff;
   --ink:#1e3232; --ink-sub:#526965; --ink-faint:#657975;
@@ -21,15 +21,14 @@
 .compose-slot {background:var(--surface);border:1px solid var(--line);border-radius:16px;
   box-shadow:0 3px 8px #193d3210;transition:border-color .18s}
 .compose-slot:focus-within {border-color:var(--spruce)}
-.compose-slot:has(.ai) {border-color:var(--ai-base)}
 .is-embedded .quickbar-card {gap:0}
 .quickbar-screen.is-embedded .entry,.quickbar-screen.is-embedded .entry:focus-within {
   min-height:78px;padding:13px 10px 8px 13px;gap:6px;box-shadow:none;border:0;border-radius:15px
 }
-.is-embedded .entry:not(.ai) .mark,.is-embedded .entry:not(.ai) .orbit-rim{display:none}
+.is-embedded .entry .mark{display:none}
 .is-embedded .quickbar-input {min-height:52px;font-size:14px;line-height:1.75}
 .quickbar-input::placeholder {color:var(--ink-faint)}
-.entry:not(.ai) .quickbar-send,.entry:not(.ai) .quickbar-send:hover:not(:disabled){
+.quickbar-send,.quickbar-send:hover:not(:disabled){
   background:var(--spruce);color:var(--on-spruce);border-radius:10px;
 }
 .is-embedded .entry .quickbar-send {align-self:flex-start}
@@ -41,8 +40,6 @@
   display:inline-flex;align-items:center;justify-content:center;gap:5px;
   border:0;border-radius:7px;background:none;color:var(--ink-sub);font-size:12px;padding:5px 6px;
 }
-.composer-tools .spark,.intent-tools button{color:var(--violet)}
-.intent-tools button {background:var(--violet-soft)}
 .composer-tools button:hover,.scan-dialog .icon:hover,.draft-link:hover {background:var(--track)}
 .composer-tools button[aria-pressed=true]{background:var(--mint);color:var(--spruce)}
 .quickbar-footer[hidden]{display:none}
@@ -96,7 +93,7 @@
 .is-embedded .quickbar-footer-actions {width:100%;justify-content:space-between}
 .main-dock .note-row .btn:has(svg) {opacity:.6}
 .main-dock .note-row .btn:has(svg):hover {opacity:1}
-.quickbar-screen.is-embedded .entry:not(.ai) .quickbar-input {font-size:14px}
+.quickbar-screen.is-embedded .entry .quickbar-input {font-size:14px}
 
 .week-day {gap:4px;min-height:48px;justify-content:flex-start;padding-block:6px 3px}
 .week-weekday {font-size:11px}

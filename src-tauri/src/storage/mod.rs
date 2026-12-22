@@ -363,6 +363,48 @@ impl Database {
         })
     }
 
+    /// 用户主动清理旧助手凭据后，清空 `settings` 中残留的 `ai.key_ref` / `ai.key_mask`。
+    /// 不删除任何用户记录，也不记录明文凭据；同一 operationId 幂等。
+    pub fn clear_legacy_credential_settings(&self, operation_id: &str) -> Result<()> {
+        let op = operation_id.trim().to_string();
+        let value = self.execute_idempotent::<bool, _>(&op, "user", move |tx, op, batch| {
+            let before = serde_json::json!({
+                "keyRef": read_setting_string(tx, "ai.key_ref", "")?,
+                "keyMask": read_setting_string(tx, "ai.key_mask", "")?,
+            });
+            let empty = serde_json::to_string("")?;
+            tx.execute(
+                "INSERT INTO settings(key, value_json) VALUES('ai.key_ref', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![empty],
+            )?;
+            tx.execute(
+                "INSERT INTO settings(key, value_json) VALUES('ai.key_mask', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![empty],
+            )?;
+            let after = serde_json::json!({
+                "keyRef": read_setting_string(tx, "ai.key_ref", "")?,
+                "keyMask": read_setting_string(tx, "ai.key_mask", "")?,
+            });
+            record_history(
+                tx,
+                op,
+                batch,
+                "user",
+                "setting",
+                "ai.key_ref",
+                None,
+                None,
+                Some(before),
+                Some(after),
+            )?;
+            let events = vec![DomainEvent::new(DomainEventName::Policy, "ai.key_ref", 0)];
+            Ok((true, events))
+        });
+        value.map(|_| ())
+    }
+
     /// 由幂等 operationId 反查所属历史批次，供前端“撤销上一步”使用。
     pub fn batch_id_for_operation(&self, operation_id: &str) -> Result<Option<String>> {
         self.with_conn(|conn| {

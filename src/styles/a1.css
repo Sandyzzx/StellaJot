@@ -237,8 +237,8 @@
 }
 
 /* 按钮：深紫/主题主操作；暮紫主题奶黄按钮使用深紫字。 */
-.entry:not(.ai) .quickbar-send,
-.entry:not(.ai) .quickbar-send:hover:not(:disabled),
+.entry .quickbar-send,
+.entry .quickbar-send:hover:not(:disabled),
 .tool.save-btn,
 .tool.primary,
 .btn.primary {
@@ -399,10 +399,6 @@
 .todo-chip.is-set {
   background: var(--mint);
   color: var(--primary);
-}
-
-.tool.spark {
-  color: var(--violet);
 }
 
 .tool svg {
@@ -1621,51 +1617,9 @@
   max-width: 100%;
 }
 
-/* 模型设置：标题行「模型名 + 获取模型列表」，窄时按钮自行换到下一行；输入整行。 */
-.settings-drawer .model-field {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.settings-drawer .model-field-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-width: 0;
-}
-
-.settings-drawer .model-field-head .field-label {
-  flex: 0 0 auto;
-  min-width: 0;
-  font-size: 12px;
-  white-space: nowrap;
-  overflow-wrap: anywhere;
-}
-
-.settings-drawer .model-field-head .model-list-btn {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-
-.settings-drawer .model-field > input {
-  flex: 1 1 auto;
-  width: 100%;
-  min-width: 0;
-}
-
 /* 颜色设置：每行「拖动柄 色点 名称输入 ↑ ↓」，移除重复 #名称 预览；仅拖动柄可拖。 */
 .settings-drawer .theme-grid {
   grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
-}
-
-.settings-drawer .quiet-row {
-  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
 }
 
 .settings-drawer .color-settings-row {
@@ -1731,8 +1685,7 @@
 }
 
 /* 长路径、错误说明在分组内换行，不撑破抽屉。 */
-.settings-drawer :is(p, code, .field-hint, .inline-status, .inline-warn, .inline-error,
-  .ai-cred-status, .ai-usage, .privacy-note, .backup-list li, .backup-path, .smart-notice,
+.settings-drawer :is(p, code, .field-hint, .inline-status, .inline-warn, .inline-error, .legacy-credential-detail, .backup-list li, .backup-path,
   .shortcut-box, .version-block) {
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -1967,64 +1920,6 @@
   border-color: var(--primary);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 20%, transparent), var(--shadow-card);
 }
-
-/* 沿用普通工具栏按宽度计算的边距，切换助手时回车键保持原位。 */
-.assistant-suggestions {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  flex: 1 1 auto;
-  min-width: 0;
-  flex-wrap: nowrap;
-}
-.assistant-suggestions .assistant-suggestion,
-.assistant-suggestions .assistant-more-btn {
-  flex: 0 0 auto;
-  min-height: 24px;
-  height: 24px;
-  padding: 2px 7px;
-  border: 0;
-  border-radius: 7px;
-  background: var(--violet-soft);
-  color: var(--violet);
-  font-size: 11px;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-.assistant-suggestions .assistant-suggestion:hover,
-.assistant-suggestions .assistant-more-btn:hover,
-.assistant-suggestions .assistant-more-btn[aria-expanded="true"] {
-  background: color-mix(in srgb, var(--violet) 18%, transparent);
-  color: var(--violet);
-}
-.assistant-more-wrap {
-  position: relative;
-  display: inline-flex;
-  flex: 0 0 auto;
-}
-.assistant-more-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  margin: 0 9px;
-  padding: 5px 6px;
-  border: 1px solid var(--line-soft);
-  border-radius: 9px;
-  background: var(--surface-muted);
-}
-.assistant-more-row button {
-  border: 0;
-  border-radius: 7px;
-  background: var(--violet-soft);
-  color: var(--violet);
-  padding: 4px 8px;
-  font-size: 11px;
-  line-height: 1.2;
-}
-.assistant-more-row button:hover {
-  background: color-mix(in srgb, var(--violet) 18%, transparent);
-}
 .composer-tools .tools-right .tools-right {
   display: inline-flex;
   align-items: center;
@@ -2220,9 +2115,6 @@
 }
 .a3-more-menu button:hover:not(:disabled) {
   background: var(--track);
-}
-.a3-more-menu button.ai-btn {
-  color: var(--violet);
 }
 .a3-more-menu button.danger {
   color: var(--danger);

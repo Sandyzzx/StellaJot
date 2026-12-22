@@ -14,9 +14,6 @@ use chrono::TimeZone;
 use serde_json::json;
 use tempfile::tempdir;
 
-use stellajot_lib::agent::gate::in_quiet_hours;
-use stellajot_lib::agent::types::{AgentTask, AgentTaskInput};
-use stellajot_lib::agent::{AgentService, MemoryCredentialStore};
 use stellajot_lib::ocr::{OcrConfig, OcrService};
 use stellajot_lib::scheduler::{
     check_due_reminders, local_day_for, maybe_run_daily_auto_backup, snooze_reminder,
@@ -375,41 +372,7 @@ fn l01_offline_pure_local_full_story() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].status, ItemStatus::Done);
 
-    // 纯本地：助手命令全部在门控处拒绝，0 网络请求。
-    let agent = AgentService::with_parts(
-        Arc::new(MemoryCredentialStore::new()),
-        Arc::new(|| local_ms("2026-12-18", "10:00")),
-        3_000,
-    );
-    let triage_err = agent
-        .run_task(
-            &db,
-            AgentTask::Triage,
-            &AgentTaskInput {
-                request_id: Some("l01-agent-triage".to_string()),
-                trigger: Some("explicit".to_string()),
-                text: Some("周五前找老王确认报价单".to_string()),
-                origin: Some("l01".to_string()),
-                ..Default::default()
-            },
-        )
-        .expect_err("纯本地模式必须拒绝模型外发");
-    assert_eq!(triage_err.code, "POLICY_DENIED");
-    let verify_err = agent
-        .verify_ai_connection(&db)
-        .expect_err("纯本地模式必须拒绝连接测试");
-    assert_eq!(verify_err.code, "POLICY_DENIED");
-    let preview = agent
-        .preview_outbound_scope(
-            &db,
-            &AgentTaskInput {
-                trigger: Some("explicit".to_string()),
-                text: Some("周五前找老王确认报价单".to_string()),
-                ..Default::default()
-            },
-        )
-        .expect("纯本地预览仍应可用且不联网");
-    assert_eq!(preview.mode, "local");
+    // 纯本地完整闭环：全流程 0 网络连接（已移除全部云端模型请求能力）。
     assert_eq!(guard.hits(), 0, "纯本地流程必须 0 网络连接");
     println!(
         "[L01] pure-local: network_hits={} item_status=done note_day={} attachment_status={}",
@@ -516,9 +479,7 @@ fn scheduler_due_reminders_merge_missed_and_ignore_quiet_hours() {
     let db = Database::open(dir.path().join("reminders.db"), dir.path()).unwrap();
     let today = "2026-12-20";
 
-    // 默认静默时段 21:00–08:30：22:30 正处于助手静默时段内。
-    assert!(in_quiet_hours(22 * 60 + 30, 21 * 60, 8 * 60 + 30));
-
+    // 本地提醒完全独立于任何云端/静默设置：夜间 22:30 照常合并触发。
     let item1 = create_reminder_item(
         &db,
         "op-r1",

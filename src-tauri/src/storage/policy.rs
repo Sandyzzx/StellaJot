@@ -1,9 +1,100 @@
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use std::collections::HashMap;
 
-use crate::error::{ApiError, Result};
-use crate::storage::{
-    read_setting_i64, read_setting_string, Database,
-};
+use rusqlite::{params, Connection, Transaction};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::error::Result;
+use crate::storage::{read_setting, read_setting_i64};
+
+const IGNORE_PAUSE_THRESHOLD: i64 = 3;
+const IGNORE_PAUSE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestionPauseState {
+    #[serde(default)]
+    pub streak: i64,
+    #[serde(default)]
+    pub paused_until: Option<i64>,
+}
+
+fn bucket_for_proposal_kind(proposal_kind: &str) -> Option<&'static str> {
+    match proposal_kind {
+        "triage" => Some("triage"),
+        "prep" => Some("prep"),
+        _ => None,
+    }
+}
+
+fn read_ignore_state(conn: &Connection) -> Result<HashMap<String, SuggestionPauseState>> {
+    let value = read_setting(conn, "assistant.ignore_state")?;
+    Ok(match value {
+        Some(Value::String(raw)) => {
+            serde_json::from_str::<HashMap<String, SuggestionPauseState>>(&raw).unwrap_or_default()
+        }
+        Some(Value::Object(_)) => {
+            serde_json::from_value::<HashMap<String, SuggestionPauseState>>(value.unwrap())
+                .unwrap_or_default()
+        }
+        _ => HashMap::new(),
+    })
+}
+
+fn write_ignore_state(
+    conn: &Connection,
+    state: &HashMap<String, SuggestionPauseState>,
+) -> Result<()> {
+    let value = serde_json::to_value(state)?;
+    conn.execute(
+        "INSERT INTO settings(key, value_json) VALUES(?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        params!["assistant.ignore_state", serde_json::to_string(&value)?],
+    )?;
+    Ok(())
+}
+
+/// 旧助手提案被忽略时记录连续忽略次数（纯本地历史元数据，不发起任何请求）。
+pub(crate) fn record_proposal_ignored(
+    conn: &Connection,
+    proposal_kind: &str,
+    now_ms: i64,
+) -> Result<()> {
+    let Some(bucket) = bucket_for_proposal_kind(proposal_kind) else {
+        return Ok(());
+    };
+    let mut state = read_ignore_state(conn)?;
+    let entry = state.entry(bucket.to_string()).or_default();
+    if let Some(until) = entry.paused_until {
+        if until <= now_ms {
+            entry.paused_until = None;
+            entry.streak = 0;
+        }
+    }
+    if entry.paused_until.is_none() {
+        entry.streak = entry.streak.saturating_add(1);
+        if entry.streak >= IGNORE_PAUSE_THRESHOLD {
+            entry.streak = 0;
+            entry.paused_until = Some(now_ms.saturating_add(IGNORE_PAUSE_MS));
+        }
+    }
+    write_ignore_state(conn, &state)
+}
+
+/// 旧助手提案被明确采纳时清零连续忽略计数（暂停仍由用户手动恢复）。
+pub(crate) fn record_proposal_accepted(conn: &Connection, proposal_kind: &str) -> Result<()> {
+    let Some(bucket) = bucket_for_proposal_kind(proposal_kind) else {
+        return Ok(());
+    };
+    let mut state = read_ignore_state(conn)?;
+    if let Some(entry) = state.get_mut(bucket) {
+        entry.streak = 0;
+        write_ignore_state(conn, &state)?;
+    }
+    Ok(())
+}
+
+
 
 pub fn current_policy_version(conn: &Connection) -> Result<i64> {
     Ok(read_setting_i64(conn, "policy_version", 1)?.max(1))
@@ -171,190 +262,16 @@ pub(crate) fn propagate_note_local_only(
     Ok(item_ids)
 }
 
-/// 来源是否带 local_only（含父便签/草稿继承）。
-pub(crate) fn source_local_only(
-    conn: &Connection,
-    target_kind: &str,
-    target_id: &str,
-) -> Result<Option<bool>> {
-    match target_kind {
-        "note" => {
-            let value: Option<(i64, Option<i64>)> = conn
-                .query_row(
-                    "SELECT local_only, deleted_at FROM notes WHERE id=?1",
-                    params![target_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            Ok(value.map(|(local_only, deleted)| local_only != 0 || deleted.is_some()))
-        }
-        "item" => {
-            let value: Option<(i64, Option<i64>, Option<i64>, Option<i64>)> = conn
-                .query_row(
-                    "SELECT i.local_only, i.deleted_at, n.local_only, n.deleted_at
-                     FROM items i LEFT JOIN notes n ON n.id=i.note_id WHERE i.id=?1",
-                    params![target_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                )
-                .optional()?;
-            Ok(value.map(|(local, deleted, parent_local, parent_deleted)| {
-                local != 0
-                    || deleted.is_some()
-                    || parent_local.unwrap_or(0) != 0
-                    || parent_deleted.is_some()
-            }))
-        }
-        "attachment" => {
-            // 归属便签的附件（draft_id IS NULL）按便签的 local_only / 删除状态继承；
-            // 归属草稿的附件（note_id IS NULL）按草稿的 local_only 继承；父对象缺失一律视为受限。
-            let value: Option<(
-                Option<i64>,
-                Option<String>,
-                Option<String>,
-                Option<i64>,
-                Option<i64>,
-                Option<i64>,
-            )> = conn
-                .query_row(
-                    "SELECT a.deleted_at, a.note_id, a.draft_id, n.local_only, n.deleted_at, d.local_only
-                     FROM attachments a
-                     LEFT JOIN notes n ON n.id=a.note_id
-                     LEFT JOIN drafts d ON d.id=a.draft_id
-                     WHERE a.id=?1",
-                    params![target_id],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                            row.get(5)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            Ok(value.map(
-                |(deleted, note_id, draft_id, note_local, note_deleted, draft_local)| {
-                    if deleted.is_some() {
-                        return true;
-                    }
-                    let note_blocked = note_id.is_some()
-                        && (note_local.unwrap_or(1) != 0 || note_deleted.is_some());
-                    let draft_blocked = draft_id.is_some() && draft_local.unwrap_or(1) != 0;
-                    // 两个父引用都为空（异常数据）或任一父对象受限：一律禁止外发。
-                    note_id.is_none() && draft_id.is_none() || note_blocked || draft_blocked
-                },
-            ))
-        }
-        "draft" => {
-            let value: Option<i64> = conn
-                .query_row(
-                    "SELECT local_only FROM drafts WHERE id=?1",
-                    params![target_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            Ok(value.map(|v| v != 0))
-        }
-        _ => Ok(None),
-    }
-}
-
-impl Database {
-    /// 模型外发统一检查：纯本地模式、来源缺失、来源仅本地一律拒绝。
-    pub fn assert_external_allowed(&self, target_kind: &str, target_id: &str) -> Result<()> {
-        self.with_conn(|conn| {
-            let mode = read_setting_string(conn, "ai.mode", "local")?;
-            if mode == "local" {
-                return Err(ApiError::policy_denied(
-                    "当前为纯本地模式，禁止任何模型外发请求。",
-                ));
-            }
-            match source_local_only(conn, target_kind, target_id)? {
-                None => Err(ApiError::not_found(format!(
-                    "外发检查失败：{target_kind} {target_id} 不存在"
-                ))),
-                Some(true) => Err(ApiError::policy_denied(format!(
-                    "{target_kind} {target_id} 被标为仅本地或已删除，禁止进入模型上下文。"
-                ))),
-                Some(false) => Ok(()),
-            }
-        })
-    }
-
-    pub fn assert_external_allowed_many(&self, sources: &[(String, String)]) -> Result<()> {
-        for (kind, id) in sources {
-            self.assert_external_allowed(kind, id)?;
-        }
-        Ok(())
-    }
-
-    pub fn is_source_local_only(&self, target_kind: &str, target_id: &str) -> Result<bool> {
-        self.with_conn(|conn| Ok(source_local_only(conn, target_kind, target_id)?.unwrap_or(true)))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::models::{CreateItemInput, CreateNoteInput, ItemKind};
+    use crate::storage::models::CreateNoteInput;
     use crate::storage::Database;
-    use tempfile::tempdir;
 
     fn setup() -> (tempfile::TempDir, Database) {
-        let dir = tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let db = Database::open(dir.path().join("t.db"), dir.path()).unwrap();
         (dir, db)
-    }
-
-    #[test]
-    fn local_only_inherits_and_blocks_external() {
-        let (_dir, db) = setup();
-        let note = db
-            .create_note(
-                "op-n1",
-                CreateNoteInput {
-                    body: "仅本地：报价底线".into(),
-                    local_only: true,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let item = db
-            .create_item(
-                "op-i1",
-                CreateItemInput {
-                    note_id: Some(note.id.clone()),
-                    kind: ItemKind::Todo,
-                    title: "确认报价".into(),
-                    plan_day: Some("2026-12-21".into()),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert!(item.local_only, "派生待办必须继承 local_only");
-
-        // 默认纯本地模式也拒绝
-        assert!(db.assert_external_allowed("note", &note.id).is_err());
-        db.set_ai_mode("op-mode", "smart").unwrap();
-        // 切到智能模式后仍不能解除仅本地
-        let err = db.assert_external_allowed("item", &item.id).unwrap_err();
-        assert_eq!(err.code, "POLICY_DENIED");
-        let err = db.assert_external_allowed("note", &note.id).unwrap_err();
-        assert_eq!(err.code, "POLICY_DENIED");
-
-        // 普通便签允许
-        let public = db
-            .create_note(
-                "op-n2",
-                CreateNoteInput {
-                    body: "可外发".into(),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        db.assert_external_allowed("note", &public.id).unwrap();
     }
 
     #[test]

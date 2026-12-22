@@ -47,7 +47,11 @@ describe("A.2 样式回归（a1.css 为最后加载的覆盖层）", () => {
       /@container \(max-width: 205px\)[\s\S]*?grid-template-areas:\s*\n\s*"handle dot name"\s*\n\s*"order order order"/,
     );
     expect(a1css).toMatch(/\.settings-drawer \.field-row-stack\s*\{[^}]*flex-direction:\s*column/);
-    expect(a1css).toMatch(/\.settings-drawer \.model-field-head\s*\{[^}]*flex-wrap:\s*wrap/);
+    // 内置云端助手退场：设置页不再保留模型表单与流光相关 CSS。
+    expect(a1css).not.toContain(".model-field");
+    expect(a1css).not.toContain("orbit-rim");
+    expect(readFileSync("src/styles/app.css", "utf8")).not.toContain(".orbit-rim");
+    expect(readFileSync("src/styles/app.css", "utf8")).not.toContain(".assistant-thread");
     expect(a1css).toContain("overflow-x: clip !important");
     expect(a1css).toMatch(/\.settings-drawer \.backup-path\s*\{[^}]*white-space:\s*normal/);
     expect(a1css).toMatch(/\.settings-drawer \.theme-grid\s*\{[^}]*repeat\(auto-fit, minmax\(132px, 1fr\)\)/);

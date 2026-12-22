@@ -37,8 +37,8 @@ chrono-tz = { version = "0.10", features = ["serde"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
-# WP-04：DeepSeek 兼容 HTTP 客户端（rustls，无 OpenSSL 依赖）与系统凭据管理器。
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "http2", "charset"] }
+# 第一阶段：仅保留系统凭据库访问能力，用于只读检查与显式清理旧助手 API Key；
+# 已移除全部云端模型 HTTP 客户端与请求逻辑。
 keyring = "4.2"
 
 [target.'cfg(windows)'.dependencies]

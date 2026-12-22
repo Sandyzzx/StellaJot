@@ -9,7 +9,6 @@
 
 export type ItemKind = "todo" | "event";
 export type ItemStatus = "open" | "done" | "archived";
-export type AiMode = "smart" | "ondemand" | "local";
 export type OcrStatus =
   | "queued"
   | "running"
@@ -18,8 +17,6 @@ export type OcrStatus =
   | "failed"
   | "cancelled"
   | "skipped";
-export type ProposalStatus = "pending" | "accepted" | "ignored" | "invalidated";
-export type TargetKind = "note" | "item" | "selection" | "request";
 export type JobKind = "ocr" | "agent";
 export type JobState =
   | "queued"
@@ -46,25 +43,8 @@ export type ErrorCode =
   | "RESTORE_ERROR"
   | "EXPORT_ERROR"
   | "INTERNAL_ERROR"
-  // WP-04 个人助手
-  | "CREDENTIAL_ERROR"
-  | "QUIET_HOURS"
-  | "AUTO_BUDGET_EXCEEDED"
-  | "SCOPE_NOT_AUTHORIZED"
-  | "ASSISTANT_PAUSED"
-  | "AUTO_BUSY"
-  | "AGENT_TIMEOUT"
-  | "AGENT_AUTH"
-  | "AGENT_QUOTA"
-  | "AGENT_RATE_LIMIT"
-  | "AGENT_NETWORK"
-  | "AGENT_SERVER"
-  | "AGENT_BAD_RESPONSE"
-  | "AGENT_INVALID_RESPONSE"
-  | "REQUEST_CANCELLED"
-  | "SELECTION_CHANGED"
-  | "POLICY_CHANGED"
-  | "AGENT_CONFIG";
+  // 第一阶段：旧助手凭据清理
+  | "CREDENTIAL_ERROR";
 
 export interface ApiErrorShape {
   code: ErrorCode | string;
@@ -165,21 +145,6 @@ export interface Job {
   updatedAt: number;
 }
 
-export interface Proposal {
-  id: string;
-  kind: string;
-  targetKind: TargetKind;
-  targetId: string;
-  baseVersion: number;
-  anchorJson: string | null;
-  sourcesJson: string;
-  patchJson: string;
-  reason: string | null;
-  status: ProposalStatus;
-  createdAt: number;
-  expiresAt: number | null;
-}
-
 export interface HistoryEntry {
   operationId: string;
   batchId: string;
@@ -278,18 +243,6 @@ export interface AddAttachmentInput {
   owner: AttachmentOwnerInput;
   sourcePath: string;
   operationId: string;
-}
-
-export interface CreateProposalInput {
-  kind: string;
-  targetKind: TargetKind;
-  targetId: string;
-  baseVersion: number;
-  anchorJson?: string | null;
-  sourcesJson?: string;
-  patchJson: string;
-  reason?: string | null;
-  expiresAt?: number | null;
 }
 
 export interface SearchQuery {
@@ -545,7 +498,6 @@ export type DomainEventName =
   | "note:changed"
   | "item:changed"
   | "ocr:done"
-  | "proposal:changed"
   | "policy:changed"
   | "reminder:due"
   | "reminder:changed"
@@ -591,397 +543,18 @@ export interface AppVersionInfo {
   display: string;
 }
 
-// ---------------------------------------------------------------- WP-04 隐身个人助手
+// ---------------------------------------------------------------- 第一阶段：旧云端助手凭据（只读状态与显式清理）
 
-export type AgentTaskName = "triage" | "recall" | "prep" | "polish";
-export type AgentTrigger = "explicit" | "auto";
-export type PolishStyle = "natural" | "concise" | "polite" | "translate";
-export type AgentResultStatus = "ok" | "no_result" | "cancelled" | "discarded";
-
-export interface AutoScope {
-  history: boolean;
-  ocrText: boolean;
-  backgroundPrep: boolean;
-}
-
-export interface AiConfigStatus {
-  configured: boolean;
-  provider: string;
-  baseUrl: string;
-  model: string;
-  maskedKey: string;
-  mode: AiMode;
-  policyVersion: number;
-  dailyAutoUsed: number;
-  dailyAutoLimit: number;
-  quietStart: string;
-  quietEnd: string;
-  autoScope: AutoScope;
-}
-
-export interface VerifyConnectionResult {
-  ok: boolean;
-  message: string;
-  latencyMs: number;
-  statusCode: number | null;
-  model: string;
-}
-
-/** `list_ai_models` 返回值：仅来自 `GET /models`，不含任何便签数据。 */
-export interface AiModelsResult {
-  models: string[];
-  endpoint: string;
-  latencyMs: number;
-}
-
-export interface SourceRef {
-  kind: string;
-  id: string;
-  version: number;
-}
-
-export interface OutboundSourcePreview {
-  kind: "input" | "note" | "item" | "attachment" | "draft" | string;
-  id: string;
-  version: number;
-  label: string;
-  excerpt: string;
-  chars: number;
-  removable: boolean;
-  reason: string | null;
-}
-
-export interface OutboundPreview {
-  task: string;
-  trigger: string;
-  mode: string;
-  scopeSummary: string;
-  items: OutboundSourcePreview[];
-  totalChars: number;
-  requiresConfirmation: boolean;
-  usesHistory: boolean;
-  usesOcrText: boolean;
-  usesBackgroundPrep: boolean;
-}
-
-export interface AgentTaskInput {
-  requestId?: string;
-  trigger?: AgentTrigger;
-  text?: string;
-  command?: string;
-  task?: AgentTaskName;
-  noteId?: string;
-  draftId?: string;
-  attachmentId?: string;
-  itemId?: string;
-  selectionStart?: number;
-  selectionEnd?: number;
-  baseVersion?: number;
-  style?: PolishStyle;
-  query?: string;
-  sourceKinds?: string[];
-  dateFrom?: string;
-  dateTo?: string;
-  excludeSourceIds?: string[];
-  ocrTextOverride?: string;
-  origin?: string;
-}
-
-export interface FactWarning {
-  category: "negation" | "hedge" | "number" | "percent" | "dateTime" | string;
-  kind: "removed" | "added" | "changed" | string;
-  original: string | null;
-  suggested: string | null;
-  message: string;
-}
-
-export interface TriageCandidate {
-  kind: string;
-  title: string;
-  detail: string | null;
-  date: string | null;
-  time: string | null;
-  dueDay: string | null;
-  remind: boolean;
-  category: string | null;
-  confidence: number | null;
-  reason: string | null;
-  dedupeKey: string;
-  selected: boolean;
-}
-
-export interface TriageResult {
-  summary: string;
-  categories: string[];
-  candidates: TriageCandidate[];
-  deduplicated: number;
-  proposalId: string | null;
-}
-
-export interface AdoptTriageResult {
-  proposal: Proposal;
-  items: Item[];
-  skippedDuplicates: number;
-}
-
-export interface RecallEntry {
-  sourceKind: string;
-  sourceId: string;
-  sourceVersion: number;
-  title: string;
-  date: string | null;
-  quote: string;
-  summary: string | null;
-  noteId: string | null;
-  /** 仅本地记录：可本地展示，但绝不会发送给模型。 */
-  localOnly?: boolean;
-}
-
-export interface RecallResult {
-  query: string;
-  summary: string;
-  results: RecallEntry[];
-  candidatesConsidered: number;
-  message: string | null;
-}
-
-export interface PrepRelated {
-  sourceKind: string;
-  sourceId: string;
-  title: string;
-  date: string | null;
-  excerpt: string;
-  reason: string | null;
-}
-
-export interface PrepResult {
-  itemId: string;
-  proposalId: string | null;
-  proposalBaseVersion: number | null;
-  whyNow: string;
-  steps: string[];
-  draftMessage: string;
-  related: PrepRelated[];
-  deduplicated: boolean;
-}
-
-export interface PolishTarget {
-  noteId: string;
-  baseVersion: number;
-  selectionStart: number;
-  selectionEnd: number;
-}
-
-export interface PolishResult {
-  original: string;
-  polished: string;
-  style: string;
-  factWarnings: FactWarning[];
-  target: PolishTarget | null;
-  notes: string | null;
-}
-
-export interface AgentResult {
-  requestId: string;
-  task: string;
-  trigger: string;
-  status: AgentResultStatus | string;
-  message: string | null;
-  preview: OutboundPreview | null;
-  policyVersion: number;
-  triage: TriageResult | null;
-  recall: RecallResult | null;
-  prep: PrepResult | null;
-  polish: PolishResult | null;
-  proposalId: string | null;
-  proposalBaseVersion: number | null;
-  usedAuto: boolean;
-  dailyAutoUsed: number;
-  dailyAutoLimit: number;
-  answer?: string | null;
-  assistant?: AssistantChatResult | null;
-}
-
-// ---------------------------------------------------------------- 第一阶段：临时多轮对话 / 受限工具 / 写入提案
-
-export interface AssistantChatInput {
-  requestId?: string;
-  conversationId?: string;
-  message: string;
-  /** 仅普通问答轮次（不含本地检索结果或仅本地内容）。 */
-  history?: AssistantChatTurn[];
-  /** 上一轮本地工具结果的来源引用，用于「根据刚才那条记录…」。 */
-  contextRefs?: SourceRef[];
-  excludeSourceIds?: string[];
-  selectedTargets?: AssistantTargetRef[];
-  confirmContext?: boolean;
-  origin?: string;
-}
-
-export interface AssistantChatTurn {
-  role: "user" | "assistant" | string;
-  content: string;
-}
-
-export interface AssistantTargetRef {
-  kind: string;
-  id: string;
-}
-
-export interface AssistantEvidence {
-  sourceKind: string;
-  sourceId: string;
-  sourceVersion: number;
-  title: string;
-  date: string | null;
-  quote: string;
-  localOnly: boolean;
-  noteId: string | null;
-  summary: string | null;
-}
-
-export interface AssistantClarifyOption {
-  kind: string;
-  id: string;
-  title: string;
-  date: string | null;
-  time: string | null;
-  version: number;
-  localOnly: boolean;
-  excerpt: string | null;
-}
-
-export interface AssistantClarify {
-  reason: string;
-  options: AssistantClarifyOption[];
-  multiSelect: boolean;
-  actionKind: string | null;
-}
-
-export interface AssistantActionTarget {
-  kind: string;
-  id: string;
-  title: string;
-  date: string | null;
-  time: string | null;
-  version: number;
-  localOnly: boolean;
-  excerpt: string | null;
-}
-
-export interface AssistantActionChange {
-  field: string;
-  before: string;
-  after: string;
-}
-
-export interface AssistantActionView {
-  actionId: string;
-  actionKind: string;
-  status: string;
-  summary: string;
-  baseVersion: number;
-  title: string | null;
-  body: string | null;
-  itemKind: string | null;
-  day: string | null;
-  time: string | null;
-  fullDateLabel: string | null;
-  remind: boolean | null;
-  localOnly: boolean | null;
-  targets: AssistantActionTarget[];
-  changes: AssistantActionChange[];
-  previewLines: string[];
-  note: string | null;
-}
-
-export interface AssistantActionEdits {
-  title?: string | null;
-  body?: string | null;
-  day?: string | null;
-  time?: string | null;
-  remind?: boolean | null;
-  localOnly?: boolean | null;
-}
-
-export interface AssistantActionConfirmResult {
-  actionId: string;
-  actionKind: string;
-  operationId: string;
-  note: Note | null;
-  item: Item | null;
-  items: Item[];
-  deleted: AssistantTargetRef[];
-  summary: string;
-}
-
-export interface AssistantRecordView {
-  kind: string;
-  id: string;
-  title: string;
-  date: string | null;
-  body: string;
-  details: string[];
-  localOnly: boolean;
-  version: number;
-  noteId: string | null;
-}
-
-export interface AssistantScheduleItem {
-  kind: string;
-  id: string;
-  title: string;
-  status: string;
-  time: string | null;
-  planDay: string | null;
-  dueDay: string | null;
-  startsAt: number | null;
-  dueAt: number | null;
-  remindAt: number | null;
-  localOnly: boolean;
-  version: number;
-  noteId: string | null;
-}
-
-export interface AssistantScheduleView {
-  day: string;
-  weekday: string;
-  items: AssistantScheduleItem[];
-}
-
-export interface AssistantExportInfo {
-  path: string;
-  count: number;
-  skipped: number;
-}
-
-export interface AssistantChatResult {
-  requestId: string;
-  conversationId: string;
-  /** `ok` | `no_result` | `needs_clarification` | `needs_scope_confirm` | `cancelled` | `discarded` */
-  status: string;
-  /** `chat` | `search` | `read` | `schedule` | `export` | `action` | `clarify` | `scope` */
-  kind: string;
-  answer: string | null;
-  message: string | null;
-  evidence: AssistantEvidence[];
-  action: AssistantActionView | null;
-  clarify: AssistantClarify | null;
-  preview: OutboundPreview | null;
-  export: AssistantExportInfo | null;
-  record: AssistantRecordView | null;
-  schedule: AssistantScheduleView | null;
-  usedModel: boolean;
-  policyVersion: number;
-  dailyAutoUsed: number;
-  dailyAutoLimit: number;
-}
-
-export interface SuggestionPause {
-  kind: "triage" | "prep" | string;
-  streak: number;
-  pausedUntil: number | null;
-  paused: boolean;
+/** 旧内置云端助手凭据状态（不含明文 Key）；present 为 true 时设置页才展示清理入口。 */
+export interface LegacyCredentialStatus {
+  /** 系统凭据库服务名（Windows 凭据管理器显示名）：com.stellajot.desktop */
+  service: string;
+  /** 系统凭据库账户名：ai.api_key */
+  account: string;
+  hasKeyringSecret: boolean;
+  hasSettingsResidue: boolean;
+  present: boolean;
+  keyringError: string | null;
 }
 
 export interface Bootstrap {

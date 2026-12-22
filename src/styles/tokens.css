@@ -38,10 +38,6 @@
   /* 语义色 */
   --violet: #5954cf;
   --violet-soft: rgba(102, 92, 241, 0.1);
-  --ai-base: #c4c3f4;
-  --ai-glint: #665cf1;
-  --ai-glow: rgba(102, 92, 241, 0.16);
-  --orbit-duration: 6.4s;
   --ok: #2f7a4e;
   --ok-soft: rgba(47, 122, 78, 0.12);
   --warn: #a8691a;
@@ -79,9 +75,6 @@
 
   --violet: #b0aaff;
   --violet-soft: rgba(170, 164, 255, 0.14);
-  --ai-base: #5c568e;
-  --ai-glint: #aaa4ff;
-  --ai-glow: rgba(170, 164, 255, 0.18);
   --ok: #7bd3a1;
   --ok-soft: rgba(123, 211, 161, 0.14);
   --warn: #e2b06a;
@@ -105,10 +98,6 @@
   scroll-behavior: auto !important;
 }
 
-:root[data-reduce-motion="true"] .orbit-arc {
-  display: none !important;
-}
-
 /* 跟随系统减少动效 */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -119,25 +108,10 @@
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
-
-  .orbit-arc {
-    display: none !important;
-  }
-
-  .orbit-rim .orbit-edge {
-    transition: none;
-  }
 }
 
-/* 高对比度 / 强制颜色模式：保留星标与静态边线，使用系统焦点色 */
+/* 高对比度 / 强制颜色模式：使用系统焦点色 */
 @media (forced-colors: active) {
-  .orbit-arc {
-    display: none !important;
-  }
-
-  .orbit-rim .orbit-edge {
-    stroke: CanvasText;
-  }
 
   .entry,
   .note-card,

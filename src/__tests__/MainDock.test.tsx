@@ -136,7 +136,7 @@ describe("MainDock v1.3 阶段 A", () => {
       listDayNotes: vi.fn(async (day: string) => allNotes.filter((note) => note.day === day)),
     });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
     await screen.findByText("今日便签");
     expect(screen.getByTestId(`day-dot-${today}`)).toBeInTheDocument();
@@ -200,7 +200,7 @@ describe("MainDock v1.3 阶段 A", () => {
       todayView: vi.fn().mockResolvedValue(view),
       listNotes: vi.fn().mockResolvedValue([activeNote, doneNote]),
     });
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
     await screen.findByText("周会");
 
@@ -218,8 +218,10 @@ describe("MainDock v1.3 阶段 A", () => {
     );
     expect(past).not.toHaveTextContent("逾期 3 天");
 
-    // 计数：2 条便签 + 4 个当日事项（往日未完成不计入当天有效记录）= 6，已完成 2
-    expect(screen.getAllByText(/已完成 2 \/ 6/).length).toBeGreaterThanOrEqual(1);
+    // 记录量与待办完成分开：2 条便签；4 个当日事项（往日未完成不计入当天有效待办），已完成 1 项。
+    expect(screen.getByText(/便签 2 条/)).toBeInTheDocument();
+    expect(screen.getByText(/待办 1\/4/)).toHaveClass("task-count");
+    expect(screen.queryByText(/已完成 1 \/ 4/)).toBeNull();
     const summary = screen.getByLabelText("已完成盒子").querySelector("summary")!;
     expect(summary).toHaveTextContent("2 条");
     const details = summary.closest("details");
@@ -233,7 +235,7 @@ describe("MainDock v1.3 阶段 A", () => {
     expect(details).toHaveAttribute("open");
   });
 
-  it("全部完成时保留「今天已完成 5 / 5」和展开入口，不显示空白日提示", async () => {
+  it("只有普通便签时只显示记录量，不显示无待办的比例或全部完成状态", async () => {
     const today = todayIso();
     const notes = Array.from({ length: 5 }, (_, index) =>
       makeNote({
@@ -248,10 +250,17 @@ describe("MainDock v1.3 阶段 A", () => {
       listNotes: vi.fn().mockResolvedValue(notes),
       listItems: vi.fn().mockResolvedValue([]),
     });
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
-    expect(await screen.findByText("今天已完成 5 / 5")).toBeInTheDocument();
-    expect(screen.getByLabelText("已完成盒子").querySelector("summary")).toHaveTextContent("今天已完成 5 / 5");
+    expect(await screen.findByText("便签 5 条")).toBeInTheDocument();
+    expect(document.querySelector(".notes-head .task-count")).toBeNull();
+    expect(document.querySelector(".notes-head .is-all-done")).toBeNull();
+    expect(screen.queryByText(/待办 \d+\/\d+/)).toBeNull();
+    expect(screen.queryByText(/已完成 5 \/ 5/)).toBeNull();
+    const summary = screen.getByLabelText("已完成盒子").querySelector("summary")!;
+    expect(summary).toHaveTextContent("已完成");
+    expect(summary).toHaveTextContent("5 条");
+    expect(summary).not.toHaveTextContent("待办全部完成");
     expect(screen.queryByText("这一天还没有便签")).toBeNull();
   });
 
@@ -273,7 +282,7 @@ describe("MainDock v1.3 阶段 A", () => {
       ),
     });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.listNotes).toHaveBeenCalled());
     const check = await screen.findByRole("checkbox", { name: "完成便签 可完成正文" });
     await user.click(check);
@@ -314,7 +323,7 @@ describe("MainDock v1.3 阶段 A", () => {
       listNotes: vi.fn().mockResolvedValue(notes),
     });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.listNotes).toHaveBeenCalled());
     await waitFor(() => expect(noteCardBodies()).toEqual(["珊瑚", "薄荷新", "薄荷旧", "无色最早"]));
     expect(screen.getAllByText("#工作")).toHaveLength(2);
@@ -338,7 +347,7 @@ describe("MainDock v1.3 阶段 A", () => {
       makeNote({ id: "new", day: today, body: "新色便签", color: "coral", createdAt: 200 }),
     ];
     setupMocks({ listNotes: vi.fn().mockResolvedValue(notes) });
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await screen.findByText("旧色便签");
     expect(screen.getByRole("img", { name: "颜色 珊瑚红" })).toBeInTheDocument();
     const legacyDot = screen.getByRole("img", { name: "颜色 旧·鼠尾草" });
@@ -355,7 +364,7 @@ describe("MainDock v1.3 阶段 A", () => {
       getNote: vi.fn().mockResolvedValue(note),
     });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await screen.findByText("旧正文");
     await user.click(screen.getByRole("button", { name: "编辑便签 旧正文" }));
     const editor = (await screen.findByLabelText("编辑便签正文")) as HTMLTextAreaElement;
@@ -414,7 +423,7 @@ describe("MainDock v1.3 阶段 A", () => {
         .mockResolvedValue(latest),
     });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await screen.findByText("原正文");
     await user.click(screen.getByRole("button", { name: "编辑便签 原正文" }));
     const editor = (await screen.findByLabelText("编辑便签正文")) as HTMLTextAreaElement;
@@ -454,7 +463,7 @@ describe("MainDock v1.3 阶段 A", () => {
     const note = makeNote({ id: "note-menu", day: today, body: "菜单便签", version: 2 });
     const { mocks } = setupMocks({ listNotes: vi.fn().mockResolvedValue([note]) });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await screen.findByText("菜单便签");
     await user.click(screen.getByRole("button", { name: "更多 菜单便签" }));
     await user.click(screen.getByRole("menuitem", { name: "在独立窗口打开" }));
@@ -481,7 +490,7 @@ describe("MainDock v1.3 阶段 A", () => {
     ];
     setupMocks({ listNotes: vi.fn().mockResolvedValue(notes) });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     const filter = await screen.findByRole("button", { name: "找回原常驻便签（2）" });
     expect(filter).toHaveAttribute("aria-pressed", "false");
     await user.click(filter);
@@ -511,7 +520,7 @@ describe("MainDock v1.3 阶段 A", () => {
       }),
     });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.listDrafts).toHaveBeenCalled());
     const draftButton = await screen.findByRole("button", { name: /草稿 \(1\)/ });
     await user.click(draftButton);
@@ -532,7 +541,7 @@ describe("MainDock v1.3 阶段 A", () => {
     const otherDay = addDays(today, 1);
     const { mocks } = setupMocks();
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
     await user.click(screen.getByRole("button", { name: "导出当前选中日" }));
     await waitFor(() => expect(mocks.exportToday).toHaveBeenCalledTimes(1));
@@ -549,7 +558,7 @@ describe("MainDock v1.3 阶段 A", () => {
     const today = todayIso();
     const { mocks } = setupMocks();
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
@@ -607,7 +616,7 @@ describe("MainDock v1.3 阶段 A", () => {
   it("缩边拉手点击展开；超过 5px 且左键仍按下才拖动，松手保存一次并释放保护", async () => {
     const { mocks } = setupMocks();
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
     await user.click(screen.getByRole("button", { name: "收起到右侧" }));
     await waitFor(() => expect(mocks.dockCollapseRight).toHaveBeenCalledTimes(1));
@@ -667,7 +676,7 @@ describe("MainDock v1.3 阶段 A", () => {
       handlers.set(event, list);
       return () => undefined;
     });
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalledTimes(1));
     await waitFor(() => {
       expect(Array.from(handlers.keys()).sort()).toEqual([
@@ -678,7 +687,6 @@ describe("MainDock v1.3 阶段 A", () => {
         "note:changed",
         "ocr:done",
         "policy:changed",
-        "proposal:changed",
         "reminder:changed",
         "reminder:locate",
       ]);
@@ -727,7 +735,7 @@ describe("MainDock v1.3 阶段 A", () => {
       listNotes: vi.fn().mockResolvedValue([note]),
     });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
     await user.click(screen.getByRole("button", { name: "中文搜索" }));
     expect(screen.getByRole("region", { name: "中文混合搜索" })).toBeInTheDocument();
@@ -742,7 +750,7 @@ describe("MainDock v1.3 阶段 A", () => {
   it("截图按钮与本地图片选择均写入当前草稿，可只保存图片不等待 OCR", async () => {
     const { mocks } = setupMocks({ captureRegion: vi.fn().mockResolvedValue("data:image/png;base64,QUJD") });
     const user = userEvent.setup();
-    render(<MainDock aiMode="local" />);
+    render(<MainDock />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));

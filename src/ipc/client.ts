@@ -2,18 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AddAttachmentInput,
-  AdoptTriageResult,
-  AgentResult,
-  AgentTaskInput,
-  AiConfigStatus,
-  AiModelsResult,
   ApiErrorShape,
   AppVersionInfo,
-  AssistantActionConfirmResult,
-  AssistantActionEdits,
-  AssistantActionView,
-  AssistantChatInput,
-  AssistantChatResult,
   Attachment,
   AttachmentPreview,
   AutostartStatus,
@@ -23,7 +13,6 @@ import type {
   ChangeEvent,
   CreateItemInput,
   CreateNoteInput,
-  CreateProposalInput,
   DockActivityInput,
   DockCollapseRequest,
   DockDeferKind,
@@ -36,15 +25,13 @@ import type {
   ItemFilter,
   ItemPatch,
   Job,
+  LegacyCredentialStatus,
   Note,
   NotePatch,
   OcrApplyOutcome,
   OcrHealth,
   OcrJobOutcome,
-  OutboundPreview,
   ParseResult,
-  Proposal,
-  ProposalStatus,
   PurgeReport,
   ReconcileReport,
   ReminderLocatePayload,
@@ -57,13 +44,10 @@ import type {
   SearchResponse,
   SettingEntry,
   ShortcutStatus,
-  SuggestionPause,
-  TargetKind,
   TodayView,
   TrashEntry,
   TrashKind,
   UndoResult,
-  VerifyConnectionResult,
   WindowState,
 } from "./types";
 
@@ -230,16 +214,6 @@ const tauriApi = {
   search: (query: SearchQuery) => call<SearchResponse>("search", { query }),
   rebuildSearchIndex: () => call<number>("rebuild_search_index"),
 
-  // 提案
-  listProposals: (status?: ProposalStatus, targetKind?: TargetKind, targetId?: string) =>
-    call<Proposal[]>("list_proposals", { status, targetKind, targetId }),
-  createProposal: (operationId: string, input: CreateProposalInput) =>
-    call<Proposal>("create_proposal", { operationId, input }),
-  acceptProposal: (operationId: string, id: string, baseVersion: number) =>
-    call<Proposal>("accept_proposal", { operationId, id, baseVersion }),
-  ignoreProposal: (operationId: string, id: string, baseVersion: number) =>
-    call<Proposal>("ignore_proposal", { operationId, id, baseVersion }),
-
   // 撤销
   getBatchForOperation: (operationId: string) =>
     call<string | null>("get_batch_for_operation", { operationId }),
@@ -252,12 +226,14 @@ const tauriApi = {
   purgeTrash: (operationId: string, purgeAll = false) =>
     call<PurgeReport>("purge_trash", { operationId, purgeAll }),
 
-  // 设置与策略
+  // 设置与旧助手凭据
   getSettings: () => call<SettingEntry[]>("get_settings"),
   setSetting: (operationId: string, key: string, valueJson: string) =>
     call<SettingEntry>("set_setting", { operationId, key, valueJson }),
-  setAiMode: (operationId: string, mode: string) =>
-    call<SettingEntry>("set_ai_mode", { operationId, mode }),
+  getLegacyCredentialStatus: () =>
+    call<LegacyCredentialStatus>("get_legacy_credential_status"),
+  clearLegacyCredentials: (operationId: string) =>
+    call<LegacyCredentialStatus>("clear_legacy_credentials", { operationId }),
 
   // 备份 / 恢复 / 导出
   createBackup: (backupRoot?: string) =>
@@ -312,80 +288,6 @@ const tauriApi = {
   dockExpandRight: () => call<void>("dock_expand_right"),
   toggleDockCollapsed: () => call<boolean>("toggle_dock_collapsed"),
   getDockCollapsed: () => call<boolean>("get_dock_collapsed"),
-
-  // 个人助手（WP-04）：配置 / 凭据 / 连接测试 / 范围预览 / 四项能力 / 取消 / 分拣采纳 / 暂停恢复
-  getAiConfigStatus: () => call<AiConfigStatus>("get_ai_config_status"),
-  saveAiConfig: (
-    operationId: string,
-    provider: string,
-    baseUrl: string,
-    model: string,
-    apiKey?: string,
-  ) =>
-    call<AiConfigStatus>("save_ai_config", {
-      operationId,
-      provider,
-      baseUrl,
-      model,
-      apiKey: apiKey && apiKey.length > 0 ? apiKey : null,
-    }),
-  clearAiKey: (operationId: string) => call<AiConfigStatus>("clear_ai_key", { operationId }),
-  verifyAiConnection: (baseUrl?: string, model?: string, apiKey?: string) =>
-    call<VerifyConnectionResult>("verify_ai_connection", {
-      baseUrl: baseUrl && baseUrl.trim().length > 0 ? baseUrl.trim() : null,
-      model: model && model.trim().length > 0 ? model.trim() : null,
-      apiKey: apiKey && apiKey.trim().length > 0 ? apiKey.trim() : null,
-    }),
-  listAiModels: (baseUrl?: string, apiKey?: string) =>
-    call<AiModelsResult>("list_ai_models", {
-      baseUrl: baseUrl && baseUrl.trim().length > 0 ? baseUrl.trim() : null,
-      apiKey: apiKey && apiKey.trim().length > 0 ? apiKey.trim() : null,
-    }),
-  previewOutboundScope: (input: AgentTaskInput) =>
-    call<OutboundPreview>("preview_outbound_scope", { input }),
-  agentTriage: (input: AgentTaskInput) => call<AgentResult>("agent_triage", { input }),
-  agentRecall: (input: AgentTaskInput) => call<AgentResult>("agent_recall", { input }),
-  agentPrep: (input: AgentTaskInput) => call<AgentResult>("agent_prep", { input }),
-  agentPolish: (input: AgentTaskInput) => call<AgentResult>("agent_polish", { input }),
-  agentRunCommand: (input: AgentTaskInput) => call<AgentResult>("agent_run_command", { input }),
-  cancelAgentRequest: (requestId: string) =>
-    call<boolean>("cancel_agent_request", { requestId }),
-  adoptTriageCandidates: (
-    operationId: string,
-    proposalId: string,
-    baseVersion: number,
-    selectedIndices: number[],
-  ) =>
-    call<AdoptTriageResult>("adopt_triage_candidates", {
-      operationId,
-      proposalId,
-      baseVersion,
-      selectedIndices,
-    }),
-  getAssistantPauses: () => call<SuggestionPause[]>("get_assistant_pauses"),
-  resumeAssistantSuggestions: (kind?: string) =>
-    call<SuggestionPause[]>("resume_assistant_suggestions", { kind: kind ?? null }),
-  // 第一阶段：临时多轮对话、本地受限工具、待确认写入提案
-  agentChat: (input: AssistantChatInput) => call<AssistantChatResult>("agent_chat", { input }),
-  confirmAssistantAction: (
-    operationId: string,
-    actionId: string,
-    baseVersion: number,
-    edits?: AssistantActionEdits,
-  ) =>
-    call<AssistantActionConfirmResult>("confirm_assistant_action", {
-      operationId,
-      actionId,
-      baseVersion,
-      edits: edits ?? null,
-    }),
-  cancelAssistantAction: (operationId: string, actionId: string) =>
-    call<boolean>("cancel_assistant_action", { operationId, actionId }),
-  refreshAssistantAction: (actionId: string, edits?: AssistantActionEdits) =>
-    call<AssistantActionView>("refresh_assistant_action", {
-      actionId,
-      edits: edits ?? null,
-    }),
 
   // WP-05 收尾：提醒处置/检查与快捷浮窗自适应高度
   snoozeReminder: (operationId: string, itemId: string, baseVersion: number, minutes: number) =>
@@ -470,8 +372,6 @@ export const events = {
   onItemChanged: (handler: EventHandler<ChangeEvent>) =>
     activeSubscriber("item:changed", handler),
   onOcrDone: (handler: EventHandler<ChangeEvent>) => activeSubscriber("ocr:done", handler),
-  onProposalChanged: (handler: EventHandler<ChangeEvent>) =>
-    activeSubscriber("proposal:changed", handler),
   onPolicyChanged: (handler: EventHandler<ChangeEvent>) =>
     activeSubscriber("policy:changed", handler),
   onReminderDue: (handler: EventHandler<DueReminder[]>) =>

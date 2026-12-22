@@ -31,10 +31,22 @@ function setupSettingsMocks(overrides: Record<string, unknown> = {}) {
       key,
       valueJson,
     })),
-    setAiMode: vi.fn().mockImplementation(async (_op: string, mode: string) => ({
-      key: "ai.mode",
-      valueJson: JSON.stringify(mode),
-    })),
+    getLegacyCredentialStatus: vi.fn().mockResolvedValue({
+      service: "com.stellajot.desktop",
+      account: "ai.api_key",
+      hasKeyringSecret: false,
+      hasSettingsResidue: false,
+      present: false,
+      keyringError: null,
+    }),
+    clearLegacyCredentials: vi.fn().mockResolvedValue({
+      service: "com.stellajot.desktop",
+      account: "ai.api_key",
+      hasKeyringSecret: false,
+      hasSettingsResidue: false,
+      present: false,
+      keyringError: null,
+    }),
     ocrHealth: vi.fn().mockResolvedValue(makeOcrHealth({ elapsedMs: 12 })),
     ocrUnload: vi.fn().mockResolvedValue(true),
     rebuildSearchIndex: vi.fn().mockResolvedValue(42),
@@ -78,55 +90,82 @@ function setupSettingsMocks(overrides: Record<string, unknown> = {}) {
 }
 
 describe("SettingsDrawer 设置抽屉", () => {
-  it("三档 AI 模式单选调用 setAiMode 并立即通知外层；始终显示私密/仅本地禁止 AI 访问", async () => {
+  it("全新空库：不显示旧凭据入口，也无三档 AI 模式与模型配置表单", async () => {
     const mocks = setupSettingsMocks();
-    const onAiModeChanged = vi.fn();
-    const onSettingsChanged = vi.fn();
     const user = userEvent.setup();
-    render(
-      <SettingsDrawer
-        open
-        onClose={() => undefined}
-        aiMode="ondemand"
-        onAiModeChanged={onAiModeChanged}
-        onSettingsChanged={onSettingsChanged}
-      />,
-    );
+    render(<SettingsDrawer open onClose={() => undefined} />);
     await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.getLegacyCredentialStatus).toHaveBeenCalled());
 
-    const ondemand = screen.getByRole("radio", { name: "按需模式（推荐）" });
-    const smart = screen.getByRole("radio", { name: "智能模式" });
-    const local = screen.getByRole("radio", { name: "纯本地模式" });
-    expect(ondemand).toBeChecked();
-    expect(screen.getByLabelText("API Key")).toHaveAttribute("type", "password");
-    expect(screen.getByText(/凭据状态：/)).toBeInTheDocument();
-    expect(screen.getByText(/测试连接」仅由你主动点击触发/)).toBeInTheDocument();
-    expect(screen.getByText("私密/仅本地便签禁止 AI 访问")).toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "按需模式（推荐）" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "智能模式" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "纯本地模式" })).toBeNull();
+    expect(screen.queryByLabelText("API Key")).toBeNull();
+    expect(screen.queryByLabelText("服务商")).toBeNull();
+    expect(screen.queryByLabelText("Base URL")).toBeNull();
+    expect(screen.queryByLabelText("模型名")).toBeNull();
+    expect(screen.queryByRole("button", { name: "测试连接" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "获取模型列表" })).toBeNull();
+    expect(screen.queryByText(/静默开始/)).toBeNull();
+    expect(screen.queryByText(/每日自动调用上限/)).toBeNull();
+    expect(screen.queryByRole("region", { name: "旧助手凭据" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "旧助手凭据" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "清理旧凭据" })).toBeNull();
 
-    await user.click(smart);
-    await waitFor(() => expect(mocks.setAiMode).toHaveBeenCalledTimes(1));
-    expect(mocks.setAiMode.mock.calls[0]?.[1]).toBe("smart");
-    expect(onAiModeChanged).toHaveBeenLastCalledWith("smart");
+    // 其他设置仍正常可操作
+    await user.click(screen.getByLabelText("自动离线 OCR"));
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "ocr.auto_enabled", "false"),
+    );
+  });
 
-    await user.click(ondemand);
-    await waitFor(() => expect(mocks.setAiMode).toHaveBeenCalledTimes(2));
-    expect(mocks.setAiMode.mock.calls[1]?.[1]).toBe("ondemand");
+  it("旧凭据存在时说明系统凭据库保存位置，仅用户主动点击才清理并给出反馈", async () => {
+    const legacy = {
+      service: "com.stellajot.desktop",
+      account: "ai.api_key",
+      hasKeyringSecret: true,
+      hasSettingsResidue: true,
+      present: true,
+      keyringError: null,
+    };
+    const cleared = {
+      service: "com.stellajot.desktop",
+      account: "ai.api_key",
+      hasKeyringSecret: false,
+      hasSettingsResidue: false,
+      present: false,
+      keyringError: null,
+    };
+    const mocks = setupSettingsMocks({
+      getLegacyCredentialStatus: vi.fn().mockResolvedValue(legacy),
+      clearLegacyCredentials: vi.fn().mockResolvedValue(cleared),
+    });
+    const user = userEvent.setup();
+    render(<SettingsDrawer open onClose={() => undefined} />);
+    await waitFor(() => expect(mocks.getLegacyCredentialStatus).toHaveBeenCalled());
 
-    await user.click(local);
-    await waitFor(() => expect(mocks.setAiMode).toHaveBeenCalledTimes(3));
-    expect(mocks.setAiMode.mock.calls[2]?.[1]).toBe("local");
-    expect(local).toBeChecked();
-    expect(onAiModeChanged).toHaveBeenLastCalledWith("local");
-    expect(onSettingsChanged).toHaveBeenCalled();
+    const section = await screen.findByRole("region", { name: "旧助手凭据" });
+    expect(section).toHaveTextContent("系统凭据库 / Windows 凭据管理器");
+    expect(section).toHaveTextContent("com.stellajot.desktop");
+    expect(section).toHaveTextContent("ai.api_key");
+    expect(section).toHaveTextContent("不会静默删除");
+    const clearButton = within(section).getByRole("button", { name: "清理旧凭据" });
+    // 仅展示不清理：页面打开本身不调用清理。
+    expect(mocks.clearLegacyCredentials).not.toHaveBeenCalled();
 
-    // 切到纯本地后描述与状态仍可读
-    expect(screen.getByText(/工作界面隐藏 AI 视觉元素与入口/)).toBeInTheDocument();
+    await user.click(clearButton);
+    await waitFor(() => expect(mocks.clearLegacyCredentials).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/已清理旧凭据/)).toHaveTextContent(
+      "删除系统凭据库中的旧 API Key",
+    );
+    expect(screen.getByText(/已清理旧凭据/)).toHaveTextContent("ai.key_ref / ai.key_mask");
+    expect(screen.queryByRole("button", { name: "清理旧凭据" })).toBeNull();
   });
 
   it("OCR 健康诊断展示引擎版本、PP-OCRv6Tiny、models_ok 与耗时；支持释放内存与重建索引", async () => {
     const mocks = setupSettingsMocks();
     const user = userEvent.setup();
-    render(<SettingsDrawer open onClose={() => undefined} aiMode="ondemand" />);
+    render(<SettingsDrawer open onClose={() => undefined} />);
     await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
 
     await user.click(screen.getByRole("button", { name: "OCR 健康检查" }));
@@ -151,7 +190,7 @@ describe("SettingsDrawer 设置抽屉", () => {
   it("日程与 OCR 开关、外观与减少动效设置通过 setSetting 持久化", async () => {
     const mocks = setupSettingsMocks();
     const user = userEvent.setup();
-    render(<SettingsDrawer open onClose={() => undefined} aiMode="ondemand" />);
+    render(<SettingsDrawer open onClose={() => undefined} />);
     await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
 
     await user.selectOptions(screen.getByLabelText("跨日整理时间"), "5");
@@ -208,7 +247,7 @@ describe("SettingsDrawer 设置抽屉", () => {
     const onOpenTrash = vi.fn();
     const user = userEvent.setup();
     render(
-      <SettingsDrawer open onClose={() => undefined} aiMode="ondemand" onOpenTrash={onOpenTrash} />,
+      <SettingsDrawer open onClose={() => undefined} onOpenTrash={onOpenTrash} />,
     );
     await waitFor(() => expect(mocks.listBackups).toHaveBeenCalled());
 
@@ -271,7 +310,7 @@ describe("SettingsDrawer 设置抽屉", () => {
     });
     const onClose = vi.fn();
     const user = userEvent.setup();
-    render(<SettingsDrawer open onClose={onClose} aiMode="ondemand" />);
+    render(<SettingsDrawer open onClose={onClose} />);
     await waitFor(() => expect(mocks.getShortcutStatus).toHaveBeenCalled());
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Alt+Space 注册失败");

@@ -1,36 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../ipc/client";
-import {
-  newOperationId,
-  type AgentResult,
-  type AiMode,
-  type Attachment,
-  type OcrLine,
-  type SuggestionPause,
-} from "../ipc/types";
-import { newRequestId } from "../lib/agent";
+import { newOperationId, type Attachment, type OcrLine } from "../ipc/types";
 import { errorText, parseJsonSafe } from "../lib/errors";
-import { TriageCandidateList } from "./AgentParts";
 
 export interface AttachmentStripProps {
   attachments: Attachment[];
   onRefresh: () => void | Promise<void>;
   onError?: (message: string) => void;
-  aiMode?: AiMode;
-  noteId?: string | null;
-  onProposalCreated?: () => void | Promise<void>;
-}
-
-interface OcrTriageState {
-  attachmentId: string;
-  text: string;
-  phase: "editing" | "loading" | "result" | "error";
-  requestId?: string;
-  result?: AgentResult;
-  selected?: number[];
-  message?: string;
-  adopted?: boolean;
-  ignored?: boolean;
 }
 
 interface PreviewState {
@@ -93,11 +69,7 @@ export function AttachmentStrip({
   attachments,
   onRefresh,
   onError,
-  aiMode = "local",
-  noteId,
-  onProposalCreated,
 }: AttachmentStripProps) {
-  const [triage, setTriage] = useState<OcrTriageState | null>(null);
   const [previews, setPreviews] = useState<Record<string, PreviewState | "error">>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editText, setEditText] = useState<Record<string, string>>({});
@@ -203,146 +175,7 @@ export function AttachmentStrip({
     [],
   );
 
-  // 纯本地模式或切换模式时立即关闭确认区并取消在途请求。
-  useEffect(() => {
-    if (aiMode === "local") {
-      setTriage((previous) => {
-        if (previous?.phase === "loading" && previous.requestId) {
-          void api.cancelAgentRequest(previous.requestId).catch(() => undefined);
-        }
-        return null;
-      });
-    }
-  }, [aiMode]);
-
-  const openOcrTriage = (attachment: Attachment) => {
-    if (aiMode === "local") return;
-    const seeded = editText[attachment.id] ?? ocrTextOf(attachment);
-    setTriage({ attachmentId: attachment.id, text: seeded, phase: "editing" });
-  };
-
-  const submitOcrTriage = async (attachmentId: string, text: string, requestId?: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) {
-      setTriage((previous) => (previous ? { ...previous, phase: "editing" } : previous));
-      return;
-    }
-    const id = requestId ?? newRequestId();
-    setTriage({ attachmentId, text, phase: "loading", requestId: id });
-    try {
-      // 仅发送用户确认后的纯文字 OCR 文本；原图字节与 base64 绝不进入请求。
-      const result = await api.agentTriage({
-        requestId: id,
-        trigger: "explicit",
-        task: "triage",
-        attachmentId,
-        ocrTextOverride: trimmed,
-        noteId: noteId ?? undefined,
-        origin: "ocr",
-      });
-      if (result.status === "cancelled" || result.status === "discarded") {
-        setTriage({
-          attachmentId,
-          text,
-          phase: "error",
-          message: result.message ?? "原文已保留，暂时无法处理",
-        });
-        return;
-      }
-      if (result.triage) {
-        setTriage({
-          attachmentId,
-          text,
-          phase: "result",
-          requestId: id,
-          result,
-          selected: result.triage.candidates.map((_, index) => index),
-        });
-        if (result.proposalId) await onProposalCreated?.();
-      } else {
-        setTriage({
-          attachmentId,
-          text,
-          phase: "error",
-          message: result.message ?? "未识别到可拆入的事项",
-        });
-      }
-    } catch (err) {
-      setTriage({
-        attachmentId,
-        text,
-        phase: "error",
-        message: errorText(err),
-      });
-    }
-  };
-
-  const adoptOcrTriage = async (state: OcrTriageState) => {
-    const result = state.result;
-    const selected = state.selected ?? [];
-    const proposalId = result?.proposalId ?? result?.triage?.proposalId;
-    if (!result || !proposalId) return;
-    if (selected.length === 0) {
-      setStatusNote("请至少勾选一项候选");
-      return;
-    }
-    const opId = newOperationId();
-    try {
-      const adopted = await api.adoptTriageCandidates(
-        opId,
-        proposalId,
-        result.proposalBaseVersion ?? 0,
-        selected,
-      );
-      setTriage((previous) => (previous ? { ...previous, adopted: true } : previous));
-      setStatusNote(
-        `已采纳 ${adopted.items.length} 项${
-          adopted.skippedDuplicates > 0 ? `（跳过重复 ${adopted.skippedDuplicates} 项）` : ""
-        }`,
-      );
-      await onProposalCreated?.();
-    } catch (err) {
-      const message = `采纳失败：${errorText(err)}`;
-      setStatusNote(message);
-      onError?.(message);
-    }
-  };
-
-  const ignoreOcrTriage = async (state: OcrTriageState) => {
-    const result = state.result;
-    const proposalId = result?.proposalId ?? result?.triage?.proposalId;
-    if (!result || !proposalId) return;
-    try {
-      await api.ignoreProposal(
-        newOperationId(),
-        proposalId,
-        result.proposalBaseVersion ?? 0,
-      );
-      setTriage((previous) => (previous ? { ...previous, ignored: true } : previous));
-      await onProposalCreated?.();
-      let paused: SuggestionPause | null = null;
-      try {
-        const list = await api.getAssistantPauses();
-        paused = list.find((item) => item.kind === "triage" && item.paused) ?? null;
-      } catch {
-        paused = null;
-      }
-      setStatusNote(
-        paused
-          ? "已忽略本次分拣建议；同类主动建议连续忽略 3 次，已暂缓 7 天"
-          : "已忽略本次分拣建议",
-      );
-    } catch (err) {
-      const message = `忽略失败：${errorText(err)}`;
-      setStatusNote(message);
-      onError?.(message);
-    }
-  };
-
   if (attachments.length === 0) return null;
-  const triageAttachment = triage
-    ? attachments.find((item) => item.id === triage.attachmentId) ?? null
-    : null;
 
   return (
     <section className="attachment-strip" aria-label="截图附件">
@@ -403,15 +236,6 @@ export function AttachmentStrip({
                   >
                     重新识别
                   </button>
-                  {aiMode !== "local" ? (
-                    <button
-                      type="button"
-                      className="link-btn ai-link"
-                      onClick={() => openOcrTriage(attachment)}
-                    >
-                      ✦ 拆入日程
-                    </button>
-                  ) : null}
                 </div>
                 {expanded ? (
                   <div className="ocr-editor">
@@ -523,145 +347,6 @@ export function AttachmentStrip({
           </article>
         );
       })}
-
-      {triage && triageAttachment ? (
-        <section className="ocr-triage-panel" aria-label="OCR 文本分拣确认">
-          <header className="ocr-triage-head">
-            <strong>将发送以下识别文字（不含原图）</strong>
-            <span className="muted small"> · {triageAttachment.relPath}</span>
-          </header>
-          {triage.phase === "editing" || triage.phase === "loading" ? (
-            <>
-              <textarea
-                className="ocr-triage-text"
-                aria-label="待发送的识别文字"
-                rows={3}
-                value={triage.text}
-                disabled={triage.phase === "loading"}
-                onChange={(event) =>
-                  setTriage((previous) =>
-                    previous ? { ...previous, text: event.target.value } : previous,
-                  )
-                }
-              />
-              <p className="field-hint">
-                只发送上面这段纯文字；截图原图与任何 base64 图片数据都不会离开本机。可删改后确认。
-              </p>
-              <div className="ocr-triage-actions">
-                <button
-                  type="button"
-                  className="btn tiny primary"
-                  disabled={triage.phase === "loading" || !triage.text.trim()}
-                  onClick={() =>
-                    void submitOcrTriage(triage.attachmentId, triage.text, triage.requestId)
-                  }
-                >
-                  {triage.phase === "loading" ? "正在分拣…" : "确认分拣"}
-                </button>
-                <button
-                  type="button"
-                  className="btn tiny"
-                  onClick={() => {
-                    if (triage.phase === "loading" && triage.requestId) {
-                      void api.cancelAgentRequest(triage.requestId).catch(() => undefined);
-                    }
-                    setTriage(null);
-                  }}
-                >
-                  取消
-                </button>
-              </div>
-            </>
-          ) : null}
-
-          {triage.phase === "error" ? (
-            <div className="agent-failure" role="alert">
-              <p className="agent-failure-title">原文已保留，暂时无法处理</p>
-              <p className="agent-failure-reason">{triage.message}</p>
-              <div className="ai-notice-actions">
-                <button
-                  type="button"
-                  className="btn tiny primary"
-                  onClick={() => void submitOcrTriage(triage.attachmentId, triage.text)}
-                >
-                  重试
-                </button>
-                <button type="button" className="btn tiny" onClick={() => setTriage(null)}>
-                  关闭
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          {triage.phase === "result" && triage.result?.triage ? (
-            <div className="ocr-triage-result">
-              <p className="agent-result-head">
-                <span className="ai-tag">✦ 分拣</span>
-                <span className="muted small">
-                  {triage.result.triage.summary ||
-                    `识别到 ${triage.result.triage.candidates.length} 项候选`}
-                  {triage.result.triage.deduplicated > 0
-                    ? ` · 已去重 ${triage.result.triage.deduplicated} 项`
-                    : ""}
-                </span>
-              </p>
-              <TriageCandidateList
-                candidates={triage.result.triage.candidates}
-                selected={triage.selected ?? []}
-                disabled={Boolean(triage.adopted || triage.ignored)}
-                onToggle={(index) =>
-                  setTriage((previous) => {
-                    if (!previous) return previous;
-                    const selected = previous.selected ?? [];
-                    return {
-                      ...previous,
-                      selected: selected.includes(index)
-                        ? selected.filter((value) => value !== index)
-                        : [...selected, index],
-                    };
-                  })
-                }
-              />
-              {triage.adopted ? (
-                <p className="inline-status" role="status">
-                  已采纳所选候选并创建对应待办。
-                </p>
-              ) : triage.ignored ? (
-                <p className="inline-status" role="status">
-                  已忽略本次分拣建议。
-                </p>
-              ) : null}
-              <div className="ocr-triage-actions">
-                {!triage.adopted &&
-                !triage.ignored &&
-                triage.result.triage.candidates.length > 0 &&
-                (triage.result.proposalId ?? triage.result.triage.proposalId) ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn tiny primary"
-                      disabled={(triage.selected ?? []).length === 0}
-                      onClick={() => void adoptOcrTriage(triage)}
-                    >
-                      采纳所选
-                    </button>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      onClick={() => void ignoreOcrTriage(triage)}
-                    >
-                      忽略
-                    </button>
-                  </>
-                ) : null}
-                <button type="button" className="btn tiny" onClick={() => setTriage(null)}>
-                  关闭
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </section>
-      ) : null}
 
       {statusNote ? (
         <p className="attachment-status-note" role="status">

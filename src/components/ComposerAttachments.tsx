@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../ipc/client";
 import { newOperationId, type Attachment } from "../ipc/types";
-import { copyText } from "../lib/agent";
+import { copyText } from "../lib/clipboard";
 import { errorText, parseJsonSafe } from "../lib/errors";
 
 export interface ComposerAttachmentItem {
@@ -47,7 +47,7 @@ function parseLines(raw: string | null): Array<{ text: string; box: [number, num
 /**
  * 输入框内的图片/OCR 卡片流：
  * 缩略图 → 「识别中」→「提取文字」→ 可编辑校对 → 「插入选中内容 / 插入全部」。
- * OCR 结果在用户显式插入前不进入正文、导出或 AI 请求。
+ * OCR 结果在用户显式插入前不进入正文或导出，全程仅在本机处理。
  */
 export function ComposerAttachments({
   items,
