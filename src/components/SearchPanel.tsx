@@ -23,6 +23,15 @@ const KIND_LABEL: Record<string, string> = {
   attachment: "截图 OCR",
 };
 
+function hitBadge(hit: SearchHit): { label: string; className: string } | null {
+  if (hit.exact) return { label: "精确", className: "exact-badge" };
+  const matchKind = hit.matchKind ?? "keyword";
+  if (matchKind === "hybrid") return { label: "混合", className: "match-badge match-hybrid" };
+  if (matchKind === "semantic") return { label: "语义", className: "match-badge match-semantic" };
+  if (matchKind === "keyword") return { label: "关键词", className: "match-badge match-keyword" };
+  return null;
+}
+
 export function SearchPanel({ onOpenHit, initialQuery = "" }: SearchPanelProps) {
   const [text, setText] = useState(initialQuery);
   const [filter, setFilter] = useState<SourceFilter>("all");
@@ -72,7 +81,7 @@ export function SearchPanel({ onOpenHit, initialQuery = "" }: SearchPanelProps) 
           <input
             type="search"
             aria-label="搜索便签、待办与截图文字"
-            placeholder="搜索便签、待办与截图文字（如：老王 报价）"
+            placeholder="搜索便签、待办与截图文字（支持关键词或大意）"
             value={text}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={handleKeyDown}
@@ -125,45 +134,63 @@ export function SearchPanel({ onOpenHit, initialQuery = "" }: SearchPanelProps) 
       {result ? (
         <div className="search-results">
           <p className="search-summary" role="status">
-            “{result.query}” · {result.hits.length} 条结果 · 耗时 {result.elapsedMs} ms
-            {result.normalizedTerms.length > 0
-              ? ` · 词：${result.normalizedTerms.join(" / ")}`
-              : ""}
+            <span
+              className={`search-mode-badge ${
+                result.mode === "hybrid" ? "search-mode-hybrid" : "search-mode-lexical"
+              }`}
+            >
+              {result.mode === "hybrid" ? "混合检索" : "关键词检索"}
+            </span>
+            <span>
+              “{result.query}” · {result.hits.length} 条结果 · 耗时 {result.elapsedMs} ms
+              {result.normalizedTerms.length > 0
+                ? ` · 词：${result.normalizedTerms.join(" / ")}`
+                : ""}
+            </span>
           </p>
           {result.hits.length === 0 ? (
-            <p className="empty-hint">没有找到匹配的记录。可尝试更短的中文关键词，或放宽日期范围。</p>
+            <p className="empty-hint" role="note">
+              没有找到匹配的记录。可尝试更短的中文关键词、换一种说法，或放宽日期与来源范围；星便签不会编造不存在的记录。
+            </p>
           ) : (
             <ul className="hit-list">
-              {result.hits.map((hit) => (
-                <li key={`${hit.sourceKind}:${hit.sourceId}`}>
-                  <button
-                    type="button"
-                    className="hit-button"
-                    onClick={() => void onOpenHit?.(hit)}
-                  >
-                    <span className="hit-head">
-                      <span className={`kind-badge kind-${hit.sourceKind}`}>
-                        {KIND_LABEL[hit.sourceKind] ?? hit.sourceKind}
+              {result.hits.map((hit) => {
+                const badge = hitBadge(hit);
+                return (
+                  <li key={`${hit.sourceKind}:${hit.sourceId}`}>
+                    <button
+                      type="button"
+                      className="hit-button"
+                      onClick={() => void onOpenHit?.(hit)}
+                    >
+                      <span className="hit-head">
+                        <span className={`kind-badge kind-${hit.sourceKind}`}>
+                          {KIND_LABEL[hit.sourceKind] ?? hit.sourceKind}
+                        </span>
+                        <strong className="hit-title">{hit.title || "（无标题）"}</strong>
+                        {badge ? <span className={badge.className}>{badge.label}</span> : null}
                       </span>
-                      <strong className="hit-title">{hit.title || "（无标题）"}</strong>
-                      {hit.exact ? <span className="exact-badge">精确</span> : null}
-                    </span>
-                    <span className="hit-snippet">{hit.snippet}</span>
-                    <span className="hit-meta">
-                      <span>{hit.date ?? "无日期"}</span>
-                      <span>来源 ID {hit.sourceId.slice(0, 8)}</span>
-                      <span>v{hit.sourceVersion}</span>
-                    </span>
-                  </button>
-                </li>
-              ))}
+                      <span className="hit-snippet">{hit.snippet}</span>
+                      <span className="hit-meta">
+                        <span>{hit.date ?? "无日期"}</span>
+                        <span>来源类型 {KIND_LABEL[hit.sourceKind] ?? hit.sourceKind}</span>
+                        <span>来源 ID {hit.sourceId.slice(0, 8)}</span>
+                        <span>v{hit.sourceVersion}</span>
+                        {typeof hit.semanticScore === "number" ? (
+                          <span>语义相似度 {hit.semanticScore.toFixed(2)}</span>
+                        ) : null}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
       ) : (
         <p className="empty-hint">
-          本地检索索引包含便签标题与正文、独立待办和截图 OCR 文字。三字以上走 FTS5 trigram，短词由
-          <code> instr </code>兜底。
+          本地检索索引包含便签标题与正文、独立待办和截图 OCR 文字。未安装本地记忆增强时按关键词与
+          FTS5 trigram 检索；安装并启用后可按大意补充找回原文，全部在本机完成。
         </p>
       )}
     </section>

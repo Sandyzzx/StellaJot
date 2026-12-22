@@ -62,13 +62,16 @@ impl Database {
             destination.pragma_update(None, "journal_mode", "DELETE")?;
         }
 
-        // 运行中/排队中的作业不进入备份；API Key 从未写入 settings，只保存引用。
+        // 运行中/排队中的作业不进入备份；可重建的向量索引同样剔除，
+        // 保证备份轻量、换机恢复不依赖模型，恢复后由后台按需重建。
+        // API Key 从未写入 settings，只保存引用。
         {
             let destination = Connection::open(&db_file)?;
             destination.execute(
                 "DELETE FROM jobs WHERE state IN ('queued','running')",
                 [],
             )?;
+            destination.execute("DELETE FROM memory_vectors", [])?;
         }
 
         // 回收站中的附件也一并纳入清单，保证“还原备份→从回收站恢复”后原图仍在（R01）。

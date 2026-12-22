@@ -4,6 +4,7 @@ import type {
   Attachment,
   Draft,
   Item,
+  MemoryStatus,
   Note,
   OcrHealth,
   ParseResult,
@@ -146,6 +147,30 @@ export function makeSearchResponse(overrides: Partial<SearchResponse> = {}): Sea
     normalizedTerms: ["老王"],
     hits: [],
     elapsedMs: 3,
+    mode: "lexical",
+    ...overrides,
+  };
+}
+
+export function makeMemoryStatus(overrides: Partial<MemoryStatus> = {}): MemoryStatus {
+  return {
+    installed: false,
+    enabled: false,
+    modelId: "bge-small-zh-v1.5-int8",
+    modelName: "BGE-small-zh-v1.5 INT8",
+    dim: 512,
+    packDir: "D:\\StellaJot\\data\\memory-pack\\bge-small-zh-v1.5",
+    packBytes: 0,
+    packSource: null,
+    installedAt: null,
+    indexed: 0,
+    total: 0,
+    pending: 0,
+    indexing: false,
+    loaded: false,
+    state: "unavailable",
+    lastError: null,
+    ocrBusy: false,
     ...overrides,
   };
 }

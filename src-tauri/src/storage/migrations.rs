@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 4;
+pub const LATEST_SCHEMA_VERSION: i64 = 5;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -54,6 +54,9 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("reminders.sound_enabled", "true"),
     // A.3c：完成轻音效默认关闭，与提醒音效相互独立
     ("reminders.complete_sound_enabled", "false"),
+    // 第二阶段：可选本地记忆增强（默认关闭；安装增强包后由用户显式启用）
+    ("memory.enabled", "false"),
+    ("memory.model_id", "\"bge-small-zh-v1.5-int8\""),
 ];
 
 pub const MAIN_TABLES: &[&str] = &[
@@ -174,6 +177,21 @@ CREATE TABLE operations (
 );
 "#;
 
+const MIGRATION_V5: &str = r#"
+CREATE TABLE IF NOT EXISTS memory_vectors (
+  source_kind TEXT NOT NULL CHECK(source_kind IN ('note','item','attachment')),
+  source_id TEXT NOT NULL,
+  source_version INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  dim INTEGER NOT NULL,
+  embedding BLOB NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(source_kind, source_id)
+);
+CREATE INDEX IF NOT EXISTS memory_vectors_model ON memory_vectors(model_id);
+"#;
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -207,6 +225,9 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             ),
         ));
     }
+
+    // 可重建派生表：提前确保存在，供 v1.3 数据迁移等早期写入路径的失效保护安全引用。
+    conn.execute_batch(MIGRATION_V5)?;
 
     if current < 1 {
         let tx = conn.transaction()?;
@@ -287,6 +308,17 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             params![now_ms()],
         )?;
         tx.pragma_update(None, "user_version", 4)?;
+        tx.commit()?;
+    }
+
+    if current < 5 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V5)?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(5, ?1, '第二阶段：可重建派生表 memory_vectors 与默认关闭的本地记忆增强设置')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 5)?;
         tx.commit()?;
     }
 
@@ -798,7 +830,7 @@ mod tests {
             .unwrap();
         }
         let db = Database::open(&db_path, dir.path()).unwrap();
-        assert_eq!(schema_version(&db.conn()).unwrap(), 4);
+        assert_eq!(schema_version(&db.conn()).unwrap(), LATEST_SCHEMA_VERSION);
         assert_eq!(
             db.get_setting_json("app.idle_collapse_sec").unwrap(),
             Some(serde_json::json!("manual"))

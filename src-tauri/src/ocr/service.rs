@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -14,6 +15,15 @@ pub struct OcrService {
     config: OcrConfig,
     client: Mutex<Option<OcrClient>>,
     run_lock: Mutex<()>,
+    busy: AtomicBool,
+}
+
+struct OcrBusyGuard<'a>(&'a AtomicBool);
+
+impl Drop for OcrBusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl OcrService {
@@ -22,11 +32,19 @@ impl OcrService {
             config,
             client: Mutex::new(None),
             run_lock: Mutex::new(()),
+            busy: AtomicBool::new(false),
         }
+    }
+
+    /// 正在执行 OCR（截图识别或后台作业消费）时为 true，供本地记忆索引线程让路。
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
     }
 
     /// 一次性识别。临时图片不入库，不触发自动分拣。
     pub fn recognize_scratch(&self, bytes:&[u8])->Result<String>{
+        self.busy.store(true, Ordering::SeqCst);
+        let _busy_guard = OcrBusyGuard(&self.busy);
         let rel=format!("scratch-{}.png",uuid::Uuid::new_v4());
         let temp=self.config.attachments_root.join(&rel);
         std::fs::create_dir_all(&self.config.attachments_root)?;
@@ -156,6 +174,8 @@ impl OcrService {
             .run_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.busy.store(true, Ordering::SeqCst);
+        let _busy_guard = OcrBusyGuard(&self.busy);
         let max_jobs = max_jobs.clamp(1, 64);
         let mut outcomes = Vec::new();
         let mut processed = 0i64;
@@ -367,5 +387,21 @@ mod tests {
             assert!(object.contains_key("at"));
             assert!(!text.contains("missing-ocr.exe"));
         }
+    }
+
+    #[test]
+    fn busy_flag_is_false_at_rest_and_resets_after_run_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = OcrService::new(OcrConfig {
+            exe_path: dir.path().join("missing-ocr.exe"),
+            models_dir: None,
+            attachments_root: dir.path().join("attachments"),
+            idle_timeout_sec: 90,
+        });
+        assert!(!service.is_busy());
+        let db = Database::open(dir.path().join("busy.db"), dir.path()).unwrap();
+        let outcomes = service.run_pending(&db, 8).unwrap();
+        assert!(outcomes.is_empty());
+        assert!(!service.is_busy(), "OCR 批次结束后忙碌标记必须复位");
     }
 }

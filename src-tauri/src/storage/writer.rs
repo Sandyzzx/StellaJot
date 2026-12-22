@@ -120,6 +120,11 @@ pub(crate) fn delete_search_doc(tx: &Transaction<'_>, kind: &str, id: &str) -> R
         "DELETE FROM search_docs WHERE source_kind=?1 AND source_id=?2",
         params![kind, id],
     )?;
+    // 可重建派生向量：记录被删除、标为不可搜索或正文清空时立即失效，绝不等待后台清理。
+    tx.execute(
+        "DELETE FROM memory_vectors WHERE source_kind=?1 AND source_id=?2",
+        params![kind, id],
+    )?;
     Ok(())
 }
 
@@ -134,6 +139,26 @@ pub(crate) fn upsert_search_doc(
     if normalized.is_empty() {
         delete_search_doc(tx, kind, id)?;
         return Ok(());
+    }
+    let existing: Option<(String, i64)> = tx
+        .query_row(
+            "SELECT normalized, source_version FROM search_docs WHERE source_kind=?1 AND source_id=?2",
+            params![kind, id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let content_changed = match &existing {
+        Some((previous, previous_version)) => {
+            previous != &normalized || *previous_version != version
+        }
+        None => true,
+    };
+    if content_changed {
+        // 正文或记录版本变化后旧片段立即失效，由后台增量索引重新生成。
+        tx.execute(
+            "DELETE FROM memory_vectors WHERE source_kind=?1 AND source_id=?2",
+            params![kind, id],
+        )?;
     }
     tx.execute(
         "INSERT INTO search_docs(source_kind,source_id,normalized,source_version)

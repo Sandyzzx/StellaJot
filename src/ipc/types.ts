@@ -253,6 +253,9 @@ export interface SearchQuery {
   limit?: number;
 }
 
+export type SearchMatchKind = "exact" | "keyword" | "hybrid" | "semantic";
+export type SearchMode = "lexical" | "hybrid";
+
 export interface SearchHit {
   sourceKind: string;
   sourceId: string;
@@ -262,6 +265,10 @@ export interface SearchHit {
   score: number;
   sourceVersion: number;
   exact: boolean;
+  /** 命中依据：精确 / 关键词 / 混合 / 语义（旧后端缺省时按 exact 回退）。 */
+  matchKind?: SearchMatchKind | string;
+  /** 语义相似度（仅语义/混合命中或精确命中也过阈值时提供）。 */
+  semanticScore?: number | null;
 }
 
 export interface SearchResponse {
@@ -269,6 +276,8 @@ export interface SearchResponse {
   normalizedTerms: string[];
   hits: SearchHit[];
   elapsedMs: number;
+  /** 检索模式：hybrid 混合检索 / lexical 关键词检索（旧后端缺省按 lexical）。 */
+  mode?: SearchMode | string;
 }
 
 export interface TodayItem {
@@ -555,6 +564,30 @@ export interface LegacyCredentialStatus {
   hasSettingsResidue: boolean;
   present: boolean;
   keyringError: string | null;
+}
+
+export type MemoryPackMirror = "hf-mirror" | "huggingface";
+
+/** 第二阶段：可选本地记忆增强状态（与 Rust MemoryStatus 严格对齐）。 */
+export interface MemoryStatus {
+  installed: boolean;
+  enabled: boolean;
+  modelId: string;
+  modelName: string;
+  dim: number;
+  packDir: string;
+  packBytes: number;
+  packSource: string | null;
+  installedAt: number | null;
+  indexed: number;
+  total: number;
+  pending: number;
+  indexing: boolean;
+  loaded: boolean;
+  /** unavailable | disabled | indexing | pending | idle */
+  state: string;
+  lastError: string | null;
+  ocrBusy: boolean;
 }
 
 export interface Bootstrap {

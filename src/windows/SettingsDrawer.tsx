@@ -6,6 +6,8 @@ import {
   type AutostartStatus,
   type BackupEntry,
   type LegacyCredentialStatus,
+  type MemoryPackMirror,
+  type MemoryStatus,
   type OcrHealth,
   type RestoreReport,
   type SettingEntry,
@@ -47,6 +49,16 @@ function toEntries(map: SettingMap): SettingEntry[] {
   }));
 }
 
+function memoryStateLabel(status: MemoryStatus): string {
+  if (!status.installed) return "未安装";
+  if (!status.enabled) return "已关闭";
+  if (status.indexing) {
+    return status.ocrBusy ? "正在建立索引（OCR 进行中，暂时让路）" : "正在建立索引";
+  }
+  if (status.pending > 0) return "等待后台增量索引";
+  return "已就绪";
+}
+
 export function SettingsDrawer({
   open,
   suspended = false,
@@ -77,6 +89,11 @@ export function SettingsDrawer({
   const [legacyCredential, setLegacyCredential] = useState<LegacyCredentialStatus | null>(null);
   const [legacyCredentialNote, setLegacyCredentialNote] = useState<string | null>(null);
   const [legacyCredentialBusy, setLegacyCredentialBusy] = useState(false);
+  const [memoryStatus, setMemoryStatus] = useState<MemoryStatus | null>(null);
+  const [memoryNote, setMemoryNote] = useState<string | null>(null);
+  const [memoryBusy, setMemoryBusy] = useState(false);
+  const [memoryMirror, setMemoryMirror] = useState<MemoryPackMirror>("hf-mirror");
+  const [memoryImportPath, setMemoryImportPath] = useState("");
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [autostartNote, setAutostartNote] = useState<string | null>(null);
   const [autostartBusy, setAutostartBusy] = useState(false);
@@ -168,12 +185,46 @@ export function SettingsDrawer({
           setLegacyCredentialNote(null);
         }
       }
+      try {
+        const memory = await api.getMemoryStatus();
+        if (alive) {
+          setMemoryStatus(memory);
+          setMemoryNote(null);
+        }
+      } catch {
+        // 浏览器预览或旧后端：保持空态，不阻塞其它设置
+        if (alive) setMemoryStatus(null);
+      }
     })();
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  const shouldPollMemory = Boolean(
+    open &&
+      !suspended &&
+      memoryStatus &&
+      (memoryStatus.indexing || (memoryStatus.enabled && memoryStatus.pending > 0)),
+  );
+
+  useEffect(() => {
+    if (!shouldPollMemory) return undefined;
+    let alive = true;
+    const timer = window.setInterval(() => {
+      void api
+        .getMemoryStatus()
+        .then((next) => {
+          if (alive) setMemoryStatus(next);
+        })
+        .catch(() => undefined);
+    }, 1500);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [shouldPollMemory]);
 
   useEffect(() => {
     if (!open || suspended) return undefined;
@@ -468,6 +519,85 @@ export function SettingsDrawer({
       setCompletionSoundNote(`试听失败：${errorText(err)}`);
     }
   };
+
+  const runMemoryAction = async (
+    action: () => Promise<MemoryStatus>,
+    describe: (status: MemoryStatus) => string,
+  ) => {
+    setMemoryBusy(true);
+    setError(null);
+    setMemoryNote(null);
+    try {
+      const next = await action();
+      setMemoryStatus(next);
+      setMemoryNote(describe(next));
+      setMap((previous) => {
+        const merged = { ...previous, "memory.enabled": next.enabled };
+        onSettingsChanged?.(toEntries(merged));
+        return merged;
+      });
+    } catch (err) {
+      const message = `本地记忆增强操作失败：${errorText(err)}`;
+      setMemoryNote(message);
+      setError(message);
+    } finally {
+      setMemoryBusy(false);
+    }
+  };
+
+  const handleDownloadMemoryPack = () =>
+    runMemoryAction(
+      () => api.downloadMemoryPack(memoryMirror),
+      () => "已下载并启用本地记忆增强包（约 24 MB），后台开始增量建立向量索引。",
+    );
+
+  const handleImportMemoryPack = () => {
+    const sourcePath = memoryImportPath.trim();
+    if (!sourcePath) {
+      setMemoryNote("请填写包含 model_quantized.onnx 与 vocab.txt 的模型目录路径。");
+      return;
+    }
+    void runMemoryAction(
+      () => api.importMemoryPack(sourcePath),
+      () => "已离线导入并启用本地记忆增强包，后台开始增量建立向量索引。",
+    );
+  };
+
+  const handleToggleMemory = (enabled: boolean) =>
+    runMemoryAction(
+      () => api.setMemoryEnabled(newOperationId(), enabled),
+      () => (enabled ? "已启用语义检索，后台将增量补齐向量索引。" : "已关闭语义检索：搜索自动回退关键词检索。"),
+    );
+
+  const handleRebuildMemoryIndex = () =>
+    runMemoryAction(
+      () => api.rebuildMemoryIndex(),
+      () => "已清空并重建本地向量索引，后台正在增量生成。",
+    );
+
+  const handleUnloadMemoryModel = async () => {
+    setMemoryBusy(true);
+    setError(null);
+    setMemoryNote(null);
+    try {
+      const freed = await api.unloadMemoryModel();
+      const next = await api.getMemoryStatus();
+      setMemoryStatus(next);
+      setMemoryNote(freed ? "已释放本地记忆模型内存。" : "模型当前未加载，无需释放内存。");
+    } catch (err) {
+      const message = `释放本地记忆模型失败：${errorText(err)}`;
+      setMemoryNote(message);
+      setError(message);
+    } finally {
+      setMemoryBusy(false);
+    }
+  };
+
+  const handleUninstallMemoryPack = () =>
+    runMemoryAction(
+      () => api.uninstallMemoryPack(newOperationId()),
+      () => "已卸载本地记忆增强包并清空向量缓存；便签、附件与基础检索索引未受影响。",
+    );
 
   const idleSetting = map["app.idle_collapse_sec"];
   const idleValue =
@@ -873,6 +1003,145 @@ export function SettingsDrawer({
                 {indexNote}
               </p>
             ) : null}
+          </section>
+
+          {/* 2.5 本地记忆增强 */}
+          <section className="settings-group" aria-label="本地记忆增强">
+            <h3>本地记忆增强</h3>
+            <p className="field-hint">
+              让星便签理解记录之间的关联，换一种说法也能找回原文。全程在本机运行，便签内容不会上传。
+            </p>
+            {memoryStatus?.lastError ? (
+              <p className="inline-warn" role="alert">
+                最近错误：{memoryStatus.lastError}
+              </p>
+            ) : null}
+            {memoryNote ? (
+              <p className="inline-status" role="status">
+                {memoryNote}
+              </p>
+            ) : null}
+            {!memoryStatus ? (
+              <p className="field-hint">正在读取本地记忆增强状态…</p>
+            ) : !memoryStatus.installed ? (
+              <>
+                <label className="field-row">
+                  <span>模型下载镜像</span>
+                  <select
+                    aria-label="模型下载镜像"
+                    value={memoryMirror}
+                    disabled={memoryBusy}
+                    onChange={(event) => setMemoryMirror(event.target.value as MemoryPackMirror)}
+                  >
+                    <option value="hf-mirror">国内镜像 hf-mirror</option>
+                    <option value="huggingface">HuggingFace 官方</option>
+                  </select>
+                </label>
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="btn tiny primary"
+                    disabled={memoryBusy}
+                    onClick={() => void handleDownloadMemoryPack()}
+                  >
+                    {memoryBusy ? "处理中…" : "下载并启用（约 24 MB）"}
+                  </button>
+                </div>
+                <p className="field-hint">
+                  仅在你主动点击后联网下载 BGE-small-zh-v1.5 INT8 模型与词表，不发送任何便签内容；也可直接离线导入本地模型目录。
+                </p>
+                <label className="field-row field-row-stack">
+                  <span>离线导入模型目录</span>
+                  <input
+                    aria-label="离线导入模型目录"
+                    placeholder="包含 model_quantized.onnx 与 vocab.txt 的目录"
+                    value={memoryImportPath}
+                    onChange={(event) => setMemoryImportPath(event.target.value)}
+                  />
+                </label>
+                <p className="field-hint">
+                  目录需包含 <code>model_quantized.onnx</code> 与 <code>vocab.txt</code>
+                  （也可直接指向 model_quantized.onnx）；导入前会先在本机做一次真实冒烟验证，失败不会影响现有增强包或记录。
+                </p>
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    disabled={memoryBusy || !memoryImportPath.trim()}
+                    onClick={() => void handleImportMemoryPack()}
+                  >
+                    导入并启用
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    aria-label="启用语义检索"
+                    checked={memoryStatus.enabled}
+                    disabled={memoryBusy}
+                    onChange={(event) => void handleToggleMemory(event.target.checked)}
+                  />
+                  <span>启用语义检索（关闭后自动回退关键词检索）</span>
+                </label>
+                <dl className="health-grid memory-status-grid" aria-label="本地记忆增强状态">
+                  <dt>模型</dt>
+                  <dd>
+                    {memoryStatus.modelName} · {memoryStatus.modelId}（{memoryStatus.dim} 维）
+                  </dd>
+                  <dt>磁盘占用</dt>
+                  <dd>{formatBytes(memoryStatus.packBytes)}</dd>
+                  <dt>模型目录</dt>
+                  <dd>
+                    <code>{memoryStatus.packDir}</code>
+                  </dd>
+                  <dt>索引进度</dt>
+                  <dd>
+                    已索引 {memoryStatus.indexed} / {memoryStatus.total} 条 · 待索引{" "}
+                    {memoryStatus.pending} 条 · {memoryStateLabel(memoryStatus)}
+                  </dd>
+                  <dt>模型内存</dt>
+                  <dd>{memoryStatus.loaded ? "已加载" : "未加载（空闲 5 分钟自动释放）"}</dd>
+                  {memoryStatus.packSource ? (
+                    <>
+                      <dt>来源</dt>
+                      <dd>{memoryStatus.packSource}</dd>
+                    </>
+                  ) : null}
+                </dl>
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    disabled={memoryBusy}
+                    onClick={() => void handleRebuildMemoryIndex()}
+                  >
+                    重建向量索引
+                  </button>
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    disabled={memoryBusy}
+                    onClick={() => void handleUnloadMemoryModel()}
+                  >
+                    释放模型内存
+                  </button>
+                  <button
+                    type="button"
+                    className="btn tiny danger"
+                    disabled={memoryBusy}
+                    onClick={() => void handleUninstallMemoryPack()}
+                  >
+                    卸载增强包
+                  </button>
+                </div>
+                <p className="field-hint">
+                  卸载仅移除本地增强包与向量缓存，不会删除任何便签、附件或基础检索索引；卸载后关键词检索仍立即可用。
+                </p>
+              </>
+            )}
           </section>
 
           {/* 3. 旧助手凭据：仅检测到遗留痕迹或刚完成清理时出现 */}

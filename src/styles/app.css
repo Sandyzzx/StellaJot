@@ -1232,7 +1232,30 @@ details.today-group.is-completed[open] summary {
 
 .search-summary {
   margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   font-size: 11px;
+  color: var(--ink-sub);
+}
+
+.search-mode-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.search-mode-hybrid {
+  background: var(--paper-mist);
+  color: var(--ink);
+}
+
+.search-mode-lexical {
+  background: var(--track);
   color: var(--ink-sub);
 }
 
@@ -1311,6 +1334,29 @@ details.today-group.is-completed[open] summary {
   background: var(--ok-soft);
   color: var(--ok);
   font-size: 10px;
+  white-space: nowrap;
+}
+
+.match-badge {
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.match-semantic {
+  background: var(--paper-mist);
+  color: var(--ink);
+}
+
+.match-hybrid {
+  background: var(--paper-sage);
+  color: var(--ink);
+}
+
+.match-keyword {
+  background: var(--track);
+  color: var(--ink-sub);
 }
 
 /* ---------------------------------------------------------------- 便签编辑器 */
@@ -1965,6 +2011,11 @@ details.today-group.is-completed[open] summary {
 .health-grid dd {
   margin: 0;
   word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.memory-status-grid {
+  margin-top: 2px;
 }
 
 .appearance-fieldset {

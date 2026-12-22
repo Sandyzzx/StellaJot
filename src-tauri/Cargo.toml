@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "星便签 StellaJot 桌面应用核心"
 authors = ["StellaJot"]
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.88"
 
 [lib]
 name = "stellajot_lib"
@@ -40,6 +40,9 @@ thiserror = "2"
 # 第一阶段：仅保留系统凭据库访问能力，用于只读检查与显式清理旧助手 API Key；
 # 已移除全部云端模型 HTTP 客户端与请求逻辑。
 keyring = "4.2"
+# 第二阶段：本地记忆增强（BGE-small-zh-v1.5 INT8 ONNX），复用 OCR 自带的
+# onnxruntime.dll 动态加载，不下载/内嵌 ONNX Runtime 二进制。
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-22"] }
 
 [target.'cfg(windows)'.dependencies]
 png = "0.18"
@@ -48,6 +51,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader",
   "Win32_Foundation", "Win32_System_Registry", "Win32_System_Threading",
   "Win32_UI_Shell", "Win32_System_StationsAndDesktops", "Win32_Media_Audio",
+  "Win32_Networking_WinHttp",
 ] }
 
 [dev-dependencies]

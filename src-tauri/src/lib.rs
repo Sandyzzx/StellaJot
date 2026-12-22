@@ -4,6 +4,7 @@ pub mod commands;
 mod capture;
 pub mod credentials;
 pub mod error;
+pub mod memory;
 pub mod ocr;
 pub mod schedule;
 pub mod scheduler;
@@ -22,6 +23,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::credentials::LegacyCredentialService;
 use crate::error::{ApiError, Result};
+use crate::memory::MemoryService;
 use crate::ocr::{OcrConfig, OcrService};
 use crate::storage::models::DomainEvent;
 use crate::storage::{Database, EventSink};
@@ -38,6 +40,8 @@ pub struct AppState {
     pub shortcut: Mutex<ShortcutStatus>,
     /// 旧内置云端助手凭据的只读状态检查与显式清理（不发起任何网络请求）。
     pub credentials: Arc<LegacyCredentialService>,
+    /// 第二阶段：可选本地记忆增强（增强包管理、后台增量索引与混合检索编码）。
+    pub memory: Arc<MemoryService>,
     /// 非阻塞唤醒后台 OCR 消费线程的通道（容量 1，写满即合并信号）。
     ocr_kick: SyncSender<()>,
     /// 非阻塞唤醒提醒调度线程（写事务提交后、醒来/恢复时重新计算最近提醒）。
@@ -66,6 +70,7 @@ impl AppState {
         if let Err(error) = scheduler::purge_expired_trash_on_startup(&db) {
             eprintln!("[StellaJot] 启动回收站到期清理失败：{error}");
         }
+        let ocr_exe_for_memory = ocr_exe.clone();
         let ocr = Arc::new(OcrService::new(OcrConfig {
             exe_path: ocr_exe,
             models_dir: ocr_models_dir,
@@ -73,6 +78,20 @@ impl AppState {
             idle_timeout_sec: 90,
         }));
         let credentials = Arc::new(LegacyCredentialService::production());
+        let memory = Arc::new(MemoryService::with_options(
+            data_dir.clone(),
+            Some(ocr_exe_for_memory),
+            {
+                let ocr = ocr.clone();
+                Some(Arc::new(move || ocr.is_busy()))
+            },
+        ));
+        if let Err(error) = memory.refresh_active(&db) {
+            eprintln!("[StellaJot] 读取本地记忆增强设置失败：{error}");
+        }
+        if let Err(error) = memory.spawn_indexer(db.clone()) {
+            eprintln!("[StellaJot] 启动本地记忆索引线程失败：{error}");
+        }
 
         // 后台 OCR 消费线程：入队后非阻塞识别；结果仅供用户校对插入，不派生任何云端请求。
         let (ocr_kick, ocr_rx) = sync_channel::<()>(1);
@@ -120,16 +139,23 @@ impl AppState {
         }
         let (reminder_kick, reminder_rx) = sync_channel::<()>(1);
         let kick_for_hook = reminder_kick.clone();
+        let memory_for_hook = memory.clone();
         db.set_after_write_hook(Arc::new(move || {
             let _ = backup_tx.try_send(());
             let _ = kick_for_hook.try_send(());
+            // 已启用且增强包可用时非阻塞唤醒增量索引；关闭/未安装时零开销。
+            memory_for_hook.wake_if_active();
         }));
+        if memory.is_active() {
+            memory.kick();
+        }
 
         Ok(Self {
             db,
             ocr,
             shortcut: Mutex::new(ShortcutStatus::default()),
             credentials,
+            memory,
             ocr_kick,
             reminder_kick,
             reminder_rx: Mutex::new(Some(reminder_rx)),
@@ -710,6 +736,14 @@ pub fn run() {
             commands::play_completion_sound,
             commands::reset_dock_width,
             commands::reset_dock_handle_position,
+            // 第二阶段：可选本地记忆增强与混合检索
+            commands::get_memory_status,
+            commands::set_memory_enabled,
+            commands::import_memory_pack,
+            commands::download_memory_pack,
+            commands::uninstall_memory_pack,
+            commands::rebuild_memory_index,
+            commands::unload_memory_model,
         ])
         .build(tauri::generate_context!())
         .expect("构建 StellaJot 失败")
@@ -717,6 +751,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
                     state.shutdown.store(true, Ordering::SeqCst);
+                    state.memory.shutdown();
                     state.ocr.shutdown();
                 }
             }

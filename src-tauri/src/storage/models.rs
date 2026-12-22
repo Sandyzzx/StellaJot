@@ -602,6 +602,10 @@ pub struct SearchHit {
     pub score: i64,
     pub source_version: i64,
     pub exact: bool,
+    /// 命中依据：`exact` | `keyword` | `hybrid` | `semantic`。
+    pub match_kind: String,
+    /// 语义相似度（仅语义/混合命中或精确命中也通过语义阈值时提供）。
+    pub semantic_score: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -611,6 +615,8 @@ pub struct SearchResponse {
     pub normalized_terms: Vec<String>,
     pub hits: Vec<SearchHit>,
     pub elapsed_ms: i64,
+    /// 检索模式：`lexical` | `hybrid`。
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

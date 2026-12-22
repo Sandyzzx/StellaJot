@@ -7,6 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::autostart::{self, AutostartStatus};
 use crate::credentials::LegacyCredentialStatus;
 use crate::error::{ApiError, Result};
+use crate::memory::MemoryStatus;
 use crate::ocr::OcrHealth;
 use crate::schedule::{parse_time_text, ParseResult};
 use crate::scheduler::{DueReminder, ReminderView};
@@ -290,7 +291,12 @@ pub fn set_setting(
     key: String,
     value_json: String,
 ) -> Result<SettingEntry> {
-    state.db.set_setting(&operation_id, &key, &value_json)
+    let entry = state.db.set_setting(&operation_id, &key, &value_json)?;
+    if key == crate::memory::MEMORY_ENABLED_KEY || key == crate::memory::MEMORY_MODEL_ID_KEY {
+        let _ = state.memory.refresh_active(&state.db);
+        state.memory.wake_if_active();
+    }
+    Ok(entry)
 }
 
 #[tauri::command]
@@ -653,12 +659,88 @@ pub fn ocr_unload(state: SharedState<'_>) -> Result<bool> {
 
 #[tauri::command]
 pub fn search(state: SharedState<'_>, query: SearchQuery) -> Result<SearchResponse> {
+    if let Some((query_vec, model_id)) = state.memory.embed_query_for_search(&state.db, &query.text)
+    {
+        if let Ok(response) = state
+            .db
+            .search_hybrid(&query, Some(&query_vec), Some(&model_id))
+        {
+            return Ok(response);
+        }
+    }
     state.db.search(&query)
 }
 
 #[tauri::command]
 pub fn rebuild_search_index(state: SharedState<'_>) -> Result<i64> {
     state.db.rebuild_search_index()
+}
+
+// ---------------------------------------------------------------- 本地记忆增强
+
+#[tauri::command]
+pub fn get_memory_status(state: SharedState<'_>) -> Result<MemoryStatus> {
+    state.memory.status(&state.db)
+}
+
+#[tauri::command]
+pub fn set_memory_enabled(
+    state: SharedState<'_>,
+    operation_id: String,
+    enabled: bool,
+) -> Result<MemoryStatus> {
+    state.memory.set_enabled(&state.db, &operation_id, enabled)
+}
+
+#[tauri::command]
+pub async fn import_memory_pack(
+    state: SharedState<'_>,
+    source_path: String,
+) -> Result<MemoryStatus> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.memory.import_pack(&state.db, &source_path)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("导入本地记忆增强包线程异常：{error}")))?
+}
+
+#[tauri::command]
+pub async fn download_memory_pack(
+    state: SharedState<'_>,
+    mirror: Option<String>,
+) -> Result<MemoryStatus> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state
+            .memory
+            .download_pack(&state.db, mirror.as_deref())
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("下载本地记忆增强包线程异常：{error}")))?
+}
+
+#[tauri::command]
+pub async fn uninstall_memory_pack(
+    state: SharedState<'_>,
+    operation_id: String,
+) -> Result<MemoryStatus> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.memory.uninstall_pack(&state.db, &operation_id)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("卸载本地记忆增强包线程异常：{error}")))?
+}
+
+#[tauri::command]
+pub fn rebuild_memory_index(state: SharedState<'_>) -> Result<MemoryStatus> {
+    state.memory.rebuild_index(&state.db)
+}
+
+#[tauri::command]
+pub fn unload_memory_model(state: SharedState<'_>) -> Result<bool> {
+    Ok(state.memory.unload())
 }
 
 // ---------------------------------------------------------------- 撤销

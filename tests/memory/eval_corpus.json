@@ -1,0 +1,195 @@
+{
+  "version": 1,
+  "description": "星便签第二阶段合成中文评测语料：覆盖简称、近义表达、精确编号、同名不同事、时间条件与无关查询；全部为合成数据。",
+  "records": [
+    { "id": "n01", "kind": "note", "title": "", "body": "周四把高铁票和酒店发票交给财务", "day": "2026-12-03" },
+    { "id": "n02", "kind": "note", "title": "", "body": "准备年度人才工作总结：各部门数据、激励机制和会议纪要", "day": "2026-12-18" },
+    { "id": "n03", "kind": "note", "title": "", "body": "地下车库 B2-365 车位续租，物业费月底前缴", "day": "2026-11-20" },
+    { "id": "n04", "kind": "note", "title": "", "body": "驿站取件码 8362，下班顺路拿包裹", "day": "2026-12-08" },
+    { "id": "n05", "kind": "note", "title": "", "body": "合同编号 HT-2026-089 已寄给甲方，等盖章回传", "day": "2026-12-10" },
+    { "id": "n06", "kind": "note", "title": "", "body": "王磊确认办公椅报价单，12 把单价 399 元，供应商周五发货", "day": "2026-12-11" },
+    { "id": "n07", "kind": "note", "title": "", "body": "王磊周六篮球赛，下午三点体育馆集合", "day": "2026-12-12" },
+    { "id": "n08", "kind": "note", "title": "", "body": "年度体检预约在 2026-10-12 上午八点，空腹", "day": "2026-10-12" },
+    { "id": "n09", "kind": "note", "title": "", "body": "领取体检报告，复查血压，2026-12-20 下午", "day": "2026-12-20" },
+    { "id": "n10", "kind": "note", "title": "", "body": "每周四下午产品例会，同步版本节奏与风险项", "day": "2026-12-04" },
+    { "id": "n11", "kind": "note", "title": "", "body": "十一月发票整理：出租车票与办公用品票据交给财务", "day": "2026-11-28" },
+    { "id": "n12", "kind": "note", "title": "", "body": "张总确认年度合同框架条款，下周安排签署", "day": "2026-12-15" },
+    { "id": "n13", "kind": "note", "title": "", "body": "年度总结素材：各部门数据、激励机制与会议纪要归档", "day": "2026-12-19" },
+    { "id": "n14", "kind": "note", "title": "", "body": "机票行程：12 月 22 日航班 MU5101 上海虹桥机场出发", "day": "2026-12-16" },
+    { "id": "n15", "kind": "note", "title": "", "body": "产品培训课程安排，周五下午考试", "day": "2026-12-17" },
+    { "id": "n16", "kind": "note", "title": "", "body": "房租和水电物业费十二月账单", "day": "2026-12-01" },
+    { "id": "n17", "kind": "note", "title": "", "body": "孩子家长会，周五晚上七点学校礼堂", "day": "2026-12-09" },
+    { "id": "n18", "kind": "note", "title": "", "body": "超市购物清单：牛奶、鸡蛋、面包、猫粮", "day": "2026-12-07" },
+    { "id": "n19", "kind": "note", "title": "", "body": "会议室投影仪报修，设备维修师傅周三上门", "day": "2026-12-06" },
+    { "id": "n20", "kind": "note", "title": "", "body": "项目交付清单：样品签收与物流单号记录", "day": "2026-12-13" },
+    { "id": "i01", "kind": "item", "title": "提交差旅报销单并核对高铁票与酒店发票", "day": "2026-12-05" },
+    { "id": "i02", "kind": "item", "title": "给财务回复发票扫描件", "day": "2026-11-30" },
+    { "id": "i03", "kind": "item", "title": "确认办公椅报价单并通知供应商", "day": "2026-12-11" },
+    { "id": "i04", "kind": "item", "title": "体检报告复查预约", "day": "2026-12-20" },
+    { "id": "i05", "kind": "item", "title": "产品例会准备评审材料", "day": "2026-12-04" },
+    { "id": "i06", "kind": "item", "title": "合同盖章回传跟进", "day": "2026-12-12" },
+    { "id": "a01", "kind": "attachment", "title": "聊天截图", "ocrText": "财务：周四前把高铁票和酒店发票交过来报销", "day": "2026-12-03" },
+    { "id": "a02", "kind": "attachment", "title": "取件截图", "ocrText": "菜鸟驿站取件码 7741，请及时领取包裹", "day": "2026-12-08" },
+    { "id": "a03", "kind": "attachment", "title": "合同扫描件", "ocrText": "甲方盖章页扫描件，合同编号已核对", "day": "2026-12-10" },
+    { "id": "a04", "kind": "attachment", "title": "体检通知", "ocrText": "年度体检预约 2026-10-12 上午，地点门诊楼", "day": "2026-10-12" },
+    { "id": "a05", "kind": "attachment", "title": "车位通知", "ocrText": "地下车库车位月租缴费通知，物业代收", "day": "2026-11-20" }
+  ],
+  "queries": [
+    {
+      "id": "q01",
+      "category": "abbreviation",
+      "query": "年度人才总结",
+      "expectedIds": ["n02"],
+      "top3": true
+    },
+    {
+      "id": "q02",
+      "category": "abbreviation",
+      "query": "部门例会",
+      "expectedIds": ["n10", "i05"],
+      "top3": true
+    },
+    {
+      "id": "q03",
+      "category": "abbreviation",
+      "query": "年度总结",
+      "expectedIds": ["n13", "n02"],
+      "top3": true
+    },
+    {
+      "id": "q04",
+      "category": "paraphrase",
+      "query": "出差报销",
+      "expectedIds": ["n01", "i01", "a01"],
+      "top3": true
+    },
+    {
+      "id": "q05",
+      "category": "paraphrase",
+      "query": "停车位置",
+      "expectedIds": ["n03", "a05"],
+      "top3": true
+    },
+    {
+      "id": "q06",
+      "category": "paraphrase",
+      "query": "快递取件",
+      "expectedIds": ["n04", "a02"],
+      "top3": true
+    },
+    {
+      "id": "q07",
+      "category": "paraphrase",
+      "query": "合同签署进度",
+      "expectedIds": ["n05", "n12", "i06", "a03"],
+      "top3": true
+    },
+    {
+      "id": "q08",
+      "category": "exact_code",
+      "query": "HT-2026-089",
+      "expectedIds": ["n05"],
+      "top3": true,
+      "expectTop1": true
+    },
+    {
+      "id": "q09",
+      "category": "exact_code",
+      "query": "8362",
+      "expectedIds": ["n04"],
+      "top3": true,
+      "expectTop1": true
+    },
+    {
+      "id": "q10",
+      "category": "same_name",
+      "query": "王磊 报价",
+      "expectedIds": ["n06", "i03"],
+      "forbiddenIds": ["n07"],
+      "top3": true
+    },
+    {
+      "id": "q11",
+      "category": "same_name",
+      "query": "王磊 篮球",
+      "expectedIds": ["n07"],
+      "forbiddenIds": ["n06"],
+      "top3": true
+    },
+    {
+      "id": "q12",
+      "category": "same_name",
+      "query": "产品 培训",
+      "expectedIds": ["n15"],
+      "forbiddenIds": ["n10"],
+      "top3": true
+    },
+    {
+      "id": "q13",
+      "category": "time_condition",
+      "query": "体检",
+      "dateFrom": "2026-12-01",
+      "dateTo": "2026-12-31",
+      "expectedIds": ["n09", "i04"],
+      "forbiddenIds": ["n08", "a04"],
+      "top3": true
+    },
+    {
+      "id": "q14",
+      "category": "time_condition",
+      "query": "体检",
+      "dateFrom": "2026-10-01",
+      "dateTo": "2026-10-31",
+      "expectedIds": ["n08", "a04"],
+      "forbiddenIds": ["n09", "i04"],
+      "top3": true
+    },
+    {
+      "id": "q15",
+      "category": "time_condition",
+      "query": "发票",
+      "dateFrom": "2026-11-01",
+      "dateTo": "2026-11-30",
+      "expectedIds": ["n11", "i02"],
+      "forbiddenIds": ["n01", "a01"],
+      "top3": true
+    },
+    {
+      "id": "q16",
+      "category": "time_condition",
+      "query": "报价",
+      "sourceKinds": ["item"],
+      "expectedIds": ["i03"],
+      "forbiddenIds": ["n06"],
+      "top3": true
+    },
+    {
+      "id": "q17",
+      "category": "irrelevant",
+      "query": "量子纠缠实验数据",
+      "expectedIds": [],
+      "expectNoHits": true
+    },
+    {
+      "id": "q18",
+      "category": "irrelevant",
+      "query": "火星移民计划",
+      "expectedIds": [],
+      "expectNoHits": true
+    },
+    {
+      "id": "q19",
+      "category": "irrelevant",
+      "query": "钢琴考级曲目",
+      "expectedIds": [],
+      "expectNoHits": true
+    },
+    {
+      "id": "q20",
+      "category": "irrelevant",
+      "query": "南极企鹅迁徙路线",
+      "expectedIds": [],
+      "expectNoHits": true
+    }
+  ]
+}

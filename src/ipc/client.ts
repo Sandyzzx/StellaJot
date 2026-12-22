@@ -26,6 +26,8 @@ import type {
   ItemPatch,
   Job,
   LegacyCredentialStatus,
+  MemoryPackMirror,
+  MemoryStatus,
   Note,
   NotePatch,
   OcrApplyOutcome,
@@ -213,6 +215,19 @@ const tauriApi = {
   // 搜索
   search: (query: SearchQuery) => call<SearchResponse>("search", { query }),
   rebuildSearchIndex: () => call<number>("rebuild_search_index"),
+
+  // 本地记忆增强
+  getMemoryStatus: () => call<MemoryStatus>("get_memory_status"),
+  setMemoryEnabled: (operationId: string, enabled: boolean) =>
+    call<MemoryStatus>("set_memory_enabled", { operationId, enabled }),
+  importMemoryPack: (sourcePath: string) =>
+    call<MemoryStatus>("import_memory_pack", { sourcePath }),
+  downloadMemoryPack: (mirror?: MemoryPackMirror) =>
+    call<MemoryStatus>("download_memory_pack", { mirror }),
+  uninstallMemoryPack: (operationId: string) =>
+    call<MemoryStatus>("uninstall_memory_pack", { operationId }),
+  rebuildMemoryIndex: () => call<MemoryStatus>("rebuild_memory_index"),
+  unloadMemoryModel: () => call<boolean>("unload_memory_model"),
 
   // 撤销
   getBatchForOperation: (operationId: string) =>
