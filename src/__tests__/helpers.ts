@@ -171,6 +171,8 @@ export function makeMemoryStatus(overrides: Partial<MemoryStatus> = {}): MemoryS
     state: "unavailable",
     lastError: null,
     ocrBusy: false,
+    recommendEnabled: true,
+    inputHintEnabled: false,
     ...overrides,
   };
 }

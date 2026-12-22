@@ -21,6 +21,7 @@ import {
   type Draft,
   type Note,
   type NotePatch,
+  type RelatedRecord,
 } from "../ipc/types";
 import {
   clipboardImageName,
@@ -33,6 +34,7 @@ import {
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { defaultColorConfig, resolveColorDef, type ColorConfig } from "../lib/colors";
 import { ColorPicker } from "../components/ColorPicker";
+import { sortByTimeline, sourceKindLabel } from "../lib/memory";
 
 export interface NoteCardProps {
   noteId: string;
@@ -95,6 +97,8 @@ export function NoteCard({
   const [reading, setReading] = useState(false);
   const [hasDraft, setHasDraft] = useState(false);
   const [lastSavedOpId, setLastSavedOpId] = useState<string | null>(null);
+  const [relatedRecords, setRelatedRecords] = useState<RelatedRecord[]>([]);
+  const [relatedOpen, setRelatedOpen] = useState(false);
   const { toast, show, dismiss } = useToast(4000);
 
   const draftRef = useRef<Draft | null>(null);
@@ -158,6 +162,95 @@ export function NoteCard({
       // 附件刷新失败不覆盖正文
     }
   }, []);
+
+  // 查看便签时静默回捞相关记录：功能关闭/无结果/冲突态时留白，不抢焦点、不自动展开。
+  useEffect(() => {
+    setRelatedOpen(false);
+    if (!note || conflict) {
+      setRelatedRecords([]);
+      return undefined;
+    }
+    let alive = true;
+    const noteIdForRelated = note.id;
+    api
+      .getRelatedRecords("note", noteIdForRelated, 5)
+      .then((result) => {
+        if (!alive) return;
+        const items =
+          result && result.enabled && Array.isArray(result.items) ? result.items : [];
+        setRelatedRecords(items);
+      })
+      .catch(() => {
+        if (alive) setRelatedRecords([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [note?.id, note?.version, conflict]);
+
+  const dismissRelatedRecord = async (item: RelatedRecord) => {
+    const noteIdAtDismiss = activeIdRef.current;
+    try {
+      await api.dismissRelatedRecord(
+        newOperationId(),
+        "note",
+        noteIdAtDismiss,
+        item.sourceKind,
+        item.sourceId,
+      );
+      setRelatedRecords((previous) =>
+        previous.filter(
+          (entry) => !(entry.sourceKind === item.sourceKind && entry.sourceId === item.sourceId),
+        ),
+      );
+      show("已忽略该关联", {
+        tone: "success",
+        action: {
+          label: "撤销",
+          onClick: async () => {
+            try {
+              await api.restoreRelatedRecord(
+                newOperationId(),
+                "note",
+                noteIdAtDismiss,
+                item.sourceKind,
+                item.sourceId,
+              );
+              setRelatedRecords((previous) => {
+                const exists = previous.some(
+                  (entry) =>
+                    entry.sourceKind === item.sourceKind && entry.sourceId === item.sourceId,
+                );
+                return exists ? previous : [...previous, item];
+              });
+              dismiss();
+            } catch (err) {
+              dismiss();
+              show("撤销失败", { tone: "error", detail: errorText(err) });
+            }
+          },
+        },
+      });
+    } catch (err) {
+      show("忽略关联失败", { tone: "error", detail: errorText(err) });
+    }
+  };
+
+  const openRelatedRecord = async (item: RelatedRecord) => {
+    const targetNoteId = item.sourceKind === "note" ? item.sourceId : item.noteId;
+    if (!targetNoteId) {
+      show(`原文：${item.snippet || item.title}`, {
+        tone: "info",
+        detail: item.date ?? undefined,
+      });
+      return;
+    }
+    try {
+      await api.openNoteWindow(targetNoteId, false);
+    } catch (err) {
+      show("打开相关记录失败", { tone: "error", detail: errorText(err) });
+    }
+  };
 
   const deleting = useRef(false);
   const closedDeleted = useRef(false);
@@ -1270,6 +1363,60 @@ export function NoteCard({
       ) : null}
 
       <AttachmentStrip attachments={attachments} onRefresh={refreshAttachments} />
+
+      {!conflict && relatedRecords.length > 0 ? (
+        <section className="related-records" aria-label="相关记录">
+          <button
+            type="button"
+            className="related-toggle"
+            aria-expanded={relatedOpen}
+            onClick={() => setRelatedOpen((open) => !open)}
+          >
+            <span className="related-glyph" aria-hidden="true">
+              ◇
+            </span>
+            <span>相关记录 {relatedRecords.length} 条</span>
+            <span className="related-caret" aria-hidden="true">
+              {relatedOpen ? "⌄" : "›"}
+            </span>
+          </button>
+          {relatedOpen ? (
+            <ul className="related-list">
+              {sortByTimeline(relatedRecords).map((item) => (
+                <li
+                  key={`${item.sourceKind}:${item.sourceId}`}
+                  className="related-item"
+                  data-source-kind={item.sourceKind}
+                  data-source-id={item.sourceId}
+                >
+                  <button
+                    type="button"
+                    className="related-item-main"
+                    onClick={() => void openRelatedRecord(item)}
+                  >
+                    <span className="related-snippet">{item.snippet || item.title}</span>
+                    <span className="related-meta">
+                      <span className={`related-kind kind-${item.sourceKind}`}>
+                        {sourceKindLabel(item.sourceKind)}
+                      </span>
+                      <span className="related-date">{item.date ?? "未定日期"}</span>
+                      <span className="related-reason">{item.reason}</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="related-dismiss"
+                    title="不再显示这条关联"
+                    onClick={() => void dismissRelatedRecord(item)}
+                  >
+                    不相关
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
 
       {toast ? (
         <div className="toast-wrap">

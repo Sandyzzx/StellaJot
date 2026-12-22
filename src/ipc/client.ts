@@ -26,10 +26,13 @@ import type {
   ItemPatch,
   Job,
   LegacyCredentialStatus,
+  MemoryClustersResponse,
   MemoryPackMirror,
   MemoryStatus,
   Note,
   NotePatch,
+  RelatedRecord,
+  RelatedRecordsResponse,
   OcrApplyOutcome,
   OcrHealth,
   OcrJobOutcome,
@@ -228,6 +231,62 @@ const tauriApi = {
     call<MemoryStatus>("uninstall_memory_pack", { operationId }),
   rebuildMemoryIndex: () => call<MemoryStatus>("rebuild_memory_index"),
   unloadMemoryModel: () => call<boolean>("unload_memory_model"),
+
+  // 第三阶段：自然关联（查看回捞 / 停笔轻提示 / 主题脉络）
+  getRelatedRecords: (sourceKind: string, sourceId: string, limit?: number) =>
+    call<RelatedRecordsResponse>("get_related_records", {
+      sourceKind,
+      sourceId,
+      limit: limit ?? null,
+    }),
+  getInputRelatedHints: (text: string, excludeNoteId?: string, limit?: number) =>
+    call<RelatedRecord[]>("get_input_related_hints", {
+      text,
+      excludeNoteId: excludeNoteId ?? null,
+      limit: limit ?? null,
+    }),
+  dismissRelatedRecord: (
+    operationId: string,
+    sourceKind: string,
+    sourceId: string,
+    targetKind: string,
+    targetId: string,
+  ) =>
+    call<boolean>("dismiss_related_record", {
+      operationId,
+      sourceKind,
+      sourceId,
+      targetKind,
+      targetId,
+    }),
+  restoreRelatedRecord: (
+    operationId: string,
+    sourceKind: string,
+    sourceId: string,
+    targetKind: string,
+    targetId: string,
+  ) =>
+    call<boolean>("restore_related_record", {
+      operationId,
+      sourceKind,
+      sourceId,
+      targetKind,
+      targetId,
+    }),
+  listMemoryClusters: (limit?: number) =>
+    call<MemoryClustersResponse>("list_memory_clusters", { limit: limit ?? null }),
+  updateMemoryCluster: (
+    operationId: string,
+    clusterKey: string,
+    customTitle?: string,
+    muted?: boolean,
+  ) =>
+    call<boolean>("update_memory_cluster", {
+      operationId,
+      clusterKey,
+      customTitle: customTitle ?? null,
+      muted: muted ?? null,
+    }),
 
   // 撤销
   getBatchForOperation: (operationId: string) =>

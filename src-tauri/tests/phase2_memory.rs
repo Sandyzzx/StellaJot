@@ -65,7 +65,7 @@ fn v4_to_v5_migration_keeps_notes_items_attachments_and_drafts() {
     let db_path = data_dir.join("stellajot.db");
     let (note_id, item_id, attachment_id, draft_id, attachment_rel) = {
         let db = Database::open(&db_path, &data_dir).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 5);
+        assert_eq!(db.schema_version().unwrap(), 6);
         let store = AttachmentStore::new(&data_dir).unwrap();
         let note = create_note(&db, "v4-note", "升级前保存的便签正文", "2026-12-20");
         let item = db
@@ -105,13 +105,15 @@ fn v4_to_v5_migration_keeps_notes_items_attachments_and_drafts() {
                 },
             )
             .unwrap();
-        // 模拟旧版 v4 数据库：v5 仅新增可重建派生表与两条默认设置。
+        // 模拟旧版 v4 数据库：v5 仅新增可重建派生表与两条默认设置，v6 新增用户纠偏表与推荐开关。
         drop(db);
         let conn = Connection::open(&db_path).unwrap();
         conn.execute_batch(
             "DROP TABLE memory_vectors;
-             DELETE FROM schema_migrations WHERE version=5;
-             DELETE FROM settings WHERE key IN ('memory.enabled','memory.model_id');
+             DROP TABLE IF EXISTS memory_feedback;
+             DROP TABLE IF EXISTS memory_topic_overrides;
+             DELETE FROM schema_migrations WHERE version IN (5, 6);
+             DELETE FROM settings WHERE key IN ('memory.enabled','memory.model_id','memory.recommend_enabled','memory.input_hint_enabled');
              PRAGMA user_version=4;",
         )
         .unwrap();
@@ -129,7 +131,7 @@ fn v4_to_v5_migration_keeps_notes_items_attachments_and_drafts() {
     };
 
     let db = Database::open(&db_path, &data_dir).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 5);
+    assert_eq!(db.schema_version().unwrap(), 6);
     let conn = Connection::open(&db_path).unwrap();
     let table: i64 = conn
         .query_row(
@@ -674,7 +676,7 @@ fn backup_excludes_vectors_and_restore_rebuilds_lexical_and_hybrid() {
 
     let restore_dir = dir.path().join("restored");
     let report = Database::restore_backup(&backup.backup_dir, &restore_dir).unwrap();
-    assert_eq!(report.schema_version, 5);
+    assert_eq!(report.schema_version, 6);
     let restored = Database::open(restore_dir.join("stellajot.db"), &restore_dir).unwrap();
     assert_eq!(vector_count(&restored), 0);
     assert_eq!(

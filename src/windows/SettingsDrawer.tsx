@@ -240,7 +240,7 @@ export function SettingsDrawer({
 
   if (!open) return null;
 
-  const updateSetting = async (key: string, value: unknown) => {
+  const updateSetting = async (key: string, value: unknown): Promise<boolean> => {
     setError(null);
     setStatus(null);
     try {
@@ -251,8 +251,10 @@ export function SettingsDrawer({
         return next;
       });
       setStatus(`已更新设置：${key}`);
+      return true;
     } catch (err) {
       setError(`保存设置失败：${errorText(err)}`);
+      return false;
     }
   };
 
@@ -532,7 +534,16 @@ export function SettingsDrawer({
       setMemoryStatus(next);
       setMemoryNote(describe(next));
       setMap((previous) => {
-        const merged = { ...previous, "memory.enabled": next.enabled };
+        const merged = {
+          ...previous,
+          "memory.enabled": next.enabled,
+          ...(typeof next.recommendEnabled === "boolean"
+            ? { "memory.recommend_enabled": next.recommendEnabled }
+            : {}),
+          ...(typeof next.inputHintEnabled === "boolean"
+            ? { "memory.input_hint_enabled": next.inputHintEnabled }
+            : {}),
+        };
         onSettingsChanged?.(toEntries(merged));
         return merged;
       });
@@ -599,6 +610,17 @@ export function SettingsDrawer({
       () => "已卸载本地记忆增强包并清空向量缓存；便签、附件与基础检索索引未受影响。",
     );
 
+  const updateMemoryToggle = async (
+    field: "recommendEnabled" | "inputHintEnabled",
+    key: string,
+    value: boolean,
+  ) => {
+    const ok = await updateSetting(key, value);
+    if (ok) {
+      setMemoryStatus((previous) => (previous ? { ...previous, [field]: value } : previous));
+    }
+  };
+
   const idleSetting = map["app.idle_collapse_sec"];
   const idleValue =
     idleSetting === "instant"
@@ -619,6 +641,16 @@ export function SettingsDrawer({
       : map["window.appearance"] === "dark"
         ? "dusk"
         : "starry";
+  const recommendSettingValue = map["memory.recommend_enabled"];
+  const recommendEnabled =
+    typeof recommendSettingValue === "boolean"
+      ? recommendSettingValue
+      : memoryStatus?.recommendEnabled ?? true;
+  const inputHintSettingValue = map["memory.input_hint_enabled"];
+  const inputHintEnabled =
+    typeof inputHintSettingValue === "boolean"
+      ? inputHintSettingValue
+      : memoryStatus?.inputHintEnabled ?? false;
 
   return (
     <div className="drawer-backdrop" role="presentation" onClick={onClose}>
@@ -1086,6 +1118,42 @@ export function SettingsDrawer({
                   />
                   <span>启用语义检索（关闭后自动回退关键词检索）</span>
                 </label>
+                <label className="check-row memory-assoc-toggle">
+                  <input
+                    type="checkbox"
+                    aria-label="查看便签时显示相关记录与脉络"
+                    checked={recommendEnabled}
+                    disabled={memoryBusy || !memoryStatus.enabled}
+                    onChange={(event) =>
+                      void updateMemoryToggle(
+                        "recommendEnabled",
+                        "memory.recommend_enabled",
+                        event.target.checked,
+                      )
+                    }
+                  />
+                  <span>查看便签时显示相关记录与脉络</span>
+                </label>
+                <p className="field-hint">
+                  关闭后不再自动展示相关记录与主题脉络，主动混合检索仍正常使用。
+                </p>
+                <label className="check-row memory-assoc-toggle">
+                  <input
+                    type="checkbox"
+                    aria-label="停笔时在输入框下方轻提示相关记录（试用）"
+                    checked={inputHintEnabled}
+                    disabled={memoryBusy || !memoryStatus.enabled || !recommendEnabled}
+                    onChange={(event) =>
+                      void updateMemoryToggle(
+                        "inputHintEnabled",
+                        "memory.input_hint_enabled",
+                        event.target.checked,
+                      )
+                    }
+                  />
+                  <span>停笔时在输入框下方轻提示相关记录（试用）</span>
+                </label>
+                <p className="field-hint">停笔后安静提示，不抢焦点、不改变回车保存。</p>
                 <dl className="health-grid memory-status-grid" aria-label="本地记忆增强状态">
                   <dt>模型</dt>
                   <dd>

@@ -64,7 +64,8 @@ impl Database {
 
         // 运行中/排队中的作业不进入备份；可重建的向量索引同样剔除，
         // 保证备份轻量、换机恢复不依赖模型，恢复后由后台按需重建。
-        // API Key 从未写入 settings，只保存引用。
+        // 用户明确选择（memory_feedback）与主题改名/隐藏（memory_topic_overrides）
+        // 属于用户数据，完整保留；API Key 从未写入 settings，只保存引用。
         {
             let destination = Connection::open(&db_file)?;
             destination.execute(

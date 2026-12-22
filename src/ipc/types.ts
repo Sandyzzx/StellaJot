@@ -588,6 +588,59 @@ export interface MemoryStatus {
   state: string;
   lastError: string | null;
   ocrBusy: boolean;
+  /** 查看便签时是否展示相关记录与主题脉络（独立于主动语义检索）。 */
+  recommendEnabled: boolean;
+  /** 停笔输入框下方轻提示试用开关（默认关闭）。 */
+  inputHintEnabled: boolean;
+}
+
+export type AssociationKind = "note" | "item" | "attachment";
+
+/** 第三阶段：相关记录 / 停笔输入轻提示返回条目（与 Rust RelatedRecord 严格对齐）。 */
+export interface RelatedRecord {
+  sourceKind: AssociationKind | string;
+  sourceId: string;
+  noteId: string | null;
+  title: string;
+  snippet: string;
+  date: string | null;
+  sourceVersion: number;
+  similarity: number;
+  reason: string;
+}
+
+export interface RelatedRecordsResponse {
+  enabled: boolean;
+  items: RelatedRecord[];
+}
+
+export interface MemoryTimelineEntry {
+  sourceKind: AssociationKind | string;
+  sourceId: string;
+  noteId: string | null;
+  title: string;
+  snippet: string;
+  date: string | null;
+  createdAt: number;
+  /** 待办状态 open / done / archived；便签与附件为 null。 */
+  status: string | null;
+}
+
+export interface MemoryCluster {
+  clusterKey: string;
+  title: string;
+  recordCount: number;
+  todoCount: number;
+  firstDate: string | null;
+  latestDate: string | null;
+  latestUpdatedAt: number;
+  timeline: MemoryTimelineEntry[];
+}
+
+export interface MemoryClustersResponse {
+  enabled: boolean;
+  clusters: MemoryCluster[];
+  mutedCount: number;
 }
 
 export interface Bootstrap {

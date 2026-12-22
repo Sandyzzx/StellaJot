@@ -1,6 +1,8 @@
+pub mod cluster;
 pub mod embedder;
 pub mod hybrid;
 pub mod pack;
+pub mod related;
 pub mod tokenizer;
 
 use std::path::{Path, PathBuf};
@@ -19,6 +21,8 @@ use crate::storage::{read_setting_bool, Database};
 use crate::util::sha256_hex;
 
 pub const MEMORY_ENABLED_KEY: &str = "memory.enabled";
+pub const MEMORY_RECOMMEND_ENABLED_KEY: &str = "memory.recommend_enabled";
+pub const MEMORY_INPUT_HINT_ENABLED_KEY: &str = "memory.input_hint_enabled";
 pub const MEMORY_MODEL_ID_KEY: &str = "memory.model_id";
 pub const IDLE_UNLOAD: Duration = Duration::from_secs(300);
 const INDEX_BATCH_SIZE: i64 = 8;
@@ -45,6 +49,10 @@ pub struct MemoryStatus {
     pub state: String,
     pub last_error: Option<String>,
     pub ocr_busy: bool,
+    /// 查看便签时是否自动展示相关记录与主题脉络（独立于主动语义检索）。
+    pub recommend_enabled: bool,
+    /// 停笔输入框下方轻提示试用开关（默认关闭，受 recommend_enabled 约束）。
+    pub input_hint_enabled: bool,
 }
 
 /// 本地记忆增强服务：可选增强包管理、低优先级后台增量索引与查询向量编码。
@@ -114,8 +122,41 @@ impl MemoryService {
         self.has_override() || pack::pack_installed(&self.data_dir)
     }
 
+    /// 供自然关联引擎判断增强包是否可用（包括测试覆盖引擎）。
+    pub(crate) fn pack_installed(&self) -> bool {
+        self.installed()
+    }
+
     fn enabled_in_db(&self, db: &Database) -> Result<bool> {
         db.with_conn(|conn| read_setting_bool(conn, MEMORY_ENABLED_KEY, false))
+    }
+
+    pub(crate) fn recommend_enabled(&self, db: &Database) -> Result<bool> {
+        db.with_conn(|conn| read_setting_bool(conn, MEMORY_RECOMMEND_ENABLED_KEY, true))
+    }
+
+    pub(crate) fn input_hint_enabled(&self, db: &Database) -> Result<bool> {
+        db.with_conn(|conn| read_setting_bool(conn, MEMORY_INPUT_HINT_ENABLED_KEY, false))
+    }
+
+    /// 当前有效模型的标识与维度：优先测试覆盖引擎，其次本地增强包，最后读取设置。
+    pub(crate) fn model_identity(&self, db: &Database) -> Result<(String, usize)> {
+        if let Some(embedder) = self
+            .override_embedder
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            return Ok((embedder.model_id().to_string(), embedder.dim()));
+        }
+        if let Some(info) = pack::read_pack_info(&self.data_dir) {
+            return Ok((info.meta.model_id, info.meta.dim));
+        }
+        let model_id = db
+            .get_setting_json(MEMORY_MODEL_ID_KEY)?
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| BGE_MODEL_ID.to_string());
+        Ok((model_id, BGE_DIM))
     }
 
     fn is_ocr_busy(&self) -> bool {
@@ -320,6 +361,9 @@ impl MemoryService {
 
     pub fn status(&self, db: &Database) -> Result<MemoryStatus> {
         let enabled = self.enabled_in_db(db)?;
+        let recommend_enabled = self.recommend_enabled(db)?;
+        let input_hint_enabled = self.input_hint_enabled(db)?;
+        let (model_id, dim) = self.model_identity(db)?;
         let info = pack::read_pack_info(&self.data_dir);
         let override_embedder = self
             .override_embedder
@@ -327,15 +371,6 @@ impl MemoryService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let installed = info.is_some() || override_embedder.is_some();
-        let model_id = if let Some(embedder) = &override_embedder {
-            embedder.model_id().to_string()
-        } else if let Some(info) = &info {
-            info.meta.model_id.clone()
-        } else {
-            db.get_setting_json(MEMORY_MODEL_ID_KEY)?
-                .and_then(|value| value.as_str().map(str::to_string))
-                .unwrap_or_else(|| BGE_MODEL_ID.to_string())
-        };
         let model_name = if override_embedder.is_some() {
             "MockSemanticEmbedder（测试）".to_string()
         } else {
@@ -343,11 +378,6 @@ impl MemoryService {
                 .map(|pack| pack.meta.model_name.clone())
                 .unwrap_or_else(|| pack::PACK_MODEL_NAME.to_string())
         };
-        let dim = override_embedder
-            .as_ref()
-            .map(|embedder| embedder.dim())
-            .or_else(|| info.as_ref().map(|pack| pack.meta.dim))
-            .unwrap_or(BGE_DIM);
         let (total, indexed) = self.index_counts(db, &model_id, dim)?;
         let pending = (total - indexed).max(0);
         let indexing = self.indexing.load(Ordering::SeqCst);
@@ -394,6 +424,8 @@ impl MemoryService {
                 .ok()
                 .and_then(|guard| guard.clone()),
             ocr_busy: self.is_ocr_busy(),
+            recommend_enabled,
+            input_hint_enabled,
         })
     }
 
@@ -488,6 +520,7 @@ impl MemoryService {
             }
         }
         db.with_tx(|tx| {
+            // 仅清理可重建向量；用户纠偏（memory_feedback）与主题覆盖（memory_topic_overrides）必须保留。
             tx.execute("DELETE FROM memory_vectors", [])?;
             Ok(())
         })?;
@@ -498,6 +531,7 @@ impl MemoryService {
 
     pub fn rebuild_index(&self, db: &Database) -> Result<MemoryStatus> {
         db.with_tx(|tx| {
+            // 重建向量索引不丢弃用户已忽略的关联与自定义主题名/隐藏选择。
             tx.execute("DELETE FROM memory_vectors", [])?;
             Ok(())
         })?;

@@ -25,6 +25,7 @@ import {
   type Note,
   type ParseResult,
   type ParsedCandidate,
+  type RelatedRecord,
   type SaveDraftInput,
 } from "../ipc/types";
 import {
@@ -49,6 +50,7 @@ import { detectTypedCommand } from "../lib/commands";
 import { NONE_COLOR, defaultColorConfig, type ColorConfig } from "../lib/colors";
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { clearEmergencyDraft, loadEmergencyDraft, saveEmergencyDraft } from "../lib/emergencyDraft";
+import { sourceKindLabel } from "../lib/memory";
 import { toolbarDensity, useElementWidth } from "../lib/useContainerWidth";
 
 export interface QuickBarProps {
@@ -71,6 +73,10 @@ export interface QuickBarProps {
   /** 草稿刷盘成功/失败时通知外层清理或保留「草稿未保存」提示。 */
   onDraftStatusChange?: (savedOk: boolean) => void;
   cardFeedback?: { message: string; undo: () => void | Promise<void> };
+  /** 停笔输入框下方轻提示试用开关（默认关闭；受推荐开关与增强包状态约束）。 */
+  inputHintEnabled?: boolean;
+  /** 点击轻提示条目时回跳原文；未提供时默认打开宿主便签窗口。 */
+  onOpenRelated?: (record: RelatedRecord) => void;
 }
 
 interface DraftAttachmentView {
@@ -196,6 +202,8 @@ export function QuickBar({
   onTextPresenceChange,
   onDraftStatusChange,
   cardFeedback,
+  inputHintEnabled = false,
+  onOpenRelated,
 }: QuickBarProps) {
   const colors = colorConfig ?? defaultColorConfig();
   const initialDay = defaultDay === null ? "" : defaultDay ?? todayIso();
@@ -231,6 +239,9 @@ export function QuickBar({
   const [error, setError] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [composeTick, setComposeTick] = useState(0);
+  const [inputHints, setInputHints] = useState<RelatedRecord[]>([]);
+  const [hintsExpanded, setHintsExpanded] = useState(false);
+  const [hintsDismissedFor, setHintsDismissedFor] = useState<string | null>(null);
   const { toast, show, dismiss } = useToast(4000);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -291,6 +302,7 @@ export function QuickBar({
   const hydratedRef = useRef(false);
   const onHiddenRef = useRef(onHidden);
   const onSavedRef = useRef(onSaved);
+  const onOpenRelatedRef = useRef(onOpenRelated);
   const embeddedRef = useRef(embedded);
   const defaultDayRef = useRef(defaultDay);
   const todoRef = useRef(false);
@@ -311,6 +323,7 @@ export function QuickBar({
   onDraftStatusChangeRef.current = onDraftStatusChange;
   onHiddenRef.current = onHidden;
   onSavedRef.current = onSaved;
+  onOpenRelatedRef.current = onOpenRelated;
   embeddedRef.current = embedded;
   defaultDayRef.current = defaultDay;
   hydratedRef.current = hydrated;
@@ -770,6 +783,9 @@ export function QuickBar({
       setError(null);
       setSavedFeedback(null);
       setInsertUndo(null);
+      setInputHints([]);
+      setHintsExpanded(false);
+      setHintsDismissedFor(null);
       lastSavedRef.current = null;
     },
     [clearTimers],
@@ -1059,6 +1075,72 @@ export function QuickBar({
     };
   }, [text]);
 
+  // 停笔 600ms 轻提示：仅开启试用开关、非输入法组合态且去空白长度 >= 4 时静默请求；
+  // 有命中时只在工具行下方追加单行可忽略提示，绝不抢焦点、不改动正文与回车行为。
+  useEffect(() => {
+    if (!inputHintEnabled) {
+      setInputHints((previous) => (previous.length ? [] : previous));
+      setHintsExpanded((previous) => (previous ? false : previous));
+      setHintsDismissedFor((previous) => (previous === null ? previous : null));
+      return undefined;
+    }
+    const value = text.trim();
+    if (value.length < 4 || composingRef.current) {
+      setInputHints((previous) => (previous.length ? [] : previous));
+      setHintsExpanded((previous) => (previous ? false : previous));
+      return undefined;
+    }
+    if (hintsDismissedFor === value) return undefined;
+    // 正文变化后先收起旧提示，等停笔 600ms 再静默请求，避免显示上一稿的关联。
+    setInputHints((previous) => (previous.length ? [] : previous));
+    setHintsExpanded((previous) => (previous ? false : previous));
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      if (composingRef.current) return;
+      api
+        .getInputRelatedHints(value, undefined, 3)
+        .then((list) => {
+          if (!alive || composingRef.current) return;
+          if (textRef.current.trim() !== value) return;
+          setInputHints(Array.isArray(list) ? list : []);
+          setHintsExpanded(false);
+        })
+        .catch(() => {
+          if (alive) {
+            setInputHints((previous) => (previous.length ? [] : previous));
+            setHintsExpanded((previous) => (previous ? false : previous));
+          }
+        });
+    }, 600);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [text, inputHintEnabled, composeTick, hintsDismissedFor]);
+
+  const openInputHint = useCallback(
+    async (item: RelatedRecord) => {
+      if (onOpenRelatedRef.current) {
+        onOpenRelatedRef.current(item);
+        return;
+      }
+      const targetNoteId = item.sourceKind === "note" ? item.sourceId : item.noteId;
+      if (!targetNoteId) {
+        show(`原文：${item.snippet || item.title}`, {
+          tone: "info",
+          detail: item.date ?? undefined,
+        });
+        return;
+      }
+      try {
+        await api.openNoteWindow(targetNoteId, false);
+      } catch (err) {
+        show("打开相关记录失败", { tone: "error", detail: errorText(err) });
+      }
+    },
+    [show],
+  );
+
   const insertTextAtCursor = useCallback((insertion: string) => {
     dismissSavedFeedback();
     const current = textRef.current;
@@ -1290,6 +1372,9 @@ export function QuickBar({
       return;
     }
     if (!composing) lastCheckedValueRef.current = value;
+    if (hintsDismissedFor !== null && value.trim() !== hintsDismissedFor) {
+      setHintsDismissedFor(null);
+    }
     textRef.current = value;
     setText(value);
     lastCursorRef.current = {
@@ -1304,6 +1389,8 @@ export function QuickBar({
   const handleCompositionStart = () => {
     composingRef.current = true;
     compositionStartValueRef.current = textRef.current;
+    setInputHints([]);
+    setHintsExpanded(false);
     dismissTransientFeedback();
     startComposingDefer();
     clearTimers();
@@ -2253,6 +2340,63 @@ export function QuickBar({
             {submitButton}
           </div>
         </div>
+        {inputHintEnabled && inputHints.length > 0 && text.trim().length >= 4 ? (
+          <div className="input-hints" aria-label="相关记录轻提示">
+            <div className="input-hint-bar">
+              <button
+                type="button"
+                className="input-hint-toggle"
+                aria-expanded={hintsExpanded}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setHintsExpanded((open) => !open)}
+              >
+                ◇ 找到 {inputHints.length} 条相关记录 {hintsExpanded ? "收起" : "展开"}
+              </button>
+              <button
+                type="button"
+                className="input-hint-close"
+                aria-label="关闭相关记录提示"
+                title="关闭提示"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setInputHints([]);
+                  setHintsExpanded(false);
+                  setHintsDismissedFor(textRef.current.trim());
+                }}
+              >
+                ×
+              </button>
+            </div>
+            {hintsExpanded ? (
+              <ul className="input-hint-list">
+                {inputHints.map((item) => (
+                  <li
+                    key={`${item.sourceKind}:${item.sourceId}`}
+                    className="input-hint-item"
+                    data-source-kind={item.sourceKind}
+                    data-source-id={item.sourceId}
+                  >
+                    <button
+                      type="button"
+                      className="input-hint-main"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => void openInputHint(item)}
+                    >
+                      <span className="related-snippet">{item.snippet || item.title}</span>
+                      <span className="related-meta">
+                        <span className={`related-kind kind-${item.sourceKind}`}>
+                          {sourceKindLabel(item.sourceKind)}
+                        </span>
+                        <span className="related-date">{item.date ?? "未定日期"}</span>
+                        <span className="related-reason">{item.reason}</span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
         {todoPanel}
         {todoToolActive && quickPastHints.length > 0 ? (
           <div className="reminder-past-hints">

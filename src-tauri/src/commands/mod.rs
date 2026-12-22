@@ -7,6 +7,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::autostart::{self, AutostartStatus};
 use crate::credentials::LegacyCredentialStatus;
 use crate::error::{ApiError, Result};
+use crate::memory::cluster::MemoryClustersResponse;
+use crate::memory::related::{RelatedRecord, RelatedRecordsResponse};
 use crate::memory::MemoryStatus;
 use crate::ocr::OcrHealth;
 use crate::schedule::{parse_time_text, ParseResult};
@@ -741,6 +743,103 @@ pub fn rebuild_memory_index(state: SharedState<'_>) -> Result<MemoryStatus> {
 #[tauri::command]
 pub fn unload_memory_model(state: SharedState<'_>) -> Result<bool> {
     Ok(state.memory.unload())
+}
+
+// ---------------------------------------------------------------- 第三阶段：自然关联、输入轻提示与主题脉络
+
+#[tauri::command]
+pub fn get_related_records(
+    state: SharedState<'_>,
+    source_kind: String,
+    source_id: String,
+    limit: Option<i64>,
+) -> Result<RelatedRecordsResponse> {
+    crate::memory::related::get_related_records(
+        &state.db,
+        &state.memory,
+        &source_kind,
+        &source_id,
+        limit,
+    )
+}
+
+#[tauri::command]
+pub fn get_input_related_hints(
+    state: SharedState<'_>,
+    text: String,
+    exclude_note_id: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<RelatedRecord>> {
+    crate::memory::related::get_input_related_hints(
+        &state.db,
+        &state.memory,
+        &text,
+        exclude_note_id.as_deref(),
+        limit,
+    )
+}
+
+#[tauri::command]
+pub fn dismiss_related_record(
+    state: SharedState<'_>,
+    operation_id: String,
+    source_kind: String,
+    source_id: String,
+    target_kind: String,
+    target_id: String,
+) -> Result<bool> {
+    crate::memory::related::dismiss_related_record(
+        &state.db,
+        &operation_id,
+        &source_kind,
+        &source_id,
+        &target_kind,
+        &target_id,
+    )
+}
+
+#[tauri::command]
+pub fn restore_related_record(
+    state: SharedState<'_>,
+    operation_id: String,
+    source_kind: String,
+    source_id: String,
+    target_kind: String,
+    target_id: String,
+) -> Result<bool> {
+    crate::memory::related::restore_related_record(
+        &state.db,
+        &operation_id,
+        &source_kind,
+        &source_id,
+        &target_kind,
+        &target_id,
+    )
+}
+
+#[tauri::command]
+pub fn list_memory_clusters(
+    state: SharedState<'_>,
+    limit: Option<i64>,
+) -> Result<MemoryClustersResponse> {
+    crate::memory::cluster::list_memory_clusters(&state.db, &state.memory, limit)
+}
+
+#[tauri::command]
+pub fn update_memory_cluster(
+    state: SharedState<'_>,
+    operation_id: String,
+    cluster_key: String,
+    custom_title: Option<String>,
+    muted: Option<bool>,
+) -> Result<bool> {
+    crate::memory::cluster::update_memory_cluster(
+        &state.db,
+        &operation_id,
+        &cluster_key,
+        custom_title,
+        muted,
+    )
 }
 
 // ---------------------------------------------------------------- 撤销

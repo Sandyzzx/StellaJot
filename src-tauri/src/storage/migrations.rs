@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 5;
+pub const LATEST_SCHEMA_VERSION: i64 = 6;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -57,6 +57,9 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     // 第二阶段：可选本地记忆增强（默认关闭；安装增强包后由用户显式启用）
     ("memory.enabled", "false"),
     ("memory.model_id", "\"bge-small-zh-v1.5-int8\""),
+    // 第三阶段：被动推荐与停笔轻提示独立于主动检索 memory.enabled 控制
+    ("memory.recommend_enabled", "true"),
+    ("memory.input_hint_enabled", "false"),
 ];
 
 pub const MAIN_TABLES: &[&str] = &[
@@ -72,6 +75,8 @@ pub const MAIN_TABLES: &[&str] = &[
     "search_docs",
     "search_fts",
     "reminder_events",
+    "memory_feedback",
+    "memory_topic_overrides",
 ];
 
 const MIGRATION_V1: &str = r#"
@@ -190,6 +195,29 @@ CREATE TABLE IF NOT EXISTS memory_vectors (
   PRIMARY KEY(source_kind, source_id)
 );
 CREATE INDEX IF NOT EXISTS memory_vectors_model ON memory_vectors(model_id);
+"#;
+
+/// v6：用户明确选择（忽略 / 固定关联、主题改名与隐藏）属于用户数据，
+/// 不属于可重建派生数据，备份与恢复必须完整保留。
+const MIGRATION_V6: &str = r#"
+CREATE TABLE IF NOT EXISTS memory_feedback (
+  source_kind TEXT NOT NULL CHECK(source_kind IN ('note','item','attachment')),
+  source_id TEXT NOT NULL,
+  target_kind TEXT NOT NULL CHECK(target_kind IN ('note','item','attachment')),
+  target_id TEXT NOT NULL,
+  relation TEXT NOT NULL CHECK(relation IN ('dismissed','pinned')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(source_kind, source_id, target_kind, target_id)
+);
+CREATE INDEX IF NOT EXISTS memory_feedback_source ON memory_feedback(source_kind, source_id, relation);
+
+CREATE TABLE IF NOT EXISTS memory_topic_overrides (
+  cluster_key TEXT PRIMARY KEY NOT NULL,
+  custom_title TEXT,
+  muted INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
 "#;
 
 fn now_ms() -> i64 {
@@ -319,6 +347,17 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             params![now_ms()],
         )?;
         tx.pragma_update(None, "user_version", 5)?;
+        tx.commit()?;
+    }
+
+    if current < 6 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V6)?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(6, ?1, '第三阶段：用户纠偏 memory_feedback 与主题改名/隐藏 memory_topic_overrides，及独立推荐/轻提示开关')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 6)?;
         tx.commit()?;
     }
 

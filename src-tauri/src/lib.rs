@@ -744,6 +744,13 @@ pub fn run() {
             commands::uninstall_memory_pack,
             commands::rebuild_memory_index,
             commands::unload_memory_model,
+            // 第三阶段：自然关联（查看回捞 / 停笔轻提示 / 本地主题聚类与事项时间线）
+            commands::get_related_records,
+            commands::get_input_related_hints,
+            commands::dismiss_related_record,
+            commands::restore_related_record,
+            commands::list_memory_clusters,
+            commands::update_memory_cluster,
         ])
         .build(tauri::generate_context!())
         .expect("构建 StellaJot 失败")

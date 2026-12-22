@@ -23,6 +23,9 @@ import {
   type DueReminder,
   type Item,
   type ItemPatch,
+  type MemoryCluster,
+  type MemoryStatus,
+  type MemoryTimelineEntry,
   type Note,
   type ReminderView,
   type SearchHit,
@@ -63,12 +66,15 @@ import {
 import { QuickBar } from "./QuickBar";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { ReminderPicker, type ReminderPickerValue } from "../components/ReminderPicker";
+import { resolveMemoryFlags, sourceKindLabel } from "../lib/memory";
 
 export interface MainDockProps {
   reduceMotion?: boolean;
   initialDay?: string;
   /** A.3c「完成音效」：默认关闭，独立于提醒音效；减少动效时声音仍遵循此开关。 */
   completionSoundEnabled?: boolean;
+  /** 停笔输入轻提示生效标志（来自设置 memory.enabled && recommend && input_hint，默认 false）。 */
+  inputHintEnabled?: boolean;
   onSettingsChanged?: (entries: SettingEntry[]) => void;
 }
 
@@ -369,11 +375,20 @@ export function MainDock({
   reduceMotion = false,
   initialDay,
   completionSoundEnabled = false,
+  inputHintEnabled: inputHintEnabledProp,
   onSettingsChanged,
 }: MainDockProps) {
   const [today, setToday] = useState(() => todayIso());
   const [selectedDay, setSelectedDay] = useState(() => initialDay ?? todayIso());
   const [viewMode, setViewMode] = useState<ViewMode>("main");
+  const [homeView, setHomeView] = useState<"schedule" | "topics">("schedule");
+  const [memoryStatus, setMemoryStatus] = useState<MemoryStatus | null>(null);
+  const [clusters, setClusters] = useState<MemoryCluster[]>([]);
+  const [clustersLoading, setClustersLoading] = useState(false);
+  const [mutedCount, setMutedCount] = useState(0);
+  const [expandedClusterKeys, setExpandedClusterKeys] = useState<Set<string>>(() => new Set());
+  const [renamingClusterKey, setRenamingClusterKey] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [draftList, setDraftList] = useState<Draft[]>([]);
@@ -452,6 +467,7 @@ export function MainDock({
   const celebratingRef = useRef(false);
   const completionSoundRef = useRef(completionSoundEnabled);
   completionSoundRef.current = completionSoundEnabled;
+  const clustersRequestSeq = useRef(0);
   const lastCompletionSoundAtRef = useRef(0);
   const seenCompletionOpsRef = useRef<Set<string>>(new Set());
   const selectedDayRef = useRef(selectedDay);
@@ -463,6 +479,14 @@ export function MainDock({
     allDone: false,
     selectedDay,
   });
+
+  const memoryFlags = useMemo(() => resolveMemoryFlags(settingsEntries), [settingsEntries]);
+  const topicsAvailable = Boolean(
+    memoryStatus?.installed && memoryFlags.enabled && memoryFlags.recommendEnabled,
+  );
+  const derivedInputHintEnabled =
+    memoryFlags.enabled && memoryFlags.recommendEnabled && memoryFlags.inputHintEnabled;
+  const effectiveInputHintEnabled = inputHintEnabledProp ?? derivedInputHintEnabled;
 
   const markBusy = useCallback((key: string, busy: boolean) => {
     const next = new Set(busyKeysRef.current);
@@ -988,12 +1012,17 @@ export function MainDock({
       return;
     }
     const undoable = toast.tone === "success" && toast.action?.label === "撤销";
-    if (viewMode === "main" && undoable && !composerHasTextRef.current) {
+    if (
+      viewMode === "main" &&
+      homeView === "schedule" &&
+      undoable &&
+      !composerHasTextRef.current
+    ) {
       setToastConsumedId(toast.id);
     } else {
       setToastConsumedId(null);
     }
-  }, [toast, viewMode]);
+  }, [toast, viewMode, homeView]);
 
   const requestSeq = useRef(0);
   const exporting = useRef(false);
@@ -1049,6 +1078,36 @@ export function MainDock({
     }
   }, []);
 
+  const refreshMemoryStatus = useCallback(async () => {
+    try {
+      const status = await api.getMemoryStatus();
+      if (aliveRef.current && status) setMemoryStatus(status);
+    } catch {
+      if (aliveRef.current) setMemoryStatus(null);
+    }
+  }, []);
+
+  const loadClusters = useCallback(async () => {
+    const seq = ++clustersRequestSeq.current;
+    setClustersLoading(true);
+    try {
+      const response = await api.listMemoryClusters();
+      if (!aliveRef.current || seq !== clustersRequestSeq.current) return;
+      setClusters(response && Array.isArray(response.clusters) ? response.clusters : []);
+      setMutedCount(
+        response && typeof response.mutedCount === "number" ? response.mutedCount : 0,
+      );
+    } catch (err) {
+      if (!aliveRef.current || seq !== clustersRequestSeq.current) return;
+      setClusters([]);
+      setMutedCount(0);
+    } finally {
+      if (aliveRef.current && seq === clustersRequestSeq.current) {
+        setClustersLoading(false);
+      }
+    }
+  }, []);
+
   const refresh = useCallback(
     async (
       silent = false,
@@ -1057,6 +1116,7 @@ export function MainDock({
       const dayAtFetch = selectedDay;
       void refreshSettings();
       void refreshDrafts();
+      void refreshMemoryStatus();
       try {
         const [noteList, itemList, view, exactDay] = await Promise.all([
           api.listNotes(500, 0, true),
@@ -1087,12 +1147,24 @@ export function MainDock({
         if (aliveRef.current) setLoading(false);
       }
     },
-    [refreshDrafts, refreshSettings, selectedDay],
+    [refreshDrafts, refreshMemoryStatus, refreshSettings, selectedDay],
   );
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!topicsAvailable) {
+      setHomeView((current) => (current === "topics" ? "schedule" : current));
+      return;
+    }
+  }, [topicsAvailable]);
+
+  useEffect(() => {
+    if (!topicsAvailable || homeView !== "topics") return;
+    void loadClusters();
+  }, [topicsAvailable, homeView, loadClusters, notes, items]);
 
   const refreshUnhandled = useCallback(async () => {
     try {
@@ -1651,6 +1723,7 @@ export function MainDock({
       const note = await api.getNote(noteId);
       if (note.day && note.day !== selectedDay) setSelectedDay(note.day);
       setViewMode("main");
+      setHomeView("schedule");
       openEditor(note);
     } catch (err) {
       show("打开便签失败", { tone: "error", detail: errorText(err) });
@@ -2303,6 +2376,233 @@ export function MainDock({
     />
   );
 
+  // ---------------------------------------------------------------- 第三阶段：主题脉络（仅在启用被动推荐且已安装增强包时可见）
+
+  const toggleClusterExpanded = (key: string) => {
+    setExpandedClusterKeys((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const beginRenameCluster = (cluster: MemoryCluster) => {
+    setRenamingClusterKey(cluster.clusterKey);
+    setRenameValue(cluster.title);
+  };
+
+  const saveClusterRename = async (cluster: MemoryCluster) => {
+    const nextTitle = renameValue.trim();
+    if (!nextTitle) return;
+    try {
+      await api.updateMemoryCluster(newOperationId(), cluster.clusterKey, nextTitle, undefined);
+      setClusters((previous) =>
+        previous.map((entry) =>
+          entry.clusterKey === cluster.clusterKey ? { ...entry, title: nextTitle } : entry,
+        ),
+      );
+      setRenamingClusterKey(null);
+      setRenameValue("");
+    } catch (err) {
+      show("主题改名失败", { tone: "error", detail: errorText(err) });
+    }
+  };
+
+  const muteCluster = async (cluster: MemoryCluster) => {
+    try {
+      await api.updateMemoryCluster(newOperationId(), cluster.clusterKey, undefined, true);
+      setClusters((previous) => previous.filter((entry) => entry.clusterKey !== cluster.clusterKey));
+      setMutedCount((previous) => previous + 1);
+      setRenamingClusterKey((current) => (current === cluster.clusterKey ? null : current));
+      show("已忽略该主题", {
+        tone: "success",
+        durationMs: 5000,
+        action: {
+          label: "撤销",
+          onClick: async () => {
+            try {
+              await api.updateMemoryCluster(newOperationId(), cluster.clusterKey, undefined, false);
+              await loadClusters();
+              dismiss();
+            } catch (err) {
+              dismiss();
+              show("撤销失败", { tone: "error", detail: errorText(err) });
+            }
+          },
+        },
+      });
+    } catch (err) {
+      show("忽略主题失败", { tone: "error", detail: errorText(err) });
+    }
+  };
+
+  const openTimelineEntry = async (entry: MemoryTimelineEntry) => {
+    const targetNoteId = entry.sourceKind === "note" ? entry.sourceId : entry.noteId;
+    if (targetNoteId) {
+      await openNoteById(targetNoteId);
+      return;
+    }
+    if (entry.sourceKind === "item") {
+      try {
+        const item = await api.getItem(entry.sourceId);
+        setHomeView("schedule");
+        setViewMode("main");
+        if (item.planDay) setSelectedDay(item.planDay);
+        setFocusedItem(item);
+      } catch (err) {
+        show("定位原记录失败", { tone: "error", detail: errorText(err) });
+      }
+      return;
+    }
+    if (entry.date) {
+      setHomeView("schedule");
+      setSelectedDay(entry.date);
+      return;
+    }
+    show(`原文：${entry.snippet || entry.title}`, { tone: "info" });
+  };
+
+  const renderTopicsView = () => (
+    <section className="topics-view" aria-label="主题脉络">
+      <header className="notes-head topics-head">
+        <h3>
+          主题脉络
+          <span className="count">{clusters.length} 个主题</span>
+        </h3>
+      </header>
+      {clustersLoading && clusters.length === 0 ? (
+        <p className="empty-hint">正在整理主题脉络…</p>
+      ) : null}
+      {!clustersLoading && clusters.length === 0 ? (
+        <p className="empty-hint topics-empty">
+          还没有形成主题脉络。零散记录保持独立，不需要整理；当几条记录讲同一件事时，会安静地出现在这里。
+        </p>
+      ) : null}
+      {mutedCount > 0 ? (
+        <p className="muted small topics-muted-note">已忽略 {mutedCount} 个主题</p>
+      ) : null}
+      <ul className="topic-list">
+        {clusters.map((cluster) => {
+          const expanded = expandedClusterKeys.has(cluster.clusterKey);
+          const span =
+            cluster.firstDate && cluster.latestDate
+              ? cluster.firstDate === cluster.latestDate
+                ? cluster.firstDate
+                : `${cluster.firstDate} ~ ${cluster.latestDate}`
+              : cluster.firstDate ?? cluster.latestDate ?? "未定日期";
+          const renaming = renamingClusterKey === cluster.clusterKey;
+          return (
+            <li
+              key={cluster.clusterKey}
+              className="topic-card"
+              data-cluster-key={cluster.clusterKey}
+            >
+              <div className="topic-card-head">
+                <button
+                  type="button"
+                  className="topic-toggle"
+                  aria-expanded={expanded}
+                  onClick={() => toggleClusterExpanded(cluster.clusterKey)}
+                >
+                  <span className="topic-title">{cluster.title}</span>
+                  <span className="topic-meta">
+                    <span>{cluster.recordCount} 条</span>
+                    <span>{span}</span>
+                    {cluster.todoCount > 0 ? <span>待办 {cluster.todoCount}</span> : null}
+                  </span>
+                </button>
+                <div className="topic-actions">
+                  <button
+                    type="button"
+                    className="link-btn"
+                    aria-label={`重命名主题 ${cluster.title}`}
+                    onClick={() => beginRenameCluster(cluster)}
+                  >
+                    改名
+                  </button>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    aria-label={`忽略主题 ${cluster.title}`}
+                    onClick={() => void muteCluster(cluster)}
+                  >
+                    忽略此主题
+                  </button>
+                </div>
+              </div>
+              {renaming ? (
+                <form
+                  className="topic-rename"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveClusterRename(cluster);
+                  }}
+                >
+                  <input
+                    aria-label="主题名称"
+                    value={renameValue}
+                    maxLength={40}
+                    onChange={(event) => setRenameValue(event.target.value)}
+                  />
+                  <button type="submit" className="btn tiny primary" disabled={!renameValue.trim()}>
+                    保存
+                  </button>
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    onClick={() => {
+                      setRenamingClusterKey(null);
+                      setRenameValue("");
+                    }}
+                  >
+                    取消
+                  </button>
+                </form>
+              ) : null}
+              {expanded ? (
+                <ol className="topic-timeline">
+                  {cluster.timeline.map((entry) => (
+                    <li
+                      key={`${entry.sourceKind}:${entry.sourceId}`}
+                      className="topic-timeline-item"
+                    >
+                      <button
+                        type="button"
+                        className="topic-timeline-main"
+                        onClick={() => void openTimelineEntry(entry)}
+                      >
+                        <span className="topic-date">{entry.date ?? "未定日期"}</span>
+                        <span className="topic-entry-body">
+                          <span className="topic-entry-title">{entry.title}</span>
+                          {entry.snippet && entry.snippet !== entry.title ? (
+                            <span className="topic-entry-snippet">{entry.snippet}</span>
+                          ) : null}
+                          <span className="related-meta">
+                            <span className={`related-kind kind-${entry.sourceKind}`}>
+                              {sourceKindLabel(entry.sourceKind)}
+                            </span>
+                            {entry.status === "done" ? (
+                              <span className="topic-status is-done">已完成</span>
+                            ) : entry.status === "open" ? (
+                              <span className="topic-status">未完成</span>
+                            ) : entry.status === "archived" ? (
+                              <span className="topic-status">已归档</span>
+                            ) : null}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+
   const renderTodayPanel = (view: TodayView) => (
     <div className="today-panel">
       {renderTaskGroup(
@@ -2561,6 +2861,7 @@ export function MainDock({
   const toastConsumed = Boolean(toast && toastConsumedId === toast.id);
   const cardFeedback =
     viewMode === "main" &&
+    homeView === "schedule" &&
     toastConsumed &&
     toast?.tone === "success" &&
     toast.action?.label === "撤销" &&
@@ -2835,6 +3136,16 @@ export function MainDock({
               onDraftChanged={() => void refreshDrafts()}
               onTextPresenceChange={handleComposerPresence}
               onDraftStatusChange={handleDraftStatusChange}
+              inputHintEnabled={effectiveInputHintEnabled}
+              onOpenRelated={(record) => {
+                const targetNoteId =
+                  record.sourceKind === "note" ? record.sourceId : record.noteId;
+                if (targetNoteId) {
+                  void openNoteById(targetNoteId);
+                } else {
+                  show(`原文：${record.snippet || record.title}`, { tone: "info" });
+                }
+              }}
               onHidden={() => void handleCollapseRight()}
             />
           </section>
@@ -2845,7 +3156,29 @@ export function MainDock({
               scrollPosRef.current = event.currentTarget.scrollTop;
             }}
           >
-            {renderMainList()}
+            {topicsAvailable ? (
+              <div className="home-view-switch" role="tablist" aria-label="首页视图">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={homeView === "schedule"}
+                  className={`view-tab ${homeView === "schedule" ? "active" : ""}`}
+                  onClick={() => setHomeView("schedule")}
+                >
+                  日程
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={homeView === "topics"}
+                  className={`view-tab ${homeView === "topics" ? "active" : ""}`}
+                  onClick={() => setHomeView("topics")}
+                >
+                  脉络
+                </button>
+              </div>
+            ) : null}
+            {topicsAvailable && homeView === "topics" ? renderTopicsView() : renderMainList()}
           </main>
         </>
       )}

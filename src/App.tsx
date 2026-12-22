@@ -3,6 +3,7 @@ import { api, events } from "./ipc/client";
 import type { SettingEntry } from "./ipc/types";
 import { parseJsonSafe } from "./lib/errors";
 import { parseColorConfig } from "./lib/colors";
+import { isInputHintEnabled } from "./lib/memory";
 import { MainDock } from "./windows/MainDock";
 import { NoteCard } from "./windows/NoteCard";
 import { QuickBar } from "./windows/QuickBar";
@@ -146,6 +147,7 @@ export default function App() {
     completionSoundSetting === 1;
 
   const colorConfig = useMemo(() => parseColorConfig(settings), [settings]);
+  const memoryInputHintEnabled = useMemo(() => isInputHintEnabled(settings), [settings]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -161,6 +163,7 @@ export default function App() {
         <QuickBar
           reduceMotion={reduceMotion}
           colorConfig={colorConfig}
+          inputHintEnabled={memoryInputHintEnabled}
         />
       </div>
     );
@@ -198,6 +201,7 @@ export default function App() {
       <MainDock
         reduceMotion={reduceMotion}
         completionSoundEnabled={completionSoundEnabled}
+        inputHintEnabled={memoryInputHintEnabled}
         onSettingsChanged={(entries) => setSettings(entries)}
       />
     </div>
