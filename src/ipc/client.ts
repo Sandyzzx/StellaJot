@@ -26,6 +26,12 @@ import type {
   ItemPatch,
   Job,
   LegacyCredentialStatus,
+  CreatedMcpClient,
+  McpAuditEntry,
+  McpScope,
+  McpStatus,
+  McpWriteDecisionResult,
+  McpWriteRequest,
   MemoryClustersResponse,
   MemoryPackMirror,
   MemoryStatus,
@@ -292,6 +298,40 @@ const tauriApi = {
   getBatchForOperation: (operationId: string) =>
     call<string | null>("get_batch_for_operation", { operationId }),
   undoBatch: (batchId: string) => call<UndoResult>("undo_batch", { batchId }),
+
+  // 第四阶段：本地 MCP 外部接入（策略、客户端授权/撤权、写入提案审批与审计）
+  getMcpStatus: () => call<McpStatus>("get_mcp_status"),
+  setMcpPolicy: (
+    operationId: string,
+    enabled: boolean,
+    readEnabled: boolean,
+    writeEnabled: boolean,
+    ackCloudDisclosure?: boolean,
+  ) =>
+    call<McpStatus>("set_mcp_policy", {
+      operationId,
+      enabled,
+      readEnabled,
+      writeEnabled,
+      ackCloudDisclosure: ackCloudDisclosure ?? null,
+    }),
+  createMcpClient: (operationId: string, name: string, scope: McpScope) =>
+    call<CreatedMcpClient>("create_mcp_client", { operationId, name, scope }),
+  revokeMcpClient: (operationId: string, clientId: string) =>
+    call<McpStatus>("revoke_mcp_client", { operationId, clientId }),
+  listMcpWriteRequests: (status?: string, limit?: number) =>
+    call<McpWriteRequest[]>("list_mcp_write_requests", {
+      status: status ?? null,
+      limit: limit ?? null,
+    }),
+  approveMcpWriteRequest: (operationId: string, requestId: string) =>
+    call<McpWriteDecisionResult>("approve_mcp_write_request", { operationId, requestId }),
+  rejectMcpWriteRequest: (operationId: string, requestId: string) =>
+    call<McpWriteRequest>("reject_mcp_write_request", { operationId, requestId }),
+  undoMcpWriteRequest: (requestId: string) =>
+    call<UndoResult>("undo_mcp_write_request", { requestId }),
+  listMcpAuditLog: (limit?: number) =>
+    call<McpAuditEntry[]>("list_mcp_audit_log", { limit: limit ?? null }),
 
   // 回收站
   listTrash: (limit = 100) => call<TrashEntry[]>("list_trash", { limit }),

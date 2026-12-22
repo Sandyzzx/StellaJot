@@ -1,5 +1,7 @@
 # .NET build outputs
 bin/
+# 保留 Cargo 辅助二进制源码目录（src-tauri/src/bin/stellajot-mcp.rs），仅忽略 .NET bin 输出
+!/src-tauri/src/bin/
 obj/
 ocr-worker/publish/
 **/TestResults/

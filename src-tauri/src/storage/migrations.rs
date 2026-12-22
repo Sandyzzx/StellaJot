@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 6;
+pub const LATEST_SCHEMA_VERSION: i64 = 7;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -60,6 +60,11 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     // 第三阶段：被动推荐与停笔轻提示独立于主动检索 memory.enabled 控制
     ("memory.recommend_enabled", "true"),
     ("memory.input_hint_enabled", "false"),
+    // 第四阶段：本地 MCP 外部接入（默认全部关闭，开启前必须先确认云端告知）
+    ("mcp.enabled", "false"),
+    ("mcp.read_enabled", "false"),
+    ("mcp.write_enabled", "false"),
+    ("mcp.consent_acked_at", "0"),
 ];
 
 pub const MAIN_TABLES: &[&str] = &[
@@ -77,6 +82,9 @@ pub const MAIN_TABLES: &[&str] = &[
     "reminder_events",
     "memory_feedback",
     "memory_topic_overrides",
+    "mcp_clients",
+    "mcp_write_requests",
+    "mcp_audit_log",
 ];
 
 const MIGRATION_V1: &str = r#"
@@ -220,6 +228,57 @@ CREATE TABLE IF NOT EXISTS memory_topic_overrides (
 );
 "#;
 
+/// v7：本地 MCP 外部接入——客户端授权（仅存令牌哈希与前缀）、
+/// 待人工审批的写入提案（先读后写、差异审批、可撤销）与可追溯审计日志。
+const MIGRATION_V7: &str = r#"
+CREATE TABLE IF NOT EXISTS mcp_clients (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK(scope IN ('read','read_write')),
+  token_hash TEXT NOT NULL UNIQUE,
+  token_prefix TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER,
+  revoked_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS mcp_write_requests (
+  id TEXT PRIMARY KEY NOT NULL,
+  client_id TEXT NOT NULL,
+  client_name TEXT NOT NULL,
+  action_type TEXT NOT NULL CHECK(action_type IN ('create_note','update_note','create_task','complete_task')),
+  target_kind TEXT NOT NULL CHECK(target_kind IN ('note','item')),
+  target_id TEXT,
+  base_version INTEGER,
+  before_json TEXT,
+  after_json TEXT NOT NULL,
+  diff_summary TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  reason TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','undone')),
+  applied_batch_id TEXT,
+  applied_target_id TEXT,
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS mcp_write_requests_status ON mcp_write_requests(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS mcp_audit_log (
+  id TEXT PRIMARY KEY NOT NULL,
+  client_id TEXT,
+  client_name TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  action_kind TEXT NOT NULL CHECK(action_kind IN ('read','propose_write','approve_write','reject_write','undo_write','auth')),
+  target_kind TEXT,
+  target_id TEXT,
+  outcome TEXT NOT NULL CHECK(outcome IN ('ok','denied','pending_approval','error')),
+  summary TEXT NOT NULL,
+  batch_id TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mcp_audit_log_time ON mcp_audit_log(created_at DESC);
+"#;
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -358,6 +417,17 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             params![now_ms()],
         )?;
         tx.pragma_update(None, "user_version", 6)?;
+        tx.commit()?;
+    }
+
+    if current < 7 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V7)?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(7, ?1, '第四阶段：本地 MCP 客户端授权、待审批写入提案与审计日志，默认关闭')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 7)?;
         tx.commit()?;
     }
 

@@ -223,7 +223,10 @@ describe("NoteCard 便签编辑与独立便签卡", () => {
     await screen.findByLabelText("便签正文");
 
     const thumb = await screen.findByRole("button", { name: `查看原图 ${attachment.relPath}` });
-    expect(within(thumb).getByRole("img")).toHaveAttribute("src", "data:image/png;base64,QUJD");
+    expect(await within(thumb).findByRole("img")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,QUJD",
+    );
     expect(screen.getByText("已识别")).toBeInTheDocument();
     expect(screen.getByText("已提取文字")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "展开" })).toBeInTheDocument();

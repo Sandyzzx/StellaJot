@@ -1288,3 +1288,100 @@ pub fn set_quick_bar_auto_height(app: AppHandle, enabled: bool) -> Result<bool> 
 pub fn hide_main_dock(app: AppHandle) -> Result<()> {
     crate::window::hide_main_dock(&app)
 }
+
+// ---------------------------------------------------------------- 第四阶段：本地 MCP 外部接入（仅桌面端 IPC）
+
+/// 读取 MCP 策略、已授权客户端列表与待审批写入数量。
+#[tauri::command]
+pub fn get_mcp_status(state: SharedState<'_>) -> Result<crate::mcp::McpStatus> {
+    crate::mcp::get_mcp_status(&state.db)
+}
+
+/// 设置 MCP 分层授权（默认全关；开启前必须确认云端告知；关闭总开关自动收敛子权限）。
+#[tauri::command]
+pub fn set_mcp_policy(
+    state: SharedState<'_>,
+    operation_id: String,
+    enabled: bool,
+    read_enabled: bool,
+    write_enabled: bool,
+    ack_cloud_disclosure: Option<bool>,
+) -> Result<crate::mcp::McpStatus> {
+    crate::mcp::set_mcp_policy(
+        &state.db,
+        &operation_id,
+        enabled,
+        read_enabled,
+        write_enabled,
+        ack_cloud_disclosure,
+    )
+}
+
+/// 创建 MCP 授权客户端：明文令牌只在本次返回值中出现一次，数据库仅保存哈希与前缀。
+#[tauri::command]
+pub fn create_mcp_client(
+    state: SharedState<'_>,
+    operation_id: String,
+    name: String,
+    scope: String,
+) -> Result<crate::mcp::CreatedMcpClient> {
+    crate::mcp::create_mcp_client(&state.db, &operation_id, &name, &scope)
+}
+
+/// 立即撤销 MCP 客户端授权（后续 tools/list 与 tools/call 立即拒绝；不影响桌面使用）。
+#[tauri::command]
+pub fn revoke_mcp_client(
+    state: SharedState<'_>,
+    operation_id: String,
+    client_id: String,
+) -> Result<crate::mcp::McpStatus> {
+    crate::mcp::revoke_mcp_client(&state.db, &operation_id, &client_id)
+}
+
+/// 列出 MCP 写入提案（可按 status 过滤），供桌面端审批队列与审计撤销入口使用。
+#[tauri::command]
+pub fn list_mcp_write_requests(
+    state: SharedState<'_>,
+    status: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<crate::mcp::McpWriteRequest>> {
+    crate::mcp::list_mcp_write_requests(&state.db, status.as_deref(), limit)
+}
+
+/// 人工批准待审批写入提案：复核目标/版本后经唯一写入口执行并记录批次，支持随后撤销。
+#[tauri::command]
+pub fn approve_mcp_write_request(
+    state: SharedState<'_>,
+    operation_id: String,
+    request_id: String,
+) -> Result<crate::mcp::McpWriteDecisionResult> {
+    crate::mcp::approve_mcp_write_request(&state.db, &operation_id, &request_id)
+}
+
+/// 人工拒绝待审批写入提案（不触碰任何便签/待办记录）。
+#[tauri::command]
+pub fn reject_mcp_write_request(
+    state: SharedState<'_>,
+    operation_id: String,
+    request_id: String,
+) -> Result<crate::mcp::McpWriteRequest> {
+    crate::mcp::reject_mcp_write_request(&state.db, &operation_id, &request_id)
+}
+
+/// 撤销已批准的外部写入（带版本校验整批回滚已应用的批次）。
+#[tauri::command]
+pub fn undo_mcp_write_request(
+    state: SharedState<'_>,
+    request_id: String,
+) -> Result<UndoResult> {
+    crate::mcp::undo_mcp_write_request(&state.db, &request_id)
+}
+
+/// 列出最近 MCP 调用与操作审计日志（含拒绝、待审批、批准、拒绝与撤销记录）。
+#[tauri::command]
+pub fn list_mcp_audit_log(
+    state: SharedState<'_>,
+    limit: Option<i64>,
+) -> Result<Vec<crate::mcp::McpAuditEntry>> {
+    crate::mcp::list_mcp_audit_log(&state.db, limit)
+}

@@ -4,6 +4,7 @@ pub mod commands;
 mod capture;
 pub mod credentials;
 pub mod error;
+pub mod mcp;
 pub mod memory;
 pub mod ocr;
 pub mod schedule;
@@ -751,6 +752,16 @@ pub fn run() {
             commands::restore_related_record,
             commands::list_memory_clusters,
             commands::update_memory_cluster,
+            // 第四阶段：本地 MCP 外部接入（桌面端策略、客户端授权、写入提案审批与审计）
+            commands::get_mcp_status,
+            commands::set_mcp_policy,
+            commands::create_mcp_client,
+            commands::revoke_mcp_client,
+            commands::list_mcp_write_requests,
+            commands::approve_mcp_write_request,
+            commands::reject_mcp_write_request,
+            commands::undo_mcp_write_request,
+            commands::list_mcp_audit_log,
         ])
         .build(tauri::generate_context!())
         .expect("构建 StellaJot 失败")

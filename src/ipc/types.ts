@@ -44,7 +44,12 @@ export type ErrorCode =
   | "EXPORT_ERROR"
   | "INTERNAL_ERROR"
   // 第一阶段：旧助手凭据清理
-  | "CREDENTIAL_ERROR";
+  | "CREDENTIAL_ERROR"
+  // 第四阶段：本地 MCP 外部接入
+  | "MCP_DISABLED"
+  | "MCP_UNAUTHORIZED"
+  | "MCP_REVOKED"
+  | "MCP_WRITE_NOT_AUTHORIZED";
 
 export interface ApiErrorShape {
   code: ErrorCode | string;
@@ -641,6 +646,80 @@ export interface MemoryClustersResponse {
   enabled: boolean;
   clusters: MemoryCluster[];
   mutedCount: number;
+}
+
+// ---------------------------------------------------------------- 第四阶段：本地 MCP 外部接入
+
+export type McpScope = "read" | "read_write";
+export type McpWriteStatus = "pending" | "approved" | "rejected" | "undone";
+export type McpActionType = "create_note" | "update_note" | "create_task" | "complete_task";
+
+/** MCP 授权客户端（仅含令牌短前缀，绝不含明文令牌）。 */
+export interface McpClient {
+  id: string;
+  name: string;
+  scope: McpScope | string;
+  tokenPrefix: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+  revokedAt: number | null;
+}
+
+/** 创建客户端时一次性返回：明文令牌与可直接复制的 MCP JSON 配置片段。 */
+export interface CreatedMcpClient {
+  client: McpClient;
+  token: string;
+  configJson: string;
+}
+
+export interface McpStatus {
+  enabled: boolean;
+  readEnabled: boolean;
+  writeEnabled: boolean;
+  consentAckedAt: number;
+  clients: McpClient[];
+  pendingWriteCount: number;
+}
+
+export interface McpWriteRequest {
+  id: string;
+  clientId: string;
+  clientName: string;
+  actionType: McpActionType | string;
+  targetKind: "note" | "item" | string;
+  targetId: string | null;
+  baseVersion: number | null;
+  beforeJson: string | null;
+  afterJson: string;
+  diffSummary: string;
+  payloadJson: string;
+  reason: string | null;
+  status: McpWriteStatus | string;
+  appliedBatchId: string | null;
+  appliedTargetId: string | null;
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface McpWriteDecisionResult {
+  request: McpWriteRequest;
+  targetKind: string;
+  targetId: string;
+  targetVersion: number | null;
+}
+
+export interface McpAuditEntry {
+  id: string;
+  clientId: string | null;
+  clientName: string;
+  toolName: string;
+  actionKind: string;
+  targetKind: string | null;
+  targetId: string | null;
+  outcome: string;
+  summary: string;
+  batchId: string | null;
+  createdAt: number;
 }
 
 export interface Bootstrap {
