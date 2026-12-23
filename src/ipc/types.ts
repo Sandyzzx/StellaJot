@@ -274,6 +274,12 @@ export interface SearchHit {
   matchKind?: SearchMatchKind | string;
   /** 语义相似度（仅语义/混合命中或精确命中也过阈值时提供）。 */
   semanticScore?: number | null;
+  /** 命中段落在原文本中的 UTF-8 字节区间（可选）。 */
+  matchStartByte?: number;
+  matchEndByte?: number;
+  /** 命中段落在原文本中的 UTF-16 区间（供前端选区定位，可选）。 */
+  matchStartUtf16?: number;
+  matchEndUtf16?: number;
 }
 
 export interface SearchResponse {

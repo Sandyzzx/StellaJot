@@ -1,3 +1,4 @@
+pub mod chunking;
 pub mod cluster;
 pub mod embedder;
 pub mod hybrid;
@@ -15,6 +16,9 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, Result};
+use crate::memory::chunking::{
+    chunk_text, mean_normalize_embeddings, CHUNK_STRATEGY_VERSION,
+};
 use crate::memory::embedder::{OnnxBgeEmbedder, TextEmbedder, BGE_DIM, BGE_MODEL_ID};
 use crate::memory::hybrid::encode_embedding;
 use crate::storage::{read_setting_bool, Database};
@@ -404,9 +408,10 @@ impl MemoryService {
                      LEFT JOIN notes an ON an.id=a.note_id
                      WHERE v.model_id=?1 AND v.dim=?2
                        AND v.source_version=d.source_version
+                       AND v.strategy_version=?3
                        AND {visibility}"
                 ),
-                params![model_id, dim as i64],
+                params![model_id, dim as i64, CHUNK_STRATEGY_VERSION],
                 |row| row.get(0),
             )?;
             Ok((total, indexed))
@@ -579,6 +584,7 @@ impl MemoryService {
         db.with_tx(|tx| {
             // 仅清理可重建向量；用户纠偏（memory_feedback）与主题覆盖（memory_topic_overrides）必须保留。
             tx.execute("DELETE FROM memory_vectors", [])?;
+            tx.execute("DELETE FROM memory_vector_chunks", [])?;
             Ok(())
         })?;
         self.set_last_error(None);
@@ -590,6 +596,7 @@ impl MemoryService {
         db.with_tx(|tx| {
             // 重建向量索引不丢弃用户已忽略的关联与自定义主题名/隐藏选择。
             tx.execute("DELETE FROM memory_vectors", [])?;
+            tx.execute("DELETE FROM memory_vector_chunks", [])?;
             Ok(())
         })?;
         self.set_last_error(None);
@@ -677,7 +684,7 @@ impl MemoryService {
 
     fn run_pending_batch_inner(&self, db: &Database, limit: i64) -> Result<usize> {
         let limit = limit.clamp(1, 64) as usize;
-        // 清理无对应当前版本投影的过期/孤立向量（可重建派生数据）。
+        // 清理无对应当前版本投影的过期/孤立向量与段向量（可重建派生数据）。
         db.with_tx(|tx| {
             tx.execute(
                 "DELETE FROM memory_vectors WHERE NOT EXISTS (
@@ -685,6 +692,15 @@ impl MemoryService {
                    WHERE d.source_kind=memory_vectors.source_kind
                      AND d.source_id=memory_vectors.source_id
                      AND d.source_version=memory_vectors.source_version
+                 )",
+                [],
+            )?;
+            tx.execute(
+                "DELETE FROM memory_vector_chunks WHERE NOT EXISTS (
+                   SELECT 1 FROM search_docs d
+                   WHERE d.source_kind=memory_vector_chunks.source_kind
+                     AND d.source_id=memory_vector_chunks.source_id
+                     AND d.source_version=memory_vector_chunks.source_version
                  )",
                 [],
             )?;
@@ -705,9 +721,16 @@ impl MemoryService {
             let embedder = self.current_embedder(db)?;
             let model_id = embedder.model_id().to_string();
             let dim = embedder.dim();
-            let pending: Vec<(String, String, String, i64)> = db.with_conn(|conn| {
+            let pending: Vec<(String, String, String, String, i64)> = db.with_conn(|conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT d.source_kind, d.source_id, d.normalized, d.source_version
+                    "SELECT d.source_kind, d.source_id, d.normalized,
+                            CASE d.source_kind
+                              WHEN 'note' THEN CASE WHEN TRIM(n.title)='' THEN n.body ELSE n.title || char(10) || n.body END
+                              WHEN 'item' THEN i.title
+                              WHEN 'attachment' THEN COALESCE(a.ocr_edited, a.ocr_raw, '')
+                              ELSE d.normalized
+                            END AS raw_text,
+                            d.source_version
                      FROM search_docs d
                      LEFT JOIN memory_vectors v
                        ON v.source_kind=d.source_kind AND v.source_id=d.source_id
@@ -718,20 +741,29 @@ impl MemoryService {
                      WHERE ((d.source_kind='note' AND n.deleted_at IS NULL AND n.searchable=1)
                          OR (d.source_kind='item' AND i.deleted_at IS NULL AND i.searchable=1)
                          OR (d.source_kind='attachment' AND a.deleted_at IS NULL AND an.deleted_at IS NULL AND an.searchable=1))
-                       AND (v.source_id IS NULL OR v.source_version != d.source_version OR v.model_id != ?1)
+                       AND (v.source_id IS NULL OR v.source_version != d.source_version OR v.model_id != ?1 OR v.strategy_version != ?2)
                      ORDER BY d.id
-                     LIMIT ?2",
+                     LIMIT ?3",
                 )?;
-                let rows = stmt.query_map(params![model_id, (limit - processed) as i64], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                })?;
+                let rows = stmt.query_map(
+                    params![model_id, CHUNK_STRATEGY_VERSION, (limit - processed) as i64],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                            row.get(4)?,
+                        ))
+                    },
+                )?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })?;
             if pending.is_empty() {
                 break;
             }
             let mut progressed = false;
-            for (kind, id, normalized, version) in pending {
+            for (kind, id, normalized, raw_text, version) in pending {
                 if processed >= limit || self.shutdown.load(Ordering::SeqCst) {
                     break;
                 }
@@ -742,19 +774,73 @@ impl MemoryService {
                 if self.is_ocr_busy() {
                     break;
                 }
-                let embedding = embedder.embed_passage(&normalized)?;
-                if embedding.len() != dim || embedding.iter().any(|value| !value.is_finite()) {
-                    return Err(ApiError::new(
-                        "MEMORY_MODEL_ERROR",
-                        format!(
-                            "向量维度或数值非法：期望 {dim} 维有限浮点，实际 {} 维",
-                            embedding.len()
-                        ),
-                    ));
+                let raw_for_chunks = if raw_text.trim().is_empty() {
+                    normalized.as_str()
+                } else {
+                    raw_text.as_str()
+                };
+                let chunks = chunk_text(raw_for_chunks);
+                let mut chunk_vectors: Vec<(i64, usize, usize, Vec<f32>)> =
+                    Vec::with_capacity(chunks.len());
+                let mut interrupted = false;
+                if chunks.len() <= 1 {
+                    let embedding = embedder.embed_passage(&normalized)?;
+                    if embedding.len() != dim || embedding.iter().any(|value| !value.is_finite()) {
+                        return Err(ApiError::new(
+                            "MEMORY_MODEL_ERROR",
+                            format!(
+                                "向量维度或数值非法：期望 {dim} 维有限浮点，实际 {} 维",
+                                embedding.len()
+                            ),
+                        ));
+                    }
+                    let (start_byte, end_byte) = chunks
+                        .first()
+                        .map(|c| (c.start_byte, c.end_byte))
+                        .unwrap_or((0, raw_for_chunks.len()));
+                    chunk_vectors.push((0, start_byte, end_byte, embedding));
+                } else {
+                    for chunk in &chunks {
+                        if self.shutdown.load(Ordering::SeqCst)
+                            || self.is_ocr_busy()
+                            || !self.enabled_in_db(db)?
+                        {
+                            interrupted = true;
+                            break;
+                        }
+                        let embedding = embedder.embed_passage(&chunk.text)?;
+                        if embedding.len() != dim || embedding.iter().any(|value| !value.is_finite())
+                        {
+                            return Err(ApiError::new(
+                                "MEMORY_MODEL_ERROR",
+                                format!(
+                                    "分段向量维度或数值非法：期望 {dim} 维有限浮点，实际 {} 维",
+                                    embedding.len()
+                                ),
+                            ));
+                        }
+                        chunk_vectors.push((
+                            chunk.chunk_index,
+                            chunk.start_byte,
+                            chunk.end_byte,
+                            embedding,
+                        ));
+                    }
                 }
+                if interrupted || chunk_vectors.is_empty() {
+                    break;
+                }
+                let raw_vecs: Vec<Vec<f32>> =
+                    chunk_vectors.iter().map(|(_, _, _, v)| v.clone()).collect();
+                let summary_embedding = if raw_vecs.len() == 1 {
+                    raw_vecs[0].clone()
+                } else {
+                    mean_normalize_embeddings(&raw_vecs, dim).unwrap_or_else(|| raw_vecs[0].clone())
+                };
                 self.touch_last_used();
                 let content_hash = sha256_hex(normalized.as_bytes());
-                let blob = encode_embedding(&embedding);
+                let summary_blob = encode_embedding(&summary_embedding);
+                let now = crate::util::now_ms();
                 let written = db.with_tx(|tx| {
                     let current: Option<(i64, String)> = tx
                         .query_row(
@@ -770,16 +856,47 @@ impl MemoryService {
                     if current_version != version || current_normalized != normalized {
                         return Ok(false);
                     }
+                    // 完整一代段向量全部就绪后，在同一事务内原子切换，避免半代残缺状态。
                     tx.execute(
-                        "INSERT INTO memory_vectors(source_kind,source_id,source_version,content_hash,model_id,dim,embedding,updated_at)
-                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+                        "DELETE FROM memory_vector_chunks WHERE source_kind=?1 AND source_id=?2",
+                        params![kind, id],
+                    )?;
+                    {
+                        let mut insert_chunk = tx.prepare(
+                            "INSERT INTO memory_vector_chunks(
+                               source_kind,source_id,chunk_index,source_version,content_hash,
+                               model_id,strategy_version,dim,start_byte,end_byte,embedding,updated_at
+                             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                        )?;
+                        for (chunk_index, start_byte, end_byte, vec) in &chunk_vectors {
+                            let blob = encode_embedding(vec);
+                            insert_chunk.execute(params![
+                                kind,
+                                id,
+                                chunk_index,
+                                version,
+                                content_hash,
+                                model_id,
+                                CHUNK_STRATEGY_VERSION,
+                                dim as i64,
+                                *start_byte as i64,
+                                *end_byte as i64,
+                                blob,
+                                now
+                            ])?;
+                        }
+                    }
+                    tx.execute(
+                        "INSERT INTO memory_vectors(source_kind,source_id,source_version,content_hash,model_id,dim,embedding,updated_at,strategy_version)
+                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
                          ON CONFLICT(source_kind,source_id) DO UPDATE SET
                            source_version=excluded.source_version,
                            content_hash=excluded.content_hash,
                            model_id=excluded.model_id,
                            dim=excluded.dim,
                            embedding=excluded.embedding,
-                           updated_at=excluded.updated_at
+                           updated_at=excluded.updated_at,
+                           strategy_version=excluded.strategy_version
                          WHERE memory_vectors.source_version <= excluded.source_version",
                         params![
                             kind,
@@ -788,8 +905,9 @@ impl MemoryService {
                             content_hash,
                             model_id,
                             dim as i64,
-                            blob,
-                            crate::util::now_ms()
+                            summary_blob,
+                            now,
+                            CHUNK_STRATEGY_VERSION
                         ],
                     )?;
                     Ok(true)

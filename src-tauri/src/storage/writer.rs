@@ -125,6 +125,10 @@ pub(crate) fn delete_search_doc(tx: &Transaction<'_>, kind: &str, id: &str) -> R
         "DELETE FROM memory_vectors WHERE source_kind=?1 AND source_id=?2",
         params![kind, id],
     )?;
+    tx.execute(
+        "DELETE FROM memory_vector_chunks WHERE source_kind=?1 AND source_id=?2",
+        params![kind, id],
+    )?;
     Ok(())
 }
 
@@ -157,6 +161,10 @@ pub(crate) fn upsert_search_doc(
         // 正文或记录版本变化后旧片段立即失效，由后台增量索引重新生成。
         tx.execute(
             "DELETE FROM memory_vectors WHERE source_kind=?1 AND source_id=?2",
+            params![kind, id],
+        )?;
+        tx.execute(
+            "DELETE FROM memory_vector_chunks WHERE source_kind=?1 AND source_id=?2",
             params![kind, id],
         )?;
     }

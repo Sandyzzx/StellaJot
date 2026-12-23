@@ -19,6 +19,10 @@ pub struct SemanticMatch {
     pub date: Option<String>,
     pub source_version: i64,
     pub similarity: f32,
+    pub match_start_byte: Option<usize>,
+    pub match_end_byte: Option<usize>,
+    pub match_start_utf16: Option<usize>,
+    pub match_end_utf16: Option<usize>,
 }
 
 pub fn encode_embedding(values: &[f32]) -> Vec<u8> {
@@ -158,6 +162,12 @@ pub fn fuse_hybrid_hits(
                     fused += 1.0 / (60.0 + lex_rank as f32) + tier;
                 }
                 if let Some((sem_rank, item)) = semantic {
+                    if hit.match_start_byte.is_none() && item.match_start_byte.is_some() {
+                        hit.match_start_byte = item.match_start_byte;
+                        hit.match_end_byte = item.match_end_byte;
+                        hit.match_start_utf16 = item.match_start_utf16;
+                        hit.match_end_utf16 = item.match_end_utf16;
+                    }
                     fused += (1.0 / (60.0 + sem_rank as f32) + 0.02 * item.similarity.max(0.0))
                         * 1.25;
                 }
@@ -182,6 +192,10 @@ pub fn fuse_hybrid_hits(
                     exact: false,
                     match_kind: "semantic".to_string(),
                     semantic_score: Some(item.similarity),
+                    match_start_byte: item.match_start_byte,
+                    match_end_byte: item.match_end_byte,
+                    match_start_utf16: item.match_start_utf16,
+                    match_end_utf16: item.match_end_utf16,
                 };
                 scored.push(ScoredHit {
                     hit,
@@ -243,6 +257,10 @@ mod tests {
             exact,
             match_kind: if exact { "exact".into() } else { "keyword".into() },
             semantic_score: None,
+            match_start_byte: None,
+            match_end_byte: None,
+            match_start_utf16: None,
+            match_end_utf16: None,
         }
     }
 
@@ -255,6 +273,10 @@ mod tests {
             date: Some("2026-12-20".into()),
             source_version: 1,
             similarity,
+            match_start_byte: None,
+            match_end_byte: None,
+            match_start_utf16: None,
+            match_end_utf16: None,
         }
     }
 

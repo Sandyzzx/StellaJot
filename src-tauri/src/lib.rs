@@ -853,20 +853,26 @@ mod tests {
     }
 
     #[test]
-    fn build_version_is_derived_from_git_commit_count() {
+    fn build_version_follows_unified_tag_or_dev_rule() {
         let info = commands::get_app_version();
-        let suffix = info
-            .base_version
-            .strip_prefix("0.1.")
-            .expect("版本号必须为 0.1.x");
-        assert_eq!(suffix.parse::<u64>().unwrap(), info.commit_count);
+        let parts: Vec<&str> = info.base_version.split('.').collect();
+        assert_eq!(parts.len(), 3, "基准版本必须为 X.Y.Z：{}", info.base_version);
+        assert!(parts.iter().all(|p| p.parse::<u64>().is_ok()));
         assert!(info.commit_count >= 1);
-        assert!(info.version == info.base_version || info.version == format!("{}-dev", info.base_version));
-        assert_eq!(info.version.ends_with("-dev"), info.dirty);
-        assert!(info.display.contains(&info.base_version));
-        assert!(info.display.contains(&info.commit));
+        assert!(!info.commit.is_empty());
+        let expected_dev = format!("{}-dev.{}", info.base_version, info.commit);
+        assert!(
+            info.version == info.base_version || info.version == expected_dev,
+            "版本 {} 必须为正式版 {} 或开发版 {}",
+            info.version,
+            info.base_version,
+            expected_dev
+        );
         if info.dirty {
+            assert_eq!(info.version, expected_dev);
             assert!(info.display.contains("开发版"));
         }
+        assert!(info.display.contains(&info.base_version));
+        assert!(info.display.contains(&info.commit));
     }
 }

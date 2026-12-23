@@ -1,7 +1,9 @@
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::time::Instant;
 
 use crate::error::{ApiError, Result};
+use crate::memory::chunking::{utf8_byte_range_to_utf16, CHUNK_STRATEGY_VERSION};
 use crate::memory::hybrid::{
     cosine_similarity, decode_embedding, fuse_hybrid_hits, SemanticMatch, SEMANTIC_THRESHOLD,
 };
@@ -37,6 +39,67 @@ fn snippet(normalized: &str, terms: &[String], max_chars: usize) -> String {
     }
     out.extend(normalized.chars().skip(start).take(take));
     if start + take < char_count(normalized) {
+        out.push('…');
+    }
+    out
+}
+
+fn locate_raw_match_bytes(raw: &str, terms: &[String]) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize)> = None;
+    for term in terms {
+        if term.is_empty() {
+            continue;
+        }
+        if let Some(pos) = raw.find(term) {
+            let end = pos + term.len();
+            if best.map(|(b, _)| pos < b).unwrap_or(true) {
+                best = Some((pos, end));
+            }
+        }
+    }
+    best
+}
+
+fn slice_chunk_snippet(raw: &str, start_byte: usize, end_byte: usize, max_chars: usize) -> String {
+    let mut s = start_byte.min(raw.len());
+    let mut e = end_byte.min(raw.len());
+    while s > 0 && !raw.is_char_boundary(s) {
+        s -= 1;
+    }
+    while e > s && !raw.is_char_boundary(e) {
+        e -= 1;
+    }
+    let slice = raw[s..e].trim();
+    if slice.is_empty() {
+        return raw.chars().take(max_chars).collect();
+    }
+    // 语义分段摘录：若从正文中间切入且段内有明确段落换行，优先从新段落起始展示完整语义段，
+    // 同时保证不截断该分段内的核心原文。
+    let display_slice = if s > 0 {
+        if let Some(break_pos) = slice.rfind("\n\n") {
+            let tail = slice[break_pos + 2..].trim();
+            if char_count(tail) >= 12 && char_count(slice) > max_chars {
+                tail
+            } else {
+                slice
+            }
+        } else {
+            slice
+        }
+    } else {
+        slice
+    };
+    let compact: String = display_slice
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = String::new();
+    if s > 0 {
+        out.push('…');
+    }
+    let total = char_count(&compact);
+    out.extend(compact.chars().take(max_chars));
+    if total > max_chars || e < raw.len() {
         out.push('…');
     }
     out
@@ -179,11 +242,18 @@ impl Database {
                 } else {
                     2
                 };
+                let (match_start_byte, match_end_byte, match_start_utf16, match_end_utf16) =
+                    if let Some((sb, eb)) = locate_raw_match_bytes(&text, &terms) {
+                        let (s16, e16) = utf8_byte_range_to_utf16(&text, sb, eb);
+                        (Some(sb), Some(eb), Some(s16), Some(e16))
+                    } else {
+                        (None, None, None, None)
+                    };
                 SearchHit {
                     source_kind: kind,
                     source_id: id,
                     title,
-                    snippet: snippet(&normalize_text(&text), &terms, 72),
+                    snippet: snippet(&normalize_text(&text), &terms, 100),
                     date: day,
                     score,
                     source_version: version,
@@ -194,6 +264,10 @@ impl Database {
                         "keyword".to_string()
                     },
                     semantic_score: None,
+                    match_start_byte,
+                    match_end_byte,
+                    match_start_utf16,
+                    match_end_utf16,
                 }
             })
             .collect();
@@ -300,6 +374,131 @@ impl Database {
             conditions.push(format!("{day_expr} <= ?"));
             values.push(to.clone().into());
         }
+        let mut valid_vectors = 0usize;
+        let mut best_by_record: HashMap<(String, String), SemanticMatch> = HashMap::new();
+
+        // 1) 优先扫描连续分段向量表 memory_vector_chunks：每条逻辑记录按最高相关段排序并保留原文区间。
+        let mut chunk_conditions = conditions.clone();
+        chunk_conditions.push("v.strategy_version = ?".to_string());
+        let mut chunk_values = values.clone();
+        chunk_values.push(CHUNK_STRATEGY_VERSION.into());
+        let chunk_sql = format!(
+            "SELECT v.source_kind, v.source_id, d.normalized, d.source_version,
+                    CASE v.source_kind
+                      WHEN 'note' THEN n.title
+                      WHEN 'item' THEN i.title
+                      WHEN 'attachment' THEN COALESCE(an.title,'')
+                      ELSE '' END AS title,
+                    {day_expr} AS day,
+                    CASE v.source_kind
+                      WHEN 'note' THEN CASE WHEN TRIM(n.title)='' THEN n.body ELSE n.title || char(10) || n.body END
+                      WHEN 'item' THEN i.title
+                      WHEN 'attachment' THEN COALESCE(a.ocr_edited, a.ocr_raw, '')
+                      ELSE '' END AS text,
+                    v.embedding, v.content_hash, v.start_byte, v.end_byte
+             FROM memory_vector_chunks v
+             JOIN search_docs d ON d.source_kind=v.source_kind AND d.source_id=v.source_id
+             LEFT JOIN notes n ON v.source_kind='note' AND n.id=v.source_id
+             LEFT JOIN items i ON v.source_kind='item' AND i.id=v.source_id
+             LEFT JOIN attachments a ON v.source_kind='attachment' AND a.id=v.source_id
+             LEFT JOIN notes an ON an.id=a.note_id
+             WHERE {}
+             ORDER BY d.id, v.chunk_index",
+            chunk_conditions.join(" AND ")
+        );
+        type ChunkRow = (
+            String,
+            String,
+            String,
+            i64,
+            String,
+            Option<String>,
+            String,
+            Vec<u8>,
+            String,
+            i64,
+            i64,
+        );
+        let chunk_rows: Vec<ChunkRow> = self
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(&chunk_sql)?;
+                let rows = stmt.query_map(params_from_iter(chunk_values.iter()), |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                        row.get(9)?,
+                        row.get(10)?,
+                    ))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .unwrap_or_default();
+
+        let mut chunked_records: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for (
+            kind,
+            id,
+            normalized,
+            version,
+            title,
+            day,
+            text,
+            embedding_blob,
+            content_hash,
+            start_byte,
+            end_byte,
+        ) in chunk_rows
+        {
+            if sha256_hex(normalized.as_bytes()) != content_hash {
+                continue;
+            }
+            let Some(embedding) = decode_embedding(&embedding_blob, query_vec.len()) else {
+                continue;
+            };
+            let Some(similarity) = cosine_similarity(query_vec, &embedding) else {
+                continue;
+            };
+            valid_vectors += 1;
+            let key = (kind.clone(), id.clone());
+            chunked_records.insert(key.clone());
+            if similarity >= SEMANTIC_THRESHOLD {
+                let sb = (start_byte.max(0) as usize).min(text.len());
+                let eb = (end_byte.max(start_byte.max(0)) as usize).min(text.len());
+                let (s16, e16) = utf8_byte_range_to_utf16(&text, sb, eb);
+                let replace = best_by_record
+                    .get(&key)
+                    .map(|existing| similarity > existing.similarity)
+                    .unwrap_or(true);
+                if replace {
+                    best_by_record.insert(
+                        key,
+                        SemanticMatch {
+                            source_kind: kind,
+                            source_id: id,
+                            title,
+                            snippet: slice_chunk_snippet(&text, sb, eb, 400),
+                            date: day,
+                            source_version: version,
+                            similarity,
+                            match_start_byte: Some(sb),
+                            match_end_byte: Some(eb),
+                            match_start_utf16: Some(s16),
+                            match_end_utf16: Some(e16),
+                        },
+                    );
+                }
+            }
+        }
+
+        // 2) 兼容尚未完成段升级的旧单向量记录（跳过已由段向量覆盖的记录）。
         let sql = format!(
             "SELECT v.source_kind, v.source_id, d.normalized, d.source_version,
                     CASE v.source_kind
@@ -354,13 +553,16 @@ impl Database {
         }) {
             Ok(rows) => rows,
             // 向量表缺失/损坏等异常一律优雅降级为词法检索。
-            Err(_) => return self.search(query),
+            Err(_) if valid_vectors == 0 => return self.search(query),
+            Err(_) => Vec::new(),
         };
 
-        let mut valid_vectors = 0usize;
-        let mut semantic_matches = Vec::new();
         for (kind, id, normalized, version, title, day, text, embedding_blob, content_hash) in rows
         {
+            let key = (kind.clone(), id.clone());
+            if chunked_records.contains(&key) {
+                continue;
+            }
             if sha256_hex(normalized.as_bytes()) != content_hash {
                 continue;
             }
@@ -372,20 +574,29 @@ impl Database {
             };
             valid_vectors += 1;
             if similarity >= SEMANTIC_THRESHOLD {
-                semantic_matches.push(SemanticMatch {
-                    source_kind: kind,
-                    source_id: id,
-                    title,
-                    snippet: snippet(&normalize_text(&text), &terms, 72),
-                    date: day,
-                    source_version: version,
-                    similarity,
-                });
+                best_by_record.insert(
+                    key,
+                    SemanticMatch {
+                        source_kind: kind,
+                        source_id: id,
+                        title,
+                        snippet: snippet(&normalize_text(&text), &terms, 100),
+                        date: day,
+                        source_version: version,
+                        similarity,
+                        match_start_byte: None,
+                        match_end_byte: None,
+                        match_start_utf16: None,
+                        match_end_utf16: None,
+                    },
+                );
             }
         }
         if valid_vectors == 0 {
             return self.search(query);
         }
+
+        let semantic_matches: Vec<SemanticMatch> = best_by_record.into_values().collect();
 
         let limit = query.limit.clamp(1, MAX_CANDIDATES);
         let mut lexical_query = query.clone();

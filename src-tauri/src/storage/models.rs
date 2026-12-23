@@ -606,6 +606,16 @@ pub struct SearchHit {
     pub match_kind: String,
     /// 语义相似度（仅语义/混合命中或精确命中也通过语义阈值时提供）。
     pub semantic_score: Option<f32>,
+    /// 命中段落在原文本中的 UTF-8 字节左闭右开区间（可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_start_byte: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_end_byte: Option<usize>,
+    /// 命中段落在原文本中的 UTF-16 区间（供前端定位高亮，可选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_start_utf16: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_end_utf16: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

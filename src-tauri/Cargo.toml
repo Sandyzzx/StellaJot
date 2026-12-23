@@ -1,6 +1,6 @@
 [package]
 name = "stellajot"
-version = "0.1.0"
+version = "0.2.0"
 description = "星便签 StellaJot 桌面应用核心"
 authors = ["StellaJot"]
 edition = "2021"

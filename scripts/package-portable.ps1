@@ -1,16 +1,18 @@
 ﻿#requires -Version 5.1
 <#
 .SYNOPSIS
-    Build and package a StellaJot Windows x64 portable release with the unified 0.1.<commit-count> version.
+    Build and package a StellaJot Windows x64 portable release under the unified tag/dev version rule.
 .DESCRIPTION
-    - Version source: `git rev-list --count HEAD` (full history; shallow clones must be unshallowed first).
-    - Dirty working trees are marked `-dev` (开发版) in the exe metadata, app display and package name.
-    - Writes to `portable/StellaJot-v<version>-Windows-x64/` and `.zip`; refuses to overwrite an existing package.
-    - Does not commit, push, stop running instances, or touch the user's real data directory / startup entries.
+    - Official release (`-ReleaseTag vX.Y.Z`): strict `vX.Y.Z` tag resolving to HEAD on a clean tree -> version `X.Y.Z`.
+    - Dev build (no `-ReleaseTag`): `<Cargo.toml version>-dev.<short-sha>`.
+    - Validates OCR models + bundled BGE memory pack SHA-256, verifies exe ProductVersion and clean contents
+      (strictly `stellajot.exe`, `ocr/`, `memory-pack/`, `version.json`; no `data/`, logs or backups).
+    - Outputs `portable/StellaJot-v<version>-Windows-x64.zip` and `.SHA256SUMS.txt`; refuses to overwrite existing files.
 #>
 [CmdletBinding()]
 param(
     [ValidateSet("Release")][string]$Configuration = "Release",
+    [string]$ReleaseTag = "",
     [string]$BuildDir = "src-tauri\target\portable-build"
 )
 
@@ -28,22 +30,64 @@ function Invoke-Git([string[]]$GitArgs) {
 
 $shallow = Invoke-Git @("rev-parse", "--is-shallow-repository")
 if ($shallow -eq "true") {
-    throw "当前仓库为浅克隆，无法取得完整提交历史。请先执行 git fetch --unshallow 再打包（版本号规则 0.1.<提交总数>）。"
+    throw "当前仓库为浅克隆，无法取得完整提交历史。请先执行 git fetch --unshallow 再打包。"
 }
 $count = [int64](Invoke-Git @("rev-list", "--count", "HEAD"))
 $commit = Invoke-Git @("rev-parse", "--short=7", "HEAD")
+$fullCommit = Invoke-Git @("rev-parse", "HEAD")
 $dirty = -not [string]::IsNullOrWhiteSpace((Invoke-Git @("status", "--porcelain")))
-$baseVersion = "0.1.$count"
-$version = if ($dirty) { "$baseVersion-dev" } else { $baseVersion }
+
+$cargoToml = Get-Content -LiteralPath (Join-Path $RepoRoot "src-tauri\Cargo.toml") -Raw -Encoding UTF8
+$pkgMatch = [regex]::Match($cargoToml, '(?m)^version\s*=\s*"([^"]+)"')
+if (-not $pkgMatch.Success) { throw "无法从 src-tauri\Cargo.toml 解析基准版本号" }
+$cargoBaseVersion = $pkgMatch.Groups[1].Value
+
+$trimmedTag = $ReleaseTag.Trim()
+if (-not [string]::IsNullOrWhiteSpace($trimmedTag)) {
+    if ($trimmedTag -notmatch '^v\d+\.\d+\.\d+$') {
+        throw "正式发版标签必须为严格的 vX.Y.Z 格式，收到：$trimmedTag"
+    }
+    if ($dirty) {
+        throw "正式发版要求工作区完全干净，检测到未提交改动，终止打包。"
+    }
+    $tagSha = Invoke-Git @("rev-parse", "--verify", "refs/tags/$trimmedTag^{commit}")
+    if ($tagSha -ne $fullCommit) {
+        throw "标签 $trimmedTag 指向提交 $tagSha 与当前 HEAD ($fullCommit) 不一致。"
+    }
+    $baseVersion = $trimmedTag.Substring(1)
+    $version = $baseVersion
+    $env:STELLAJOT_RELEASE_TAG = $trimmedTag
+} else {
+    $env:STELLAJOT_RELEASE_TAG = ""
+    $exactTag = ""
+    if (-not $dirty) {
+        $probe = & git -C $RepoRoot describe --tags --exact-match HEAD 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $candidate = ($probe | Out-String).Trim()
+            if ($candidate -match '^v\d+\.\d+\.\d+$') { $exactTag = $candidate }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($exactTag)) {
+        $trimmedTag = $exactTag
+        $baseVersion = $exactTag.Substring(1)
+        $version = $baseVersion
+        $env:STELLAJOT_RELEASE_TAG = $exactTag
+    } else {
+        $baseVersion = $cargoBaseVersion
+        $version = "$baseVersion-dev.$commit"
+    }
+}
+
 $folderName = "StellaJot-v$version-Windows-x64"
 $portableRoot = Join-Path $RepoRoot "portable"
 $targetDir = Join-Path $portableRoot $folderName
 $zipPath = Join-Path $portableRoot "$folderName.zip"
+$sumsPath = Join-Path $portableRoot "$folderName.SHA256SUMS.txt"
 if ((Test-Path -LiteralPath $targetDir) -or (Test-Path -LiteralPath $zipPath)) {
     throw "目标发布包已存在：$folderName。为保护已有发布物，脚本拒绝覆盖；请先人工确认并移走旧包。"
 }
 
-Write-Host "[version] base=$baseVersion commit=$commit dirty=$dirty => $version"
+Write-Host "[version] base=$baseVersion tag='$trimmedTag' commit=$commit dirty=$dirty => $version"
 
 & pnpm.cmd run build
 if ($LASTEXITCODE -ne 0) { throw "前端构建失败" }
@@ -58,7 +102,8 @@ if ($LASTEXITCODE -ne 0) { throw "Tauri Release 构建失败" }
 $exe = Join-Path $buildRoot "release\stellajot.exe"
 if (-not (Test-Path -LiteralPath $exe)) { throw "未找到构建产物：$exe" }
 $actualVersion = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
-if ($actualVersion -ne $version) { throw "版本不匹配：$actualVersion / $version" }
+if ($actualVersion -ne $version) { throw "可执行文件 ProductVersion 不匹配：$actualVersion / $version" }
+
 $ocrSource = Join-Path $RepoRoot "src-tauri\resources\ocr"
 foreach ($file in @("stellajot-ocr.exe", "libSkiaSharp.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll", "models\manifest.json")) {
     if (-not (Test-Path -LiteralPath (Join-Path $ocrSource $file) -PathType Leaf)) { throw "缺少 OCR 文件：$file" }
@@ -80,14 +125,35 @@ Copy-Item -LiteralPath $memorySource -Destination (Join-Path $targetDir "memory-
 $manifest = [ordered]@{
     version = $version
     baseVersion = $baseVersion
+    releaseTag = $trimmedTag
     commit = $commit
+    fullCommit = $fullCommit
     commitCount = $count
     dirty = $dirty
     builtAt = (Get-Date).ToString("o")
 }
 $manifest | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $targetDir "version.json") -Encoding UTF8
 
+# 白名单核验：打包目录顶层仅允许 stellajot.exe、ocr、memory-pack、version.json，禁止任何用户数据或日志混入。
+$allowedTop = @("stellajot.exe", "ocr", "memory-pack", "version.json")
+$actualTop = @(Get-ChildItem -LiteralPath $targetDir -Force | Select-Object -ExpandProperty Name)
+foreach ($entry in $actualTop) {
+    if ($allowedTop -notcontains $entry) {
+        throw "发布目录包含未授权项：$entry"
+    }
+}
+$forbiddenFiles = @(Get-ChildItem -LiteralPath $targetDir -Recurse -File -Force | Where-Object {
+    $_.Extension -in @(".db", ".db-wal", ".db-shm", ".log")
+})
+if ($forbiddenFiles.Count -gt 0) {
+    throw "发布目录包含禁止的运行数据/日志：$($forbiddenFiles[0].FullName)"
+}
+
 Compress-Archive -Path (Join-Path $targetDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
 $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
 $size = (Get-Item -LiteralPath $zipPath).Length
+$zipName = Split-Path -Leaf $zipPath
+"$($hash.ToLowerInvariant())  $zipName" | Set-Content -LiteralPath $sumsPath -Encoding ASCII
+
 Write-Host "[package] $zipPath ($size bytes) sha256=$hash"
+Write-Host "[sums]    $sumsPath"

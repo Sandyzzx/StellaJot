@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 7;
+pub const LATEST_SCHEMA_VERSION: i64 = 8;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -280,6 +280,41 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
 CREATE INDEX IF NOT EXISTS mcp_audit_log_time ON mcp_audit_log(created_at DESC);
 "#;
 
+/// v8：长文连续分段向量表（可重建派生数据，不进入备份）与索引策略版本。
+const MIGRATION_V8: &str = r#"
+CREATE TABLE IF NOT EXISTS memory_vector_chunks (
+  source_kind TEXT NOT NULL CHECK(source_kind IN ('note','item','attachment')),
+  source_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  source_version INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  strategy_version INTEGER NOT NULL,
+  dim INTEGER NOT NULL,
+  start_byte INTEGER NOT NULL,
+  end_byte INTEGER NOT NULL,
+  embedding BLOB NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(source_kind, source_id, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS memory_vector_chunks_lookup
+  ON memory_vector_chunks(model_id, strategy_version, source_kind, source_id);
+"#;
+
+fn ensure_memory_vector_strategy_column(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(memory_vectors)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !cols.iter().any(|col| col == "strategy_version") {
+        conn.execute(
+            "ALTER TABLE memory_vectors ADD COLUMN strategy_version INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -316,6 +351,8 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
 
     // 可重建派生表：提前确保存在，供 v1.3 数据迁移等早期写入路径的失效保护安全引用。
     conn.execute_batch(MIGRATION_V5)?;
+    conn.execute_batch(MIGRATION_V8)?;
+    ensure_memory_vector_strategy_column(conn)?;
 
     if current < 1 {
         let tx = conn.transaction()?;
@@ -429,6 +466,18 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             params![now_ms()],
         )?;
         tx.pragma_update(None, "user_version", 7)?;
+        tx.commit()?;
+    }
+
+    if current < 8 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V8)?;
+        ensure_memory_vector_strategy_column(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(8, ?1, 'v0.2 P1b：长文连续分段向量表 memory_vector_chunks 与索引策略版本')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 8)?;
         tx.commit()?;
     }
 

@@ -73,6 +73,7 @@ impl Database {
                 [],
             )?;
             destination.execute("DELETE FROM memory_vectors", [])?;
+            let _ = destination.execute("DELETE FROM memory_vector_chunks", []);
         }
 
         // 回收站中的附件也一并纳入清单，保证“还原备份→从回收站恢复”后原图仍在（R01）。

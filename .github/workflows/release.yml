@@ -1,0 +1,146 @@
+name: Release Draft
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing strict vX.Y.Z tag to build and publish as a draft release"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release-windows:
+    name: Build & Draft Windows x64 Portable Release
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Resolve and validate release tag
+        id: meta
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}".Trim()
+          } else {
+            "${{ github.ref_name }}".Trim()
+          }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Release tag must strictly match vX.Y.Z, got: '$tag'"
+          }
+          $ver = $tag.Substring(1)
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Checkout exact release tag with full history
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Guard against overwriting an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          & gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            throw "Release $tag already exists; refusing to overwrite published or existing assets."
+          }
+
+      - name: Setup pnpm 10
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        run: pnpm.cmd install --frozen-lockfile
+
+      - name: Publish offline OCR worker and verify OCR models
+        run: |
+          dotnet publish ocr-worker/src/StellaJot.OcrWorker/StellaJot.OcrWorker.csproj -c Release -r win-x64 --self-contained true -o ocr-worker/publish/win-x64
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
+          powershell -ExecutionPolicy Bypass -File scripts\prepare-release-ocr.ps1
+          if ($LASTEXITCODE -ne 0) { throw "prepare-release-ocr failed" }
+
+      - name: Prepare and verify bundled local semantic model (BGE-small-zh-v1.5 INT8)
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\prepare-release-memory.ps1 -Mirror huggingface
+          if ($LASTEXITCODE -ne 0) { throw "prepare-release-memory failed" }
+
+      - name: Run 5-gate verification suite before packaging
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\verify-all.ps1
+          if ($LASTEXITCODE -ne 0) { throw "verify-all failed" }
+
+      - name: Package portable ZIP and SHA256SUMS.txt
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          powershell -ExecutionPolicy Bypass -File scripts\package-portable.ps1 -ReleaseTag $tag
+          if ($LASTEXITCODE -ne 0) { throw "package-portable failed" }
+
+      - name: Smoke-test packaged ZIP in clean offline directory
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $zip = "portable\StellaJot-v$ver-Windows-x64.zip"
+          $sums = "portable\StellaJot-v$ver-Windows-x64.SHA256SUMS.txt"
+          if (-not (Test-Path -LiteralPath $zip)) { throw "Missing $zip" }
+          if (-not (Test-Path -LiteralPath $sums)) { throw "Missing $sums" }
+          $expectedLine = (Get-Content -LiteralPath $sums -Raw).Trim()
+          $actualHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expectedLine -ne "$actualHash  StellaJot-v$ver-Windows-x64.zip") {
+            throw "SHA256SUMS mismatch: expected '$actualHash  StellaJot-v$ver-Windows-x64.zip', got '$expectedLine'"
+          }
+          $smokeDir = Join-Path $env:RUNNER_TEMP "stellajot-smoke-$ver"
+          Expand-Archive -LiteralPath $zip -DestinationPath $smokeDir -Force
+          $exe = Join-Path $smokeDir "stellajot.exe"
+          $pv = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+          if ($pv -ne $ver) { throw "ProductVersion mismatch: $pv vs $ver" }
+          $initReq = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"release-smoke","version":"1.0"}}}'
+          $resp = $initReq | & $exe --mcp --data-dir (Join-Path $smokeDir "smoke-data")
+          if ($LASTEXITCODE -ne 0 -or ($resp -notmatch '"serverInfo"')) {
+            throw "Offline MCP smoke check failed (exit=$LASTEXITCODE)"
+          }
+          Copy-Item -LiteralPath $sums -Destination "portable\SHA256SUMS.txt" -Force
+
+      - name: Create Draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $zip = "portable\StellaJot-v$ver-Windows-x64.zip"
+          $sums = "portable\SHA256SUMS.txt"
+          $notes = @"
+          ## 星便签 StellaJot $tag（Windows x64 便携版）
+
+          - 解压到个人可写目录即可运行，已随包内置离线 OCR（PP-OCRv6 Tiny）与本地语义模型（BGE-small-zh-v1.5 INT8），无需联网下载。
+          - **覆盖升级**：先从系统托盘完全退出旧版，用压缩包内文件覆盖 `stellajot.exe`、`ocr/`、`memory-pack/` 与 `version.json`，**保留原有 `data/` 目录**即可自动无损迁移。
+          - **安全提示**：当前开源便携包尚未附加商业代码签名证书；若 Windows SmartScreen 提示未知发布者，请先核对 `SHA256SUMS.txt` 一致后再点击「更多信息 → 仍要运行」。
+          - **变更说明**：详见仓库 [CHANGELOG.md](./CHANGELOG.md)。
+          "@
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          $notes | Set-Content -LiteralPath $notesFile -Encoding UTF8
+          & gh release create $tag $zip $sums --draft --title "StellaJot $tag" --notes-file $notesFile
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
