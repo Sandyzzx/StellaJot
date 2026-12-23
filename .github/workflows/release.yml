@@ -121,10 +121,28 @@ jobs:
           $exe = Join-Path $smokeDir "stellajot.exe"
           $pv = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
           if ($pv -ne $ver) { throw "ProductVersion mismatch: $pv vs $ver" }
+          $smokeData = Join-Path $smokeDir "smoke-data"
           $initReq = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"release-smoke","version":"1.0"}}}'
-          $resp = $initReq | & $exe --mcp --data-dir (Join-Path $smokeDir "smoke-data")
-          if ($LASTEXITCODE -ne 0 -or ($resp -notmatch '"serverInfo"')) {
-            throw "Offline MCP smoke check failed (exit=$LASTEXITCODE)"
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = $exe
+          $psi.Arguments = "--mcp --data-dir `"$smokeData`""
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $proc = [System.Diagnostics.Process]::Start($psi)
+          $proc.StandardInput.WriteLine($initReq)
+          $proc.StandardInput.Close()
+          $resp = $proc.StandardOutput.ReadToEnd()
+          $errText = $proc.StandardError.ReadToEnd()
+          if (-not $proc.WaitForExit(30000)) {
+            $proc.Kill()
+            throw "Offline MCP smoke check timed out"
+          }
+          if ($proc.ExitCode -ne 0 -or ($resp -notmatch '"serverInfo"')) {
+            throw "Offline MCP smoke check failed (exit=$($proc.ExitCode)): stdout='$resp' stderr='$errText'"
           }
           Copy-Item -LiteralPath $sums -Destination "portable\SHA256SUMS.txt" -Force
 

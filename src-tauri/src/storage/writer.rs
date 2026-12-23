@@ -472,7 +472,21 @@ impl Database {
             if before.version != base_version {
                 return Err(ApiError::conflict(before.version));
             }
-            let ts = now_ms();
+            // 保证整条便签的删除时间戳严格晚于此前已单独删除的子待办/附件，避免同毫秒时钟下恢复便签时误复活早期删除项。
+            let max_prior_deleted: Option<i64> = tx.query_row(
+                "SELECT MAX(deleted_at) FROM (
+                   SELECT deleted_at FROM items WHERE note_id=?1 AND deleted_at IS NOT NULL
+                   UNION ALL
+                   SELECT deleted_at FROM attachments WHERE note_id=?1 AND deleted_at IS NOT NULL
+                 )",
+                params![id],
+                |row| row.get(0),
+            )?;
+            let now = now_ms();
+            let ts = match max_prior_deleted {
+                Some(prev) if prev >= now => prev.saturating_add(1),
+                _ => now,
+            };
             let mut events = Vec::new();
             let mut targets = vec![("note".to_string(), id.clone())];
 
