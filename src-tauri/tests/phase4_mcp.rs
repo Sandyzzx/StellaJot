@@ -226,7 +226,7 @@ fn v6_to_v7_migration_keeps_data_and_defaults_mcp_off() {
     let (note_id, item_id, attachment_id, draft_id) = {
         let db = Database::open(&db_path, &data_dir).unwrap();
         assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
-        assert_eq!(LATEST_SCHEMA_VERSION, 10);
+        assert_eq!(LATEST_SCHEMA_VERSION, 11);
         for key in [
             "mcp.enabled",
             "mcp.read_enabled",
@@ -278,7 +278,11 @@ fn v6_to_v7_migration_keeps_data_and_defaults_mcp_off() {
              DROP TABLE IF EXISTS mcp_audit_log;
              DROP TABLE IF EXISTS mcp_write_requests;
              DROP TABLE IF EXISTS mcp_clients;
-             DELETE FROM schema_migrations WHERE version IN (7, 8, 9, 10);
+             DROP TABLE IF EXISTS private_attachments;
+             DROP TABLE IF EXISTS private_drafts;
+             DROP TABLE IF EXISTS private_notes;
+             DROP TABLE IF EXISTS private_vault_meta;
+             DELETE FROM schema_migrations WHERE version IN (7, 8, 9, 10, 11);
              DELETE FROM settings WHERE key IN ('mcp.enabled','mcp.read_enabled','mcp.write_enabled','mcp.consent_acked_at');
              PRAGMA user_version = 6;",
         )
@@ -293,7 +297,7 @@ fn v6_to_v7_migration_keeps_data_and_defaults_mcp_off() {
     };
 
     let db = Database::open(&db_path, &data_dir).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 10);
+    assert_eq!(db.schema_version().unwrap(), 11);
     let conn = Connection::open(&db_path).unwrap();
     for table in [
         "mcp_clients",
@@ -316,7 +320,7 @@ fn v6_to_v7_migration_keeps_data_and_defaults_mcp_off() {
     let user_version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(user_version, 10);
+    assert_eq!(user_version, 11);
     assert_eq!(db.get_setting_json("mcp.enabled").unwrap(), Some(json!(false)));
     assert_eq!(
         db.get_setting_json("mcp.read_enabled").unwrap(),

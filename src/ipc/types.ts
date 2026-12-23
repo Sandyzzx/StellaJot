@@ -564,7 +564,8 @@ export type DomainEventName =
   | "dock:collapse-cancelled"
   | "image-preview:open"
   | "note:handoff"
-  | "note:handoff-ack";
+  | "note:handoff-ack"
+  | "vault:locked";
 
 export interface NoteHandoffPayload {
   noteId: string;
@@ -786,6 +787,57 @@ export interface Bootstrap {
   itemCount: number;
   pendingProposalCount: number;
   settings: SettingEntry[];
+}
+
+export interface VaultStatus {
+  initialized: boolean;
+  unlocked: boolean;
+  vaultId: string | null;
+  vaultVersion: number;
+  sessionToken: number;
+  idleTimeoutMin: number;
+}
+
+export interface VaultInitResult {
+  status: VaultStatus;
+  recoveryKey: string;
+}
+
+export interface PrivateAttachmentInfo {
+  id: string;
+  noteId: string | null;
+  draftOwnerKey: string | null;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: number;
+}
+
+export interface PrivateNote {
+  id: string;
+  body: string;
+  color: string;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+  attachments: PrivateAttachmentInfo[];
+}
+
+export interface PrivateDraft {
+  ownerKey: string;
+  body: string;
+  color: string;
+  version: number;
+  updatedAt: number;
+  attachments: PrivateAttachmentInfo[];
+}
+
+export interface PrivateAttachmentPreview {
+  id: string;
+  originalName: string;
+  mimeType: string;
+  dataUrl: string;
 }
 
 /** 前端统一生成 operationId。Tauri WebView 与浏览器均支持 crypto.randomUUID。 */

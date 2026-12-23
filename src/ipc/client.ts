@@ -47,6 +47,10 @@ import type {
   OcrHealth,
   OcrJobOutcome,
   ParseResult,
+  PrivateAttachmentInfo,
+  PrivateAttachmentPreview,
+  PrivateDraft,
+  PrivateNote,
   PurgeReport,
   ReconcileReport,
   ReminderLocatePayload,
@@ -55,6 +59,8 @@ import type {
   RestoreReport,
   RestoredWindow,
   SaveDraftInput,
+  VaultInitResult,
+  VaultStatus,
   SearchQuery,
   SearchResponse,
   SettingEntry,
@@ -509,6 +515,85 @@ const tauriApi = {
   playCompletionSound: () => call<boolean>("play_completion_sound"),
   resetDockWidth: () => call<number>("reset_dock_width"),
   resetDockHandlePosition: () => call<void>("reset_dock_handle_position"),
+
+  // v0.2 P4：独立加密私密空间
+  vaultStatus: () => call<VaultStatus>("vault_status"),
+  vaultInit: (passphrase: string, idleTimeoutMin?: number) =>
+    call<VaultInitResult>("vault_init", {
+      passphrase,
+      ...(idleTimeoutMin !== undefined ? { idleTimeoutMin } : {}),
+    }),
+  vaultUnlock: (secret: string, useRecoveryKey = false) =>
+    call<VaultStatus>("vault_unlock", { secret, useRecoveryKey }),
+  vaultLock: () => call<VaultStatus>("vault_lock"),
+  vaultChangePassphrase: (
+    currentSecret: string,
+    useRecoveryKey: boolean,
+    newPassphrase: string,
+  ) =>
+    call<VaultStatus>("vault_change_passphrase", {
+      currentSecret,
+      useRecoveryKey,
+      newPassphrase,
+    }),
+  vaultSetIdleTimeout: (minutes: number) =>
+    call<VaultStatus>("vault_set_idle_timeout", { minutes }),
+  vaultResetAndWipe: (expectedVaultId: string, expectedVaultVersion: number) =>
+    call<VaultStatus>("vault_reset_and_wipe", {
+      expectedVaultId,
+      expectedVaultVersion,
+    }),
+  vaultListNotes: (query?: string | null, color?: string | null, includeTrash = false) =>
+    call<PrivateNote[]>("vault_list_notes", {
+      query: query ?? null,
+      color: color ?? null,
+      includeTrash,
+    }),
+  vaultCreateNote: (body: string, color?: string | null, draftOwnerKey?: string | null) =>
+    call<PrivateNote>("vault_create_note", {
+      body,
+      color: color ?? null,
+      draftOwnerKey: draftOwnerKey ?? null,
+    }),
+  vaultUpdateNote: (
+    noteId: string,
+    baseVersion: number,
+    body: string,
+    color?: string | null,
+    draftOwnerKey?: string | null,
+  ) =>
+    call<PrivateNote>("vault_update_note", {
+      noteId,
+      baseVersion,
+      body,
+      color: color ?? null,
+      draftOwnerKey: draftOwnerKey ?? null,
+    }),
+  vaultDeleteNote: (noteId: string, baseVersion: number) =>
+    call<boolean>("vault_delete_note", { noteId, baseVersion }),
+  vaultRestoreNote: (noteId: string) => call<boolean>("vault_restore_note", { noteId }),
+  vaultPurgeTrash: () => call<number>("vault_purge_trash"),
+  vaultSaveDraft: (ownerKey: string, body: string, color?: string | null) =>
+    call<PrivateDraft>("vault_save_draft", { ownerKey, body, color: color ?? null }),
+  vaultGetDraft: (ownerKey: string) =>
+    call<PrivateDraft | null>("vault_get_draft", { ownerKey }),
+  vaultDeleteDraft: (ownerKey: string) => call<boolean>("vault_delete_draft", { ownerKey }),
+  vaultAddAttachmentBytes: (
+    noteId: string | null,
+    draftOwnerKey: string | null,
+    fileName: string,
+    base64Data: string,
+  ) =>
+    call<PrivateAttachmentInfo>("vault_add_attachment_bytes", {
+      noteId,
+      draftOwnerKey,
+      fileName,
+      base64Data,
+    }),
+  vaultReadAttachmentPreview: (attachmentId: string) =>
+    call<PrivateAttachmentPreview>("vault_read_attachment_preview", { attachmentId }),
+  vaultDeleteAttachment: (attachmentId: string) =>
+    call<boolean>("vault_delete_attachment", { attachmentId }),
 };
 
 export type StellaJotApi = typeof tauriApi;
@@ -589,4 +674,6 @@ export const events = {
     activeSubscriber<NoteHandoffPayload>("note:handoff", handler),
   onNoteHandoffAck: (handler: EventHandler<NoteHandoffAckPayload>) =>
     activeSubscriber<NoteHandoffAckPayload>("note:handoff-ack", handler),
+  onVaultLocked: (handler: EventHandler<unknown>) =>
+    activeSubscriber<unknown>("vault:locked", handler),
 };

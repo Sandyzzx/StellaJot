@@ -1,6 +1,7 @@
 import {Icon} from "../components/Tools";
 import { ComposerAttachments } from "../components/ComposerAttachments";
 import { ColorPicker } from "../components/ColorPicker";
+import { PrivateVaultModal } from "../components/PrivateVaultModal";
 import { ReminderPicker, type ReminderPickerValue } from "../components/ReminderPicker";
 import {
   useCallback,
@@ -83,6 +84,8 @@ export interface QuickBarProps {
   inputHintEnabled?: boolean;
   /** 点击轻提示条目时回跳原文；未提供时默认打开宿主便签窗口。 */
   onOpenRelated?: (record: RelatedRecord) => void;
+  /** 嵌入主面板时点击锁按钮，交由外层打开独立的私密新建界面（保留普通草稿不动）。 */
+  onOpenPrivateCompose?: (hasDraft: boolean) => void;
 }
 
 interface DraftAttachmentView {
@@ -116,6 +119,15 @@ function CalendarGlyph() {
     <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true" focusable="false">
       <rect x="3.2" y="4.6" width="13.6" height="12.2" rx="2.2" />
       <path d="M3.2 8.3h13.6M7 3v3M13 3v3" />
+    </svg>
+  );
+}
+
+function LockGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <rect x="4" y="9" width="12" height="8" rx="2" />
+      <path d="M6.8 9V6.5a3.2 3.2 0 0 1 6.4 0V9" />
     </svg>
   );
 }
@@ -210,6 +222,7 @@ export function QuickBar({
   cardFeedback,
   inputHintEnabled = false,
   onOpenRelated,
+  onOpenPrivateCompose,
 }: QuickBarProps) {
   const colors = colorConfig ?? defaultColorConfig();
   const initialDay = defaultDay === null ? "" : defaultDay ?? todayIso();
@@ -248,6 +261,7 @@ export function QuickBar({
   const [inputHints, setInputHints] = useState<RelatedRecord[]>([]);
   const [hintsExpanded, setHintsExpanded] = useState(false);
   const [hintsDismissedFor, setHintsDismissedFor] = useState<string | null>(null);
+  const [vaultOpen, setVaultOpen] = useState(false);
   const { toast, show, dismiss } = useToast(4000);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -2328,6 +2342,24 @@ export function QuickBar({
               </button>
             </Tip>
           </div>
+          <Tip text={density === "wide" ? null : "新建私密便签"}>
+            <button
+              type="button"
+              className="tool vault-lock-btn"
+              aria-label="新建私密便签"
+              onClick={() => {
+                const hasOrdinary = Boolean(text.trim() || attachments.length > 0);
+                if (onOpenPrivateCompose) {
+                  onOpenPrivateCompose(hasOrdinary);
+                } else {
+                  setVaultOpen(true);
+                }
+              }}
+            >
+              <LockGlyph />
+              {density === "wide" ? <span className="tool-label">私密</span> : null}
+            </button>
+          </Tip>
           <ColorPicker
             color={color}
             colors={colors.colors}
@@ -2623,6 +2655,16 @@ export function QuickBar({
           <div className="toast-wrap">
             <ToastBanner toast={toast} onDismiss={dismiss} />
           </div>
+        ) : null}
+
+        {!embedded && vaultOpen ? (
+          <PrivateVaultModal
+            open={vaultOpen}
+            initialView="compose"
+            fromQuickBar
+            hasOrdinaryDraft={Boolean(text.trim() || attachments.length > 0)}
+            onClose={() => setVaultOpen(false)}
+          />
         ) : null}
       </div>
     </div>

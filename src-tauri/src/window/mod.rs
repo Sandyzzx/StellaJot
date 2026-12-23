@@ -1268,6 +1268,12 @@ pub fn dock_collapse_right(app: &AppHandle) -> Result<()> {
     let _ = window.set_always_on_top(true);
     let _ = window.show();
     MAIN_DOCK_COLLAPSED.store(true, Ordering::SeqCst);
+    // P4 §5.2：收边立即锁定私密空间并清零会话密钥。
+    if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
+        if state.vault.lock() {
+            let _ = app.emit("vault:locked", ());
+        }
+    }
     dock_guard_on_collapse();
     let _ = app.emit("dock:collapsed", true);
     Ok(())
@@ -1612,6 +1618,12 @@ pub fn hide_main_dock(app: &AppHandle) -> Result<()> {
         window
             .hide()
             .map_err(|error| ApiError::internal(format!("隐藏主面板失败：{error}")))?;
+        // P4 §5.2：隐藏至托盘立即锁定私密空间并清零会话密钥。
+        if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
+            if state.vault.lock() {
+                let _ = app.emit("vault:locked", ());
+            }
+        }
     }
     Ok(())
 }

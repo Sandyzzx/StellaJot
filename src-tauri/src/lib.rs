@@ -13,6 +13,7 @@ pub mod scheduler;
 pub mod sound;
 pub mod storage;
 pub mod util;
+pub mod vault;
 pub mod window;
 
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ use crate::memory::MemoryService;
 use crate::ocr::{OcrConfig, OcrService};
 use crate::storage::models::DomainEvent;
 use crate::storage::{Database, EventSink};
+use crate::vault::VaultService;
 use crate::window::ShortcutStatus;
 
 /// 应用共享状态：唯一写入口的 SQLite 存储 + OCR 宿主服务 + 全局快捷键状态 + 旧凭据检查/清理服务。
@@ -44,6 +46,8 @@ pub struct AppState {
     pub credentials: Arc<LegacyCredentialService>,
     /// 第二阶段：可选本地记忆增强（增强包管理、后台增量索引与混合检索编码）。
     pub memory: Arc<MemoryService>,
+    /// v0.2 P4：独立加密私密空间（仅内存会话密钥，锁定/锁屏/收边/退出/空闲自动清零）。
+    pub vault: Arc<VaultService>,
     /// 非阻塞唤醒后台 OCR 消费线程的通道（容量 1，写满即合并信号）。
     ocr_kick: SyncSender<()>,
     /// 非阻塞唤醒提醒调度线程（写事务提交后、醒来/恢复时重新计算最近提醒）。
@@ -80,6 +84,10 @@ impl AppState {
         // 温和的回收站到期清理：只清理超过 data.trash_retention_days 的记录，失败不阻塞启动。
         if let Err(error) = scheduler::purge_expired_trash_on_startup(&db) {
             eprintln!("[StellaJot] 启动回收站到期清理失败：{error}");
+        }
+        let vault = Arc::new(VaultService::new());
+        if let Err(error) = vault.reconcile_pending_reset(&db) {
+            eprintln!("[StellaJot] 启动恢复中断的私密空间重置失败：{error}");
         }
         let ocr_exe_for_memory = ocr_exe.clone();
         let ocr = Arc::new(OcrService::new(OcrConfig {
@@ -171,6 +179,7 @@ impl AppState {
             shortcut: Mutex::new(ShortcutStatus::default()),
             credentials,
             memory,
+            vault,
             ocr_kick,
             reminder_kick,
             reminder_rx: Mutex::new(Some(reminder_rx)),
@@ -518,6 +527,9 @@ pub fn run() {
                                 let locked = window::session_is_locked();
                                 if locked {
                                     if !was_locked {
+                                        if reminder_state.vault.lock() {
+                                            let _ = reminder_handle.emit("vault:locked", ());
+                                        }
                                         let _ = window::hide_reminder_window(&reminder_handle);
                                         let _ = reminder_handle.emit("reminder:changed", ());
                                     }
@@ -658,6 +670,11 @@ pub fn run() {
                             let _ = window::maybe_auto_collapse_dock(&idle_handle);
                             if tick % 20 == 0 {
                                 let _ = window::ensure_windows_visible(&idle_handle);
+                                if let Some(state) = idle_handle.try_state::<Arc<AppState>>() {
+                                    if state.vault.check_idle_timeout() {
+                                        let _ = idle_handle.emit("vault:locked", ());
+                                    }
+                                }
                             }
                             tick = tick.wrapping_add(1);
                             std::thread::sleep(Duration::from_millis(50));
@@ -807,6 +824,26 @@ pub fn run() {
             commands::stage_in_place_restore,
             commands::pick_backup_path,
             commands::open_in_explorer,
+            // v0.2 P4：独立加密私密空间
+            commands::vault_status,
+            commands::vault_init,
+            commands::vault_unlock,
+            commands::vault_lock,
+            commands::vault_change_passphrase,
+            commands::vault_set_idle_timeout,
+            commands::vault_reset_and_wipe,
+            commands::vault_list_notes,
+            commands::vault_create_note,
+            commands::vault_update_note,
+            commands::vault_delete_note,
+            commands::vault_restore_note,
+            commands::vault_purge_trash,
+            commands::vault_save_draft,
+            commands::vault_get_draft,
+            commands::vault_delete_draft,
+            commands::vault_add_attachment_bytes,
+            commands::vault_read_attachment_preview,
+            commands::vault_delete_attachment,
         ])
         .build(tauri::generate_context!())
         .expect("构建 StellaJot 失败")
@@ -814,6 +851,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
                     state.shutdown.store(true, Ordering::SeqCst);
+                    state.vault.lock();
                     state.memory.shutdown();
                     state.ocr.shutdown();
                 }

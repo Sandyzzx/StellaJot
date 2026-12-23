@@ -11,6 +11,7 @@ import {
 } from "react";
 import { InlineNoteEditor } from "../components/InlineNoteEditor";
 import { LongNoteBody } from "../components/LongNoteBody";
+import { PrivateVaultModal } from "../components/PrivateVaultModal";
 import { SearchPanel } from "../components/SearchPanel";
 import { ToastBanner } from "../components/ToastBanner";
 import { TrashModal } from "../components/TrashModal";
@@ -419,6 +420,14 @@ export function MainDock({
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [draftList, setDraftList] = useState<Draft[]>([]);
   const [trashOpen, setTrashOpen] = useState(false);
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [vaultInitialView, setVaultInitialView] = useState<"compose" | "list">("list");
+  const [vaultHasOrdinaryDraft, setVaultHasOrdinaryDraft] = useState(false);
+  const openPrivateVault = useCallback((view: "compose" | "list", hasDraft = false) => {
+    setVaultInitialView(view);
+    setVaultHasOrdinaryDraft(hasDraft);
+    setVaultOpen(true);
+  }, []);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [settingsEntries, setSettingsEntries] = useState<SettingEntry[]>([]);
   const [colorConfig, setColorConfig] = useState<ColorConfig>(() => parseColorConfig([]));
@@ -995,6 +1004,7 @@ export function MainDock({
     setUnhandledOpen(false);
     setDraftsOpen(false);
     setTrashOpen(false);
+    setVaultOpen(false);
     setCollapseNotice(null);
     return undefined;
   }, [dockCollapsed, cancelHandleDrag]);
@@ -1020,7 +1030,7 @@ export function MainDock({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-      if (dockCollapsed || settingsOpen || draftsOpen || trashOpen || previewModal || focusedItem) return;
+      if (dockCollapsed || settingsOpen || draftsOpen || trashOpen || vaultOpen || previewModal || focusedItem) return;
       if (editingNoteId) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest("input,textarea,select,[contenteditable='true']")) return;
@@ -3217,6 +3227,7 @@ export function MainDock({
               onTextPresenceChange={handleComposerPresence}
               onDraftStatusChange={handleDraftStatusChange}
               inputHintEnabled={effectiveInputHintEnabled}
+              onOpenPrivateCompose={(hasDraft) => openPrivateVault("compose", hasDraft)}
               onOpenRelated={(record) => {
                 const targetNoteId =
                   record.sourceKind === "note" ? record.sourceId : record.noteId;
@@ -3267,6 +3278,14 @@ export function MainDock({
         <button type="button" className="link-btn draft-link" onClick={() => void openDrafts()}>
           <Icon name="draft" />
           草稿{draftList.length > 0 ? ` (${draftList.length})` : ""}
+        </button>
+        <button
+          type="button"
+          className="link-btn dock-foot-link"
+          aria-label="私密"
+          onClick={() => openPrivateVault("list")}
+        >
+          私密
         </button>
         <button
           type="button"
@@ -3462,6 +3481,15 @@ export function MainDock({
         onClose={() => setTrashOpen(false)}
         onChanged={() => void refresh(true)}
       />
+
+      {vaultOpen ? (
+        <PrivateVaultModal
+          open={vaultOpen}
+          initialView={vaultInitialView}
+          hasOrdinaryDraft={vaultHasOrdinaryDraft}
+          onClose={() => setVaultOpen(false)}
+        />
+      ) : null}
 
       {toast && !toastConsumed && !dockCollapsed ? (
         <div className="toast-wrap dock-toast">

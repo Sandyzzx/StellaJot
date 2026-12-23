@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 10;
+pub const LATEST_SCHEMA_VERSION: i64 = 11;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -66,6 +66,8 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("mcp.read_enabled", "false"),
     ("mcp.write_enabled", "false"),
     ("mcp.consent_acked_at", "0"),
+    // v0.2 P4：独立私密空间空闲自动锁定（分钟，默认 3，可选 1 / 3 / 10）
+    ("vault.idle_timeout_min", "3"),
 ];
 
 pub const MAIN_TABLES: &[&str] = &[
@@ -299,6 +301,59 @@ CREATE TABLE IF NOT EXISTS memory_vector_chunks (
 );
 CREATE INDEX IF NOT EXISTS memory_vector_chunks_lookup
   ON memory_vector_chunks(model_id, strategy_version, source_kind, source_id);
+"#;
+
+/// v11：独立加密私密空间表（与普通便签、全文/向量索引、MCP 彻底隔离，仅存密文与封装密钥）。
+const MIGRATION_V11: &str = r#"
+CREATE TABLE IF NOT EXISTS private_vault_meta (
+  singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+  format_version INTEGER NOT NULL,
+  vault_id TEXT NOT NULL,
+  vault_version INTEGER NOT NULL DEFAULT 1,
+  kdf_algorithm TEXT NOT NULL,
+  kdf_params_json TEXT NOT NULL,
+  pass_salt BLOB NOT NULL,
+  wrapped_dek_pass BLOB NOT NULL,
+  recovery_salt BLOB NOT NULL,
+  wrapped_dek_recovery BLOB NOT NULL,
+  verifier_blob BLOB NOT NULL,
+  idle_timeout_min INTEGER NOT NULL DEFAULT 3,
+  reset_state TEXT NOT NULL DEFAULT 'ready',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS private_notes (
+  id TEXT PRIMARY KEY NOT NULL,
+  ciphertext BLOB NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS private_notes_active ON private_notes(deleted_at, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS private_drafts (
+  owner_key TEXT PRIMARY KEY NOT NULL,
+  ciphertext BLOB NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS private_attachments (
+  id TEXT PRIMARY KEY NOT NULL,
+  note_id TEXT REFERENCES private_notes(id) ON DELETE CASCADE,
+  draft_owner_key TEXT REFERENCES private_drafts(owner_key) ON DELETE CASCADE,
+  rel_path TEXT NOT NULL UNIQUE,
+  meta_ciphertext BLOB NOT NULL,
+  ciphertext_sha256 TEXT NOT NULL,
+  ciphertext_bytes INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  deleted_at INTEGER,
+  CHECK((note_id IS NULL) <> (draft_owner_key IS NULL))
+);
+CREATE INDEX IF NOT EXISTS private_attachments_note ON private_attachments(note_id);
+CREATE INDEX IF NOT EXISTS private_attachments_draft ON private_attachments(draft_owner_key);
 "#;
 
 fn ensure_memory_vector_strategy_column(conn: &Connection) -> Result<()> {
@@ -586,6 +641,17 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             params![ts],
         )?;
         tx.pragma_update(None, "user_version", 10)?;
+        tx.commit()?;
+    }
+
+    if current < 11 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V11)?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(11, ?1, 'v0.2 P4：独立加密私密空间密文表（private_vault_meta / private_notes / private_drafts / private_attachments）')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 11)?;
         tx.commit()?;
     }
 

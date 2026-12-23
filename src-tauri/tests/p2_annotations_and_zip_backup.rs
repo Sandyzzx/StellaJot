@@ -366,7 +366,7 @@ fn c3_c4_zip_backup_includes_annotations_rejects_zip_slip_and_preserves_legacy_d
     // 预检备份元信息
     let inspection = Database::inspect_backup(&b3.backup_dir).unwrap();
     assert_eq!(inspection.format, "zip");
-    assert_eq!(inspection.schema_version, 10);
+    assert_eq!(inspection.schema_version, 11);
     assert_eq!(inspection.attachment_count, 2, "应同时包含原图与标注成图");
 
     // 恢复到空目录：原图、标注成图、遮挡状态完整保留，且 MCP 已关闭、旧令牌不恢复

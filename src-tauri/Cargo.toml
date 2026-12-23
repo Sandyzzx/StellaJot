@@ -40,6 +40,11 @@ thiserror = "2"
 # P2：单文件 ZIP 备份与换机恢复（复用 Cargo.lock 中已有版本，零新增外部依赖下载）。
 flate2 = "1.1"
 crc32fast = "1.5"
+# P4：独立加密私密空间（OWASP 推荐 Argon2id 口令派生 + AES-256-GCM 认证加密 + 内存清零）。
+argon2 = "0.5"
+aes-gcm = "0.10"
+zeroize = { version = "1", features = ["derive"] }
+getrandom = "0.2"
 # 第一阶段：仅保留系统凭据库访问能力，用于只读检查与显式清理旧助手 API Key；
 # 已移除全部云端模型 HTTP 客户端与请求逻辑。
 keyring = "4.2"

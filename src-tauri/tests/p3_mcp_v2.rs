@@ -56,7 +56,11 @@ fn d1_upgrade_v9_to_v10_resets_write_invalidates_pending_and_switch_rules_work()
                'legacy-pending-1','cid','LegacyClient','create_note','note',NULL,NULL,
                NULL,'{}','legacy pending','{}',NULL,'pending',NULL,NULL,1000,NULL
              );
-             DELETE FROM schema_migrations WHERE version = 10;
+             DROP TABLE IF EXISTS private_attachments;
+             DROP TABLE IF EXISTS private_drafts;
+             DROP TABLE IF EXISTS private_notes;
+             DROP TABLE IF EXISTS private_vault_meta;
+             DELETE FROM schema_migrations WHERE version IN (10, 11);
              PRAGMA user_version = 9;",
         )
         .unwrap();
@@ -64,7 +68,7 @@ fn d1_upgrade_v9_to_v10_resets_write_invalidates_pending_and_switch_rules_work()
 
     // 升级打开 -> 自动执行 v10 迁移
     let db = Database::open(&db_path, &data_dir).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 10);
+    assert_eq!(db.schema_version().unwrap(), 11);
     let status = get_mcp_status(&db).unwrap();
     assert!(status.read_enabled, "升级应保留旧版已生效的读取授权");
     assert!(!status.write_enabled, "升级时允许写入必须默认关闭");

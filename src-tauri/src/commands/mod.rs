@@ -1011,6 +1011,10 @@ pub fn stage_in_place_restore(
     if trimmed.is_empty() {
         return Err(ApiError::validation("请先选择备份 ZIP 文件或旧版备份目录"));
     }
+    // §3.4：恢复切换前立即锁定私密空间。
+    if state.vault.lock() {
+        let _ = app.emit("vault:locked", ());
+    }
     let report = Database::stage_in_place_restore(trimmed, state.db.data_dir())?;
     if restart_now.unwrap_or(false) {
         let handle = app.clone();
@@ -1521,4 +1525,201 @@ pub fn list_mcp_audit_log(
     limit: Option<i64>,
 ) -> Result<Vec<crate::mcp::McpAuditEntry>> {
     crate::mcp::list_mcp_audit_log(&state.db, limit)
+}
+
+// ---------------------------------------------------------------- v0.2 P4：独立加密私密空间
+
+#[tauri::command]
+pub fn vault_status(state: SharedState<'_>) -> Result<crate::vault::VaultStatus> {
+    state.vault.status(&state.db)
+}
+
+#[tauri::command]
+pub fn vault_init(
+    state: SharedState<'_>,
+    passphrase: String,
+    idle_timeout_min: Option<i64>,
+) -> Result<crate::vault::VaultInitResult> {
+    state
+        .vault
+        .init_vault(&state.db, &passphrase, idle_timeout_min)
+}
+
+#[tauri::command]
+pub fn vault_unlock(
+    state: SharedState<'_>,
+    secret: String,
+    use_recovery_key: Option<bool>,
+) -> Result<crate::vault::VaultStatus> {
+    state
+        .vault
+        .unlock(&state.db, &secret, use_recovery_key.unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn vault_lock(state: SharedState<'_>, app: AppHandle) -> Result<crate::vault::VaultStatus> {
+    if state.vault.lock() {
+        let _ = app.emit("vault:locked", ());
+    }
+    state.vault.status(&state.db)
+}
+
+#[tauri::command]
+pub fn vault_change_passphrase(
+    state: SharedState<'_>,
+    current_secret: String,
+    use_recovery_key: Option<bool>,
+    new_passphrase: String,
+) -> Result<crate::vault::VaultStatus> {
+    state.vault.change_passphrase(
+        &state.db,
+        &current_secret,
+        use_recovery_key.unwrap_or(false),
+        &new_passphrase,
+    )
+}
+
+#[tauri::command]
+pub fn vault_set_idle_timeout(
+    state: SharedState<'_>,
+    minutes: i64,
+) -> Result<crate::vault::VaultStatus> {
+    state.vault.set_idle_timeout(&state.db, minutes)
+}
+
+#[tauri::command]
+pub fn vault_reset_and_wipe(
+    state: SharedState<'_>,
+    app: AppHandle,
+    expected_vault_id: String,
+    expected_vault_version: i64,
+) -> Result<crate::vault::VaultStatus> {
+    let status =
+        state
+            .vault
+            .reset_and_wipe(&state.db, &expected_vault_id, expected_vault_version)?;
+    let _ = app.emit("vault:locked", ());
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn vault_list_notes(
+    state: SharedState<'_>,
+    query: Option<String>,
+    color: Option<String>,
+    include_trash: Option<bool>,
+) -> Result<Vec<crate::vault::PrivateNote>> {
+    state.vault.list_notes(
+        &state.db,
+        query.as_deref(),
+        color.as_deref(),
+        include_trash.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub fn vault_create_note(
+    state: SharedState<'_>,
+    body: String,
+    color: Option<String>,
+    draft_owner_key: Option<String>,
+) -> Result<crate::vault::PrivateNote> {
+    state
+        .vault
+        .create_note(&state.db, &body, color.as_deref(), draft_owner_key.as_deref())
+}
+
+#[tauri::command]
+pub fn vault_update_note(
+    state: SharedState<'_>,
+    note_id: String,
+    base_version: i64,
+    body: String,
+    color: Option<String>,
+    draft_owner_key: Option<String>,
+) -> Result<crate::vault::PrivateNote> {
+    state.vault.update_note(
+        &state.db,
+        &note_id,
+        base_version,
+        &body,
+        color.as_deref(),
+        draft_owner_key.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn vault_delete_note(
+    state: SharedState<'_>,
+    note_id: String,
+    base_version: i64,
+) -> Result<bool> {
+    state.vault.delete_note(&state.db, &note_id, base_version)
+}
+
+#[tauri::command]
+pub fn vault_restore_note(state: SharedState<'_>, note_id: String) -> Result<bool> {
+    state.vault.restore_note(&state.db, &note_id)
+}
+
+#[tauri::command]
+pub fn vault_purge_trash(state: SharedState<'_>) -> Result<i64> {
+    state.vault.purge_trash(&state.db)
+}
+
+#[tauri::command]
+pub fn vault_save_draft(
+    state: SharedState<'_>,
+    owner_key: String,
+    body: String,
+    color: Option<String>,
+) -> Result<crate::vault::PrivateDraft> {
+    state
+        .vault
+        .save_draft(&state.db, &owner_key, &body, color.as_deref())
+}
+
+#[tauri::command]
+pub fn vault_get_draft(
+    state: SharedState<'_>,
+    owner_key: String,
+) -> Result<Option<crate::vault::PrivateDraft>> {
+    state.vault.get_draft(&state.db, &owner_key)
+}
+
+#[tauri::command]
+pub fn vault_delete_draft(state: SharedState<'_>, owner_key: String) -> Result<bool> {
+    state.vault.delete_draft(&state.db, &owner_key)
+}
+
+#[tauri::command]
+pub fn vault_add_attachment_bytes(
+    state: SharedState<'_>,
+    note_id: Option<String>,
+    draft_owner_key: Option<String>,
+    file_name: String,
+    base64_data: String,
+) -> Result<crate::vault::PrivateAttachmentInfo> {
+    state.vault.add_attachment_bytes(
+        &state.db,
+        note_id.as_deref(),
+        draft_owner_key.as_deref(),
+        &file_name,
+        &base64_data,
+    )
+}
+
+#[tauri::command]
+pub fn vault_read_attachment_preview(
+    state: SharedState<'_>,
+    attachment_id: String,
+) -> Result<crate::vault::PrivateAttachmentPreview> {
+    state
+        .vault
+        .read_attachment_preview(&state.db, &attachment_id)
+}
+
+#[tauri::command]
+pub fn vault_delete_attachment(state: SharedState<'_>, attachment_id: String) -> Result<bool> {
+    state.vault.delete_attachment(&state.db, &attachment_id)
 }

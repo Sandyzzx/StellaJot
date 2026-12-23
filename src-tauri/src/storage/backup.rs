@@ -55,6 +55,10 @@ struct BackupManifest {
     item_count: i64,
     policy_version: i64,
     attachments: Vec<ManifestAttachment>,
+    /// P4 §3.2：私密空间加密附件仅以无语义相对路径（`private_attachments/<uuid>.enc`）参与完整性校验；
+    /// 清单绝不记录私密便签条数或任何明文元数据。
+    #[serde(default)]
+    private_files: Vec<ManifestAttachment>,
     #[serde(default)]
     missing_attachments: Vec<String>,
 }
@@ -139,6 +143,23 @@ fn collect_snapshot_attachment_paths(conn: &Connection) -> Result<(BTreeSet<Stri
     Ok((required, optional))
 }
 
+/// 从同一份数据库快照枚举所有需要随包保存的私密加密附件相对路径（仅无语义文件 ID，§3.2）。
+fn collect_snapshot_private_attachment_paths(conn: &Connection) -> Result<Vec<(String, String, i64)>> {
+    let has_table: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='private_attachments'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_table == 0 {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT rel_path, ciphertext_sha256, ciphertext_bytes FROM private_attachments ORDER BY rel_path",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 fn next_unique_zip_path(backup_root: &Path) -> PathBuf {
     static LAST_STAMP: OnceLock<Mutex<(String, u32)>> = OnceLock::new();
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
@@ -218,10 +239,18 @@ impl Database {
                 destination.pragma_update(None, "journal_mode", "DELETE")?;
             }
 
-            let (required_paths, optional_paths, note_count, item_count, policy_version) = {
+            let (
+                required_paths,
+                optional_paths,
+                private_attachment_rows,
+                note_count,
+                item_count,
+                policy_version,
+            ) = {
                 let conn = Connection::open(&snapshot_db)?;
                 sanitize_snapshot_db(&conn)?;
                 let (required, optional) = collect_snapshot_attachment_paths(&conn)?;
+                let private_rows = collect_snapshot_private_attachment_paths(&conn)?;
                 let note_count: i64 = conn.query_row(
                     "SELECT COUNT(*) FROM notes WHERE deleted_at IS NULL",
                     [],
@@ -233,10 +262,17 @@ impl Database {
                     |row| row.get(0),
                 )?;
                 let policy_version = crate::storage::policy::current_policy_version(&conn)?;
-                (required, optional, note_count, item_count, policy_version)
+                (
+                    required,
+                    optional,
+                    private_rows,
+                    note_count,
+                    item_count,
+                    policy_version,
+                )
             };
 
-            // 校验必需附件文件均存在于磁盘，并先核对路径安全（§3.3）。
+            // 校验必需附件与私密密文附件均存在于磁盘，并核对路径安全（§3.3）。
             let mut files_to_pack: Vec<(String, PathBuf)> = Vec::new();
             for rel_path in &required_paths {
                 let archive_path = format!("attachments/{rel_path}");
@@ -260,9 +296,29 @@ impl Database {
                     files_to_pack.push((rel_path.clone(), abs));
                 }
             }
+            let mut private_to_pack: Vec<(String, PathBuf, String, i64)> = Vec::new();
+            for (rel_path, expected_sha, expected_bytes) in &private_attachment_rows {
+                validate_archive_name(rel_path)?;
+                let abs = self
+                    .data_dir
+                    .join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+                if !abs.is_file() {
+                    return Err(ApiError::new(
+                        "BACKUP_ERROR",
+                        format!("备份中止：缺少私密附件密文文件 {rel_path}"),
+                    ));
+                }
+                private_to_pack.push((
+                    rel_path.clone(),
+                    abs,
+                    expected_sha.clone(),
+                    *expected_bytes,
+                ));
+            }
 
             let created_at = now_ms();
             let mut manifest_attachments = Vec::with_capacity(files_to_pack.len());
+            let mut manifest_private_files = Vec::with_capacity(private_to_pack.len());
             let (db_bytes, db_sha256) = {
                 let zip_file = File::create(&tmp_zip)?;
                 let mut writer = ZipWriter::new(zip_file);
@@ -272,6 +328,21 @@ impl Database {
                     let compress = should_compress_archive_name(&archive_name);
                     let (bytes, sha256) = writer.add_file(&archive_name, abs_path, compress)?;
                     manifest_attachments.push(ManifestAttachment {
+                        rel_path: rel_path.clone(),
+                        sha256,
+                        bytes: bytes as i64,
+                    });
+                }
+                for (rel_path, abs_path, expected_sha, expected_bytes) in &private_to_pack {
+                    // 密文已近似随机不可压缩，直接 STORE 流式写入，原样保留字节。
+                    let (bytes, sha256) = writer.add_file(rel_path, abs_path, false)?;
+                    if bytes as i64 != *expected_bytes || sha256 != *expected_sha {
+                        return Err(ApiError::new(
+                            "BACKUP_ERROR",
+                            format!("备份中止：私密附件密文校验不一致 {rel_path}"),
+                        ));
+                    }
+                    manifest_private_files.push(ManifestAttachment {
                         rel_path: rel_path.clone(),
                         sha256,
                         bytes: bytes as i64,
@@ -289,6 +360,7 @@ impl Database {
                     item_count,
                     policy_version,
                     attachments: manifest_attachments.clone(),
+                    private_files: manifest_private_files,
                     missing_attachments: Vec::new(),
                 };
                 let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
@@ -892,6 +964,30 @@ fn stage_zip_for_restore(zip_path: &Path, staging: &Path) -> Result<(BackupManif
         }
     }
 
+    for entry in &manifest.private_files {
+        validate_archive_name(&entry.rel_path)?;
+        if !entry.rel_path.starts_with("private_attachments/") {
+            return Err(ApiError::new(
+                "RESTORE_ERROR",
+                format!("备份私密附件路径越界：{}", entry.rel_path),
+            ));
+        }
+        if reader.get_entry(&entry.rel_path).is_none() {
+            return Err(ApiError::new(
+                "RESTORE_ERROR",
+                format!("备份私密附件缺失：{}", entry.rel_path),
+            ));
+        }
+        let destination = staging.join(entry.rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let (written, sha256) = reader.extract_entry_to(&entry.rel_path, &destination)?;
+        if written as i64 != entry.bytes || sha256 != entry.sha256 {
+            return Err(ApiError::new(
+                "RESTORE_ERROR",
+                format!("备份私密附件校验失败：{}", entry.rel_path),
+            ));
+        }
+    }
+
     verify_staged_db_references(&staged_db, staging, manifest.format_version)?;
     Ok((manifest, "zip".to_string()))
 }
@@ -1010,6 +1106,41 @@ fn verify_staged_db_references(
             }
         }
     }
+    // 同时核对私密附件表引用的密文文件均存在且 SHA-256 与数据库记录一致（§3.4, E5）。
+    let has_private_table: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='private_attachments'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_private_table > 0 {
+        let mut pq = conn.prepare(
+            "SELECT rel_path, ciphertext_sha256, ciphertext_bytes FROM private_attachments",
+        )?;
+        let rows = pq.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (rel, expected_sha, expected_bytes) = row?;
+            let path = staging.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            if !path.is_file() {
+                return Err(ApiError::new(
+                    "RESTORE_ERROR",
+                    format!("恢复包缺少数据库引用的私密附件：{rel}"),
+                ));
+            }
+            let bytes = std::fs::read(&path)?;
+            if bytes.len() as i64 != expected_bytes || sha256_hex(&bytes) != expected_sha {
+                return Err(ApiError::new(
+                    "RESTORE_ERROR",
+                    format!("恢复包私密附件密文校验失败：{rel}"),
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1018,6 +1149,7 @@ fn ensure_source_outside_replaced_targets(source: &Path, target_data_dir: &Path)
     for protected in [
         target_data_dir.join("stellajot.db"),
         target_data_dir.join("attachments"),
+        target_data_dir.join("private_attachments"),
     ] {
         let protected_canon = protected.canonicalize().unwrap_or(protected);
         if source_canon.starts_with(&protected_canon) {
@@ -1037,6 +1169,7 @@ fn swap_staged_into_target(staging: &Path, target_data_dir: &Path) -> Result<Pat
 
     let target_db = target_data_dir.join("stellajot.db");
     let target_attachments = target_data_dir.join("attachments");
+    let target_private = target_data_dir.join("private_attachments");
     for suffix in ["-wal", "-shm"] {
         let sidecar = target_data_dir.join(format!("stellajot.db{suffix}"));
         if sidecar.exists() {
@@ -1061,15 +1194,36 @@ fn swap_staged_into_target(staging: &Path, target_data_dir: &Path) -> Result<Pat
     } else {
         false
     };
+    let moved_private = if target_private.exists() {
+        if let Err(err) = std::fs::rename(&target_private, snapshot.join("private_attachments")) {
+            if moved_db {
+                let _ = std::fs::rename(snapshot.join("stellajot.db"), &target_db);
+            }
+            if moved_attachments {
+                let _ = std::fs::rename(snapshot.join("attachments"), &target_attachments);
+            }
+            return Err(ApiError::storage(err));
+        }
+        true
+    } else {
+        false
+    };
 
-    let staged_db = staging.join("stellajot.db");
-    if let Err(err) = std::fs::rename(&staged_db, &target_db) {
+    let rollback = || {
         if moved_db {
             let _ = std::fs::rename(snapshot.join("stellajot.db"), &target_db);
         }
         if moved_attachments {
             let _ = std::fs::rename(snapshot.join("attachments"), &target_attachments);
         }
+        if moved_private {
+            let _ = std::fs::rename(snapshot.join("private_attachments"), &target_private);
+        }
+    };
+
+    let staged_db = staging.join("stellajot.db");
+    if let Err(err) = std::fs::rename(&staged_db, &target_db) {
+        rollback();
         return Err(ApiError::storage(err));
     }
 
@@ -1081,12 +1235,22 @@ fn swap_staged_into_target(staging: &Path, target_data_dir: &Path) -> Result<Pat
     };
     if let Err(err) = attach_result {
         let _ = std::fs::rename(&target_db, &staged_db);
-        if moved_db {
-            let _ = std::fs::rename(snapshot.join("stellajot.db"), &target_db);
+        rollback();
+        return Err(ApiError::storage(err));
+    }
+
+    let staged_private = staging.join("private_attachments");
+    let private_result = if staged_private.exists() {
+        std::fs::rename(&staged_private, &target_private)
+    } else {
+        Ok(())
+    };
+    if let Err(err) = private_result {
+        let _ = std::fs::rename(&target_db, &staged_db);
+        if target_attachments.exists() {
+            let _ = std::fs::rename(&target_attachments, &staged_attachments);
         }
-        if moved_attachments {
-            let _ = std::fs::rename(snapshot.join("attachments"), &target_attachments);
-        }
+        rollback();
         return Err(ApiError::storage(err));
     }
 
