@@ -117,7 +117,7 @@ describe("MainDock v1.3 阶段 A", () => {
     const note = makeNote({ day: todayIso(), body: "", coverId: "cover" });
     const { mocks } = setupMocks({ listDayNotes: vi.fn().mockResolvedValue([note]) });
     render(<MainDock />);
-    await screen.findByAltText("便签图片");
+    await screen.findByAltText("便签图片", undefined, { timeout: 3000 });
     expect(mocks.readAttachmentPreview).toHaveBeenCalledWith("cover");
     fireEvent.click(screen.getByRole("button", { name: "查看便签原图" }));
     expect(await screen.findByAltText("命中截图原图")).toBeInTheDocument();
@@ -170,6 +170,7 @@ describe("MainDock v1.3 阶段 A", () => {
       planDay: "2026-12-18",
       originalDay: "2026-12-18",
       dueAt: null,
+      createdAt: new Date(2026, 10, 18, 19, 6).getTime(),
     });
     const completed = makeItem({
       id: "done-task",

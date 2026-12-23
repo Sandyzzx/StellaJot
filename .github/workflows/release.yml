@@ -50,10 +50,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
-          & gh release view $tag 2>$null
-          if ($LASTEXITCODE -eq 0) {
+          $existing = (& gh release list --limit 200 --json tagName | ConvertFrom-Json)
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to query existing GitHub releases."
+          }
+          if ($existing | Where-Object { $_.tagName -eq $tag }) {
             throw "Release $tag already exists; refusing to overwrite published or existing assets."
           }
+          Write-Host "Confirmed no existing GitHub Release for $tag."
 
       - name: Setup pnpm 10
         uses: pnpm/action-setup@v4
