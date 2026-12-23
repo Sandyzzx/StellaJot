@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 9;
+pub const LATEST_SCHEMA_VERSION: i64 = 10;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -513,6 +513,79 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             params![now_ms()],
         )?;
         tx.pragma_update(None, "user_version", 9)?;
+        tx.commit()?;
+    }
+
+    if current < 10 {
+        let tx = conn.transaction()?;
+        let ts = now_ms();
+        // §4.1：保留旧版已生效的读取授权；旧版允许提交申请不等于授权直接写入，升级时写入默认关。
+        let old_enabled: bool = tx
+            .query_row(
+                "SELECT value_json FROM settings WHERE key='mcp.enabled'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|v| v.trim() == "true")
+            .unwrap_or(false);
+        let old_read: bool = tx
+            .query_row(
+                "SELECT value_json FROM settings WHERE key='mcp.read_enabled'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|v| v.trim() == "true")
+            .unwrap_or(false);
+        let keep_read = old_enabled && old_read;
+        let read_val = if keep_read { "true" } else { "false" };
+        tx.execute(
+            "INSERT INTO settings(key, value_json) VALUES('mcp.enabled', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![read_val],
+        )?;
+        tx.execute(
+            "INSERT INTO settings(key, value_json) VALUES('mcp.read_enabled', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![read_val],
+        )?;
+        tx.execute(
+            "INSERT INTO settings(key, value_json) VALUES('mcp.write_enabled', 'false')
+             ON CONFLICT(key) DO UPDATE SET value_json = 'false'",
+            [],
+        )?;
+        // 历史未决写入申请全部置为失效，绝不在升级、重授权或重连时重放。
+        tx.execute(
+            "UPDATE mcp_write_requests SET status = 'rejected', resolved_at = ?1 WHERE status = 'pending'",
+            params![ts],
+        )?;
+        // 适配 mcp_audit_log.action_kind 约束，支持直接写入/删除日志，完整保留历史行。
+        tx.execute_batch(
+            "CREATE TABLE mcp_audit_log_v10 (
+               id TEXT PRIMARY KEY NOT NULL,
+               client_id TEXT,
+               client_name TEXT NOT NULL,
+               tool_name TEXT NOT NULL,
+               action_kind TEXT NOT NULL CHECK(action_kind IN ('read','write','delete','propose_write','approve_write','reject_write','undo_write','auth')),
+               target_kind TEXT,
+               target_id TEXT,
+               outcome TEXT NOT NULL CHECK(outcome IN ('ok','denied','pending_approval','error')),
+               summary TEXT NOT NULL,
+               batch_id TEXT,
+               created_at INTEGER NOT NULL
+             );
+             INSERT INTO mcp_audit_log_v10(id,client_id,client_name,tool_name,action_kind,target_kind,target_id,outcome,summary,batch_id,created_at)
+             SELECT id,client_id,client_name,tool_name,action_kind,target_kind,target_id,outcome,summary,batch_id,created_at FROM mcp_audit_log;
+             DROP TABLE mcp_audit_log;
+             ALTER TABLE mcp_audit_log_v10 RENAME TO mcp_audit_log;
+             CREATE INDEX IF NOT EXISTS mcp_audit_log_time ON mcp_audit_log(created_at DESC);",
+        )?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(10, ?1, 'v0.2 P3：迁移 MCP 读写两档开关、停用历史未决申请并扩展操作日志类型')",
+            params![ts],
+        )?;
+        tx.pragma_update(None, "user_version", 10)?;
         tx.commit()?;
     }
 

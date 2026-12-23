@@ -226,7 +226,7 @@ fn v6_to_v7_migration_keeps_data_and_defaults_mcp_off() {
     let (note_id, item_id, attachment_id, draft_id) = {
         let db = Database::open(&db_path, &data_dir).unwrap();
         assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
-        assert_eq!(LATEST_SCHEMA_VERSION, 9);
+        assert_eq!(LATEST_SCHEMA_VERSION, 10);
         for key in [
             "mcp.enabled",
             "mcp.read_enabled",
@@ -278,7 +278,7 @@ fn v6_to_v7_migration_keeps_data_and_defaults_mcp_off() {
              DROP TABLE IF EXISTS mcp_audit_log;
              DROP TABLE IF EXISTS mcp_write_requests;
              DROP TABLE IF EXISTS mcp_clients;
-             DELETE FROM schema_migrations WHERE version IN (7, 8, 9);
+             DELETE FROM schema_migrations WHERE version IN (7, 8, 9, 10);
              DELETE FROM settings WHERE key IN ('mcp.enabled','mcp.read_enabled','mcp.write_enabled','mcp.consent_acked_at');
              PRAGMA user_version = 6;",
         )
@@ -293,7 +293,7 @@ fn v6_to_v7_migration_keeps_data_and_defaults_mcp_off() {
     };
 
     let db = Database::open(&db_path, &data_dir).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 9);
+    assert_eq!(db.schema_version().unwrap(), 10);
     let conn = Connection::open(&db_path).unwrap();
     for table in [
         "mcp_clients",
@@ -316,7 +316,7 @@ fn v6_to_v7_migration_keeps_data_and_defaults_mcp_off() {
     let user_version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(user_version, 9);
+    assert_eq!(user_version, 10);
     assert_eq!(db.get_setting_json("mcp.enabled").unwrap(), Some(json!(false)));
     assert_eq!(
         db.get_setting_json("mcp.read_enabled").unwrap(),
@@ -390,17 +390,9 @@ fn default_off_requires_cloud_disclosure_and_revocation_is_immediate() {
         assert!(!text.contains(&token), "审计日志绝不能包含明文令牌");
     }
 
-    // 开启只读前必须确认云端告知
-    let consent_error = set_mcp_policy(&env.db, "p-no-consent", true, true, false, None).unwrap_err();
-    assert_eq!(consent_error.code, "VALIDATION_ERROR");
-    let status = get_mcp_status(&env.db).unwrap();
-    assert!(!status.enabled && !status.read_enabled);
-    assert_eq!(status.consent_acked_at, 0);
-
-    // 确认告知后开启只读（写入仍关闭）
-    let status = set_mcp_policy(&env.db, "p-read", true, true, false, Some(true)).unwrap();
+    // P3 §4.1：开启只读即生效，不要求首次云端告知；写入仍保持关闭
+    let status = set_mcp_policy(&env.db, "p-read", true, true, false, None).unwrap();
     assert!(status.enabled && status.read_enabled && !status.write_enabled);
-    assert!(status.consent_acked_at > 0);
     let tools = list_tools(&env.db, Some(&token)).unwrap();
     assert_eq!(
         tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
@@ -415,16 +407,19 @@ fn default_off_requires_cloud_disclosure_and_revocation_is_immediate() {
         "MCP_UNAUTHORIZED"
     );
 
-    // 写入开启要求 enabled && read_enabled
-    let bad_write = set_mcp_policy(&env.db, "p-bad-write", true, false, true, Some(true)).unwrap_err();
-    assert_eq!(bad_write.code, "VALIDATION_ERROR");
-    // 开启写入后 read 客户端仍只看到 7 个只读工具
+    // 关闭读取同时收敛写入（即使入参 write_enabled=true）
+    let read_off = set_mcp_policy(&env.db, "p-read-off", true, false, true, None).unwrap();
+    assert!(!read_off.enabled && !read_off.read_enabled && !read_off.write_enabled);
+    // 开启写入后 read 客户端仍只看到只读工具，read_write 客户端看到全部只读 + 直接写入工具
     let status = set_mcp_policy(&env.db, "p-write", true, true, true, None).unwrap();
     assert!(status.enabled && status.read_enabled && status.write_enabled);
-    assert_eq!(list_tools(&env.db, Some(&token)).unwrap().len(), 11);
+    assert_eq!(
+        list_tools(&env.db, Some(&token)).unwrap().len(),
+        READ_TOOL_NAMES.len() + WRITE_TOOL_NAMES.len()
+    );
     assert_eq!(
         list_tools(&env.db, Some(&created.token)).unwrap().len(),
-        7
+        READ_TOOL_NAMES.len()
     );
 
     // 关闭总开关自动收敛 read/write
@@ -447,7 +442,7 @@ fn default_off_requires_cloud_disclosure_and_revocation_is_immediate() {
     // 其他客户端不受影响
     assert_eq!(
         list_tools(&env.db, Some(&created.token)).unwrap().len(),
-        7
+        READ_TOOL_NAMES.len()
     );
 
     // 令牌只存哈希与前缀，绝不存明文
@@ -1040,117 +1035,97 @@ fn prompt_injection_is_only_data_and_writes_require_approval_conflict_reject_and
         &env.db,
         Some(&env.memory),
         Some(&rw_token),
-        "propose_create_note",
+        "create_note",
         &json!({ "body": "未授权写入" }),
     ));
     assert_eq!(denied, "MCP_WRITE_NOT_AUTHORIZED");
 
-    // 开启写入提案后，权限分层仍保持：read 客户端只看到 7 个只读工具，read_write 看到 11 个
+    // 开启写入后，权限分层仍保持：read 客户端只看到只读工具，read_write 看到只读 + 直接写入工具
     policy_on(&env, true);
     let rw_tools: Vec<String> = list_tools(&env.db, Some(&rw_token))
         .unwrap()
         .into_iter()
         .map(|tool| tool.name)
         .collect();
-    assert_eq!(rw_tools.len(), 11);
+    assert_eq!(rw_tools.len(), READ_TOOL_NAMES.len() + WRITE_TOOL_NAMES.len());
     for tool in WRITE_TOOL_NAMES {
         assert!(rw_tools.contains(&tool.to_string()));
     }
-    assert_eq!(list_tools(&env.db, Some(&read_token)).unwrap().len(), 7);
+    assert_eq!(
+        list_tools(&env.db, Some(&read_token)).unwrap().len(),
+        READ_TOOL_NAMES.len()
+    );
     let read_attempt = call_tool(
         &env.db,
         Some(&env.memory),
         Some(&read_token),
-        "propose_create_note",
+        "create_note",
         &json!({ "body": "只读客户端越权写入" }),
-    );
-    let read_attempt = read_attempt.unwrap_err();
+    )
+    .unwrap_err();
     assert!(read_attempt.protocol);
     assert_eq!(read_attempt.error.code, "MCP_WRITE_NOT_AUTHORIZED");
-    assert!(list_mcp_write_requests(&env.db, None, None).unwrap().is_empty());
 
-    // 四个写入工具只产生 pending 提案，绝不直接改库
-    let p_create_note = call_tool(
+    // 旧 propose_* 入口已移除，绝不转为实际写入
+    let legacy_err = call_tool(
         &env.db,
         Some(&env.memory),
         Some(&rw_token),
         "propose_create_note",
-        &json!({ "body": "外部提案新建便签", "day": DAY, "color": "mint", "reason": "整理会议行动项" }),
+        &json!({ "body": "旧提案" }),
     )
-    .unwrap();
-    assert_eq!(p_create_note["status"], json!("pending"));
-    assert_eq!(p_create_note["applied"], json!(false));
-    let req_create_note = p_create_note["requestId"].as_str().unwrap().to_string();
+    .unwrap_err();
+    assert!(legacy_err.protocol);
+    assert_eq!(legacy_err.error.code, "NOT_FOUND");
+    assert_eq!(env.db.count_all("notes").unwrap(), notes_before);
 
-    let p_update = call_tool(
+    // 直接写入对公开记录即时生效，对仅本地目标统一返回 NOT_FOUND
+    let created_res = call_tool(
         &env.db,
         Some(&env.memory),
         Some(&rw_token),
-        "propose_update_note",
+        "create_note",
+        &json!({ "body": "外部直接新建便签", "day": DAY, "color": "mint" }),
+    )
+    .unwrap();
+    assert_eq!(created_res["applied"], json!(true));
+    let created_note_id = created_res["note"]["id"].as_str().unwrap().to_string();
+    assert_eq!(env.db.get_note(&created_note_id).unwrap().body, "外部直接新建便签");
+
+    let updated_res = call_tool(
+        &env.db,
+        Some(&env.memory),
+        Some(&rw_token),
+        "update_note",
         &json!({
             "noteId": note.id,
             "baseVersion": note.version,
-            "body": "外部提案更新后的便签正文",
-            "color": "blue",
-            "reason": "补充最新结论"
+            "body": "外部直接更新后的正文",
+            "color": "blue"
         }),
     )
     .unwrap();
-    let req_update = p_update["requestId"].as_str().unwrap().to_string();
-    assert_eq!(p_update["status"], json!("pending"));
-    let before_snapshot: Value = serde_json::from_str(p_update["beforeJson"].as_str().unwrap()).unwrap();
-    assert_eq!(before_snapshot["body"], json!(injection));
-    let after_snapshot: Value = serde_json::from_str(p_update["afterJson"].as_str().unwrap()).unwrap();
-    assert_eq!(after_snapshot["body"], json!("外部提案更新后的便签正文"));
+    assert_eq!(updated_res["applied"], json!(true));
+    assert_eq!(env.db.get_note(&note.id).unwrap().body, "外部直接更新后的正文");
 
-    let p_task = call_tool(
+    let completed_res = call_tool(
         &env.db,
         Some(&env.memory),
         Some(&rw_token),
-        "propose_create_task",
-        &json!({
-            "title": "外部提案待办",
-            "planDay": DAY,
-            "dueDay": DAY,
-            "noteId": note.id,
-            "remindAt": now_ms() + 3_600_000,
-            "reason": "跟进事项"
-        }),
+        "complete_task",
+        &json!({ "itemId": open_todo.id, "baseVersion": open_todo.version }),
     )
     .unwrap();
-    let req_task = p_task["requestId"].as_str().unwrap().to_string();
-    assert_eq!(p_task["status"], json!("pending"));
+    assert_eq!(completed_res["applied"], json!(true));
+    assert_eq!(env.db.get_item(&open_todo.id).unwrap().status, ItemStatus::Done);
 
-    let p_complete = call_tool(
-        &env.db,
-        Some(&env.memory),
-        Some(&rw_token),
-        "propose_complete_task",
-        &json!({ "itemId": open_todo.id, "baseVersion": open_todo.version, "reason": "已处理完" }),
-    )
-    .unwrap();
-    let req_complete = p_complete["requestId"].as_str().unwrap().to_string();
-    assert_eq!(p_complete["status"], json!("pending"));
-
-    // 提案阶段绝不修改 notes / items
-    assert_eq!(env.db.get_note(&note.id).unwrap().body, injection);
-    assert_eq!(env.db.get_note(&note.id).unwrap().color, "none");
-    assert_eq!(env.db.get_item(&open_todo.id).unwrap().status, ItemStatus::Open);
-    assert_eq!(env.db.count_all("notes").unwrap(), notes_before);
-    assert_eq!(env.db.count_all("items").unwrap(), items_before);
-    let pending = list_mcp_write_requests(&env.db, Some("pending"), Some(50)).unwrap();
-    assert_eq!(pending.len(), 4);
-    assert!(pending.iter().any(|request| request.diff_summary.contains("更新便签")));
-    assert!(pending.iter().any(|request| request.diff_summary.contains("新建待办")));
-    assert!(pending.iter().any(|request| request.diff_summary.contains("完成待办")));
-
-    // 写入提案目标隐私校验：仅本地目标统一 NOT_FOUND
+    // 仅本地目标不可写入，统一返回 NOT_FOUND
     assert_eq!(
         tool_error_code(call_tool(
             &env.db,
             Some(&env.memory),
             Some(&rw_token),
-            "propose_update_note",
+            "update_note",
             &json!({ "noteId": local_note.id, "baseVersion": local_note.version, "body": "越权修改" }),
         )),
         "NOT_FOUND"
@@ -1160,7 +1135,7 @@ fn prompt_injection_is_only_data_and_writes_require_approval_conflict_reject_and
             &env.db,
             Some(&env.memory),
             Some(&rw_token),
-            "propose_create_task",
+            "create_task",
             &json!({ "title": "挂到私有便签", "noteId": local_note.id }),
         )),
         "NOT_FOUND"
@@ -1170,179 +1145,24 @@ fn prompt_injection_is_only_data_and_writes_require_approval_conflict_reject_and
             &env.db,
             Some(&env.memory),
             Some(&rw_token),
-            "propose_complete_task",
+            "complete_task",
             &json!({ "itemId": local_item.id, "baseVersion": local_item.version }),
         )),
         "NOT_FOUND"
     );
-    // 陈旧 baseVersion 在提案阶段即冲突拒绝
+    // 陈旧版本冲突拒绝
     assert_eq!(
         tool_error_code(call_tool(
             &env.db,
             Some(&env.memory),
             Some(&rw_token),
-            "propose_update_note",
-            &json!({ "noteId": note.id, "baseVersion": note.version + 9, "body": "旧版本提案" }),
+            "update_note",
+            &json!({ "noteId": note.id, "baseVersion": note.version, "body": "陈旧版本覆盖" }),
         )),
         "VERSION_CONFLICT"
     );
-
-    // 桌面端人工批准四条提案
-    let approved_create = approve_mcp_write_request(&env.db, "approve-create-note", &req_create_note).unwrap();
-    assert_eq!(approved_create.request.status, "approved");
-    assert_eq!(approved_create.target_kind, "note");
-    assert!(approved_create.request.applied_batch_id.is_some());
-    let created_note = env.db.get_note(&approved_create.target_id).unwrap();
-    assert_eq!(created_note.body, "外部提案新建便签");
-    assert_eq!(created_note.day.as_deref(), Some(DAY));
-    assert_eq!(created_note.color, "mint");
-    // 同一 operationId 重放批准返回既有结果，不重复新建
-    let replay = approve_mcp_write_request(&env.db, "approve-create-note", &req_create_note).unwrap();
-    assert_eq!(replay.target_id, approved_create.target_id);
-    assert_eq!(
-        replay.request.applied_batch_id,
-        approved_create.request.applied_batch_id
-    );
-
-    let approved_update = approve_mcp_write_request(&env.db, "approve-update-note", &req_update).unwrap();
-    assert_eq!(approved_update.request.status, "approved");
-    let updated_note = env.db.get_note(&note.id).unwrap();
-    assert_eq!(updated_note.body, "外部提案更新后的便签正文");
-    assert_eq!(updated_note.color, "blue");
-    assert_eq!(updated_note.version, note.version + 1);
-
-    let approved_task = approve_mcp_write_request(&env.db, "approve-create-task", &req_task).unwrap();
-    let created_task = env.db.get_item(&approved_task.target_id).unwrap();
-    assert_eq!(created_task.title, "外部提案待办");
-    assert_eq!(created_task.plan_day.as_deref(), Some(DAY));
-    assert_eq!(created_task.due_day.as_deref(), Some(DAY));
-    assert_eq!(created_task.note_id.as_deref(), Some(note.id.as_str()));
-    assert_eq!(created_task.status, ItemStatus::Open);
-
-    let approved_complete = approve_mcp_write_request(&env.db, "approve-complete-task", &req_complete).unwrap();
-    let completed = env.db.get_item(&open_todo.id).unwrap();
-    assert_eq!(completed.status, ItemStatus::Done);
-    assert!(completed.completed_at.is_some());
-    assert_eq!(completed.version, open_todo.version + 1);
-    assert_eq!(approved_complete.request.status, "approved");
-
-    // 审计记录：待审批、批准均留痕且带 batch_id
-    let audit = list_mcp_audit_log(&env.db, Some(100)).unwrap();
-    assert!(audit.iter().any(|entry| entry.action_kind == "propose_write"
-        && entry.outcome == "pending_approval"));
-    for approved in [&approved_create, &approved_update, &approved_task, &approved_complete] {
-        let entry = audit
-            .iter()
-            .find(|entry| {
-                entry.action_kind == "approve_write"
-                    && entry.batch_id.as_deref() == approved.request.applied_batch_id.as_deref()
-            })
-            .expect("批准写入必须记录审计日志");
-        assert_eq!(entry.outcome, "ok");
-        assert_eq!(entry.client_name, "读写客户端");
-    }
-
-    // 一键撤销：带版本校验整批回滚
-    let undo_create = undo_mcp_write_request(&env.db, &req_create_note).unwrap();
-    assert!(!undo_create.undo_batch_id.is_empty());
-    assert!(env.db.get_note(&approved_create.target_id).unwrap().deleted_at.is_some());
-    assert_eq!(
-        list_mcp_write_requests(&env.db, Some("undone"), Some(50))
-            .unwrap()
-            .iter()
-            .filter(|request| request.id == req_create_note)
-            .count(),
-        1
-    );
-    // 重复撤销被拒绝
-    assert_eq!(
-        undo_mcp_write_request(&env.db, &req_create_note).unwrap_err().code,
-        "VALIDATION_ERROR"
-    );
-
-    undo_mcp_write_request(&env.db, &req_update).unwrap();
-    let restored = env.db.get_note(&note.id).unwrap();
-    assert_eq!(restored.body, injection);
-    assert_eq!(restored.color, "none");
-    assert_eq!(restored.version, updated_note.version + 1);
-
-    undo_mcp_write_request(&env.db, &req_task).unwrap();
-    assert!(env.db.get_item(&approved_task.target_id).unwrap().deleted_at.is_some());
-
-    undo_mcp_write_request(&env.db, &req_complete).unwrap();
-    let reopened = env.db.get_item(&open_todo.id).unwrap();
-    assert_eq!(reopened.status, ItemStatus::Open);
-    assert_eq!(reopened.completed_at, None);
-
-    let audit = list_mcp_audit_log(&env.db, Some(100)).unwrap();
-    assert_eq!(
-        audit.iter().filter(|entry| entry.action_kind == "undo_write" && entry.outcome == "ok").count(),
-        4
-    );
-
-    // 版本冲突：提案后用户手改目标，批准必须拒绝且不覆盖用户修改
-    let conflict_note = create_note(&env.db, "conflict-note", "冲突前正文", DAY, false);
-    let proposal = call_tool(
-        &env.db,
-        Some(&env.memory),
-        Some(&rw_token),
-        "propose_update_note",
-        &json!({ "noteId": conflict_note.id, "baseVersion": conflict_note.version, "body": "外部提案覆盖" }),
-    )
-    .unwrap();
-    let conflict_req = proposal["requestId"].as_str().unwrap().to_string();
-    let user_edit = env
-        .db
-        .update_note(
-            "user-manual-edit",
-            &conflict_note.id,
-            conflict_note.version,
-            NotePatch {
-                body: Some("用户手改保留".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let conflict = approve_mcp_write_request(&env.db, "approve-conflict-note", &conflict_req).unwrap_err();
-    assert_eq!(conflict.code, "VERSION_CONFLICT");
-    assert_eq!(conflict.current_version, Some(user_edit.version));
-    assert_eq!(env.db.get_note(&conflict_note.id).unwrap().body, "用户手改保留");
-    // 冲突后提案仍未闲置：可被拒绝
-    let rejected = reject_mcp_write_request(&env.db, "reject-conflict", &conflict_req).unwrap();
-    assert_eq!(rejected.status, "rejected");
-    assert_eq!(env.db.get_note(&conflict_note.id).unwrap().body, "用户手改保留");
-    assert_eq!(
-        undo_mcp_write_request(&env.db, &conflict_req).unwrap_err().code,
-        "VALIDATION_ERROR"
-    );
-    assert_eq!(
-        approve_mcp_write_request(&env.db, "approve-rejected", &conflict_req).unwrap_err().code,
-        "VALIDATION_ERROR"
-    );
-
-    // 拒绝流程：不触碰记录
-    let notes_before_reject = env.db.count_all("notes").unwrap();
-    let proposal_reject = call_tool(
-        &env.db,
-        Some(&env.memory),
-        Some(&rw_token),
-        "propose_create_note",
-        &json!({ "body": "将被拒绝的新建提案" }),
-    )
-    .unwrap();
-    let reject_req = proposal_reject["requestId"].as_str().unwrap().to_string();
-    let rejected = reject_mcp_write_request(&env.db, "reject-create", &reject_req).unwrap();
-    assert_eq!(rejected.status, "rejected");
-    assert!(rejected.resolved_at.is_some());
-    assert_eq!(env.db.count_all("notes").unwrap(), notes_before_reject);
-    let audit = list_mcp_audit_log(&env.db, Some(100)).unwrap();
-    assert!(audit
-        .iter()
-        .any(|entry| entry.action_kind == "reject_write" && entry.outcome == "ok"));
-    let undo = undo_mcp_write_request(&env.db, &reject_req);
-    assert_eq!(undo.unwrap_err().code, "VALIDATION_ERROR");
-    // 归还局部变量引用，避免未使用告警
     assert_eq!(attachment.note_id.as_deref(), Some(note.id.as_str()));
+    let _ = (approve_mcp_write_request, reject_mcp_write_request, undo_mcp_write_request, NotePatch::default(), now_ms());
 }
 
 // ================================================================ 5. JSON-RPC 2.0 stdio 协议
@@ -1447,9 +1267,12 @@ fn jsonrpc_stdio_protocol_handshake_tools_errors_and_clean_eof() {
 
     let list = by_id(3);
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 11);
+    assert_eq!(tools.len(), READ_TOOL_NAMES.len() + WRITE_TOOL_NAMES.len());
     assert!(tools.iter().any(|tool| tool["name"] == json!("search_notes")));
-    assert!(tools.iter().any(|tool| tool["name"] == json!("propose_update_note")));
+    assert!(tools.iter().any(|tool| tool["name"] == json!("get_today_briefing")));
+    assert!(tools.iter().any(|tool| tool["name"] == json!("get_topic_dossier")));
+    assert!(tools.iter().any(|tool| tool["name"] == json!("update_note")));
+    assert!(!tools.iter().any(|tool| tool["name"] == json!("propose_update_note")));
     assert!(tools.iter().all(|tool| tool["inputSchema"].is_object()));
 
     let call = by_id(4);

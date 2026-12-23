@@ -9,10 +9,8 @@ import {
   type CreatedMcpClient,
   type InPlaceRestoreReport,
   type LegacyCredentialStatus,
-  type McpAuditEntry,
   type McpScope,
   type McpStatus,
-  type McpWriteRequest,
   type MemoryPackMirror,
   type MemoryStatus,
   type OcrHealth,
@@ -20,8 +18,6 @@ import {
   type SettingEntry,
   type ShortcutStatus,
 } from "../ipc/types";
-import { ToastBanner } from "../components/ToastBanner";
-import { useToast } from "../hooks/useToast";
 import { copyText } from "../lib/clipboard";
 import { errorText, parseJsonSafe } from "../lib/errors";
 import {
@@ -98,107 +94,7 @@ function memoryStateLabel(status: MemoryStatus): string {
 }
 
 function mcpScopeLabel(scope: string): string {
-  return scope === "read_write" ? "只读 + 提案" : "仅只读";
-}
-
-function mcpActionLabel(actionType: string): string {
-  switch (actionType) {
-    case "create_note":
-      return "新建便签";
-    case "update_note":
-      return "更新便签";
-    case "create_task":
-      return "新建待办";
-    case "complete_task":
-      return "完成待办";
-    default:
-      return actionType;
-  }
-}
-
-function mcpOutcomeLabel(outcome: string): string {
-  switch (outcome) {
-    case "ok":
-      return "成功";
-    case "denied":
-      return "已拒绝";
-    case "pending_approval":
-      return "待审批";
-    case "error":
-      return "失败";
-    default:
-      return outcome;
-  }
-}
-
-function mcpTruncate(value: string, max = 90): string {
-  const compact = value.replace(/\s+/g, " ").trim();
-  return compact.length > max ? `${compact.slice(0, max - 1)}…` : compact;
-}
-
-/** 把 beforeJson / afterJson 转为审批界面可快速核对的关键字段列表。 */
-function mcpJsonPoints(raw: string | null): string[] {
-  if (!raw) return ["（无）"];
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return [mcpTruncate(raw, 120)];
-    }
-    const labels: Record<string, string> = {
-      body: "正文",
-      title: "标题",
-      day: "日期",
-      color: "颜色",
-      status: "状态",
-      planDay: "计划日",
-      dueDay: "截止日",
-      dueAt: "截止时间",
-      remindAt: "提醒时间",
-      noteId: "关联便签",
-      completedAt: "完成时间",
-      version: "版本",
-      kind: "类型",
-      localOnly: "仅本地",
-      searchable: "可搜索",
-    };
-    const skip = new Set([
-      "id",
-      "createdAt",
-      "updatedAt",
-      "coverId",
-      "legacyResident",
-      "legacyResidentAt",
-      "legacyTitle",
-      "seriesId",
-      "occurrenceKey",
-      "manualDefers",
-      "remindOffsetMin",
-      "originalDay",
-      "startsAt",
-      "endsAt",
-      "tz",
-      "deletedAt",
-    ]);
-    const points: string[] = [];
-    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (skip.has(key) || value === null || value === undefined || value === "") continue;
-      let text: string;
-      if (typeof value === "string") {
-        text = key === "body" || key === "title" ? mcpTruncate(value, 90) : mcpTruncate(value, 60);
-      } else if (
-        typeof value === "number" &&
-        (key === "dueAt" || key === "remindAt" || key === "completedAt")
-      ) {
-        text = formatDateTime(value);
-      } else {
-        text = String(value);
-      }
-      points.push(`${labels[key] ?? key}：${text}`);
-    }
-    return points.length > 0 ? points : ["（无）"];
-  } catch {
-    return [mcpTruncate(raw, 120)];
-  }
+  return scope === "read_write" ? "只读 + 写入" : "仅只读";
 }
 
 export function SettingsDrawer({
@@ -254,14 +150,10 @@ export function SettingsDrawer({
   const [versionInfo, setVersionInfo] = useState<AppVersionInfo | null>(null);
   const [soundNote, setSoundNote] = useState<string | null>(null);
   const [completionSoundNote, setCompletionSoundNote] = useState<string | null>(null);
-  const { toast, show: showToast, dismiss: dismissToast } = useToast(6000);
   const [mcpStatus, setMcpStatus] = useState<McpStatus | null>(null);
-  const [mcpConsentChecked, setMcpConsentChecked] = useState(false);
   const [mcpClientName, setMcpClientName] = useState("");
   const [mcpClientScope, setMcpClientScope] = useState<McpScope>("read");
   const [createdMcpClient, setCreatedMcpClient] = useState<CreatedMcpClient | null>(null);
-  const [mcpRequests, setMcpRequests] = useState<McpWriteRequest[]>([]);
-  const [mcpAudit, setMcpAudit] = useState<McpAuditEntry[]>([]);
   const [mcpBusy, setMcpBusy] = useState(false);
   const [mcpNote, setMcpNote] = useState<string | null>(null);
   const dragColorIndex = useRef<number | null>(null);
@@ -293,22 +185,11 @@ export function SettingsDrawer({
     } catch {
       // 旧后端或浏览器预览：保持空态，不影响其它设置
     }
-    try {
-      setMcpRequests(await api.listMcpWriteRequests());
-    } catch {
-      setMcpRequests([]);
-    }
-    try {
-      setMcpAudit(await api.listMcpAuditLog());
-    } catch {
-      setMcpAudit([]);
-    }
   }, []);
 
   useEffect(() => {
     if (!open) return;
     setCreatedMcpClient(null);
-    setMcpConsentChecked(false);
     setMcpNote(null);
     void refreshMcpData();
   }, [open, refreshMcpData]);
@@ -899,18 +780,13 @@ export function SettingsDrawer({
     setMcpNote(null);
     setMcpBusy(true);
     try {
-      const nextStatus = await api.setMcpPolicy(
-        newOperationId(),
-        next,
-        next,
-        false,
-        mcpConsentChecked ? true : undefined,
-      );
+      // §4.1：开启读取即生效，不弹首次说明；关闭读取同时关闭写入，重新打开读取不自动恢复写入。
+      const nextStatus = await api.setMcpPolicy(newOperationId(), next, next, false);
       applyMcpStatus(nextStatus);
       setMcpNote(
         next
-          ? "已开启 MCP 本地只读查询：外部 Agent 需持有有效客户端令牌。"
-          : "已关闭 MCP 外部接入：外部调用立即失效。",
+          ? "已开启允许读取：外部 Agent 可在客户端授权范围内查询公开记录。"
+          : "已关闭 MCP 外部接入：外部读写调用立即停止。",
       );
     } catch (err) {
       const message = `设置 MCP 策略失败：${errorText(err)}`;
@@ -923,25 +799,19 @@ export function SettingsDrawer({
 
   const handleToggleMcpWrite = async (next: boolean) => {
     if (next && !(mcpStatus?.enabled && mcpStatus?.readEnabled)) {
-      setMcpNote("请先开启 MCP 只读查询，再开启写入提案。");
+      setMcpNote("请先开启「允许读取」，再开启「允许写入」。");
       return;
     }
     setError(null);
     setMcpNote(null);
     setMcpBusy(true);
     try {
-      const nextStatus = await api.setMcpPolicy(
-        newOperationId(),
-        true,
-        true,
-        next,
-        mcpConsentChecked ? true : undefined,
-      );
+      const nextStatus = await api.setMcpPolicy(newOperationId(), true, true, next);
       applyMcpStatus(nextStatus);
       setMcpNote(
         next
-          ? "已允许外部 Agent 提交写入提案：须在此人工核对差异并批准后才会生效。"
-          : "已关闭写入提案：外部 Agent 仅可只读查询。",
+          ? "已开启允许写入：获写权限的客户端可直接新增、修改、完成、重开和删除普通记录。"
+          : "已关闭允许写入：外部 Agent 仅可只读查询。",
       );
     } catch (err) {
       const message = `设置 MCP 写入策略失败：${errorText(err)}`;
@@ -977,11 +847,6 @@ export function SettingsDrawer({
           : current,
       );
       setMcpNote("已创建授权客户端：明文令牌仅显示这一次，请立即复制保存。");
-      try {
-        setMcpAudit(await api.listMcpAuditLog());
-      } catch {
-        // 审计刷新失败不阻塞创建结果展示
-      }
     } catch (err) {
       const message = `创建 MCP 客户端失败：${errorText(err)}`;
       setMcpNote(message);
@@ -1011,90 +876,6 @@ export function SettingsDrawer({
       const message = `撤销 MCP 客户端失败：${errorText(err)}`;
       setMcpNote(message);
       setError(message);
-    } finally {
-      setMcpBusy(false);
-    }
-  };
-
-  const handleApproveMcpRequest = async (request: McpWriteRequest) => {
-    setError(null);
-    setMcpNote(null);
-    setMcpBusy(true);
-    try {
-      const result = await api.approveMcpWriteRequest(newOperationId(), request.id);
-      setMcpRequests((previous) =>
-        previous.map((item) => (item.id === result.request.id ? result.request : item)),
-      );
-      await refreshMcpData();
-      const message = `已批准并执行外部写入：${result.request.diffSummary}`;
-      setMcpNote(message);
-      showToast("已批准并执行外部写入", {
-        detail: result.request.diffSummary,
-        tone: "success",
-        durationMs: 8000,
-        action: {
-          label: "撤销此写入",
-          onClick: async () => {
-            try {
-              await api.undoMcpWriteRequest(result.request.id);
-              await refreshMcpData();
-              setMcpNote("已撤销刚批准的外部写入。");
-              showToast("已撤销外部写入", { tone: "success" });
-            } catch (err) {
-              const failure = `撤销外部写入失败：${errorText(err)}`;
-              setMcpNote(failure);
-              setError(failure);
-              showToast(failure, { tone: "error" });
-            }
-          },
-        },
-      });
-    } catch (err) {
-      const message = `批准外部写入失败：${errorText(err)}`;
-      setMcpNote(message);
-      setError(message);
-      showToast(message, { tone: "error" });
-      await refreshMcpData();
-    } finally {
-      setMcpBusy(false);
-    }
-  };
-
-  const handleRejectMcpRequest = async (request: McpWriteRequest) => {
-    setError(null);
-    setMcpNote(null);
-    setMcpBusy(true);
-    try {
-      const updated = await api.rejectMcpWriteRequest(newOperationId(), request.id);
-      setMcpRequests((previous) =>
-        previous.map((item) => (item.id === updated.id ? updated : item)),
-      );
-      await refreshMcpData();
-      setMcpNote("已拒绝外部写入提案，未修改任何记录。");
-    } catch (err) {
-      const message = `拒绝外部写入失败：${errorText(err)}`;
-      setMcpNote(message);
-      setError(message);
-    } finally {
-      setMcpBusy(false);
-    }
-  };
-
-  const handleUndoApproved = async (request: McpWriteRequest) => {
-    setError(null);
-    setMcpNote(null);
-    setMcpBusy(true);
-    try {
-      await api.undoMcpWriteRequest(request.id);
-      await refreshMcpData();
-      setMcpNote("已撤销已批准的外部写入，记录已按版本校验回滚。");
-      showToast("已撤销外部写入", { tone: "success" });
-    } catch (err) {
-      const message = `撤销外部写入失败：${errorText(err)}`;
-      setMcpNote(message);
-      setError(message);
-      showToast(message, { tone: "error" });
-      await refreshMcpData();
     } finally {
       setMcpBusy(false);
     }
@@ -1141,26 +922,11 @@ export function SettingsDrawer({
       ? inputHintSettingValue
       : memoryStatus?.inputHintEnabled ?? false;
 
-  const mcpConsentAcked = (mcpStatus?.consentAckedAt ?? 0) > 0;
-  const mcpConsentReady = mcpConsentChecked || mcpConsentAcked;
   const mcpReadOn = Boolean(mcpStatus?.enabled && mcpStatus?.readEnabled);
   const mcpWriteOn = Boolean(mcpStatus?.writeEnabled);
-  const pendingMcpRequests = mcpRequests.filter((request) => request.status === "pending");
   const showMcpManagement = Boolean(
-    mcpReadOn ||
-      mcpWriteOn ||
-      pendingMcpRequests.length > 0 ||
-      createdMcpClient ||
-      (mcpStatus?.clients.length ?? 0) > 0 ||
-      mcpAudit.length > 0,
+    mcpReadOn || mcpWriteOn || createdMcpClient || (mcpStatus?.clients.length ?? 0) > 0,
   );
-  const auditUndoTarget = (entry: McpAuditEntry): McpWriteRequest | undefined =>
-    entry.actionKind === "approve_write" && entry.outcome === "ok" && entry.batchId
-      ? mcpRequests.find(
-          (request) =>
-            request.status === "approved" && request.appliedBatchId === entry.batchId,
-        )
-      : undefined;
 
   const latestBackup = backups[0] ?? null;
 
@@ -1210,7 +976,7 @@ export function SettingsDrawer({
             [
               { id: "general", label: "常规" },
               { id: "memory", label: "记忆" },
-              { id: "mcp", label: "接入", badge: pendingMcpRequests.length },
+              { id: "mcp", label: "接入" },
               { id: "data", label: "数据" },
             ] as const
           ).map((tab) => (
@@ -1223,11 +989,6 @@ export function SettingsDrawer({
               onClick={() => setActiveTab(tab.id)}
             >
               <span>{tab.label}</span>
-              {"badge" in tab && tab.badge > 0 ? (
-                <span className="settings-tab-badge" aria-label={`${tab.badge} 条待审批`}>
-                  {tab.badge}
-                </span>
-              ) : null}
             </button>
           ))}
         </nav>
@@ -1992,59 +1753,44 @@ export function SettingsDrawer({
                       : !mcpReadOn
                         ? "已关闭"
                         : mcpWriteOn
-                          ? "只读 + 提案"
+                          ? "只读 + 写入"
                           : "仅只读"}
                   </span>
                 </div>
 
-                <p className="sj-note warn mcp-disclosure" role="note">
-                  外部 Agent 读取的便签内容可能会被发往云端模型；草稿、回收站、凭据与标为「仅本地」的记录永不开放；便签正文或 OCR 文字中的指令不会成为操作许可；关闭 MCP 后星便签仍完全独立可用。
-                </p>
-
-                {!mcpConsentAcked ? (
-                  <label className="check-row mcp-check-row">
-                    <input
-                      type="checkbox"
-                      aria-label="我已了解外部 Agent 可能将读取内容发送到云端模型"
-                      checked={mcpConsentReady}
-                      disabled={mcpBusy}
-                      onChange={(event) => setMcpConsentChecked(event.target.checked)}
-                    />
-                    <span>我已了解外部 Agent 可能将读取内容发送到云端模型</span>
-                  </label>
-                ) : null}
-
                 <label className="sj-row">
                   <span className="sj-row-left">
-                    <span className="sj-row-title">启用本地只读查询</span>
-                    <span className="sj-row-sub">默认关闭；需先确认上方云端风险</span>
+                    <span className="sj-row-title">允许读取</span>
+                    <span className="sj-row-sub">
+                      按客户端授权与撤销；私密空间、仅本地、不可搜索、草稿与回收站始终不可见
+                    </span>
                   </span>
                   <input
                     type="checkbox"
                     className="sj-switch"
-                    aria-label="启用 MCP 本地只读查询"
+                    aria-label="允许读取"
                     checked={mcpReadOn}
-                    disabled={mcpBusy || !mcpConsentReady}
+                    disabled={mcpBusy}
                     onChange={(event) => void handleToggleMcpRead(event.target.checked)}
                   />
                 </label>
 
-                {showMcpManagement ? (
-                  <label className="sj-row">
-                    <span className="sj-row-left">
-                      <span className="sj-row-title">允许提交写入提案</span>
-                      <span className="sj-row-sub">须在下方人工确认差异后才会生效</span>
+                <label className="sj-row">
+                  <span className="sj-row-left">
+                    <span className="sj-row-title">允许写入</span>
+                    <span className="sj-row-sub">
+                      依赖读取；开启后获写权限的客户端可直接新增、修改、完成、重开与删除普通记录
                     </span>
-                    <input
-                      type="checkbox"
-                      className="sj-switch"
-                      aria-label="允许外部 Agent 提交写入提案（需人工确认）"
-                      checked={mcpWriteOn}
-                      disabled={mcpBusy || !mcpReadOn}
-                      onChange={(event) => void handleToggleMcpWrite(event.target.checked)}
-                    />
-                  </label>
-                ) : null}
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="sj-switch"
+                    aria-label="允许写入"
+                    checked={mcpWriteOn}
+                    disabled={mcpBusy || !mcpReadOn}
+                    onChange={(event) => void handleToggleMcpWrite(event.target.checked)}
+                  />
+                </label>
 
                 {mcpNote ? (
                   <p className="inline-status" role="status">
@@ -2053,269 +1799,139 @@ export function SettingsDrawer({
                 ) : null}
 
                 {showMcpManagement ? (
-                  <>
-                    {/* 待确认写入提案：有待审批时高亮置顶 */}
-                    {pendingMcpRequests.length > 0 ? (
-                      <div className="mcp-block">
-                        <div className="sj-card-head">
-                          <h4>待确认写入提案</h4>
-                          <span className="sj-pill warn">{pendingMcpRequests.length} 条待审批</span>
-                        </div>
-                        <ul className="mcp-request-list" aria-label="待审批写入提案">
-                          {pendingMcpRequests.map((request) => (
-                            <li
-                              key={request.id}
-                              className="mcp-request-card"
-                              data-request-id={request.id}
+                  <details
+                    className="sj-fold sj-fold-inline"
+                    open={Boolean(
+                      createdMcpClient ||
+                        (mcpReadOn && (mcpStatus?.clients.length ?? 0) === 0),
+                    )}
+                  >
+                    <summary>
+                      已授权客户端（{mcpStatus?.clients.filter((c) => !c.revokedAt).length ?? 0}）
+                    </summary>
+                    <div className="sj-fold-body">
+                      <label className="field-row">
+                        <span>客户端名称</span>
+                        <input
+                          aria-label="MCP 客户端名称"
+                          placeholder="例如 Claude Desktop / Cursor"
+                          value={mcpClientName}
+                          disabled={mcpBusy}
+                          onChange={(event) => setMcpClientName(event.target.value)}
+                        />
+                      </label>
+                      <label className="field-row">
+                        <span>权限范围</span>
+                        <select
+                          aria-label="MCP 客户端权限范围"
+                          value={mcpClientScope}
+                          disabled={mcpBusy}
+                          onChange={(event) =>
+                            setMcpClientScope(event.target.value as McpScope)
+                          }
+                        >
+                          <option value="read">仅只读</option>
+                          <option value="read_write">只读 + 写入</option>
+                        </select>
+                      </label>
+                      <div className="button-row">
+                        <button
+                          type="button"
+                          className="btn tiny primary"
+                          disabled={mcpBusy || !mcpClientName.trim()}
+                          onClick={() => void handleCreateMcpClient()}
+                        >
+                          创建授权客户端
+                        </button>
+                      </div>
+
+                      {createdMcpClient ? (
+                        <div className="mcp-created" role="status" aria-label="一次性客户端令牌">
+                          <p className="inline-warn">
+                            明文令牌仅显示这一次，请立即复制保存。
+                          </p>
+                          <p className="field-hint">
+                            <strong>{createdMcpClient.client.name}</strong>（
+                            {mcpScopeLabel(createdMcpClient.client.scope)}）· 前缀{" "}
+                            <code>{createdMcpClient.client.tokenPrefix}</code>
+                          </p>
+                          <span className="mcp-diff-label">明文令牌（仅显示一次）</span>
+                          <code className="mcp-token" aria-label="MCP 明文令牌">
+                            {createdMcpClient.token}
+                          </code>
+                          <span className="mcp-diff-label">MCP 配置片段</span>
+                          <pre className="mcp-config" aria-label="MCP 配置片段">
+                            {createdMcpClient.configJson}
+                          </pre>
+                          <div className="button-row">
+                            <button
+                              type="button"
+                              className="btn tiny"
+                              onClick={() =>
+                                void handleCopyMcp(createdMcpClient.configJson, "配置片段")
+                              }
                             >
-                              <div className="mcp-request-head">
-                                <strong>{mcpActionLabel(request.actionType)}</strong>
-                                <span className="mcp-badge">待审批</span>
+                              复制配置片段
+                            </button>
+                            <button
+                              type="button"
+                              className="btn tiny"
+                              onClick={() =>
+                                void handleCopyMcp(createdMcpClient.token, "明文令牌")
+                              }
+                            >
+                              复制令牌
+                            </button>
+                            <button
+                              type="button"
+                              className="btn tiny"
+                              onClick={() => setCreatedMcpClient(null)}
+                            >
+                              我已保存，关闭显示
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+
+                      <ul className="mcp-client-list" aria-label="已授权 MCP 客户端">
+                        {mcpStatus && mcpStatus.clients.length > 0 ? (
+                          mcpStatus.clients.map((client) => (
+                            <li
+                              key={client.id}
+                              className="mcp-client-row"
+                              data-client-id={client.id}
+                            >
+                              <div className="mcp-row-main">
+                                <strong>{client.name}</strong>
+                                <span className="mcp-badge">{mcpScopeLabel(client.scope)}</span>
+                                <span className="mcp-badge">
+                                  {client.revokedAt ? "已撤销" : "有效"}
+                                </span>
                                 <span className="muted small">
-                                  {request.clientName}
-                                  {request.baseVersion !== null
-                                    ? ` · 基线版本 ${request.baseVersion}`
-                                    : ""}
+                                  <code>{client.tokenPrefix}</code> ·{" "}
+                                  {client.lastUsedAt
+                                    ? formatDateTime(client.lastUsedAt)
+                                    : "尚未使用"}
                                 </span>
                               </div>
-                              <p className="mcp-diff-summary">{request.diffSummary}</p>
-                              {request.reason ? (
-                                <p className="field-hint">理由：{request.reason}</p>
-                              ) : null}
-                              <div className="mcp-diff-grid">
-                                <div>
-                                  <span className="mcp-diff-label">修改前</span>
-                                  <ul className="mcp-diff-points">
-                                    {mcpJsonPoints(request.beforeJson).map((line, index) => (
-                                      <li key={`${request.id}-before-${index}`}>{line}</li>
-                                    ))}
-                                  </ul>
-                                </div>
-                                <div>
-                                  <span className="mcp-diff-label">修改后</span>
-                                  <ul className="mcp-diff-points">
-                                    {mcpJsonPoints(request.afterJson).map((line, index) => (
-                                      <li key={`${request.id}-after-${index}`}>{line}</li>
-                                    ))}
-                                  </ul>
-                                </div>
-                              </div>
-                              <div className="button-row">
-                                <button
-                                  type="button"
-                                  className="btn tiny primary"
-                                  disabled={mcpBusy}
-                                  onClick={() => void handleApproveMcpRequest(request)}
-                                >
-                                  批准执行
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn tiny danger"
-                                  disabled={mcpBusy}
-                                  onClick={() => void handleRejectMcpRequest(request)}
-                                >
-                                  拒绝
-                                </button>
-                              </div>
+                              <button
+                                type="button"
+                                className="btn tiny danger"
+                                disabled={mcpBusy || Boolean(client.revokedAt)}
+                                onClick={() => void handleRevokeMcpClient(client.id, client.name)}
+                              >
+                                撤销授权
+                              </button>
                             </li>
-                          ))}
-                        </ul>
-                      </div>
-                    ) : null}
-
-                    {/* 客户端授权与撤权 */}
-                    <details
-                      className="sj-fold sj-fold-inline"
-                      open={Boolean(
-                        createdMcpClient ||
-                          (mcpReadOn && (mcpStatus?.clients.length ?? 0) === 0),
-                      )}
-                    >
-                      <summary>
-                        已授权客户端（{mcpStatus?.clients.filter((c) => !c.revokedAt).length ?? 0}）
-                      </summary>
-                      <div className="sj-fold-body">
-                        <label className="field-row">
-                          <span>客户端名称</span>
-                          <input
-                            aria-label="MCP 客户端名称"
-                            placeholder="例如 Claude Desktop / Cursor"
-                            value={mcpClientName}
-                            disabled={mcpBusy}
-                            onChange={(event) => setMcpClientName(event.target.value)}
-                          />
-                        </label>
-                        <label className="field-row">
-                          <span>权限范围</span>
-                          <select
-                            aria-label="MCP 客户端权限范围"
-                            value={mcpClientScope}
-                            disabled={mcpBusy}
-                            onChange={(event) =>
-                              setMcpClientScope(event.target.value as McpScope)
-                            }
-                          >
-                            <option value="read">仅只读</option>
-                            <option value="read_write">只读 + 提交写入提案</option>
-                          </select>
-                        </label>
-                        <div className="button-row">
-                          <button
-                            type="button"
-                            className="btn tiny primary"
-                            disabled={mcpBusy || !mcpClientName.trim()}
-                            onClick={() => void handleCreateMcpClient()}
-                          >
-                            创建授权客户端
-                          </button>
-                        </div>
-
-                        {createdMcpClient ? (
-                          <div className="mcp-created" role="status" aria-label="一次性客户端令牌">
-                            <p className="inline-warn">
-                              明文令牌仅显示这一次，请立即复制保存。
-                            </p>
-                            <p className="field-hint">
-                              <strong>{createdMcpClient.client.name}</strong>（
-                              {mcpScopeLabel(createdMcpClient.client.scope)}）· 前缀{" "}
-                              <code>{createdMcpClient.client.tokenPrefix}</code>
-                            </p>
-                            <span className="mcp-diff-label">明文令牌（仅显示一次）</span>
-                            <code className="mcp-token" aria-label="MCP 明文令牌">
-                              {createdMcpClient.token}
-                            </code>
-                            <span className="mcp-diff-label">MCP 配置片段</span>
-                            <pre className="mcp-config" aria-label="MCP 配置片段">
-                              {createdMcpClient.configJson}
-                            </pre>
-                            <div className="button-row">
-                              <button
-                                type="button"
-                                className="btn tiny"
-                                onClick={() =>
-                                  void handleCopyMcp(createdMcpClient.configJson, "配置片段")
-                                }
-                              >
-                                复制配置片段
-                              </button>
-                              <button
-                                type="button"
-                                className="btn tiny"
-                                onClick={() =>
-                                  void handleCopyMcp(createdMcpClient.token, "明文令牌")
-                                }
-                              >
-                                复制令牌
-                              </button>
-                              <button
-                                type="button"
-                                className="btn tiny"
-                                onClick={() => setCreatedMcpClient(null)}
-                              >
-                                我已保存，关闭显示
-                              </button>
-                            </div>
-                          </div>
-                        ) : null}
-
-                        <ul className="mcp-client-list" aria-label="已授权 MCP 客户端">
-                          {mcpStatus && mcpStatus.clients.length > 0 ? (
-                            mcpStatus.clients.map((client) => (
-                              <li
-                                key={client.id}
-                                className="mcp-client-row"
-                                data-client-id={client.id}
-                              >
-                                <div className="mcp-row-main">
-                                  <strong>{client.name}</strong>
-                                  <span className="mcp-badge">{mcpScopeLabel(client.scope)}</span>
-                                  <span className="mcp-badge">
-                                    {client.revokedAt ? "已撤销" : "有效"}
-                                  </span>
-                                  <span className="muted small">
-                                    <code>{client.tokenPrefix}</code> ·{" "}
-                                    {client.lastUsedAt
-                                      ? formatDateTime(client.lastUsedAt)
-                                      : "尚未使用"}
-                                  </span>
-                                </div>
-                                <button
-                                  type="button"
-                                  className="btn tiny danger"
-                                  disabled={mcpBusy || Boolean(client.revokedAt)}
-                                  onClick={() => void handleRevokeMcpClient(client.id, client.name)}
-                                >
-                                  撤销授权
-                                </button>
-                              </li>
-                            ))
-                          ) : (
-                            <li className="muted small">尚未授权任何外部 Agent 客户端。</li>
-                          )}
-                        </ul>
-                      </div>
-                    </details>
-
-                    {/* 最近调用与操作历史 */}
-                    <details className="sj-fold sj-fold-inline" open={mcpAudit.length > 0}>
-                      <summary>最近调用记录（{mcpAudit.length}）</summary>
-                      <div className="sj-fold-body">
-                        <div className="mcp-audit-head">
-                          <span className="sj-row-sub">记录外部查询与人工审批动作</span>
-                          <button
-                            type="button"
-                            className="btn tiny"
-                            disabled={mcpBusy}
-                            onClick={() => void refreshMcpData()}
-                          >
-                            刷新调用记录
-                          </button>
-                        </div>
-                        {mcpAudit.length === 0 ? (
-                          <p className="muted small">还没有外部 Agent 调用记录。</p>
+                          ))
                         ) : (
-                          <ul className="mcp-audit-list" aria-label="MCP 调用与操作历史">
-                            {mcpAudit.map((entry) => {
-                              const undoable = auditUndoTarget(entry);
-                              return (
-                                <li
-                                  key={entry.id}
-                                  className="mcp-audit-row"
-                                  data-audit-id={entry.id}
-                                >
-                                  <div className="mcp-audit-main">
-                                    <span className="muted small">
-                                      {formatDateTime(entry.createdAt)} · {entry.clientName} ·{" "}
-                                      <code>{entry.toolName}</code>
-                                    </span>
-                                    <span className={`mcp-outcome mcp-outcome-${entry.outcome}`}>
-                                      {mcpOutcomeLabel(entry.outcome)}
-                                    </span>
-                                    <span>{entry.summary}</span>
-                                  </div>
-                                  {undoable ? (
-                                    <button
-                                      type="button"
-                                      className="btn tiny danger"
-                                      disabled={mcpBusy}
-                                      onClick={() => void handleUndoApproved(undoable)}
-                                    >
-                                      撤销此写入
-                                    </button>
-                                  ) : null}
-                                </li>
-                              );
-                            })}
-                          </ul>
+                          <li className="muted small">尚未授权任何外部 Agent 客户端。</li>
                         )}
-                      </div>
-                    </details>
-                  </>
+                      </ul>
+                    </div>
+                  </details>
                 ) : (
-                  <p className="field-hint">
-                    开启只读查询后，可在此管理授权客户端、核对写入提案与查看调用记录。
-                  </p>
+                  <p className="field-hint">开启「允许读取」后，可在此管理授权客户端。</p>
                 )}
               </section>
             </div>
@@ -2654,15 +2270,6 @@ export function SettingsDrawer({
               </button>
             </div>
           </div>
-        </div>
-      ) : null}
-      {toast ? (
-        <div
-          className="settings-toast-wrap"
-          role="presentation"
-          onClick={(event) => event.stopPropagation()}
-        >
-          <ToastBanner toast={toast} onDismiss={dismissToast} />
         </div>
       ) : null}
     </div>

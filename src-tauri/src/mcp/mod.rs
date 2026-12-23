@@ -336,25 +336,16 @@ pub fn set_mcp_policy(
     let ack = ack_cloud_disclosure.unwrap_or(false);
     db.execute_idempotent::<PolicySnapshot, _>(operation_id, "user", move |tx, op, batch| {
         let before = read_mcp_policy(tx)?;
-        // 关闭总开关时自动收敛全部子权限。
-        let (next_enabled, next_read, next_write) = if !enabled {
+        // §4.1：仅两档权限（允许读取 / 允许写入），开启即生效，不设首次告知门槛；
+        // 关闭读取时同步关闭写入，重新打开读取不自动恢复写入。
+        let (next_enabled, next_read, next_write) = if !enabled || !read_enabled {
             (false, false, false)
         } else {
-            if write_enabled && !read_enabled {
-                return Err(ApiError::validation(
-                    "开启写入提案前必须先开启 MCP 只读查询。",
-                ));
-            }
-            (true, read_enabled, write_enabled)
+            (true, true, write_enabled)
         };
         let mut next_consent = before.consent_acked_at;
-        if ack {
+        if ack && next_consent <= 0 {
             next_consent = now_ms().max(1);
-        }
-        if (next_enabled || next_read) && next_consent <= 0 {
-            return Err(ApiError::validation(
-                "开启 MCP 外部接入前，必须确认已了解「外部 Agent 可能将读取的内容发送到云端模型」。",
-            ));
         }
         let changes: [(&str, Value, Value); 4] = [
             (
@@ -497,7 +488,7 @@ pub fn create_mcp_client(
         let summary = format!(
             "创建 MCP 授权客户端「{}」（{}）",
             name,
-            if scope == "read_write" { "只读+写入提案" } else { "仅只读" }
+            if scope == "read_write" { "只读+写入" } else { "仅只读" }
         );
         insert_audit(
             tx,
@@ -744,6 +735,27 @@ pub(crate) fn public_attachment(conn: &Connection, id: &str) -> Result<bool> {
     Ok(visible.is_some())
 }
 
+/// 附件存在、未删除且宿主便签公开可见（用于删除附件等不依赖 OCR 外发权限的操作）。
+pub(crate) fn public_attachment_record(
+    db: &Database,
+    id: &str,
+) -> Result<Option<crate::storage::models::Attachment>> {
+    let att = db.with_conn(|conn| crate::storage::writer::fetch_attachment(conn, id))?;
+    let Some(att) = att else {
+        return Ok(None);
+    };
+    if att.deleted_at.is_some() {
+        return Ok(None);
+    }
+    let Some(note_id) = att.note_id.as_deref() else {
+        return Ok(None);
+    };
+    if public_note(db, note_id)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(att))
+}
+
 pub(crate) fn is_public_record(db: &Database, kind: &str, id: &str) -> Result<bool> {
     match kind {
         "note" => Ok(public_note(db, id)?.is_some()),
@@ -762,6 +774,7 @@ fn read_write_request(conn: &Connection, id: &str) -> Result<Option<McpWriteRequ
         .optional()?)
 }
 
+#[allow(dead_code)]
 pub(crate) struct NewWriteRequest<'a> {
     pub client_id: &'a str,
     pub client_name: &'a str,
@@ -777,6 +790,7 @@ pub(crate) struct NewWriteRequest<'a> {
     pub reason: Option<&'a str>,
 }
 
+#[allow(dead_code)]
 pub(crate) fn enqueue_write_request(
     db: &Database,
     input: NewWriteRequest<'_>,

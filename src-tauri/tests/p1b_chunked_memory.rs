@@ -96,7 +96,7 @@ fn b1_long_note_head_middle_tail_semantic_positioning_dedup_and_invalidation() {
     let data_dir = dir.path().join("data");
     let db_path = data_dir.join("stellajot.db");
     let db = Database::open(&db_path, &data_dir).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 9);
+    assert_eq!(db.schema_version().unwrap(), 10);
 
     let memory = MemoryService::new(&data_dir);
     let embedder = Arc::new(TopicChunkEmbedder);
