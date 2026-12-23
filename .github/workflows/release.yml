@@ -154,14 +154,14 @@ jobs:
           $ver = "${{ steps.meta.outputs.version }}"
           $zip = "portable\StellaJot-v$ver-Windows-x64.zip"
           $sums = "portable\SHA256SUMS.txt"
-          $notes = @"
-          ## 星便签 StellaJot $tag（Windows x64 便携版）
+          $notes = (@'
+          ## 星便签 StellaJot __TAG__（Windows x64 便携版）
 
           - 解压到个人可写目录即可运行，已随包内置离线 OCR（PP-OCRv6 Tiny）与本地语义模型（BGE-small-zh-v1.5 INT8），无需联网下载。
           - **覆盖升级**：先从系统托盘完全退出旧版，用压缩包内文件覆盖 `stellajot.exe`、`ocr/`、`memory-pack/` 与 `version.json`，**保留原有 `data/` 目录**即可自动无损迁移。
           - **安全提示**：当前开源便携包尚未附加商业代码签名证书；若 Windows SmartScreen 提示未知发布者，请先核对 `SHA256SUMS.txt` 一致后再点击「更多信息 → 仍要运行」。
-          - **变更说明**：详见仓库 [CHANGELOG.md](./CHANGELOG.md)。
-          "@
+          - **变更说明**：详见仓库 [CHANGELOG.md](https://github.com/Sandyzzx/StellaJot/blob/__TAG__/CHANGELOG.md)。
+          '@).Replace('__TAG__', $tag)
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
           $notes | Set-Content -LiteralPath $notesFile -Encoding UTF8
           & gh release create $tag $zip $sums --draft --title "StellaJot $tag" --notes-file $notesFile
