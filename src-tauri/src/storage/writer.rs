@@ -99,7 +99,7 @@ fn item_value(item: &Item) -> Value {
     serde_json::to_value(item).unwrap_or(Value::Null)
 }
 
-fn attachment_value(attachment: &Attachment) -> Value {
+pub(crate) fn attachment_value(attachment: &Attachment) -> Value {
     serde_json::to_value(attachment).unwrap_or(Value::Null)
 }
 
@@ -1328,6 +1328,10 @@ impl Database {
                 version: 1,
                 created_at: ts,
                 deleted_at: None,
+                annotated_rel_path: None,
+                annotations_json: None,
+                annotation_digest: None,
+                ocr_external_blocked: false,
             };
             tx.execute(
                 "INSERT INTO attachments(id,note_id,draft_id,rel_path,digest,ocr_status,ocr_raw,ocr_edited,lines_json,model_version,version,created_at,deleted_at)
@@ -2584,10 +2588,13 @@ impl Database {
                 let rows = stmt.query_map([], |row| row.get(0))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
-            let mut attachment_rows: Vec<(String, String)> = {
-                let sql = format!("SELECT id,rel_path FROM attachments WHERE {condition}");
+            let mut attachment_rows: Vec<(String, String, Option<String>)> = {
+                let sql = format!(
+                    "SELECT id,rel_path,annotated_rel_path FROM attachments WHERE {condition}"
+                );
                 let mut stmt = tx.prepare(&sql)?;
-                let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                let rows =
+                    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
 
@@ -2602,22 +2609,23 @@ impl Database {
                         item_ids.push(id);
                     }
                 }
-                let extra_attachments: Vec<(String, String)> = {
-                    let mut stmt =
-                        tx.prepare("SELECT id,rel_path FROM attachments WHERE note_id=?1")?;
+                let extra_attachments: Vec<(String, String, Option<String>)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT id,rel_path,annotated_rel_path FROM attachments WHERE note_id=?1",
+                    )?;
                     let rows = stmt.query_map(params![note_id], |row| {
-                        Ok((row.get(0)?, row.get(1)?))
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
                     })?;
                     rows.collect::<rusqlite::Result<Vec<_>>>()?
                 };
-                for (id, rel_path) in extra_attachments {
-                    if !attachment_rows.iter().any(|(existing, _)| existing == &id) {
-                        attachment_rows.push((id, rel_path));
+                for (id, rel_path, annotated_rel_path) in extra_attachments {
+                    if !attachment_rows.iter().any(|(existing, _, _)| existing == &id) {
+                        attachment_rows.push((id, rel_path, annotated_rel_path));
                     }
                 }
             }
 
-            for (attachment_id, rel_path) in &attachment_rows {
+            for (attachment_id, rel_path, annotated_rel_path) in &attachment_rows {
                 tx.execute("DELETE FROM attachments WHERE id=?1", params![attachment_id])?;
                 delete_search_doc(tx, "attachment", attachment_id)?;
                 tx.execute(
@@ -2625,6 +2633,9 @@ impl Database {
                     params![format!("%\"{attachment_id}\"%")],
                 )?;
                 removed_paths.push(rel_path.clone());
+                if let Some(annotated) = annotated_rel_path {
+                    removed_paths.push(annotated.clone());
+                }
             }
             for item_id in &item_ids {
                 tx.execute("DELETE FROM items WHERE id=?1", params![item_id])?;
@@ -2719,10 +2730,45 @@ impl Database {
         if !root.is_dir() {
             return Ok(0);
         }
+        // 保留所有活动/回收站附件的原图与标注成图，以及撤销历史中仍引用的标注成图，
+        // 防止「还原原图→撤销」或备份期间所需文件被误删（§2.3）。
         let referenced: HashSet<String> = self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT rel_path FROM attachments")?;
-            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-            Ok(rows.collect::<rusqlite::Result<HashSet<_>>>()?)
+            let mut set = HashSet::new();
+            {
+                let mut stmt = conn.prepare("SELECT rel_path, annotated_rel_path FROM attachments")?;
+                let rows = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })?;
+                for row in rows {
+                    let (rel_path, annotated) = row?;
+                    set.insert(rel_path);
+                    if let Some(path) = annotated.filter(|v| !v.trim().is_empty()) {
+                        set.insert(path);
+                    }
+                }
+            }
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT delta_json FROM history WHERE target_kind = 'attachment'",
+                )?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                for row in rows {
+                    let raw = row?;
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        for side in ["before", "after"] {
+                            if let Some(p) = val
+                                .get(side)
+                                .and_then(|s| s.get("annotatedRelPath"))
+                                .and_then(|v| v.as_str())
+                                .filter(|v| !v.trim().is_empty())
+                            {
+                                set.insert(p.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(set)
         })?;
         let mut removed = 0i64;
         let mut stack = vec![root.clone()];

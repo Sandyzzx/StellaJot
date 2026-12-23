@@ -247,9 +247,17 @@ pub struct Attachment {
     pub version: i64,
     pub created_at: i64,
     pub deleted_at: Option<i64>,
+    #[serde(default)]
+    pub annotated_rel_path: Option<String>,
+    #[serde(default)]
+    pub annotations_json: Option<String>,
+    #[serde(default)]
+    pub annotation_digest: Option<String>,
+    #[serde(default)]
+    pub ocr_external_blocked: bool,
 }
 
-pub const ATTACHMENT_COLS: &str = "id,note_id,draft_id,rel_path,digest,ocr_status,ocr_raw,ocr_edited,lines_json,model_version,version,created_at,deleted_at";
+pub const ATTACHMENT_COLS: &str = "id,note_id,draft_id,rel_path,digest,ocr_status,ocr_raw,ocr_edited,lines_json,model_version,version,created_at,deleted_at,annotated_rel_path,annotations_json,annotation_digest,ocr_external_blocked";
 
 pub fn attachment_from_row(row: &Row<'_>) -> rusqlite::Result<Attachment> {
     Ok(Attachment {
@@ -266,6 +274,10 @@ pub fn attachment_from_row(row: &Row<'_>) -> rusqlite::Result<Attachment> {
         version: row.get(10)?,
         created_at: row.get(11)?,
         deleted_at: row.get(12)?,
+        annotated_rel_path: row.get(13)?,
+        annotations_json: row.get(14)?,
+        annotation_digest: row.get(15)?,
+        ocr_external_blocked: row.get::<_, i64>(16)? != 0,
     })
 }
 
@@ -699,6 +711,10 @@ pub struct BackupReport {
     pub attachment_count: i64,
     pub total_bytes: i64,
     pub retained: i64,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub file_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -711,6 +727,35 @@ pub struct BackupEntry {
     pub note_count: i64,
     pub item_count: i64,
     pub total_bytes: i64,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub file_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInspection {
+    pub path: String,
+    pub format: String,
+    pub created_at: i64,
+    pub app_version: String,
+    pub schema_version: i64,
+    pub note_count: i64,
+    pub item_count: i64,
+    pub attachment_count: i64,
+    pub total_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InPlaceRestoreReport {
+    pub restored_from: String,
+    pub staged_dir: String,
+    pub schema_version: i64,
+    pub attachment_count: i64,
+    pub format: String,
+    pub restart_required: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -719,6 +764,20 @@ pub struct AttachmentPreview {
     pub mime_type: String,
     pub data_url: String,
     pub rel_path: String,
+    #[serde(default)]
+    pub version: i64,
+    #[serde(default)]
+    pub has_annotation: bool,
+    #[serde(default)]
+    pub annotations_json: Option<String>,
+    #[serde(default)]
+    pub ocr_external_blocked: bool,
+    #[serde(default)]
+    pub has_ocr_text: bool,
+    #[serde(default)]
+    pub note_id: Option<String>,
+    #[serde(default)]
+    pub ocr_inserted_in_note: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

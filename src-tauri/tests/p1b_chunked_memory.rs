@@ -96,7 +96,7 @@ fn b1_long_note_head_middle_tail_semantic_positioning_dedup_and_invalidation() {
     let data_dir = dir.path().join("data");
     let db_path = data_dir.join("stellajot.db");
     let db = Database::open(&db_path, &data_dir).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 8);
+    assert_eq!(db.schema_version().unwrap(), 9);
 
     let memory = MemoryService::new(&data_dir);
     let embedder = Arc::new(TopicChunkEmbedder);
@@ -228,7 +228,15 @@ fn b1_long_note_head_middle_tail_semantic_positioning_dedup_and_invalidation() {
     // 重新索引后仅剩余 1 段，且不再命中旧中段主题；随后验证备份排除段向量表。
     memory.run_pending_batch(&db, 16).unwrap();
     let backup = db.create_backup(None).unwrap();
-    let backup_conn = Connection::open(std::path::Path::new(&backup.backup_dir).join("stellajot.db")).unwrap();
+    let extracted_db = dir.path().join("backup-inspect.db");
+    {
+        let mut zr = stellajot_lib::storage::zip_archive::ZipReader::open(
+            std::fs::File::open(&backup.backup_dir).unwrap(),
+        )
+        .unwrap();
+        zr.extract_entry_to("stellajot.db", &extracted_db).unwrap();
+    }
+    let backup_conn = Connection::open(&extracted_db).unwrap();
     let backed_chunks: i64 = backup_conn
         .query_row("SELECT COUNT(*) FROM memory_vector_chunks", [], |r| r.get(0))
         .unwrap();

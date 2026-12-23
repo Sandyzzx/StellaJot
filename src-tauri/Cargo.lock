@@ -3386,6 +3386,8 @@ version = "0.2.0"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "crc32fast",
+ "flate2",
  "keyring",
  "ort",
  "png",

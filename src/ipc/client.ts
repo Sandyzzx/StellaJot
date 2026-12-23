@@ -8,6 +8,7 @@ import type {
   AttachmentPreview,
   AutostartStatus,
   BackupEntry,
+  BackupInspection,
   BackupReport,
   Bootstrap,
   ChangeEvent,
@@ -21,6 +22,7 @@ import type {
   Draft,
   DueReminder,
   ExportReport,
+  InPlaceRestoreReport,
   Item,
   ItemFilter,
   ItemPatch,
@@ -205,8 +207,51 @@ const tauriApi = {
     }),
   listAttachments: (noteId?: string | null, draftId?: string | null) =>
     call<Attachment[]>("list_attachments", { noteId, draftId }),
-  readAttachmentPreview: (attachmentId: string) =>
-    call<AttachmentPreview>("read_attachment_preview", { attachmentId }),
+  readAttachmentPreview: (attachmentId: string, preferOriginal?: boolean) =>
+    call<AttachmentPreview>("read_attachment_preview", {
+      attachmentId,
+      ...(preferOriginal !== undefined ? { preferOriginal } : {}),
+    }),
+  saveAttachmentAnnotation: (
+    operationId: string,
+    attachmentId: string,
+    baseVersion: number,
+    pngBase64: string,
+    annotationsJson: string,
+    hasRedaction: boolean,
+  ) =>
+    call<Attachment>("save_attachment_annotation", {
+      operationId,
+      attachmentId,
+      baseVersion,
+      pngBase64,
+      annotationsJson,
+      hasRedaction,
+    }),
+  clearAttachmentAnnotation: (
+    operationId: string,
+    attachmentId: string,
+    baseVersion: number,
+  ) =>
+    call<Attachment>("clear_attachment_annotation", {
+      operationId,
+      attachmentId,
+      baseVersion,
+    }),
+  setAttachmentOcrExternalBlocked: (
+    operationId: string,
+    attachmentId: string,
+    baseVersion: number,
+    blocked: boolean,
+  ) =>
+    call<Attachment>("set_attachment_ocr_external_blocked", {
+      operationId,
+      attachmentId,
+      baseVersion,
+      blocked,
+    }),
+  copyImageToClipboard: (pngBase64: string) =>
+    call<boolean>("copy_image_to_clipboard", { pngBase64 }),
   updateOcrText: (
     operationId: string,
     attachmentId: string,
@@ -358,6 +403,14 @@ const tauriApi = {
     call<BackupEntry[]>("list_backups", { backupRoot }),
   restoreBackup: (backupDir: string, targetDataDir: string) =>
     call<RestoreReport>("restore_backup", { backupDir, targetDataDir }),
+  inspectBackup: (backupPath: string) =>
+    call<BackupInspection>("inspect_backup", { backupPath }),
+  stageInPlaceRestore: (backupPath: string, restartNow = false) =>
+    call<InPlaceRestoreReport>("stage_in_place_restore", { backupPath, restartNow }),
+  pickBackupPath: (kind: "zip" | "dir") =>
+    call<string | null>("pick_backup_path", { kind }),
+  openInExplorer: (path: string) =>
+    call<boolean>("open_in_explorer", { path }),
   exportMarkdown: (exportDir: string, includeLocalOnly = false) =>
     call<ExportReport>("export_markdown", { exportDir, includeLocalOnly }),
 

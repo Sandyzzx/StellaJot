@@ -406,7 +406,7 @@ fn scheduler_daily_auto_backup_runs_once_per_day_and_honors_keep() {
     match maybe_run_daily_auto_backup(&db, day1).unwrap() {
         AutoBackupOutcome::Performed(report) => {
             assert_eq!(report.retained, 1);
-            assert!(PathBuf::from(&report.backup_dir).join("backup_manifest.json").is_file());
+            assert!(PathBuf::from(&report.backup_dir).is_file());
         }
         other => panic!("第 1 天应执行备份，实际：{other:?}"),
     }

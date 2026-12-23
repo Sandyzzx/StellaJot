@@ -721,17 +721,17 @@ pub(crate) fn public_item(db: &Database, id: &str) -> Result<Option<Item>> {
 }
 
 pub(crate) fn public_attachment(conn: &Connection, id: &str) -> Result<bool> {
-    let row: Option<(Option<i64>, Option<String>)> = conn
+    let row: Option<(Option<i64>, Option<String>, i64)> = conn
         .query_row(
-            "SELECT deleted_at, note_id FROM attachments WHERE id = ?1",
+            "SELECT deleted_at, note_id, ocr_external_blocked FROM attachments WHERE id = ?1",
             params![id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    let Some((deleted_at, Some(note_id))) = row else {
+    let Some((deleted_at, Some(note_id), ocr_external_blocked)) = row else {
         return Ok(false);
     };
-    if deleted_at.is_some() {
+    if deleted_at.is_some() || ocr_external_blocked != 0 {
         return Ok(false);
     }
     let visible: Option<i64> = conn

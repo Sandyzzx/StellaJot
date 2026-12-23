@@ -37,6 +37,9 @@ chrono-tz = { version = "0.10", features = ["serde"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
+# P2：单文件 ZIP 备份与换机恢复（复用 Cargo.lock 中已有版本，零新增外部依赖下载）。
+flate2 = "1.1"
+crc32fast = "1.5"
 # 第一阶段：仅保留系统凭据库访问能力，用于只读检查与显式清理旧助手 API Key；
 # 已移除全部云端模型 HTTP 客户端与请求逻辑。
 keyring = "4.2"
@@ -50,8 +53,9 @@ windows-sys = { version = "0.61", features = [
   "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader",
   "Win32_Foundation", "Win32_System_Registry", "Win32_System_Threading",
-  "Win32_UI_Shell", "Win32_System_StationsAndDesktops", "Win32_Media_Audio",
-  "Win32_Networking_WinHttp",
+  "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_StationsAndDesktops", "Win32_Media_Audio",
+  "Win32_Networking_WinHttp", "Win32_System_DataExchange", "Win32_System_Memory",
+  "Win32_UI_Controls_Dialogs", "Win32_System_Com",
 ] }
 
 [dev-dependencies]

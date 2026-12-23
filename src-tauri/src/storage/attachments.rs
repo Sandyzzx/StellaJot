@@ -8,6 +8,11 @@ use crate::util::{base64_decode, base64_encode, now_ms, sha256_hex};
 
 /// 前端粘贴/拖拽上传的单附件大小上限（解码后 64 MiB）。
 pub const MAX_ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;
+/// 截图标注合成图大小上限（解码后 32 MiB）与操作栈上限（§2.3）。
+pub const MAX_ANNOTATION_PNG_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_ANNOTATION_JSON_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_ANNOTATION_OPS: usize = 5000;
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 pub struct AttachmentStore {
     root: PathBuf,
@@ -251,10 +256,116 @@ pub fn mime_type_for_rel_path(rel_path: &str) -> &'static str {
     }
 }
 
+/// 校验并返回标注成图 PNG 字节（支持纯 base64 或 `data:image/png;base64,...`）。
+pub fn decode_annotation_png(png_base64: &str) -> Result<Vec<u8>> {
+    let trimmed = png_base64.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::validation("标注成图为空，已拒绝保存"));
+    }
+    let payload = if let Some(rest) = trimmed.strip_prefix("data:") {
+        let (meta, data) = rest
+            .split_once(',')
+            .ok_or_else(|| ApiError::validation("标注成图 data URL 格式无效"))?;
+        let lower_meta = meta.to_ascii_lowercase();
+        if !lower_meta.starts_with("image/png")
+            || !lower_meta.split(';').any(|part| part.trim() == "base64")
+        {
+            return Err(ApiError::validation("标注成图仅支持 base64 编码的 PNG"));
+        }
+        data
+    } else {
+        trimmed
+    };
+    let max_b64_len = ((MAX_ANNOTATION_PNG_BYTES as u64 + 2) / 3) * 4 + 16;
+    if payload.len() as u64 > max_b64_len {
+        return Err(ApiError::validation("标注成图超过 32 MiB 上限，已拒绝保存"));
+    }
+    let bytes = base64_decode(payload).map_err(ApiError::validation)?;
+    if bytes.len() < PNG_MAGIC.len() || &bytes[..8] != PNG_MAGIC {
+        return Err(ApiError::validation("标注成图不是有效的 PNG 图片"));
+    }
+    if bytes.len() > MAX_ANNOTATION_PNG_BYTES {
+        return Err(ApiError::validation("标注成图超过 32 MiB 上限，已拒绝保存"));
+    }
+    Ok(bytes)
+}
+
+/// 校验标注操作栈 JSON 格式、操作数与坐标数值边界（§2.3）。
+pub fn validate_annotations_json(raw: &str) -> Result<String> {
+    if raw.len() > MAX_ANNOTATION_JSON_BYTES {
+        return Err(ApiError::validation("标注操作数据过大，已拒绝保存"));
+    }
+    let value: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|e| ApiError::validation(format!("标注操作数据不是有效 JSON：{e}")))?;
+    let ops = match &value {
+        serde_json::Value::Object(map) => map
+            .get("ops")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| ApiError::validation("标注操作数据缺少 ops 数组"))?,
+        serde_json::Value::Array(arr) => arr,
+        _ => return Err(ApiError::validation("标注操作数据必须是对象或数组")),
+    };
+    if ops.len() > MAX_ANNOTATION_OPS {
+        return Err(ApiError::validation(format!(
+            "标注操作过多（最多 {MAX_ANNOTATION_OPS} 笔）"
+        )));
+    }
+    // 校验数值坐标不含 NaN/Inf 或异常大值（防止破坏画布渲染）。
+    fn check_numbers(val: &serde_json::Value) -> Result<()> {
+        match val {
+            serde_json::Value::Number(num) => {
+                if let Some(f) = num.as_f64() {
+                    if !f.is_finite() || f.abs() > 100_000.0 {
+                        return Err(ApiError::validation("标注坐标超出合法范围"));
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    check_numbers(item)?;
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for v in map.values() {
+                    check_numbers(v)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    check_numbers(&value)?;
+    Ok(serde_json::to_string(&value)?)
+}
+
+fn ocr_appears_in_note_body(note_body: &str, ocr_text: &str) -> bool {
+    let body = note_body.trim();
+    if body.is_empty() {
+        return false;
+    }
+    for line in ocr_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.chars().count() >= 4 && body.contains(trimmed) {
+            return true;
+        }
+    }
+    false
+}
+
 impl Database {
-    /// 按附件 ID 从数据库与受控附件目录读取缩略图/原图 data URL。
-    /// 绝不接受任意路径参数；附件、所属便签或所属草稿已删除/不存在时返回 NOT_FOUND。
+    /// 按附件 ID 从数据库与受控附件目录读取缩略图/原图 data URL（默认优先返回标注成图）。
     pub fn read_attachment_preview(&self, attachment_id: &str) -> Result<AttachmentPreview> {
+        self.read_attachment_preview_with_options(attachment_id, false)
+    }
+
+    /// `prefer_original = false` 时优先返回已保存的标注成图（用于卡片/预览）；
+    /// `prefer_original = true` 时强制返回未标注原图（供标注编辑器重绘叠加层）。
+    /// 若受保护的标注成图文件缺失，绝不回退泄露原图。
+    pub fn read_attachment_preview_with_options(
+        &self,
+        attachment_id: &str,
+        prefer_original: bool,
+    ) -> Result<AttachmentPreview> {
         let attachment = self
             .with_conn(|conn| {
                 use rusqlite::OptionalExtension;
@@ -263,7 +374,11 @@ impl Database {
                     crate::storage::models::ATTACHMENT_COLS
                 );
                 let row = conn
-                    .query_row(&sql, rusqlite::params![attachment_id], crate::storage::models::attachment_from_row)
+                    .query_row(
+                        &sql,
+                        rusqlite::params![attachment_id],
+                        crate::storage::models::attachment_from_row,
+                    )
                     .optional()?;
                 Ok(row)
             })?
@@ -271,6 +386,7 @@ impl Database {
         if attachment.deleted_at.is_some() {
             return Err(ApiError::not_found(format!("附件 {attachment_id} 已在回收站")));
         }
+        let mut note_body: Option<String> = None;
         match (&attachment.note_id, &attachment.draft_id) {
             (Some(note_id), None) => {
                 let note = self
@@ -281,20 +397,29 @@ impl Database {
                             crate::storage::models::NOTE_COLS
                         );
                         Ok(conn
-                            .query_row(&sql, rusqlite::params![note_id], crate::storage::models::note_from_row)
+                            .query_row(
+                                &sql,
+                                rusqlite::params![note_id],
+                                crate::storage::models::note_from_row,
+                            )
                             .optional()?)
                     })?
                     .ok_or_else(|| ApiError::not_found("附件所属便签不存在"))?;
                 if note.deleted_at.is_some() {
                     return Err(ApiError::not_found("附件所属便签已在回收站"));
                 }
+                note_body = Some(note.body);
             }
             (None, Some(draft_id)) => {
                 let exists = self.with_conn(|conn| {
                     use rusqlite::OptionalExtension;
                     let sql = format!("SELECT {DRAFT_COLS} FROM drafts WHERE id = ?1");
                     Ok(conn
-                        .query_row(&sql, rusqlite::params![draft_id], crate::storage::models::draft_from_row)
+                        .query_row(
+                            &sql,
+                            rusqlite::params![draft_id],
+                            crate::storage::models::draft_from_row,
+                        )
                         .optional()?
                         .is_some())
                 })?;
@@ -306,20 +431,278 @@ impl Database {
         }
         let store = AttachmentStore::new(self.data_dir())?;
         let root = store.root().canonicalize()?;
+        let rel_to_read = if !prefer_original {
+            if let Some(annotated_rel) = attachment
+                .annotated_rel_path
+                .as_deref()
+                .filter(|v| !v.trim().is_empty())
+            {
+                annotated_rel
+            } else {
+                &attachment.rel_path
+            }
+        } else {
+            &attachment.rel_path
+        };
         let file_path = store
-            .absolute(&attachment.rel_path)
+            .absolute(rel_to_read)
             .canonicalize()
-            .map_err(|_| ApiError::not_found("附件原图文件不存在"))?;
+            .map_err(|_| {
+                if !prefer_original && attachment.annotated_rel_path.is_some() {
+                    ApiError::not_found("受保护的标注成图文件缺失")
+                } else {
+                    ApiError::not_found("附件原图文件不存在")
+                }
+            })?;
         if !file_path.starts_with(&root) {
             return Err(ApiError::not_found("附件原图路径越界"));
         }
-        let bytes = std::fs::read(&file_path).map_err(|_| ApiError::not_found("附件原图不可读取"))?;
-        let mime_type = mime_type_for_rel_path(&attachment.rel_path);
+        let bytes = std::fs::read(&file_path).map_err(|_| ApiError::not_found("附件文件不可读取"))?;
+        let mime_type = mime_type_for_rel_path(rel_to_read);
         let data_url = format!("data:{mime_type};base64,{}", base64_encode(&bytes));
+        let ocr_text = attachment
+            .ocr_edited
+            .as_deref()
+            .or(attachment.ocr_raw.as_deref())
+            .unwrap_or("");
+        let has_ocr_text = !ocr_text.trim().is_empty();
+        let ocr_inserted_in_note = has_ocr_text
+            && note_body
+                .as_deref()
+                .map(|body| ocr_appears_in_note_body(body, ocr_text))
+                .unwrap_or(false);
         Ok(AttachmentPreview {
             mime_type: mime_type.to_string(),
             data_url,
             rel_path: attachment.rel_path,
+            version: attachment.version,
+            has_annotation: attachment.annotated_rel_path.is_some(),
+            annotations_json: attachment.annotations_json,
+            ocr_external_blocked: attachment.ocr_external_blocked,
+            has_ocr_text,
+            note_id: attachment.note_id,
+            ocr_inserted_in_note,
+        })
+    }
+
+    /// 保存截图标注：先落盘并校验成图 PNG，再在单事务中更新附件标注引用与遮挡外发限制。
+    /// 绝不修改原图 rel_path/digest，也不重跑 OCR（§2.2, §2.3）。
+    pub fn save_attachment_annotation(
+        &self,
+        operation_id: &str,
+        attachment_id: &str,
+        base_version: i64,
+        png_base64: &str,
+        annotations_json: &str,
+        has_redaction: bool,
+    ) -> Result<Attachment> {
+        let png_bytes = decode_annotation_png(png_base64)?;
+        let normalized_json = validate_annotations_json(annotations_json)?;
+        let digest = sha256_hex(&png_bytes);
+
+        let store = AttachmentStore::new(self.data_dir())?;
+        let annotated_dir = store.root().join("annotated");
+        std::fs::create_dir_all(&annotated_dir)?;
+        let file_name = format!("{}.png", uuid::Uuid::new_v4());
+        let new_rel_path = format!("annotated/{file_name}");
+        let target = annotated_dir.join(&file_name);
+        let tmp = store
+            .root()
+            .join(".tmp")
+            .join(format!("{}.ann.part", uuid::Uuid::new_v4()));
+
+        std::fs::write(&tmp, &png_bytes)?;
+        let written = std::fs::metadata(&tmp)?.len();
+        if written == 0 || written != png_bytes.len() as u64 {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(ApiError::new(
+                "STORAGE_ERROR",
+                "标注成图写入不完整，已放弃本次保存",
+            ));
+        }
+        if let Err(error) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(ApiError::storage(error));
+        }
+
+        let attachment_id = attachment_id.to_string();
+        let rel_for_tx = new_rel_path.clone();
+        let result = self.execute_idempotent(operation_id, "user", move |tx, op, batch| {
+            use crate::storage::models::{DomainEvent, DomainEventName};
+            use crate::storage::writer::{attachment_value, fetch_attachment, fetch_draft, fetch_note};
+            use crate::storage::{next_version, record_history};
+            use rusqlite::params;
+
+            let before = fetch_attachment(tx, &attachment_id)?
+                .ok_or_else(|| ApiError::not_found(format!("附件 {attachment_id} 不存在")))?;
+            if before.deleted_at.is_some() {
+                return Err(ApiError::not_found("附件已在回收站，不能保存标注"));
+            }
+            if before.version != base_version {
+                return Err(ApiError::conflict(before.version));
+            }
+            // 校验宿主便签或草稿仍然有效，防止来源已删时写回（§2.3）。
+            match (&before.note_id, &before.draft_id) {
+                (Some(note_id), None) => {
+                    let note = fetch_note(tx, note_id)?
+                        .ok_or_else(|| ApiError::not_found("附件所属便签不存在"))?;
+                    if note.deleted_at.is_some() {
+                        return Err(ApiError::not_found("附件所属便签已在回收站，不能保存标注"));
+                    }
+                }
+                (None, Some(draft_id)) => {
+                    if fetch_draft(tx, draft_id)?.is_none() {
+                        return Err(ApiError::not_found("附件所属草稿已不存在，不能保存标注"));
+                    }
+                }
+                _ => return Err(ApiError::not_found("附件归属无效")),
+            }
+
+            let version = next_version(before.version);
+            let next_blocked = before.ocr_external_blocked || has_redaction;
+            tx.execute(
+                "UPDATE attachments
+                 SET annotated_rel_path=?1, annotations_json=?2, annotation_digest=?3,
+                     ocr_external_blocked=?4, version=?5
+                 WHERE id=?6",
+                params![
+                    rel_for_tx,
+                    normalized_json,
+                    digest,
+                    next_blocked as i64,
+                    version,
+                    attachment_id
+                ],
+            )?;
+            let after = fetch_attachment(tx, &attachment_id)?.expect("附件必须存在");
+            record_history(
+                tx,
+                op,
+                batch,
+                "user",
+                "attachment",
+                &attachment_id,
+                Some(before.version),
+                Some(version),
+                Some(attachment_value(&before)),
+                Some(attachment_value(&after)),
+            )?;
+            let mut events = vec![DomainEvent::new(DomainEventName::Ocr, &attachment_id, version)];
+            if let Some(note_id) = after.note_id.as_deref() {
+                events.push(DomainEvent::new(DomainEventName::Note, note_id, version));
+            }
+            Ok((after, events))
+        });
+
+        match result {
+            Ok(attachment) => {
+                // 幂等重放命中既有记录时清理本次多余的临时成图文件。
+                if attachment.annotated_rel_path.as_deref() != Some(new_rel_path.as_str()) {
+                    let _ = std::fs::remove_file(&target);
+                }
+                Ok(attachment)
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&target);
+                Err(error)
+            }
+        }
+    }
+
+    /// 还原原图：清除当前标注成图与操作栈引用，可撤销；
+    /// 按 §2.2 独立保留 `ocr_external_blocked`，绝不因还原原图自动重新放开外部 OCR 读取。
+    pub fn clear_attachment_annotation(
+        &self,
+        operation_id: &str,
+        attachment_id: &str,
+        base_version: i64,
+    ) -> Result<Attachment> {
+        let attachment_id = attachment_id.to_string();
+        self.execute_idempotent(operation_id, "user", move |tx, op, batch| {
+            use crate::storage::models::{DomainEvent, DomainEventName};
+            use crate::storage::writer::{attachment_value, fetch_attachment};
+            use crate::storage::{next_version, record_history};
+            use rusqlite::params;
+
+            let before = fetch_attachment(tx, &attachment_id)?
+                .ok_or_else(|| ApiError::not_found(format!("附件 {attachment_id} 不存在")))?;
+            if before.deleted_at.is_some() {
+                return Err(ApiError::not_found("附件已在回收站"));
+            }
+            if before.version != base_version {
+                return Err(ApiError::conflict(before.version));
+            }
+            let version = next_version(before.version);
+            tx.execute(
+                "UPDATE attachments
+                 SET annotated_rel_path=NULL, annotations_json=NULL, annotation_digest=NULL, version=?1
+                 WHERE id=?2",
+                params![version, attachment_id],
+            )?;
+            let after = fetch_attachment(tx, &attachment_id)?.expect("附件必须存在");
+            record_history(
+                tx,
+                op,
+                batch,
+                "user",
+                "attachment",
+                &attachment_id,
+                Some(before.version),
+                Some(version),
+                Some(attachment_value(&before)),
+                Some(attachment_value(&after)),
+            )?;
+            let mut events = vec![DomainEvent::new(DomainEventName::Ocr, &attachment_id, version)];
+            if let Some(note_id) = after.note_id.as_deref() {
+                events.push(DomainEvent::new(DomainEventName::Note, note_id, version));
+            }
+            Ok((after, events))
+        })
+    }
+
+    /// 由用户在附件详情中显式切换该附件的 OCR 外发限制（§2.2）。
+    pub fn set_attachment_ocr_external_blocked(
+        &self,
+        operation_id: &str,
+        attachment_id: &str,
+        base_version: i64,
+        blocked: bool,
+    ) -> Result<Attachment> {
+        let attachment_id = attachment_id.to_string();
+        self.execute_idempotent(operation_id, "user", move |tx, op, batch| {
+            use crate::storage::models::{DomainEvent, DomainEventName};
+            use crate::storage::writer::{attachment_value, fetch_attachment};
+            use crate::storage::{next_version, record_history};
+            use rusqlite::params;
+
+            let before = fetch_attachment(tx, &attachment_id)?
+                .ok_or_else(|| ApiError::not_found(format!("附件 {attachment_id} 不存在")))?;
+            if before.deleted_at.is_some() {
+                return Err(ApiError::not_found("附件已在回收站"));
+            }
+            if before.version != base_version {
+                return Err(ApiError::conflict(before.version));
+            }
+            let version = next_version(before.version);
+            tx.execute(
+                "UPDATE attachments SET ocr_external_blocked=?1, version=?2 WHERE id=?3",
+                params![blocked as i64, version, attachment_id],
+            )?;
+            let after = fetch_attachment(tx, &attachment_id)?.expect("附件必须存在");
+            record_history(
+                tx,
+                op,
+                batch,
+                "user",
+                "attachment",
+                &attachment_id,
+                Some(before.version),
+                Some(version),
+                Some(attachment_value(&before)),
+                Some(attachment_value(&after)),
+            )?;
+            let events = vec![DomainEvent::new(DomainEventName::Ocr, &attachment_id, version)];
+            Ok((after, events))
         })
     }
 }

@@ -8,6 +8,7 @@ pub mod daily;
 pub mod search;
 pub mod undo;
 pub mod writer;
+pub mod zip_archive;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::de::DeserializeOwned;

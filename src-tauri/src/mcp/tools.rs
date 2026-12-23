@@ -751,14 +751,19 @@ fn read_get_note(db: &Database, args: &Value) -> Result<Value> {
     let attachment_entries: Vec<Value> = attachments
         .iter()
         .map(|attachment| {
-            let ocr_text = attachment
-                .ocr_edited
-                .clone()
-                .or_else(|| attachment.ocr_raw.clone());
+            let ocr_text = if attachment.ocr_external_blocked {
+                None
+            } else {
+                attachment
+                    .ocr_edited
+                    .clone()
+                    .or_else(|| attachment.ocr_raw.clone())
+            };
             json!({
                 "id": attachment.id,
                 "ocrStatus": attachment.ocr_status,
                 "ocrText": ocr_text,
+                "ocrBlocked": attachment.ocr_external_blocked,
                 "modelVersion": attachment.model_version,
                 "version": attachment.version,
                 "createdAt": attachment.created_at,

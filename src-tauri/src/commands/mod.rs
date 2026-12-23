@@ -15,11 +15,11 @@ use crate::schedule::{parse_time_text, ParseResult};
 use crate::scheduler::{DueReminder, ReminderView};
 use crate::storage::attachments::AttachmentStore;
 use crate::storage::models::{
-    Attachment, AttachmentOwnerInput, AttachmentPreview, BackupEntry, BackupReport, Bootstrap,
-    CreateItemInput, CreateNoteInput, Draft, ExportReport, Item, ItemFilter,
-    ItemPatch, Job, Note, NotePatch, OcrApplyOutcome, OcrJobOutcome, PurgeReport,
-    ReconcileReport, RestoreReport, SaveDraftInput, SearchQuery, SearchResponse, SettingEntry,
-    TodayView, TrashEntry, UndoResult, WindowState,
+    Attachment, AttachmentOwnerInput, AttachmentPreview, BackupEntry, BackupInspection,
+    BackupReport, Bootstrap, CreateItemInput, CreateNoteInput, Draft, ExportReport,
+    InPlaceRestoreReport, Item, ItemFilter, ItemPatch, Job, Note, NotePatch, OcrApplyOutcome,
+    OcrJobOutcome, PurgeReport, ReconcileReport, RestoreReport, SaveDraftInput, SearchQuery,
+    SearchResponse, SettingEntry, TodayView, TrashEntry, UndoResult, WindowState,
 };
 use crate::storage::Database;
 use crate::util::DEFAULT_TZ;
@@ -584,8 +584,64 @@ pub fn add_attachment_bytes(
 pub fn read_attachment_preview(
     state: SharedState<'_>,
     attachment_id: String,
+    prefer_original: Option<bool>,
 ) -> Result<AttachmentPreview> {
-    state.db.read_attachment_preview(&attachment_id)
+    state
+        .db
+        .read_attachment_preview_with_options(&attachment_id, prefer_original.unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn save_attachment_annotation(
+    state: SharedState<'_>,
+    operation_id: String,
+    attachment_id: String,
+    base_version: i64,
+    png_base64: String,
+    annotations_json: String,
+    has_redaction: bool,
+) -> Result<Attachment> {
+    state.db.save_attachment_annotation(
+        &operation_id,
+        &attachment_id,
+        base_version,
+        &png_base64,
+        &annotations_json,
+        has_redaction,
+    )
+}
+
+#[tauri::command]
+pub fn clear_attachment_annotation(
+    state: SharedState<'_>,
+    operation_id: String,
+    attachment_id: String,
+    base_version: i64,
+) -> Result<Attachment> {
+    state
+        .db
+        .clear_attachment_annotation(&operation_id, &attachment_id, base_version)
+}
+
+#[tauri::command]
+pub fn set_attachment_ocr_external_blocked(
+    state: SharedState<'_>,
+    operation_id: String,
+    attachment_id: String,
+    base_version: i64,
+    blocked: bool,
+) -> Result<Attachment> {
+    state.db.set_attachment_ocr_external_blocked(
+        &operation_id,
+        &attachment_id,
+        base_version,
+        blocked,
+    )
+}
+
+#[tauri::command]
+pub fn copy_image_to_clipboard(png_base64: String) -> Result<bool> {
+    crate::platform_win::copy_png_to_clipboard(&png_base64)
 }
 
 #[tauri::command]
@@ -933,6 +989,53 @@ pub fn restore_backup(
         ));
     }
     Database::restore_backup(&backup_dir, &target_data_dir)
+}
+
+#[tauri::command]
+pub fn inspect_backup(backup_path: String) -> Result<BackupInspection> {
+    let trimmed = backup_path.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::validation("请先选择备份 ZIP 文件或旧版备份目录"));
+    }
+    Database::inspect_backup(trimmed)
+}
+
+#[tauri::command]
+pub fn stage_in_place_restore(
+    state: SharedState<'_>,
+    app: AppHandle,
+    backup_path: String,
+    restart_now: Option<bool>,
+) -> Result<InPlaceRestoreReport> {
+    let trimmed = backup_path.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::validation("请先选择备份 ZIP 文件或旧版备份目录"));
+    }
+    let report = Database::stage_in_place_restore(trimmed, state.db.data_dir())?;
+    if restart_now.unwrap_or(false) {
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(220));
+            handle.restart();
+        });
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn pick_backup_path(kind: String) -> Result<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || crate::platform_win::pick_backup_path(&kind))
+        .await
+        .map_err(|error| ApiError::internal(format!("打开系统文件选择器失败：{error}")))?
+}
+
+#[tauri::command]
+pub fn open_in_explorer(path: String) -> Result<bool> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::validation("路径不能为空"));
+    }
+    crate::platform_win::open_in_explorer(Path::new(trimmed))
 }
 
 #[tauri::command]

@@ -290,8 +290,11 @@ impl Database {
                             let current = fetch_attachment(tx, &row.target_id)?
                                 .ok_or_else(|| ApiError::not_found("附件已不存在"))?;
                             let version = current.version + 1;
+                            // 保护规则（§2.2）：撤销操作不得静默解除已生效的 OCR 外发限制。
+                            let keep_blocked =
+                                current.ocr_external_blocked || before_attachment.ocr_external_blocked;
                             tx.execute(
-                                "UPDATE attachments SET note_id=?1,draft_id=?2,rel_path=?3,digest=?4,ocr_status=?5,ocr_raw=?6,ocr_edited=?7,lines_json=?8,model_version=?9,version=?10,deleted_at=?11 WHERE id=?12",
+                                "UPDATE attachments SET note_id=?1,draft_id=?2,rel_path=?3,digest=?4,ocr_status=?5,ocr_raw=?6,ocr_edited=?7,lines_json=?8,model_version=?9,version=?10,deleted_at=?11,annotated_rel_path=?12,annotations_json=?13,annotation_digest=?14,ocr_external_blocked=?15 WHERE id=?16",
                                 params![
                                     before_attachment.note_id,
                                     before_attachment.draft_id,
@@ -304,6 +307,10 @@ impl Database {
                                     before_attachment.model_version,
                                     version,
                                     before_attachment.deleted_at,
+                                    before_attachment.annotated_rel_path,
+                                    before_attachment.annotations_json,
+                                    before_attachment.annotation_digest,
+                                    keep_blocked as i64,
                                     row.target_id
                                 ],
                             )?;

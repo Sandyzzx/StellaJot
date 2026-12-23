@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 8;
+pub const LATEST_SCHEMA_VERSION: i64 = 9;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -315,6 +315,30 @@ fn ensure_memory_vector_strategy_column(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// v9：附件标注版本引用与独立的 OCR 外发限制（默认 0，不影响旧数据与本机检索）。
+fn ensure_attachment_annotation_columns(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(attachments)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !cols.iter().any(|col| col == "annotated_rel_path") {
+        conn.execute("ALTER TABLE attachments ADD COLUMN annotated_rel_path TEXT", [])?;
+    }
+    if !cols.iter().any(|col| col == "annotations_json") {
+        conn.execute("ALTER TABLE attachments ADD COLUMN annotations_json TEXT", [])?;
+    }
+    if !cols.iter().any(|col| col == "annotation_digest") {
+        conn.execute("ALTER TABLE attachments ADD COLUMN annotation_digest TEXT", [])?;
+    }
+    if !cols.iter().any(|col| col == "ocr_external_blocked") {
+        conn.execute(
+            "ALTER TABLE attachments ADD COLUMN ocr_external_blocked INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -478,6 +502,17 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             params![now_ms()],
         )?;
         tx.pragma_update(None, "user_version", 8)?;
+        tx.commit()?;
+    }
+
+    if current < 9 {
+        let tx = conn.transaction()?;
+        ensure_attachment_annotation_columns(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(9, ?1, 'v0.2 P2：附件标注成图/操作栈引用与独立的 OCR 外发限制字段')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 9)?;
         tx.commit()?;
     }
 

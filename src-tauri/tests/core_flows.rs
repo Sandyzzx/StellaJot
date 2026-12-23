@@ -930,14 +930,19 @@ fn r01_backup_and_restore_into_empty_dir_preserves_truth() {
         "[R01] backup dir={} attachments={} bytes={} retained={}",
         report.backup_dir, report.attachment_count, report.total_bytes, report.retained
     );
-    assert_eq!(report.schema_version, 8);
+    assert_eq!(report.schema_version, 9);
     assert_eq!(report.attachment_count, 3);
     assert_eq!(report.retained, 1);
-    assert!(Path::new(&report.backup_dir).join("backup_manifest.json").is_file());
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(Path::new(&report.backup_dir).join("backup_manifest.json")).unwrap(),
-    )
-    .unwrap();
+    assert_eq!(report.format, "zip");
+    assert!(Path::new(&report.backup_dir).is_file());
+    let manifest: serde_json::Value = {
+        let mut zr = stellajot_lib::storage::zip_archive::ZipReader::open(
+            std::fs::File::open(&report.backup_dir).unwrap(),
+        )
+        .unwrap();
+        serde_json::from_slice(&zr.read_entry_bytes("backup_manifest.json", 4 * 1024 * 1024).unwrap())
+            .unwrap()
+    };
     assert_eq!(manifest["attachments"].as_array().unwrap().len(), 3);
     for entry in manifest["attachments"].as_array().unwrap() {
         assert_eq!(entry["sha256"].as_str().unwrap().len(), 64);
@@ -950,7 +955,7 @@ fn r01_backup_and_restore_into_empty_dir_preserves_truth() {
         "[R01] restore empty: attachments={} snapshot={}",
         restore.attachment_count, restore.snapshot_dir
     );
-    assert_eq!(restore.schema_version, 8);
+    assert_eq!(restore.schema_version, 9);
     assert_eq!(restore.attachment_count, 3);
     assert!(Path::new(&restore.snapshot_dir).is_dir());
 
@@ -1074,10 +1079,24 @@ fn r01_tampered_or_incomplete_backup_is_rejected_without_touching_target() {
     let backups_root = tempdir().unwrap();
     let report = db.create_backup(Some(backups_root.path())).unwrap();
 
+    // 把 ZIP 备份展开为旧版目录结构以分别验证：篡改附件内容、缺失附件、清单损坏均拒绝且不触碰目标。
+    let extract_dir = tempdir().unwrap();
+    {
+        let mut zr = stellajot_lib::storage::zip_archive::ZipReader::open(
+            std::fs::File::open(&report.backup_dir).unwrap(),
+        )
+        .unwrap();
+        let names: Vec<String> = zr.entry_names().to_vec();
+        for name in names {
+            zr.extract_entry_to(&name, &extract_dir.path().join(name.replace('/', std::path::MAIN_SEPARATOR_STR)))
+                .unwrap();
+        }
+    }
+
     // 复制备份并篡改附件内容（同长度改写，确保是摘要校验而非长度校验拦住）。
     let tampered_root = tempdir().unwrap();
     let tampered_backup = tampered_root.path().join("bak");
-    copy_dir_all(Path::new(&report.backup_dir), &tampered_backup);
+    copy_dir_all(extract_dir.path(), &tampered_backup);
     let copied_attachment = tampered_backup
         .join("attachments")
         .join(attachment.rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
@@ -1098,7 +1117,7 @@ fn r01_tampered_or_incomplete_backup_is_rejected_without_touching_target() {
     // 附件缺失同样拒绝。
     let missing_root = tempdir().unwrap();
     let missing_backup = missing_root.path().join("bak");
-    copy_dir_all(Path::new(&report.backup_dir), &missing_backup);
+    copy_dir_all(extract_dir.path(), &missing_backup);
     std::fs::remove_file(
         missing_backup
             .join("attachments")
@@ -1114,7 +1133,7 @@ fn r01_tampered_or_incomplete_backup_is_rejected_without_touching_target() {
     // 清单损坏。
     let bad_manifest_root = tempdir().unwrap();
     let bad_manifest_backup = bad_manifest_root.path().join("bak");
-    copy_dir_all(Path::new(&report.backup_dir), &bad_manifest_backup);
+    copy_dir_all(extract_dir.path(), &bad_manifest_backup);
     std::fs::write(bad_manifest_backup.join("backup_manifest.json"), b"{not-json").unwrap();
     let target3 = tempdir().unwrap();
     let err3 = Database::restore_backup(&bad_manifest_backup, target3.path()).unwrap_err();
@@ -1137,7 +1156,7 @@ fn backup_retention_keeps_latest_seven_by_manifest_time() {
     let remain: HashSet<PathBuf> = std::fs::read_dir(root.path())
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_dir())
+        .filter(|path| path.is_file())
         .collect();
     assert_eq!(remain.len(), 7, "只保留最近 7 个成功备份");
     created.sort_by_key(|(created_at, _)| *created_at);

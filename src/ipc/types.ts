@@ -135,6 +135,10 @@ export interface Attachment {
   version: number;
   createdAt: number;
   deletedAt: number | null;
+  annotatedRelPath?: string | null;
+  annotationsJson?: string | null;
+  annotationDigest?: string | null;
+  ocrExternalBlocked?: boolean;
 }
 
 export interface Job {
@@ -368,6 +372,8 @@ export interface BackupReport {
   attachmentCount: number;
   totalBytes: number;
   retained: number;
+  format?: string;
+  fileName?: string;
 }
 
 export interface BackupEntry {
@@ -378,12 +384,42 @@ export interface BackupEntry {
   noteCount: number;
   itemCount: number;
   totalBytes: number;
+  format?: string;
+  fileName?: string;
+}
+
+export interface BackupInspection {
+  path: string;
+  format: string;
+  createdAt: number;
+  appVersion: string;
+  schemaVersion: number;
+  noteCount: number;
+  itemCount: number;
+  attachmentCount: number;
+  totalBytes: number;
+}
+
+export interface InPlaceRestoreReport {
+  restoredFrom: string;
+  stagedDir: string;
+  schemaVersion: number;
+  attachmentCount: number;
+  format: string;
+  restartRequired: boolean;
 }
 
 export interface AttachmentPreview {
   mimeType: string;
   dataUrl: string;
   relPath: string;
+  version?: number;
+  hasAnnotation?: boolean;
+  annotationsJson?: string | null;
+  ocrExternalBlocked?: boolean;
+  hasOcrText?: boolean;
+  noteId?: string | null;
+  ocrInsertedInNote?: boolean;
 }
 
 export interface WindowState {

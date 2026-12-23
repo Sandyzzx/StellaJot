@@ -76,24 +76,31 @@ export function AttachmentStrip({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [viewerId, setViewerId] = useState<string | null>(null);
+  const [unblockConfirmAttachment, setUnblockConfirmAttachment] = useState<Attachment | null>(null);
   const viewerOpenedAtRef = useRef<number>(0);
   const [highlightIndex, setHighlightIndex] = useState<number | null>(null);
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
 
-  const signature = attachments.map((item) => `${item.id}:${item.version}:${item.ocrStatus}`).join("|");
+  const signature = attachments
+    .map(
+      (item) =>
+        `${item.id}:${item.version}:${item.ocrStatus}:${item.annotatedRelPath ?? ""}:${item.ocrExternalBlocked ? 1 : 0}`,
+    )
+    .join("|");
 
   useEffect(() => {
     let alive = true;
     const load = async () => {
       for (const attachment of attachments) {
-        if (previews[attachment.id] && previews[attachment.id] !== "error") continue;
+        const cacheKey = `${attachment.id}:${attachment.version}`;
+        if (previews[cacheKey] && previews[cacheKey] !== "error") continue;
         try {
           const preview = await api.readAttachmentPreview(attachment.id);
           if (!alive) return;
-          setPreviews((previous) => ({ ...previous, [attachment.id]: preview }));
+          setPreviews((previous) => ({ ...previous, [cacheKey]: preview }));
         } catch {
           if (!alive) return;
-          setPreviews((previous) => ({ ...previous, [attachment.id]: "error" }));
+          setPreviews((previous) => ({ ...previous, [cacheKey]: "error" }));
         }
       }
     };
@@ -184,12 +191,41 @@ export function AttachmentStrip({
     [],
   );
 
+  const setExternalOcrBlocked = useCallback(
+    async (attachment: Attachment, blocked: boolean) => {
+      setBusyId(attachment.id);
+      setStatusNote(null);
+      try {
+        await api.setAttachmentOcrExternalBlocked(
+          newOperationId(),
+          attachment.id,
+          attachment.version,
+          blocked,
+        );
+        setUnblockConfirmAttachment(null);
+        await onRefresh();
+        setStatusNote(
+          blocked
+            ? "已限制此附件的识别文字向外部助手提供"
+            : "已允许授权的外部助手读取此附件的识别文字（仍受便签与客户端权限约束）",
+        );
+      } catch (err) {
+        const message = `更新外发限制失败：${errorText(err)}`;
+        setStatusNote(message);
+        onError?.(message);
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [onError, onRefresh],
+  );
+
   if (attachments.length === 0) return null;
 
   return (
     <section className="attachment-strip" aria-label="截图附件">
       {attachments.map((attachment) => {
-        const preview = previews[attachment.id];
+        const preview = previews[`${attachment.id}:${attachment.version}`];
         const text = ocrTextOf(attachment);
         const hasText = text.trim().length > 0;
         const expanded = expandedId === attachment.id;
@@ -221,6 +257,20 @@ export function AttachmentStrip({
                   <span className="attachment-model">{attachment.modelVersion}</span>
                 ) : null}
                 {attachment.ocrEdited ? <span className="edited-badge">人工修订</span> : null}
+                {attachment.annotatedRelPath ? <span className="edited-badge">已标注</span> : null}
+                {attachment.ocrExternalBlocked ? (
+                  <>
+                    <span className="edited-badge">已限制外发 OCR</span>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      disabled={busy}
+                      onClick={() => setUnblockConfirmAttachment(attachment)}
+                    >
+                      允许外部读取 OCR
+                    </button>
+                  </>
+                ) : null}
               </div>
             </div>
 
@@ -411,7 +461,7 @@ export function AttachmentStrip({
               </div>
             </header>
             {(() => {
-              const preview = previews[viewerAttachment.id];
+              const preview = previews[`${viewerAttachment.id}:${viewerAttachment.version}`];
               if (!preview || preview === "error") {
                 return <p className="muted">原图暂不可用。</p>;
               }
@@ -474,6 +524,44 @@ export function AttachmentStrip({
                 </div>
               );
             })()}
+          </div>
+        </div>
+      ) : null}
+
+      {unblockConfirmAttachment ? (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => setUnblockConfirmAttachment(null)}
+        >
+          <div
+            className="modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-label="确认重新开放附件 OCR 外发"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h3>重新开放外部读取 OCR</h3>
+            <p>
+              此附件此前保存过遮挡，原始识别文字可能包含已遮挡内容。确认允许已授权的外部助手读取该附件的识别文字吗？（仍受便签「仅本地」与客户端权限共同约束）
+            </p>
+            <div className="button-row">
+              <button
+                type="button"
+                className="btn tiny primary"
+                disabled={busyId === unblockConfirmAttachment.id}
+                onClick={() => void setExternalOcrBlocked(unblockConfirmAttachment, false)}
+              >
+                确认允许
+              </button>
+              <button
+                type="button"
+                className="btn tiny"
+                onClick={() => setUnblockConfirmAttachment(null)}
+              >
+                取消
+              </button>
+            </div>
           </div>
         </div>
       ) : null}

@@ -7,6 +7,7 @@ pub mod error;
 pub mod mcp;
 pub mod memory;
 pub mod ocr;
+pub mod platform_win;
 pub mod schedule;
 pub mod scheduler;
 pub mod sound;
@@ -435,6 +436,19 @@ pub fn run() {
                     Err(e)=>return Err(e.into()),
                 }
             }
+            // P2 §3.4：Windows 原地恢复交接——在打开数据库句柄前完成原子替换与原库快照保全。
+            match Database::apply_pending_restore_if_present(&data_dir) {
+                Ok(Some(report)) => {
+                    eprintln!(
+                        "[StellaJot] 已完成启动前原地恢复：from={} snapshot={}",
+                        report.restored_from, report.snapshot_dir
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("[StellaJot] 启动前原地恢复未执行（原数据已保留）：{error}");
+                }
+            }
             let (exe, models) = resolve_ocr_paths(&handle);
             let bundled_memory_pack =
                 memory::pack::resolve_bundled_pack_dir(handle.path().resource_dir().ok().as_deref());
@@ -784,6 +798,15 @@ pub fn run() {
             commands::reject_mcp_write_request,
             commands::undo_mcp_write_request,
             commands::list_mcp_audit_log,
+            // v0.2 P2：截图标注与遮挡保护、单文件 ZIP 备份与原地换机恢复、原生文件选择与剪贴板
+            commands::save_attachment_annotation,
+            commands::clear_attachment_annotation,
+            commands::set_attachment_ocr_external_blocked,
+            commands::copy_image_to_clipboard,
+            commands::inspect_backup,
+            commands::stage_in_place_restore,
+            commands::pick_backup_path,
+            commands::open_in_explorer,
         ])
         .build(tauri::generate_context!())
         .expect("构建 StellaJot 失败")

@@ -233,13 +233,13 @@ fn create_backup_honors_data_backup_keep_and_list_backups_reports_entries() {
         .iter()
         .map(|report| std::path::PathBuf::from(&report.backup_dir))
         .collect();
-    let existing: Vec<_> = dirs.iter().filter(|path| path.is_dir()).collect();
+    let existing: Vec<_> = dirs.iter().filter(|path| path.is_file()).collect();
     assert_eq!(existing.len(), 2, "data.backup_keep=2 应只保留最新两份备份");
     // 保留的是最后两份
-    assert!(dirs[4].is_dir());
-    assert!(dirs[3].is_dir());
-    assert!(!dirs[2].is_dir());
-    assert!(!dirs[0].is_dir());
+    assert!(dirs[4].is_file());
+    assert!(dirs[3].is_file());
+    assert!(!dirs[2].is_file());
+    assert!(!dirs[0].is_file());
     assert_eq!(reports[4].retained, 2);
 
     let listed = db.list_backups(Some(&configured)).unwrap();
@@ -256,7 +256,7 @@ fn create_backup_honors_data_backup_keep_and_list_backups_reports_entries() {
     let target = dir.path().join("restored-data");
     std::fs::create_dir_all(&target).unwrap();
     let report = Database::restore_backup(&dirs[4], &target).unwrap();
-    assert_eq!(report.schema_version, 8);
+    assert_eq!(report.schema_version, 9);
     assert!(std::path::Path::new(&report.snapshot_dir).is_dir());
 
     // 未设置备份目录时返回空数组而不是报错

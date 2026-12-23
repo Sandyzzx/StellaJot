@@ -566,8 +566,15 @@ fn offline_full_chain_record_search_export_backup_mutate_restore() {
     let backup_root = dir.path().join("backups");
     let backup = db.create_backup(Some(&backup_root)).unwrap();
     assert_eq!(backup.attachment_count, 1);
-    assert!(Path::new(&backup.backup_dir).join("backup_manifest.json").is_file());
-    let backup_db_bytes = std::fs::read(Path::new(&backup.backup_dir).join("stellajot.db")).unwrap();
+    assert!(Path::new(&backup.backup_dir).is_file());
+    let backup_db_bytes = {
+        let mut zr = stellajot_lib::storage::zip_archive::ZipReader::open(
+            std::fs::File::open(&backup.backup_dir).unwrap(),
+        )
+        .unwrap();
+        assert!(zr.get_entry("backup_manifest.json").is_some());
+        zr.read_entry_bytes("stellajot.db", 64 * 1024 * 1024).unwrap()
+    };
     assert!(!String::from_utf8_lossy(&backup_db_bytes).contains("sk-"));
 
     // 变更 / 删除

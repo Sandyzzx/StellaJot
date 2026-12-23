@@ -5,7 +5,9 @@ import {
   type AppVersionInfo,
   type AutostartStatus,
   type BackupEntry,
+  type BackupInspection,
   type CreatedMcpClient,
+  type InPlaceRestoreReport,
   type LegacyCredentialStatus,
   type McpAuditEntry,
   type McpScope,
@@ -222,7 +224,13 @@ export function SettingsDrawer({
   const [indexNote, setIndexNote] = useState<string | null>(null);
   const [backups, setBackups] = useState<BackupEntry[]>([]);
   const [backupNote, setBackupNote] = useState<string | null>(null);
+  const [lastBackupPath, setLastBackupPath] = useState<string | null>(null);
   const [backupDir, setBackupDir] = useState("");
+  const [backupInspection, setBackupInspection] = useState<BackupInspection | null>(null);
+  const [inPlaceConfirmOpen, setInPlaceConfirmOpen] = useState(false);
+  const [inPlaceRestoreReport, setInPlaceRestoreReport] = useState<InPlaceRestoreReport | null>(
+    null,
+  );
   const [restoreTarget, setRestoreTarget] = useState("");
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
   const [exportDir, setExportDir] = useState("");
@@ -595,12 +603,77 @@ export function SettingsDrawer({
     setBackupNote(null);
     try {
       const report = await api.createBackup();
+      setLastBackupPath(report.backupDir);
+      const label = report.fileName || report.backupDir;
       setBackupNote(
-        `已创建一致性备份：${report.backupDir}（${formatBytes(report.totalBytes)}，${report.attachmentCount} 个附件，保留 ${report.retained} 份）`,
+        `已创建一致性备份：${label}（${formatBytes(report.totalBytes)}，${report.attachmentCount} 个附件，保留 ${report.retained} 份）`,
       );
       await refreshBackups();
     } catch (err) {
       setBackupNote(`创建备份失败：${errorText(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openBackupFolder = async (path: string) => {
+    try {
+      await api.openInExplorer(path);
+    } catch (err) {
+      setBackupNote(`打开文件夹失败：${errorText(err)}`);
+    }
+  };
+
+  const inspectSelectedBackup = async (path: string) => {
+    const trimmed = path.trim();
+    if (!trimmed) {
+      setBackupInspection(null);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const info = await api.inspectBackup(trimmed);
+      setBackupInspection(info);
+      setBackupNote(
+        `已校验备份信息：${info.format === "zip" ? "单文件 ZIP" : "旧版目录"} · ${formatDateTime(info.createdAt)} · v${info.appVersion}（Schema v${info.schemaVersion}）`,
+      );
+    } catch (err) {
+      setBackupInspection(null);
+      setBackupNote(`校验备份失败：${errorText(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pickBackupFile = async (kind: "zip" | "dir") => {
+    setError(null);
+    try {
+      const picked = await api.pickBackupPath(kind);
+      if (picked && picked.trim()) {
+        setBackupDir(picked.trim());
+        await inspectSelectedBackup(picked.trim());
+      }
+    } catch (err) {
+      setBackupNote(`选择备份失败：${errorText(err)}`);
+    }
+  };
+
+  const confirmInPlaceRestore = async () => {
+    if (!backupDir.trim()) return;
+    setBusy(true);
+    setError(null);
+    setInPlaceRestoreReport(null);
+    try {
+      const report = await api.stageInPlaceRestore(backupDir.trim(), true);
+      setInPlaceRestoreReport(report);
+      setInPlaceConfirmOpen(false);
+      setBackupNote(
+        `备份校验通过（${report.attachmentCount} 个附件），即将重启完成本机数据切换；切换前将自动保留本机原数据快照。`,
+      );
+    } catch (err) {
+      setInPlaceConfirmOpen(false);
+      setBackupNote(`准备原地恢复失败：${errorText(err)}`);
     } finally {
       setBusy(false);
     }
@@ -2253,6 +2326,9 @@ export function SettingsDrawer({
             <div role="tabpanel" aria-label="数据" className="settings-panel">
               <section className="settings-group sj-card" aria-label="数据与备份">
                 <h3>备份与回收站</h3>
+                <p className="field-hint">
+                  普通资料随包保存，私密内容保持加密。请将恢复密钥与备份分开保管。
+                </p>
                 <div className="button-row">
                   <button
                     type="button"
@@ -2262,6 +2338,18 @@ export function SettingsDrawer({
                   >
                     立即创建备份
                   </button>
+                  {lastBackupPath || latestBackup ? (
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      disabled={busy}
+                      onClick={() =>
+                        void openBackupFolder(lastBackupPath ?? latestBackup!.backupDir)
+                      }
+                    >
+                      打开所在文件夹
+                    </button>
+                  ) : null}
                   <button type="button" className="btn tiny" onClick={() => onOpenTrash?.()}>
                     打开回收站
                   </button>
@@ -2285,7 +2373,7 @@ export function SettingsDrawer({
                 </label>
                 <p className="field-hint">
                   {latestBackup
-                    ? `最近备份：${formatDateTime(latestBackup.createdAt)} · ${formatBytes(latestBackup.totalBytes)}（共 ${backups.length} 份）`
+                    ? `最近备份：${latestBackup.fileName || formatDateTime(latestBackup.createdAt)} · ${formatDateTime(latestBackup.createdAt)} · ${formatBytes(latestBackup.totalBytes)}（共 ${backups.length} 份）`
                     : `回收站保留 ${String(map["data.trash_retention_days"] ?? 30)} 天；尚未创建备份。`}
                 </p>
                 {typeof map["migration.v13_snapshot"] === "string" &&
@@ -2343,7 +2431,10 @@ export function SettingsDrawer({
                 </div>
               </details>
 
-              <details className="sj-fold" open={Boolean(restoreReport)}>
+              <details
+                className="sj-fold"
+                open={Boolean(restoreReport || backupInspection || inPlaceRestoreReport)}
+              >
                 <summary>备份列表与恢复向导</summary>
                 <div className="sj-fold-body">
                   <div className="sj-card-head">
@@ -2366,28 +2457,88 @@ export function SettingsDrawer({
                             <strong>{formatDateTime(backup.createdAt)}</strong>
                             <span className="muted small">
                               {" "}
-                              · {formatBytes(backup.totalBytes)} · {backup.attachmentCount} 个附件 ·{" "}
+                              · {backup.format === "zip" ? "ZIP" : "旧版目录"} ·{" "}
+                              {formatBytes(backup.totalBytes)} · {backup.attachmentCount} 个附件 ·{" "}
                               {backup.noteCount} 条便签
                             </span>
                           </div>
-                          <code className="backup-path">{backup.backupDir}</code>
+                          <div className="button-row">
+                            <code className="backup-path">{backup.backupDir}</code>
+                            <button
+                              type="button"
+                              className="btn tiny"
+                              onClick={() => {
+                                setBackupDir(backup.backupDir);
+                                void inspectSelectedBackup(backup.backupDir);
+                              }}
+                            >
+                              选用
+                            </button>
+                            <button
+                              type="button"
+                              className="btn tiny"
+                              onClick={() => void openBackupFolder(backup.backupDir)}
+                            >
+                              打开所在文件夹
+                            </button>
+                          </div>
                         </li>
                       ))}
                     </ul>
                   )}
                   <div className="sj-divider" />
-                  <p className="field-hint">
-                    恢复只写入非活动目标目录，不会覆盖当前运行数据。
-                  </p>
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="btn tiny primary"
+                      disabled={busy}
+                      onClick={() => void pickBackupFile("zip")}
+                    >
+                      选择备份 ZIP
+                    </button>
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      disabled={busy}
+                      onClick={() => void pickBackupFile("dir")}
+                    >
+                      选择旧版备份文件夹
+                    </button>
+                  </div>
                   <label className="field-row field-row-stack">
                     <span>备份目录</span>
                     <input
                       aria-label="备份目录"
-                      placeholder="选择或输入备份目录"
+                      placeholder="选择备份 ZIP 或输入旧版备份目录路径"
                       value={backupDir}
-                      onChange={(event) => setBackupDir(event.target.value)}
+                      onChange={(event) => {
+                        setBackupDir(event.target.value);
+                        setBackupInspection(null);
+                      }}
                     />
                   </label>
+                  {backupInspection ? (
+                    <p className="field-hint" role="status">
+                      备份时间：{formatDateTime(backupInspection.createdAt)} · 应用版本 v
+                      {backupInspection.appVersion}（Schema v{backupInspection.schemaVersion}）·{" "}
+                      {formatBytes(backupInspection.totalBytes)} · {backupInspection.attachmentCount}{" "}
+                      个附件
+                    </p>
+                  ) : null}
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="btn tiny primary"
+                      disabled={busy || !backupDir.trim()}
+                      onClick={() => setInPlaceConfirmOpen(true)}
+                    >
+                      恢复到本机并重启
+                    </button>
+                  </div>
+                  <div className="sj-divider" />
+                  <p className="field-hint">
+                    高级选项：也可恢复到独立非活动目标目录，不覆盖当前运行数据。
+                  </p>
                   <label className="field-row field-row-stack">
                     <span>恢复目标目录</span>
                     <input
@@ -2464,6 +2615,47 @@ export function SettingsDrawer({
           ) : null}
         </div>
       </aside>
+      {inPlaceConfirmOpen ? (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => setInPlaceConfirmOpen(false)}
+        >
+          <div
+            className="modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-label="确认从备份恢复本机数据"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h3>确认从备份恢复</h3>
+            <p>
+              恢复将替换本机普通和私密空间的全部数据，不会合并。继续前将保留本机当前备份。
+            </p>
+            <p className="field-hint">
+              备份来源：<code>{backupDir}</code>
+            </p>
+            <div className="button-row">
+              <button
+                type="button"
+                className="btn tiny danger"
+                disabled={busy}
+                onClick={() => void confirmInPlaceRestore()}
+              >
+                确认替换并重启
+              </button>
+              <button
+                type="button"
+                className="btn tiny"
+                disabled={busy}
+                onClick={() => setInPlaceConfirmOpen(false)}
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {toast ? (
         <div
           className="settings-toast-wrap"
