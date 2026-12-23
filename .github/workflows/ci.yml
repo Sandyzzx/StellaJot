@@ -53,6 +53,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
           powershell -ExecutionPolicy Bypass -File scripts\prepare-release-ocr.ps1
           if ($LASTEXITCODE -ne 0) { throw "prepare-release-ocr failed" }
+          # tauri_build validates bundle.resources paths exist even during cargo check;
+          # CI does not package the 24 MiB BGE weights, so create the empty placeholder directory.
+          New-Item -ItemType Directory -Path src-tauri/resources/memory-pack -Force | Out-Null
 
       - name: Run 5-gate verification suite
         run: |
