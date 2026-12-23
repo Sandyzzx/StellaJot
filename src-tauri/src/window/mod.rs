@@ -2503,6 +2503,8 @@ pub fn open_note_window(
     app: &AppHandle,
     note_id: &str,
     always_on_top: Option<bool>,
+    large: Option<bool>,
+    handoff_id: Option<&str>,
 ) -> Result<String> {
     let note_id = note_id.trim();
     if note_id.is_empty()
@@ -2513,6 +2515,21 @@ pub fn open_note_window(
     {
         return Err(ApiError::validation("便签 ID 非法，无法打开独立窗口"));
     }
+    let clean_handoff = match handoff_id {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 80
+                || !trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            {
+                return Err(ApiError::validation("交接编号非法，无法移交独立窗口"));
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
     let label = format!("note-win-{note_id}");
     let on_top = always_on_top.unwrap_or(false);
     if let Some(window) = app.get_webview_window(&label) {
@@ -2520,22 +2537,96 @@ pub fn open_note_window(
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        if let Some(hid) = clean_handoff {
+            let _ = window.emit(
+                "note:handoff",
+                serde_json::json!({ "noteId": note_id, "handoffId": hid }),
+            );
+        }
         return Ok(label);
     }
-    WebviewWindowBuilder::new(
-        app,
-        &label,
-        WebviewUrl::App(format!("index.html#note/{note_id}").into()),
-    )
-    .title("星便签")
-    .decorations(false)
-    .inner_size(344.0, 436.0)
-    .min_inner_size(280.0, 230.0)
-    .resizable(true)
-    .always_on_top(on_top)
-    .skip_taskbar(true)
-    .build()
-    .map_err(|error| ApiError::internal(format!("创建独立便签窗口失败：{error}")))?;
+    let is_large = large.unwrap_or(false);
+    let url_str = match &clean_handoff {
+        Some(hid) => format!("index.html#note/{note_id}?handoff={hid}"),
+        None => format!("index.html#note/{note_id}"),
+    };
+    let (monitors, primary) = monitor_descriptors(app);
+    let target_monitor = cursor_monitor_descriptor(app)
+        .or(primary)
+        .or_else(|| monitors.into_iter().next());
+
+    let (init_w, init_h, min_w, min_h, init_pos) = if is_large {
+        let mut w = 520.0_f64;
+        let mut h = 640.0_f64;
+        if let Some(state) = app.try_state::<Arc<AppState>>() {
+            if let Ok(Some(saved)) = state.db.get_window_state("note-win-long-default") {
+                if let Ok(geom) = serde_json::from_str::<WindowGeometry>(&saved.geometry_json) {
+                    if geom.width >= 320.0 && geom.height >= 280.0 {
+                        w = geom.width;
+                        h = geom.height;
+                    }
+                }
+            }
+        }
+        if let Some(monitor) = target_monitor {
+            let area = monitor.work_area;
+            let clamped_w = w.min((area.width - 24.0).max(320.0)).max(320.0);
+            let clamped_h = h.min((area.height - 24.0).max(280.0)).max(280.0);
+            let x = area.x + ((area.width - clamped_w) / 2.0).max(0.0);
+            let y = area.y + ((area.height - clamped_h) / 2.0).max(0.0);
+            (clamped_w, clamped_h, 320.0, 280.0, Some((x, y)))
+        } else {
+            (w, h, 320.0, 280.0, None)
+        }
+    } else {
+        (344.0, 436.0, 280.0, 230.0, None)
+    };
+
+    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url_str.into()))
+        .title("星便签")
+        .decorations(false)
+        .inner_size(init_w, init_h)
+        .min_inner_size(min_w, min_h)
+        .resizable(true)
+        .always_on_top(on_top)
+        .skip_taskbar(true);
+    if let Some((x, y)) = init_pos {
+        builder = builder.position(x, y);
+    }
+    let window = builder
+        .build()
+        .map_err(|error| ApiError::internal(format!("创建独立便签窗口失败：{error}")))?;
+
+    if is_large {
+        let app_handle = app.clone();
+        let win_clone = window.clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::Resized(size) = event {
+                let scale = win_clone.scale_factor().unwrap_or(1.0).max(0.5);
+                let lw = (size.width as f64 / scale).round();
+                let lh = (size.height as f64 / scale).round();
+                if lw >= 320.0 && lh >= 280.0 {
+                    if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
+                        let geom = WindowGeometry {
+                            monitor_id: "default".to_string(),
+                            x: 0.0,
+                            y: 0.0,
+                            width: lw,
+                            height: lh,
+                        };
+                        if let Ok(json) = serde_json::to_string(&geom) {
+                            let _ = state.db.save_window_state(
+                                "note-win-long-default",
+                                "default",
+                                &json,
+                                "{}",
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    }
     Ok(label)
 }
 

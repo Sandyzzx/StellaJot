@@ -308,10 +308,9 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
       fireEvent.blur(todo);
 
       fireEvent.focus(shot);
-      expect(screen.getAllByRole("tooltip")).toHaveLength(1);
-      expect(screen.getByRole("tooltip")).toHaveTextContent("输入 /.");
+      expect(screen.queryByRole("tooltip")).toBeNull();
       fireEvent.focus(save);
-      expect(screen.getByRole("tooltip")).toHaveTextContent("保存便签 · Enter");
+      expect(screen.getByRole("tooltip")).toHaveTextContent("保存便签 · Enter 保存 · Ctrl+Enter / Shift+Enter 换行");
       fireEvent.focus(date);
       expect(screen.getByRole("tooltip")).toHaveTextContent(fullDate);
       fireEvent.focus(screen.getByRole("button", { name: "无色" }));
@@ -343,11 +342,11 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
       fireEvent.focus(todo);
       expect(screen.getByRole("tooltip")).toHaveTextContent("加待办");
       fireEvent.focus(screen.getByRole("button", { name: "截图" }));
-      expect(screen.getByRole("tooltip")).toHaveTextContent("截图 · /.");
+      expect(screen.getByRole("tooltip")).toHaveTextContent("截图");
       fireEvent.focus(screen.getByRole("button", { name: "选择本地图片" }));
       expect(screen.getByRole("tooltip")).toHaveTextContent("选择本地图片");
       fireEvent.focus(screen.getByRole("button", { name: "保存便签" }));
-      expect(screen.getByRole("tooltip")).toHaveTextContent("保存便签 · Enter");
+      expect(screen.getByRole("tooltip")).toHaveTextContent("保存便签 · Enter 保存 · Ctrl+Enter / Shift+Enter 换行");
       fireEvent.focus(screen.getByRole("button", { name: "保存日期" }));
       expect(screen.getByRole("tooltip")).toHaveTextContent(
         `保存到 2026-12-21（${weekdayLabel("2026-12-21")}）`,

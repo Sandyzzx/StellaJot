@@ -35,9 +35,17 @@ import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { defaultColorConfig, resolveColorDef, type ColorConfig } from "../lib/colors";
 import { ColorPicker } from "../components/ColorPicker";
 import { sortByTimeline, sourceKindLabel } from "../lib/memory";
+import {
+  BODY_KEY_HINT,
+  insertNewlineAtSelection,
+  isCtrlNewlineKey,
+  isPlainEnterSubmitKey,
+  isShiftNewlineKey,
+} from "../lib/editorKeys";
 
 export interface NoteCardProps {
   noteId: string;
+  initialHandoffId?: string;
   standalone?: boolean;
   reduceMotion?: boolean;
   colorConfig?: ColorConfig;
@@ -72,6 +80,7 @@ const PAPER_COLORS: Array<{ value: string; label: string }> = [
 
 export function NoteCard({
   noteId,
+  initialHandoffId,
   standalone = false,
   windowLabel,
   colorConfig,
@@ -102,6 +111,8 @@ export function NoteCard({
   const { toast, show, dismiss } = useToast(4000);
 
   const draftRef = useRef<Draft | null>(null);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const initialHandoffDoneRef = useRef<string | null>(null);
   const activeIdRef = useRef(noteId);
   const noteRef = useRef<Note | null>(null);
   const titleRef = useRef("");
@@ -285,10 +296,12 @@ export function NoteCard({
         setLastSavedOpId(null);
         draftRef.current = null;
         setHasDraft(false);
+        let loadedDraft: Draft | null = null;
         try {
           const existing = await api.getDraft(`edit:${id}`);
           if (activeIdRef.current !== id) return;
           if (existing) {
+            loadedDraft = existing;
             draftRef.current = existing;
             setHasDraft(true);
             if (existing.body !== loaded.body) {
@@ -302,11 +315,72 @@ export function NoteCard({
           // 草稿读取失败时使用已保存正文
         }
         await refreshAttachments();
+        // v0.2 §1.2：若本次打开携带侧栏交接编号，核对草稿版本后恢复选区与滚动并发送回执。
+        if (initialHandoffId && initialHandoffDoneRef.current !== initialHandoffId) {
+          initialHandoffDoneRef.current = initialHandoffId;
+          if (loadedDraft) {
+            let ctx: {
+              handoffId?: string;
+              selectionStart?: number;
+              selectionEnd?: number;
+              scrollTop?: number;
+            } = {};
+            try {
+              ctx = JSON.parse(loadedDraft.contextJson) as typeof ctx;
+            } catch {
+              ctx = {};
+            }
+            if (!ctx.handoffId || ctx.handoffId === initialHandoffId) {
+              bodyRef.current = loadedDraft.body;
+              setBody(loadedDraft.body);
+              dirtyRef.current = loadedDraft.body !== loaded.body;
+              setSaveState(dirtyRef.current ? "dirty" : "saved");
+              setReading(false);
+              requestAnimationFrame(() => {
+                const el = bodyTextareaRef.current;
+                if (!el) return;
+                el.focus();
+                if (typeof ctx.selectionStart === "number") {
+                  const s = Math.max(0, Math.min(ctx.selectionStart, loadedDraft!.body.length));
+                  const e = Math.max(
+                    s,
+                    Math.min(ctx.selectionEnd ?? s, loadedDraft!.body.length),
+                  );
+                  try {
+                    el.setSelectionRange(s, e);
+                  } catch {
+                    // ignore
+                  }
+                }
+                if (typeof ctx.scrollTop === "number") {
+                  el.scrollTop = ctx.scrollTop;
+                }
+              });
+              void api
+                .ackNoteHandoff(id, initialHandoffId, loadedDraft.version, true, null)
+                .catch(() => undefined);
+            } else {
+              void api
+                .ackNoteHandoff(id, initialHandoffId, null, false, "草稿版本已变化，请核对后重试")
+                .catch(() => undefined);
+            }
+          } else {
+            void api
+              .ackNoteHandoff(id, initialHandoffId, null, false, "未读取到待交接草稿，原稿已保留")
+              .catch(() => undefined);
+          }
+        }
       } catch (err) {
         if (activeIdRef.current === id) setLoadError(errorText(err));
+        if (initialHandoffId && initialHandoffDoneRef.current !== initialHandoffId) {
+          initialHandoffDoneRef.current = initialHandoffId;
+          void api
+            .ackNoteHandoff(id, initialHandoffId, null, false, "独立窗口读取便签失败，原稿已保留")
+            .catch(() => undefined);
+        }
       }
     },
-    [applyLoadedNote, closeDeleted, refreshAttachments],
+    [applyLoadedNote, closeDeleted, initialHandoffId, refreshAttachments],
   );
 
   useEffect(() => {
@@ -338,6 +412,88 @@ export function NoteCard({
           if (alive) void refreshAttachments();
         });
         unlisteners.push(u2);
+        const u3 = await events.onNoteHandoff((payload) => {
+          if (!alive || payload.noteId !== activeIdRef.current) return;
+          const hid = payload.handoffId;
+          if (dirtyRef.current || conflictRef.current) {
+            // 已开独立窗口存在未保存修改：保护双方内容，拒绝静默覆盖。
+            show("侧栏请求移交编辑，但本窗口已有未保存修改；已保留双方内容供核对", {
+              tone: "error",
+              durationMs: 5000,
+            });
+            void api
+              .ackNoteHandoff(
+                payload.noteId,
+                hid,
+                null,
+                false,
+                "独立窗口已有未保存修改，已保留双方内容供核对",
+              )
+              .catch(() => undefined);
+            return;
+          }
+          void (async () => {
+            try {
+              const incoming = await api.getDraft(`edit:${payload.noteId}`);
+              if (!alive || !incoming) {
+                void api
+                  .ackNoteHandoff(payload.noteId, hid, null, false, "未找到待交接草稿，原稿已保留")
+                  .catch(() => undefined);
+                return;
+              }
+              let ctx: {
+                handoffId?: string;
+                selectionStart?: number;
+                selectionEnd?: number;
+                scrollTop?: number;
+              } = {};
+              try {
+                ctx = JSON.parse(incoming.contextJson) as typeof ctx;
+              } catch {
+                ctx = {};
+              }
+              if (ctx.handoffId && ctx.handoffId !== hid) {
+                void api
+                  .ackNoteHandoff(payload.noteId, hid, null, false, "交接编号不匹配，原稿已保留")
+                  .catch(() => undefined);
+                return;
+              }
+              draftRef.current = incoming;
+              setHasDraft(true);
+              bodyRef.current = incoming.body;
+              setBody(incoming.body);
+              dirtyRef.current = incoming.body !== (noteRef.current?.body ?? "");
+              setSaveState(dirtyRef.current ? "dirty" : "saved");
+              setReading(false);
+              await refreshAttachments();
+              requestAnimationFrame(() => {
+                const el = bodyTextareaRef.current;
+                if (!el) return;
+                el.focus();
+                if (typeof ctx.selectionStart === "number") {
+                  const s = Math.max(0, Math.min(ctx.selectionStart, incoming.body.length));
+                  const e = Math.max(s, Math.min(ctx.selectionEnd ?? s, incoming.body.length));
+                  try {
+                    el.setSelectionRange(s, e);
+                  } catch {
+                    // ignore
+                  }
+                }
+                if (typeof ctx.scrollTop === "number") {
+                  el.scrollTop = ctx.scrollTop;
+                }
+              });
+              void api
+                .ackNoteHandoff(payload.noteId, hid, incoming.version, true, null)
+                .catch(() => undefined);
+            } catch {
+              void api
+                .ackNoteHandoff(payload.noteId, hid, null, false, "接收交接草稿失败，原稿已保留")
+                .catch(() => undefined);
+            }
+          })();
+        });
+        unlisteners.push(u3);
       } catch {
         // 浏览器预览/测试环境无事件总线时忽略
       }
@@ -654,7 +810,24 @@ export function NoteCard({
       collapseKeepingDraft();
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (isShiftNewlineKey(event)) {
+      return;
+    }
+    if (isCtrlNewlineKey(event)) {
+      event.preventDefault();
+      const target = event.currentTarget;
+      const { nextValue, caret } = insertNewlineAtSelection(target, bodyRef.current);
+      bodyRef.current = nextValue;
+      setBody(nextValue);
+      dirtyRef.current = true;
+      setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
+      requestAnimationFrame(() => {
+        target.selectionStart = caret;
+        target.selectionEnd = caret;
+      });
+      return;
+    }
+    if (isPlainEnterSubmitKey(event)) {
       event.preventDefault();
       if (event.repeat) return;
       void saveNowRef.current(false);
@@ -1138,7 +1311,7 @@ export function NoteCard({
               type="button"
               className="btn tiny"
               aria-label="保存便签"
-              title="保存（Enter）"
+              title={BODY_KEY_HINT}
               disabled={saveState === "saving" || saveState === "conflict"}
               onClick={() => void saveNowRef.current(false)}
             >
@@ -1263,6 +1436,7 @@ export function NoteCard({
         </div>
       ) : (
         <textarea
+          ref={bodyTextareaRef}
           className="note-body-input"
           aria-label="便签正文"
           placeholder="记下想法、会议要点，或直接粘贴截图…"
@@ -1293,7 +1467,7 @@ export function NoteCard({
             type="button"
             className="tool shot-main"
             aria-label="截图"
-            title="截图（输入 /. 截图）"
+            title="截图"
             onClick={() => void startNoteScreenshot()}
           >
             截图

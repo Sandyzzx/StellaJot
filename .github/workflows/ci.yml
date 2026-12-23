@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-windows:
+    name: Windows Full Gate (OCR + Frontend + Rust + IPC)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm 10
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        run: pnpm.cmd install --frozen-lockfile
+
+      - name: Publish offline OCR worker and verify models
+        run: |
+          dotnet publish ocr-worker/src/StellaJot.OcrWorker/StellaJot.OcrWorker.csproj -c Release -r win-x64 --self-contained true -o ocr-worker/publish/win-x64
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
+          powershell -ExecutionPolicy Bypass -File scripts\prepare-release-ocr.ps1
+          if ($LASTEXITCODE -ne 0) { throw "prepare-release-ocr failed" }
+
+      - name: Run 5-gate verification suite
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\verify-all.ps1
+          if ($LASTEXITCODE -ne 0) { throw "verify-all failed" }

@@ -16,6 +16,13 @@ import { errorText, extractImageFiles, isIpcCode, parseJsonSafe, readFileAsDataU
 import { clipboardImageName } from "../lib/errors";
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { clearEmergencyDraft, loadEmergencyDraft, saveEmergencyDraft } from "../lib/emergencyDraft";
+import {
+  BODY_KEY_HINT,
+  insertNewlineAtSelection,
+  isCtrlNewlineKey,
+  isPlainEnterSubmitKey,
+  isShiftNewlineKey,
+} from "../lib/editorKeys";
 import { relativeDayLabel, todayIso } from "../lib/format";
 import { toolbarDensity, useElementWidth } from "../lib/useContainerWidth";
 import { ColorPicker } from "./ColorPicker";
@@ -100,6 +107,7 @@ export function InlineNoteEditor({
   const [draftAttachments, setDraftAttachments] = useState<Attachment[]>([]);
   const [pendingItems, setPendingItems] = useState<PendingItem[]>([]);
   const [saving, setSaving] = useState(false);
+  const [handingOff, setHandingOff] = useState(false);
   const [busyImage, setBusyImage] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
@@ -129,6 +137,8 @@ export function InlineNoteEditor({
   const savedRef = useRef(false);
   const savingRef = useRef(false);
   const flushFailedRef = useRef(false);
+  const editRevisionRef = useRef(0);
+  const activeHandoffIdRef = useRef<string | null>(null);
   const screenshotActiveRef = useRef(false);
   const filePickerActiveRef = useRef(false);
   const uploadingRef = useRef(0);
@@ -145,14 +155,15 @@ export function InlineNoteEditor({
   dayRef.current = day;
   pendingRef.current = pendingItems;
 
-  // 编辑框随正文换行自动伸长，下方其他便签同步顺延下移；超长正文超过 60vh 时允许内部滚动。
+  // 编辑框随正文换行自动伸长，最高 45vh 后正文内部滚动，确保光标与保存操作可见（v0.2 §1.1）。
   const syncTextareaHeight = useCallback(() => {
     const element = textareaRef.current;
     if (!element) return;
     element.style.height = "auto";
+    const maxPx = Math.max(96, Math.round((window.innerHeight || 720) * 0.45));
     const measured = element.scrollHeight;
     if (measured > 0) {
-      element.style.height = `${Math.max(24, measured)}px`;
+      element.style.height = `${Math.min(maxPx, Math.max(24, measured))}px`;
     }
   }, []);
 
@@ -161,11 +172,27 @@ export function InlineNoteEditor({
   }, [body, hydrated, measuredWidth, syncTextareaHeight]);
 
   const contextJson = useCallback(
-    (override?: Partial<{ color: string; day: string; baseVersion: number }>) =>
+    (
+      override?: Partial<{
+        color: string;
+        day: string;
+        baseVersion: number;
+        handoffId: string;
+        selectionStart: number;
+        selectionEnd: number;
+        scrollTop: number;
+      }>,
+    ) =>
       JSON.stringify({
         color: override?.color ?? colorRef.current,
         day: override?.day ?? dayRef.current,
         baseVersion: override?.baseVersion ?? baseNoteRef.current.version,
+        ...(override?.handoffId ? { handoffId: override.handoffId } : {}),
+        ...(override?.selectionStart !== undefined
+          ? { selectionStart: override.selectionStart }
+          : {}),
+        ...(override?.selectionEnd !== undefined ? { selectionEnd: override.selectionEnd } : {}),
+        ...(override?.scrollTop !== undefined ? { scrollTop: override.scrollTop } : {}),
       }),
     [],
   );
@@ -280,13 +307,21 @@ export function InlineNoteEditor({
   }, []);
 
   const flushDraft = useCallback(
-    (force = false): Promise<Draft | null> => {
+    (
+      force = false,
+      contextOverride?: Partial<{
+        handoffId: string;
+        selectionStart: number;
+        selectionEnd: number;
+        scrollTop: number;
+      }>,
+    ): Promise<Draft | null> => {
       if (!hydrated && !force) return Promise.resolve(draftRef.current);
       return runChain(async () => {
         const currentBody = bodyRef.current;
         const currentColor = colorRef.current;
         const currentDay = dayRef.current;
-        const context = contextJson();
+        const context = contextJson(contextOverride);
         const current = draftRef.current;
         const dirty =
           currentBody !== baseNoteRef.current.body ||
@@ -329,12 +364,119 @@ export function InlineNoteEditor({
           );
           setError(`草稿保存失败，当前输入已暂存本机并保留：${errorText(err)}`);
           onDraftStatusChangeRef.current?.(false);
-          return draftRef.current;
+          // 失败时绝不返回旧草稿，避免交接流程误判写入成功（v0.2 §1.2）。
+          return null;
         }
       });
     },
     [contextJson, hydrated, ownerKey, runChain],
   );
+
+  // v0.2 §1.2：侧栏原位编辑 → 独立大窗 可确认草稿交接。
+  // 只有在持久化草稿成功、目标窗口核对并回执、且交接期间没有新输入时，来源才移交编辑权并收起。
+  const handoffToWindow = useCallback(async () => {
+    if (savingRef.current || handingOff || !hydrated) return;
+    if (
+      uploadingRef.current > 0 ||
+      pendingRef.current.some((item) => item.status === "saving" || item.status === "error")
+    ) {
+      setError("暂时无法在大窗继续，请等待图片上传完成或处理失败附件，原稿已保留");
+      return;
+    }
+    setHandingOff(true);
+    setError(null);
+    const revAtStart = editRevisionRef.current;
+    const handoffId = newOperationId();
+    activeHandoffIdRef.current = handoffId;
+    const textarea = textareaRef.current;
+    const selectionStart = textarea?.selectionStart ?? lastCursorRef.current.start;
+    const selectionEnd = textarea?.selectionEnd ?? lastCursorRef.current.end;
+    const scrollTop = textarea?.scrollTop ?? 0;
+
+    const unlisteners: Array<() => void> = [];
+    try {
+      const savedDraft = await flushDraft(true, {
+        handoffId,
+        selectionStart,
+        selectionEnd,
+        scrollTop,
+      });
+      if (!savedDraft || flushFailedRef.current || editRevisionRef.current !== revAtStart) {
+        setError("暂时无法在大窗继续，原稿已保留");
+        return;
+      }
+
+      const ackPromise = new Promise<{
+        accepted: boolean;
+        draftVersion: number | null;
+        reason: string | null;
+      } | null>((resolve) => {
+        let settled = false;
+        const done = (
+          value: {
+            accepted: boolean;
+            draftVersion: number | null;
+            reason: string | null;
+          } | null,
+        ) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(value);
+        };
+        const timer = window.setTimeout(() => done(null), 3000);
+        void events
+          .onNoteHandoffAck((payload) => {
+            if (payload.noteId !== baseNoteRef.current.id || payload.handoffId !== handoffId) {
+              return;
+            }
+            done({
+              accepted: payload.accepted,
+              draftVersion: payload.draftVersion,
+              reason: payload.reason,
+            });
+          })
+          .then((fn) => {
+            if (settled) fn();
+            else unlisteners.push(fn);
+          })
+          .catch(() => done(null));
+      });
+
+      await api.openNoteWindow(baseNoteRef.current.id, false, true, handoffId);
+      const ack = await ackPromise;
+
+      if (
+        ack &&
+        ack.accepted &&
+        ack.draftVersion === savedDraft.version &&
+        activeHandoffIdRef.current === handoffId &&
+        editRevisionRef.current === revAtStart &&
+        !closedRef.current
+      ) {
+        // 目标窗口已确认接收同一版本草稿，来源立即停止定时器并移交编辑权。
+        closedRef.current = true;
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        onClose();
+      } else if (editRevisionRef.current !== revAtStart) {
+        // 交接过程中用户又在侧栏输入，旧回执作废，保留侧栏继续编辑。
+        setError("交接期间有新输入，已在当前窗口保留最新草稿");
+      } else {
+        setError(ack?.reason || "暂时无法在大窗继续，原稿已保留");
+      }
+    } catch {
+      setError("暂时无法在大窗继续，原稿已保留");
+    } finally {
+      for (const off of unlisteners) off();
+      if (activeHandoffIdRef.current === handoffId) {
+        activeHandoffIdRef.current = null;
+      }
+      setHandingOff(false);
+    }
+  }, [flushDraft, handingOff, hydrated, onClose]);
 
   const releaseFileDialogDefer = useCallback(() => {
     const release = fileDialogReleaseRef.current;
@@ -883,10 +1025,29 @@ export function InlineNoteEditor({
       void collapseKeepingDraft();
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey) {
-      // 统一：Enter / Ctrl+Enter 保存并结束本次编辑；Shift+Enter 换行。
+    if (isShiftNewlineKey(event)) {
+      return;
+    }
+    if (isCtrlNewlineKey(event)) {
       event.preventDefault();
-      if (event.repeat) return;
+      const target = event.currentTarget;
+      const { nextValue, caret } = insertNewlineAtSelection(target, bodyRef.current);
+      editRevisionRef.current += 1;
+      bodyRef.current = nextValue;
+      setBody(nextValue);
+      lastCursorRef.current = { start: caret, end: caret };
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.selectionStart = caret;
+        el.selectionEnd = caret;
+        syncTextareaHeight();
+      });
+      return;
+    }
+    if (isPlainEnterSubmitKey(event)) {
+      event.preventDefault();
+      if (event.repeat || saving) return;
       void commit();
     }
   };
@@ -1028,6 +1189,7 @@ export function InlineNoteEditor({
         placeholder="写点什么…"
         onChange={(event) => {
           const value = event.target.value;
+          editRevisionRef.current += 1;
           bodyRef.current = value;
           setBody(value);
           setInsertUndo(null);
@@ -1081,7 +1243,7 @@ export function InlineNoteEditor({
             type="button"
             className="tool shot-main"
             aria-label="截图"
-            title="截图（输入 /. 截图）"
+            title="截图"
             disabled={saving || busyImage || !hydrated}
             onClick={() => void startScreenshot()}
           >
@@ -1170,6 +1332,17 @@ export function InlineNoteEditor({
               <button
                 type="button"
                 role="menuitem"
+                disabled={saving || handingOff || !hydrated}
+                onClick={() => {
+                  setMenuOpen(false);
+                  void handoffToWindow();
+                }}
+              >
+                在大窗继续编辑
+              </button>
+              <button
+                type="button"
+                role="menuitem"
                 onClick={() => {
                   setMenuOpen(false);
                   void discardAndClose();
@@ -1193,6 +1366,16 @@ export function InlineNoteEditor({
         </div>
         <button
           type="button"
+          className="tool handoff-btn"
+          aria-label="在大窗继续编辑"
+          title="在独立大窗继续编辑"
+          disabled={saving || handingOff || !hydrated || uploadingRef.current > 0}
+          onClick={() => void handoffToWindow()}
+        >
+          {density === "wide" ? <span>大窗</span> : <span aria-hidden="true">↗</span>}
+        </button>
+        <button
+          type="button"
           className="tool collapse-btn"
           aria-label="收起"
           title="收起（Esc，保留草稿）"
@@ -1205,7 +1388,7 @@ export function InlineNoteEditor({
           type="button"
           className="tool primary save-btn"
           aria-label="保存"
-          title="保存（Enter）"
+          title={BODY_KEY_HINT}
           disabled={saving || !hydrated || uploadingRef.current > 0}
           onClick={() => void commit()}
         >

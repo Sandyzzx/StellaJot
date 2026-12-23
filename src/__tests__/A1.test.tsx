@@ -194,10 +194,11 @@ describe("A.1 快捷窗与首页统一输入", () => {
     const shot = screen.getByRole("button", { name: "截图" });
     expect(shot).not.toHaveAttribute("title");
     expect(shot).not.toHaveAttribute("data-tip");
-    fireEvent.focus(shot);
+    const pick = screen.getByRole("button", { name: "选择本地图片" });
+    fireEvent.focus(pick);
     expect(screen.getAllByRole("tooltip")).toHaveLength(1);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("输入 /.");
-    fireEvent.blur(shot);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("选择本地图片");
+    fireEvent.blur(pick);
   });
 
   it("无色 + 四种标签色全部常显、随设置排序、选中外环、长名称用 title/读屏", async () => {

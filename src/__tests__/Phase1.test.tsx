@@ -172,7 +172,7 @@ describe("第一阶段验收：内置云端助手退场", () => {
     }
   });
 
-  it("全新空库：// 作为普通文本保存，/. 触发截图；设置页无 AI 模式与模型表单，也不显示旧凭据入口", async () => {
+  it("全新空库：//、/.、/。均作为普通文本保存，不触发截图或助手；设置页无 AI 模式与模型表单，也不显示旧凭据入口", async () => {
     const captureRegion = vi.fn().mockResolvedValue(null);
     const createNote = vi.fn(async (_op: string, input: { body: string; day: string }) =>
       makeNote({ id: "new-note", body: input.body, day: input.day }),
@@ -220,11 +220,16 @@ describe("第一阶段验收：内置云端助手退场", () => {
     await waitFor(() => expect(createNote).toHaveBeenCalledTimes(1));
     expect(createNote.mock.calls[0]?.[1]).toMatchObject({ body: "// 这是一条普通文本" });
 
-    // /. 仍直接触发截图（全半角六种变体已由命令单测覆盖）。
+    // v0.2：/. 与 /。 不再触发截图，按普通文本保留；截图保留按钮入口。
     fireEvent.change(input, { target: { value: "/" } });
     fireEvent.change(input, { target: { value: "/." } });
+    expect(captureRegion).not.toHaveBeenCalled();
+    expect(input.value).toBe("/.");
+    fireEvent.change(input, { target: { value: "/。" } });
+    expect(captureRegion).not.toHaveBeenCalled();
+    expect(input.value).toBe("/。");
+    await user.click(screen.getByRole("button", { name: "截图" }));
     await waitFor(() => expect(captureRegion).toHaveBeenCalledTimes(1));
-    expect(input.value).toBe("");
     unmount();
 
     render(<SettingsDrawer open onClose={() => undefined} />);

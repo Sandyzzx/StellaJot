@@ -1,0 +1,71 @@
+/* v0.2 §1.1 长便签 5 行折叠渐隐与操作条 + 45vh 原位编辑滚动上限 */
+
+.long-note-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.note-body-text.note-body-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.long-note-wrap.is-clamped .note-body-text.note-body-clamp {
+  -webkit-mask-image: linear-gradient(180deg, #000 72%, rgba(0, 0, 0, 0.25) 100%);
+  mask-image: linear-gradient(180deg, #000 72%, rgba(0, 0, 0, 0.25) 100%);
+}
+
+.long-note-bar {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--ink-sub);
+  user-select: none;
+}
+
+.long-note-btn {
+  border: 0;
+  background: transparent;
+  padding: 1px 4px;
+  border-radius: 5px;
+  font: inherit;
+  color: var(--primary, var(--violet));
+  cursor: pointer;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+
+.long-note-btn:hover {
+  background: var(--track);
+  text-decoration: underline;
+}
+
+.long-note-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.long-note-sep {
+  color: var(--ink-faint);
+}
+
+.long-note-count {
+  color: var(--ink-sub);
+}
+
+@media (max-width: 330px) {
+  .long-note-count {
+    display: none;
+  }
+}
+
+/* 原位编辑长文时最高占视口 45%，随后正文内部滚动，保持保存按钮可见 */
+.inline-editor .inline-editor-body {
+  max-height: 45vh !important;
+  overflow-y: auto !important;
+}

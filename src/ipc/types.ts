@@ -520,7 +520,22 @@ export type DomainEventName =
   | "dock:collapsed"
   | "dock:collapse-prepare"
   | "dock:collapse-cancelled"
-  | "image-preview:open";
+  | "image-preview:open"
+  | "note:handoff"
+  | "note:handoff-ack";
+
+export interface NoteHandoffPayload {
+  noteId: string;
+  handoffId: string;
+}
+
+export interface NoteHandoffAckPayload {
+  noteId: string;
+  handoffId: string;
+  draftVersion: number | null;
+  accepted: boolean;
+  reason: string | null;
+}
 
 /** 到期/错过的本地提醒（`check_due_reminders` 返回与 `reminder:due` 事件载荷元素）。 */
 export interface DueReminder {

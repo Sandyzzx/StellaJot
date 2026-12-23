@@ -718,6 +718,7 @@ pub fn run() {
             commands::toggle_quick_bar,
             commands::hide_quick_bar,
             commands::open_note_window,
+            commands::ack_note_handoff,
             commands::open_attachment_preview_window,
             commands::set_window_always_on_top,
             commands::restore_windows_to_primary,

@@ -385,7 +385,7 @@ it("截图先写入草稿并立即显示缩略图，OCR 完成后可校对并只
   expect(input.value).toBe("");
 });
 
-it("六种全半角截图命令均触发且只消费命令本身，粘贴路径和网址不触发", async()=>{
+it("六种全半角斜杠变体均已退役，按普通文本保留，截图仍可由按钮触发", async () => {
   const variants = ["/.", "/．", "/。", "／.", "／．", "／。"];
   const captureRegion = vi.fn().mockResolvedValue("data:image/png;base64,QUJD");
   const draft = makeDraft({ id: "d1" });
@@ -401,31 +401,16 @@ it("六种全半角截图命令均触发且只消费命令本身，粘贴路径�
   await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
 
   for (const command of variants) {
-    captureRegion.mockClear();
     fireEvent.change(input, { target: { value: command } });
-    await waitFor(() => expect(captureRegion).toHaveBeenCalledTimes(1));
-    expect(input.value).toBe("");
-    // 等待本次草稿/附件刷新结束，清空附件以继续下一轮
-    await waitFor(() => expect(screen.queryByRole("button", { name: "提取文字" })).not.toBeNull());
-    fireEvent.change(input, { target: { value: "" } });
+    expect(input.value).toBe(command);
   }
-
-  // 新行行首命令只消费两个字符，保留剩余正文
-  captureRegion.mockClear();
-  fireEvent.change(input, { target: { value: "第一行\n" } });
   fireEvent.change(input, { target: { value: "第一行\n/。" } });
-  await waitFor(() => expect(captureRegion).toHaveBeenCalledTimes(1));
-  expect(input.value).toBe("第一行\n");
-
-  // 粘贴 /. 与路径/网址不触发
-  captureRegion.mockClear();
-  fireEvent.change(input, { target: { value: "" } });
-  await userEvent.setup().click(input);
-  await userEvent.setup().paste("/.");
-  expect(input.value).toBe("/.");
-  fireEvent.change(input, { target: { value: "~/.config/app" } });
-  fireEvent.change(input, { target: { value: "https://example.com/a/.b" } });
+  expect(input.value).toBe("第一行\n/。");
   expect(captureRegion).not.toHaveBeenCalled();
+
+  // 点击截图按钮仍可正常触发截图
+  await userEvent.setup().click(screen.getByRole("button", { name: "截图" }));
+  await waitFor(() => expect(captureRegion).toHaveBeenCalledTimes(1));
 });
 
 it("输入全半角混合双斜线 // 保持为普通文本，不触发内置助手", async () => {
@@ -441,7 +426,7 @@ it("输入全半角混合双斜线 // 保持为普通文本，不触发内置助
   expect(screen.queryByRole("button", { name: /助手|退出 AI/ })).toBeNull();
 });
 
-it("IME 组合态输入全角截图命令，上屏后只触发一次", async()=>{
+it("IME 组合态输入全角 /。 上屏后作为普通文本保留，不再触发截图", async () => {
   const captureRegion = vi.fn().mockResolvedValue(null);
   setupMocks({ captureRegion });
   render(<QuickBar />);
@@ -451,9 +436,8 @@ it("IME 组合态输入全角截图命令，上屏后只触发一次", async()=>
   fireEvent.change(input, { target: { value: "／。" } });
   expect(captureRegion).not.toHaveBeenCalled();
   fireEvent.compositionEnd(input);
-  await waitFor(() => expect(captureRegion).toHaveBeenCalledTimes(1));
-  expect(input.value).toBe("");
-  expect(captureRegion).toHaveBeenCalledTimes(1);
+  expect(input.value).toBe("／。");
+  expect(captureRegion).not.toHaveBeenCalled();
 });
 
 it("OCR 失败仅在图片下显示「文字识别失败 重试」，重试复用原附件；删除图片后迟到结果不污染输入", async()=>{

@@ -23,20 +23,13 @@ import {
   makeParseResult,
 } from "./helpers";
 
-describe("v1.3 阶段 A：手输命令（全半角 / 行首 / IME 上屏）", () => {
-  it("六种全半角截图命令均可触发，只消费两个命令字符", () => {
+describe("v0.2 统一输入：斜杠指令已全部退役", () => {
+  it("六种全半角 /. 与 /。 变体不再触发截图，按普通文本保留", () => {
     for (const command of SCREENSHOT_COMMAND_VARIANTS) {
       const previous = command.charAt(0);
-      const match = detectTypedCommand(previous, command, "local");
-      expect(match, `${command} 应触发截图`).not.toBeNull();
-      expect(match?.kind).toBe("screenshot");
-      expect(match?.nextText).toBe("");
-      // 输入法一次上屏整段命令也只触发一次
-      expect(detectTypedCommand("", command, "local")?.kind).toBe("screenshot");
-      // 新行行首只消费命令本身
-      const lineMatch = detectTypedCommand(`第一行\n${previous}`, `第一行\n${command}后文`, "local");
-      expect(lineMatch?.nextText).toBe("第一行\n后文");
-      expect(lineMatch?.caret).toBe(4);
+      expect(detectTypedCommand(previous, command, "local")).toBeNull();
+      expect(detectTypedCommand("", command, "local")).toBeNull();
+      expect(detectTypedCommand(`第一行\n${previous}`, `第一行\n${command}后文`, "local")).toBeNull();
     }
   });
 

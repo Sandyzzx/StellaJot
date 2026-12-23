@@ -36,6 +36,8 @@ import type {
   MemoryPackMirror,
   MemoryStatus,
   Note,
+  NoteHandoffAckPayload,
+  NoteHandoffPayload,
   NotePatch,
   RelatedRecord,
   RelatedRecordsResponse,
@@ -381,8 +383,32 @@ const tauriApi = {
   listWindowStates: () => call<WindowState[]>("list_window_states"),
   toggleQuickBar: () => call<boolean>("toggle_quick_bar"),
   hideQuickBar: () => call<void>("hide_quick_bar"),
-  openNoteWindow: (noteId: string, alwaysOnTop?: boolean) =>
-    call<string>("open_note_window", { noteId, alwaysOnTop }),
+  openNoteWindow: (
+    noteId: string,
+    alwaysOnTop?: boolean,
+    large?: boolean,
+    handoffId?: string,
+  ) =>
+    call<string>("open_note_window", {
+      noteId,
+      alwaysOnTop,
+      ...(large !== undefined ? { large } : {}),
+      ...(handoffId !== undefined ? { handoffId } : {}),
+    }),
+  ackNoteHandoff: (
+    noteId: string,
+    handoffId: string,
+    draftVersion: number | null,
+    accepted: boolean,
+    reason?: string | null,
+  ) =>
+    call<void>("ack_note_handoff", {
+      noteId,
+      handoffId,
+      draftVersion,
+      accepted,
+      reason: reason ?? null,
+    }),
   openAttachmentPreviewWindow: (attachmentId: string) =>
     call<string>("open_attachment_preview_window", { attachmentId }),
   setWindowAlwaysOnTop: (label: string, onTop: boolean) =>
@@ -506,4 +532,8 @@ export const events = {
     activeSubscriber<DockCollapseRequest>("dock:collapse-cancelled", handler),
   onImagePreviewOpen: (handler: EventHandler<string>) =>
     activeSubscriber<string>("image-preview:open", handler),
+  onNoteHandoff: (handler: EventHandler<NoteHandoffPayload>) =>
+    activeSubscriber<NoteHandoffPayload>("note:handoff", handler),
+  onNoteHandoffAck: (handler: EventHandler<NoteHandoffAckPayload>) =>
+    activeSubscriber<NoteHandoffAckPayload>("note:handoff-ack", handler),
 };

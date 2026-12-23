@@ -10,6 +10,7 @@ import "./styles/phase3.css";
 import "./styles/phase4.css";
 import "./styles/settings-v2.css";
 import "./styles/image-viewer.css";
+import "./styles/long-note.css";
 
 const container = document.getElementById("root");
 if (!container) {

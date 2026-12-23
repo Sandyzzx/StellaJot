@@ -46,7 +46,13 @@ import {
   quickReminderPastHint,
   type QuickReminderKind,
 } from "../lib/reminders";
-import { detectTypedCommand } from "../lib/commands";
+import {
+  BODY_KEY_HINT,
+  insertNewlineAtSelection,
+  isCtrlNewlineKey,
+  isPlainEnterSubmitKey,
+  isShiftNewlineKey,
+} from "../lib/editorKeys";
 import { NONE_COLOR, defaultColorConfig, type ColorConfig } from "../lib/colors";
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { clearEmergencyDraft, loadEmergencyDraft, saveEmergencyDraft } from "../lib/emergencyDraft";
@@ -1367,28 +1373,9 @@ export function QuickBar({
     setAttachments((previous) => previous.filter((entry) => entry.key !== item.key));
   }, []);
 
-  const runCommandDetection = useCallback(
-    (previous: string, next: string): boolean => {
-      const match = detectTypedCommand(previous, next);
-      if (!match) return false;
-      textRef.current = match.nextText;
-      setText(match.nextText);
-      lastCheckedValueRef.current = match.nextText;
-      userInteractedRef.current = true;
-      setRecovered(false);
-      if (match.kind === "screenshot") {
-        void startScreenshot();
-        return true;
-      }
-      return false;
-    },
-    [startScreenshot],
-  );
-
   const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const value = event.target.value;
     const native = event.nativeEvent as InputEvent;
-    const inputType = native?.inputType;
     userInteractedRef.current = true;
     setRecovered(false);
     if (timeBoundary) setTimeBoundary(null);
@@ -1396,23 +1383,6 @@ export function QuickBar({
     // 新输入开始时让位：清除「已保存 撤销」/插入撤销反馈，避免覆盖/粘住用户正在写的字。
     dismissTransientFeedback();
     const composing = composingRef.current || Boolean(native?.isComposing);
-    const typed =
-      !inputType || inputType === "insertText" || inputType === "insertCompositionText";
-    const notPaste =
-      inputType !== "insertFromPaste" &&
-      inputType !== "insertFromDrop" &&
-      inputType !== "insertFromYank" &&
-      inputType !== "insertFromPasteAsQuotation" &&
-      inputType !== "deleteContentBackward" &&
-      inputType !== "deleteContentForward";
-    if (
-      !composing &&
-      typed &&
-      notPaste &&
-      runCommandDetection(lastCheckedValueRef.current, value)
-    ) {
-      return;
-    }
     if (!composing) lastCheckedValueRef.current = value;
     if (hintsDismissedFor !== null && value.trim() !== hintsDismissedFor) {
       setHintsDismissedFor(null);
@@ -1442,11 +1412,6 @@ export function QuickBar({
     composingRef.current = false;
     endComposingDefer();
     const value = event.currentTarget.value;
-    const previous = compositionStartValueRef.current;
-    if (runCommandDetection(previous, value)) {
-      setComposeTick((tick) => tick + 1);
-      return;
-    }
     lastCheckedValueRef.current = value;
     textRef.current = value;
     setText(value);
@@ -1493,9 +1458,33 @@ export function QuickBar({
       });
       return;
     }
-    if (event.key === "Enter") {
-      // Shift+Enter 一律换行，不拦截默认行为。
-      if (event.shiftKey) return;
+    if (isShiftNewlineKey(event)) {
+      // Shift+Enter 一律交由浏览器默认换行。
+      return;
+    }
+    if (isCtrlNewlineKey(event)) {
+      // Ctrl+Enter 在光标处插入换行（选中时替换选区），不提交。
+      event.preventDefault();
+      const target = event.currentTarget;
+      const { nextValue, caret } = insertNewlineAtSelection(target, textRef.current);
+      userInteractedRef.current = true;
+      setRecovered(false);
+      dismissTransientFeedback();
+      lastCheckedValueRef.current = nextValue;
+      textRef.current = nextValue;
+      setText(nextValue);
+      lastCursorRef.current = { start: caret, end: caret };
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.selectionStart = caret;
+        el.selectionEnd = caret;
+        el.style.height = "auto";
+        el.style.height = `${Math.min(embedded ? 144 : 240, el.scrollHeight || 48)}px`;
+      });
+      return;
+    }
+    if (isPlainEnterSubmitKey(event)) {
       event.preventDefault();
       // 长按、处理中、输入法组合由统一提交入口拒绝重复提交。
       if (event.repeat) return;
@@ -2155,7 +2144,7 @@ export function QuickBar({
   ) : null;
 
   const submitButton = (
-    <Tip text={todo ? "添加待办 · Enter" : "保存便签 · Enter"}>
+    <Tip text={todo ? `添加待办 · ${BODY_KEY_HINT}` : `保存便签 · ${BODY_KEY_HINT}`}>
       <button
         type="button"
         className="tool save-btn quickbar-submit"
@@ -2315,7 +2304,7 @@ export function QuickBar({
             </button>
           </Tip>
           <div className="shot-split">
-            <Tip text={density === "wide" ? "输入 /." : "截图 · /."}>
+            <Tip text={density === "wide" ? null : "截图"}>
               <button
                 type="button"
                 className="tool shot-main"

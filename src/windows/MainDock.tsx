@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { InlineNoteEditor } from "../components/InlineNoteEditor";
+import { LongNoteBody } from "../components/LongNoteBody";
 import { SearchPanel } from "../components/SearchPanel";
 import { ToastBanner } from "../components/ToastBanner";
 import { TrashModal } from "../components/TrashModal";
@@ -1843,9 +1844,13 @@ export function MainDock({
     })();
   }, [pendingLocate, openNoteById]);
 
-  const openStandalone = async (noteId: string) => {
+  const openStandalone = async (noteId: string, large = false) => {
     try {
-      await api.openNoteWindow(noteId, false);
+      if (large) {
+        await api.openNoteWindow(noteId, false, true);
+      } else {
+        await api.openNoteWindow(noteId, false);
+      }
     } catch (err) {
       show("打开独立窗口失败", { tone: "error", detail: errorText(err) });
     }
@@ -2056,7 +2061,7 @@ export function MainDock({
                       const selection = window.getSelection?.()?.toString() ?? "";
                       if (selection.trim().length > 0) return;
                       const target = event.target as HTMLElement;
-                      if (target.closest("button,input,a,img,.composer-attachments")) return;
+                      if (target.closest("button,input,a,img,.composer-attachments,.long-note-bar")) return;
                       const bodyElement = event.currentTarget.querySelector(".note-body-text");
                       const offset = bodyElement
                         ? CaretOffsetFromPoint(bodyElement as HTMLElement, event.clientX, event.clientY)
@@ -2075,9 +2080,11 @@ export function MainDock({
                     }
               }
             >
-              <p className="a3-card-body note-body-text">
-                {ghost ? <span className="strike-text">{displayBody}</span> : displayBody}
-              </p>
+              <LongNoteBody
+                text={displayBody}
+                ghost={Boolean(ghost)}
+                onOpenWindow={(large) => void openStandalone(note.id, large)}
+              />
               {note.coverId && !ghost ? (
                 <NoteCover
                   key={note.coverId}

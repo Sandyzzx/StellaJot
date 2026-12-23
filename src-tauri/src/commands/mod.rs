@@ -988,12 +988,36 @@ pub async fn open_note_window(
     app: AppHandle,
     note_id: String,
     always_on_top: Option<bool>,
+    large: Option<bool>,
+    handoff_id: Option<String>,
 ) -> Result<String> {
     let note = state.db.get_note(&note_id)?;
     if note.deleted_at.is_some() {
         return Err(ApiError::not_found(format!("便签 {note_id} 已在回收站，无法打开独立窗口")));
     }
-    crate::window::open_note_window(&app, &note_id, always_on_top)
+    crate::window::open_note_window(&app, &note_id, always_on_top, large, handoff_id.as_deref())
+}
+
+#[tauri::command]
+pub fn ack_note_handoff(
+    app: AppHandle,
+    note_id: String,
+    handoff_id: String,
+    draft_version: Option<i64>,
+    accepted: bool,
+    reason: Option<String>,
+) -> Result<()> {
+    let _ = app.emit(
+        "note:handoff-ack",
+        serde_json::json!({
+            "noteId": note_id,
+            "handoffId": handoff_id,
+            "draftVersion": draft_version,
+            "accepted": accepted,
+            "reason": reason,
+        }),
+    );
+    Ok(())
 }
 
 #[tauri::command]

@@ -15,7 +15,7 @@ type Route =
   | { kind: "quick-bar" }
   | { kind: "reminder" }
   | { kind: "image"; attachmentId: string }
-  | { kind: "note"; noteId: string };
+  | { kind: "note"; noteId: string; handoffId?: string };
 
 export type ThemePalette = "starry" | "pine" | "mist" | "dusk";
 
@@ -38,8 +38,14 @@ export function resolveRoute(hash: string): Route {
     if (attachmentId) return { kind: "image", attachmentId };
   }
   if (clean.startsWith("note/")) {
-    const noteId = decodeURIComponent(clean.slice("note/".length));
-    if (noteId) return { kind: "note", noteId };
+    const rest = clean.slice("note/".length);
+    const [rawId, query] = rest.split("?", 2);
+    const noteId = decodeURIComponent(rawId ?? "");
+    if (noteId) {
+      const params = query ? new URLSearchParams(query) : null;
+      const handoffId = params?.get("handoff")?.trim() || undefined;
+      return { kind: "note", noteId, handoffId };
+    }
   }
   return { kind: "main-dock" };
 }
@@ -201,6 +207,7 @@ export default function App() {
         <NoteCard
           key={route.noteId}
           noteId={route.noteId}
+          initialHandoffId={route.handoffId}
           standalone
           reduceMotion={reduceMotion}
           colorConfig={colorConfig}
