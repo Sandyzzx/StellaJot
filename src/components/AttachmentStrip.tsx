@@ -77,6 +77,7 @@ export function AttachmentStrip({
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [viewerId, setViewerId] = useState<string | null>(null);
   const [unblockConfirmAttachment, setUnblockConfirmAttachment] = useState<Attachment | null>(null);
+  const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
   const viewerOpenedAtRef = useRef<number>(0);
   const [highlightIndex, setHighlightIndex] = useState<number | null>(null);
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
@@ -110,6 +111,18 @@ export function AttachmentStrip({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature]);
+
+  // 独立便签窗 OCR 校对框：初始 184px，随内容自适应至最高 320px，超出内部滚动。
+  useEffect(() => {
+    if (!expandedId) return;
+    const textarea = textareaRefs.current[expandedId];
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    const measured = textarea.scrollHeight || 184;
+    const next = Math.max(184, Math.min(320, measured));
+    textarea.style.height = `${next}px`;
+    textarea.style.overflowY = measured > 320 ? "auto" : "hidden";
+  }, [expandedId, editText, attachments]);
 
   const viewerAttachment = useMemo(
     () => attachments.find((item) => item.id === viewerId) ?? null,
@@ -304,8 +317,11 @@ export function AttachmentStrip({
                 {expanded ? (
                   <div className="ocr-editor">
                     <textarea
+                      ref={(element) => {
+                        textareaRefs.current[attachment.id] = element;
+                      }}
                       aria-label="OCR 文字修订"
-                      rows={3}
+                      rows={8}
                       value={editText[attachment.id] ?? text}
                       onChange={(event) =>
                         setEditText((previous) => ({
@@ -358,8 +374,11 @@ export function AttachmentStrip({
                 {expanded ? (
                   <div className="ocr-editor">
                     <textarea
+                      ref={(element) => {
+                        textareaRefs.current[attachment.id] = element;
+                      }}
                       aria-label="OCR 文字修订"
-                      rows={3}
+                      rows={8}
                       value={editText[attachment.id] ?? text}
                       onChange={(event) =>
                         setEditText((previous) => ({

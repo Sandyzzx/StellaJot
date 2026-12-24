@@ -1376,24 +1376,24 @@ export function NoteCard({
             if (note.color !== nextColor) void applyPatch({ color: nextColor });
           }}
         />
-        <label className="toggle">
-          <input
-            type="checkbox"
-            aria-label="仅本地（禁止外发）"
-            checked={note.localOnly}
-            onChange={(event) => void applyPatch({ localOnly: event.target.checked })}
-          />
-          <span>仅本地</span>
-        </label>
-        <label className="toggle">
-          <input
-            type="checkbox"
-            aria-label="可搜索"
-            checked={note.searchable}
-            onChange={(event) => void applyPatch({ searchable: event.target.checked })}
-          />
-          <span>可搜索</span>
-        </label>
+        {note.localOnly ? (
+          <span
+            className="local-only-flag"
+            role="note"
+            title="历史记录：仅本地保存与导出，不参与云端同步"
+          >
+            仅本地
+          </span>
+        ) : null}
+        {!note.searchable ? (
+          <span
+            className="searchable-off-flag"
+            role="note"
+            title="历史记录已关闭搜索，不参与本地搜索与推荐"
+          >
+            不参与搜索
+          </span>
+        ) : null}
       </div>
 
       {conflict ? (

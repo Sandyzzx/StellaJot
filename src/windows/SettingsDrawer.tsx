@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../ipc/client";
+import { api, events } from "../ipc/client";
 import {
   newOperationId,
   type AppVersionInfo,
@@ -17,6 +17,7 @@ import {
   type RestoreReport,
   type SettingEntry,
   type ShortcutStatus,
+  type UpdaterStatus,
 } from "../ipc/types";
 import { copyText } from "../lib/clipboard";
 import { errorText, parseJsonSafe } from "../lib/errors";
@@ -27,6 +28,16 @@ import {
   type ColorDef,
 } from "../lib/colors";
 import { formatBytes, formatDateTime } from "../lib/format";
+import {
+  UPDATER_RELEASE_URL,
+  formatUpdaterBytes,
+  formatUpdaterPackage,
+  summarizeUpdaterNotes,
+  updaterGuardBlocked,
+  updaterGuardMessage,
+  updaterProgressPercent,
+  validateMirrorPrefixInput,
+} from "../lib/updater";
 
 export interface SettingsDrawerProps {
   open: boolean;
@@ -107,6 +118,8 @@ export function SettingsDrawer({
 }: SettingsDrawerProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [map, setMap] = useState<SettingMap>(() => toMap(settings ?? []));
+  const mirrorPrefixValue =
+    typeof map["updater.mirror_prefix"] === "string" ? map["updater.mirror_prefix"] : "";
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -148,6 +161,11 @@ export function SettingsDrawer({
   const [colorPalette, setColorPalette] = useState<ColorDef[]>(() => defaultColorConfig().colors);
   const [colorDisplay, setColorDisplay] = useState<"dot" | "tag">("dot");
   const [versionInfo, setVersionInfo] = useState<AppVersionInfo | null>(null);
+  const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
+  const [updaterBusy, setUpdaterBusy] = useState(false);
+  const [updaterError, setUpdaterError] = useState<string | null>(null);
+  const [mirrorDraft, setMirrorDraft] = useState("");
+  const [mirrorNote, setMirrorNote] = useState<string | null>(null);
   const [soundNote, setSoundNote] = useState<string | null>(null);
   const [completionSoundNote, setCompletionSoundNote] = useState<string | null>(null);
   const [mcpStatus, setMcpStatus] = useState<McpStatus | null>(null);
@@ -172,6 +190,37 @@ export function SettingsDrawer({
       setColorDisplay(cfg.display);
     }
   }, [settings]);
+
+  useEffect(() => {
+    if (open) setMirrorDraft(mirrorPrefixValue);
+  }, [open, mirrorPrefixValue]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    let alive = true;
+    setUpdaterError(null);
+    setMirrorNote(null);
+    void api
+      .updaterGetStatus()
+      .then((status) => {
+        if (alive && status) setUpdaterStatus(status);
+      })
+      .catch(() => undefined);
+    let unlisten: (() => void) | null = null;
+    void events
+      .onUpdaterStatus((status) => {
+        if (alive && status) setUpdaterStatus(status);
+      })
+      .then((off) => {
+        if (alive) unlisten = off;
+        else off();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [open]);
 
   const refreshBackups = useCallback(async () => {
     try {
@@ -343,6 +392,213 @@ export function SettingsDrawer({
       setError(`保存设置失败：${errorText(err)}`);
       return false;
     }
+  };
+
+  const handleUpdaterCheck = async () => {
+    setUpdaterError(null);
+    setUpdaterBusy(true);
+    try {
+      const next = await api.updaterCheck();
+      if (next) setUpdaterStatus(next);
+    } catch (err) {
+      setUpdaterError(`检查更新失败：${errorText(err)}`);
+    } finally {
+      setUpdaterBusy(false);
+    }
+  };
+
+  const handleUpdaterDownload = async () => {
+    setUpdaterError(null);
+    setUpdaterBusy(true);
+    try {
+      const next = await api.updaterDownload();
+      if (next) setUpdaterStatus(next);
+    } catch (err) {
+      setUpdaterError(`下载更新失败：${errorText(err)}`);
+    } finally {
+      setUpdaterBusy(false);
+    }
+  };
+
+  const handleUpdaterCancel = async () => {
+    setUpdaterError(null);
+    try {
+      const next = await api.updaterCancelDownload();
+      if (next) setUpdaterStatus(next);
+    } catch (err) {
+      setUpdaterError(`取消下载失败：${errorText(err)}`);
+    }
+  };
+
+  const handleUpdaterApply = async () => {
+    setUpdaterError(null);
+    setUpdaterBusy(true);
+    try {
+      const next = await api.updaterApplyAndRestart();
+      if (next) setUpdaterStatus(next);
+    } catch (err) {
+      setUpdaterError(`重启更新失败：${errorText(err)}`);
+    } finally {
+      setUpdaterBusy(false);
+    }
+  };
+
+  const saveMirrorPrefix = async () => {
+    setMirrorNote(null);
+    const checked = validateMirrorPrefixInput(mirrorDraft);
+    if (!checked.ok) {
+      setMirrorNote(checked.message);
+      return;
+    }
+    const saved = await updateSetting("updater.mirror_prefix", checked.value);
+    if (saved) {
+      setMirrorDraft(checked.value);
+      setMirrorNote(
+        checked.value
+          ? "已保存镜像前缀；清单与更新包仍会验签并校验 SHA-256。"
+          : "已清空镜像前缀，将直接连接 GitHub。",
+      );
+    }
+  };
+
+  const openUpdaterReleasePage = () => {
+    const url = updaterStatus?.releaseUrl || UPDATER_RELEASE_URL;
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
+
+  const updaterPhase = updaterStatus?.phase ?? "idle";
+  const updaterChecking = updaterPhase === "checking";
+  const updaterActiveBusy =
+    updaterBusy ||
+    updaterChecking ||
+    updaterPhase === "downloading" ||
+    updaterPhase === "applying";
+  const autoCheckEnabled =
+    map["updater.auto_check"] === true ||
+    map["updater.auto_check"] === "true" ||
+    map["updater.auto_check"] === 1;
+
+  const renderUpdaterStatus = () => {
+    const current = updaterStatus;
+    if (!current || current.phase === "idle") {
+      return <p className="field-hint updater-inline">尚未检查更新。</p>;
+    }
+    if (current.phase === "checking") {
+      return (
+        <p className="field-hint updater-inline" role="status">
+          正在检查更新…
+        </p>
+      );
+    }
+    if (current.phase === "up_to_date") {
+      return (
+        <p className="sj-note updater-status" role="status">
+          当前已是最新版本（v{current.currentVersion}）。
+        </p>
+      );
+    }
+    if (current.phase === "error") {
+      return (
+        <div className="updater-status is-error" role="status">
+          <div className="updater-status-head">
+            <strong>更新未完成</strong>
+            <span className="sj-pill warn">出错</span>
+          </div>
+          <p className="sj-note warn updater-guard">
+            {current.message || "检查或下载更新失败，请稍后重试。"}
+          </p>
+        </div>
+      );
+    }
+    const guardBlocked = updaterGuardBlocked(current);
+    const notesSummary = summarizeUpdaterNotes(current.notes);
+    const packageText = formatUpdaterPackage(current.packageKind, current.packageBytes);
+    const percent = updaterProgressPercent(current);
+    const isDownloading = current.phase === "downloading";
+    const isReady = current.phase === "ready";
+    const isApplying = current.phase === "applying";
+    const total = current.totalBytes ?? current.packageBytes ?? 0;
+    return (
+      <div className="updater-status" role="region" aria-label="更新状态">
+        <div className="updater-status-head">
+          <strong>
+            {isReady
+              ? `更新已就绪 v${current.version ?? ""}`
+              : `发现新版本 v${current.version ?? ""}`}
+          </strong>
+          <span className={`sj-pill ${isReady ? "ok" : isDownloading ? "warn" : "muted"}`}>
+            {isApplying ? "正在应用" : isReady ? "已就绪" : isDownloading ? "下载中" : "可更新"}
+          </span>
+        </div>
+        {notesSummary ? <p className="updater-notes">{notesSummary}</p> : null}
+        <p className="updater-meta">{packageText}</p>
+        {isDownloading ? (
+          <div className="updater-progress">
+            <div
+              className="updater-progress-track"
+              role="progressbar"
+              aria-label="下载更新进度"
+              aria-valuemin={0}
+              aria-valuemax={total > 0 ? total : 100}
+              aria-valuenow={Math.min(current.downloadedBytes ?? 0, total > 0 ? total : 100)}
+            >
+              <div className="updater-progress-fill" style={{ width: `${percent}%` }} />
+            </div>
+            <div className="updater-progress-label">
+              <span>
+                {formatUpdaterBytes(current.downloadedBytes)} /{" "}
+                {total > 0 ? formatUpdaterBytes(total) : "—"}
+              </span>
+              <span>{percent}%</span>
+            </div>
+          </div>
+        ) : null}
+        {guardBlocked && !isApplying ? (
+          <>
+            <p className="sj-note warn updater-guard">{updaterGuardMessage(current)}</p>
+            <div className="updater-actions">
+              <button type="button" className="btn tiny" onClick={openUpdaterReleasePage}>
+                打开发布页
+              </button>
+            </div>
+          </>
+        ) : null}
+        <div className="updater-actions">
+          {isDownloading ? (
+            <button
+              type="button"
+              className="btn tiny"
+              onClick={() => void handleUpdaterCancel()}
+            >
+              取消
+            </button>
+          ) : null}
+          {!isDownloading && !isReady && !isApplying ? (
+            <button
+              type="button"
+              className="btn tiny primary"
+              disabled={updaterBusy}
+              onClick={() => void handleUpdaterDownload()}
+            >
+              下载更新
+            </button>
+          ) : null}
+          {isReady && !guardBlocked ? (
+            <button
+              type="button"
+              className="btn tiny primary"
+              disabled={updaterBusy}
+              onClick={() => void handleUpdaterApply()}
+            >
+              立即重启并更新
+            </button>
+          ) : null}
+          {isApplying ? (
+            <span className="field-hint updater-inline">正在退出并应用更新，请稍候…</span>
+          ) : null}
+        </div>
+      </div>
+    );
   };
 
   const handleAutostart = async (enabled: boolean) => {
@@ -2516,6 +2772,85 @@ export function SettingsDrawer({
                     <span className="sj-row-sub version-line" title={versionInfo?.display ?? ""}>
                       {versionInfo ? versionInfo.display : "正在读取…"}
                     </span>
+                  </div>
+                  <div className="updater-block" aria-label="应用更新">
+                    <div className="sj-row">
+                      <span className="sj-row-left">
+                        <span className="sj-row-title">应用更新</span>
+                        <span className="sj-row-sub">
+                          从 GitHub Releases 获取便携版更新（Ed25519 验签）
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn tiny primary"
+                        aria-label="检查更新"
+                        aria-busy={updaterChecking}
+                        disabled={updaterActiveBusy}
+                        onClick={() => void handleUpdaterCheck()}
+                      >
+                        {updaterChecking ? "检查中…" : "检查更新"}
+                      </button>
+                    </div>
+                    <label className="sj-row">
+                      <span className="sj-row-left">
+                        <span className="sj-row-title">启动时安静检查更新</span>
+                        <span className="sj-row-sub">仅拉取版本号，不上传任何数据</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="sj-switch"
+                        aria-label="启动时安静检查更新"
+                        checked={autoCheckEnabled}
+                        onChange={(event) =>
+                          void updateSetting("updater.auto_check", event.target.checked)
+                        }
+                      />
+                    </label>
+                    {renderUpdaterStatus()}
+                    {updaterError ? (
+                      <p className="inline-error" role="alert">
+                        {updaterError}
+                      </p>
+                    ) : null}
+                    <details className="sj-fold sj-fold-inline updater-mirror">
+                      <summary>下载加速镜像（可选）</summary>
+                      <div className="sj-fold-body">
+                        <label className="field-row field-row-stack">
+                          <span>镜像前缀（仅支持 https://）</span>
+                          <input
+                            aria-label="下载加速镜像地址"
+                            placeholder="例如 https://ghproxy.example/"
+                            value={mirrorDraft}
+                            onChange={(event) => setMirrorDraft(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                void saveMirrorPrefix();
+                              }
+                            }}
+                          />
+                        </label>
+                        <div className="button-row">
+                          <button
+                            type="button"
+                            className="btn tiny"
+                            onClick={() => void saveMirrorPrefix()}
+                          >
+                            保存镜像
+                          </button>
+                        </div>
+                        <p className="field-hint">
+                          将前缀拼在 GitHub 下载地址前（清单与更新包均适用）；本机仍使用内置 Ed25519
+                          公钥验签并校验 SHA-256，镜像无法篡改更新内容。清空后直接连接 GitHub。
+                        </p>
+                        {mirrorNote ? (
+                          <p className="field-hint" role="status">
+                            {mirrorNote}
+                          </p>
+                        ) : null}
+                      </div>
+                    </details>
                   </div>
                   {dataPath ? <code className="sj-path">{dataPath}</code> : null}
                   <p className="field-hint">

@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { QuickBar } from "../windows/QuickBar";
+import { QUICK_BAR_MAX_HEIGHT, QuickBar } from "../windows/QuickBar";
+import { setEventSubscriber } from "../ipc/client";
 import { todayIso } from "../lib/format";
 import {
   defaultSettings,
@@ -469,4 +470,235 @@ it("OCR 失败仅在图片下显示「文字识别失败 重试」，重试复�
   await user.click(screen.getByRole("button", { name: /删除图片/ }));
   await waitFor(() => expect(deleteAttachment).toHaveBeenCalledTimes(1));
   expect(input.value).toBe("");
+});
+
+describe("v0.2.2 快捷浮窗：全窗 Esc、自动收起刷盘与 OCR 高度", () => {
+  it("全窗 Esc 逐层关闭弹层再刷盘隐藏，IME 组词期不误触发", async () => {
+    const mocks = setupMocks();
+    const user = userEvent.setup();
+    render(<QuickBar defaultDay="2026-12-21" />);
+    const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
+    await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
+    await user.click(screen.getByRole("button", { name: "保存日期" }));
+    expect(screen.getByRole("dialog", { name: "保存日期面板" })).toBeInTheDocument();
+    // 焦点不在正文时按 Esc 也先关闭二级弹层
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "保存日期面板" })).toBeNull();
+    expect(mocks.hideQuickBar).not.toHaveBeenCalled();
+
+    // 中文 IME 组词期 Esc 交给输入法
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mocks.hideQuickBar).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input);
+
+    fireEvent.change(input, { target: { value: "需要保留的文字" } });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(mocks.hideQuickBar).toHaveBeenCalled());
+    expect(mocks.saveDraft).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ body: "需要保留的文字" }),
+    );
+  });
+
+  it("quickbar:collapse-prepare 先刷盘正文与未插入 OCR 校对修订再确认；失败阻断并保留修订", async () => {
+    const draft = makeDraft({
+      id: "draft-1",
+      ownerKey: "new:quick:2026-12-21",
+      body: "原正文",
+      contextJson: JSON.stringify({ day: "2026-12-21" }),
+    });
+    const attachment = makeAttachment({
+      id: "att-draft",
+      draftId: draft.id,
+      noteId: null,
+      ocrStatus: "done",
+      ocrRaw: "原始识别",
+      relPath: "shot.png",
+    });
+    const updateOcrText = vi.fn().mockResolvedValue({
+      applied: true,
+      reason: null,
+      attachment: { ...attachment, version: 2, ocrEdited: "修订后的识别文字" },
+    });
+    let handlers = new Map<string, Array<(payload: unknown) => void>>();
+    const capture = async (event: string, handler: (payload: unknown) => void) => {
+      const list = handlers.get(event) ?? [];
+      list.push(handler);
+      handlers.set(event, list);
+      return () => undefined;
+    };
+    const mocks = setupMocks({
+      getDraft: vi.fn().mockResolvedValue(draft),
+      listAttachments: vi.fn().mockResolvedValue([attachment]),
+      updateOcrText,
+      quickBarCollapseAck: vi.fn().mockResolvedValue(true),
+    });
+    setEventSubscriber(capture as never);
+    const user = userEvent.setup();
+    const { unmount } = render(<QuickBar defaultDay="2026-12-21" />);
+    const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
+    await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
+    await user.click(await screen.findByRole("button", { name: "提取文字" }));
+    const ocrBox = (await screen.findByLabelText(/识别文字校对/)) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "修改后的正文" } });
+    fireEvent.change(ocrBox, { target: { value: "修订后的识别文字" } });
+    await waitFor(() =>
+      expect(handlers.get("quickbar:collapse-prepare")?.length ?? 0).toBeGreaterThan(0),
+    );
+    await act(async () => {
+      for (const handler of handlers.get("quickbar:collapse-prepare") ?? []) {
+        handler({ requestId: 12 });
+      }
+      for (let i = 0; i < 12; i += 1) await Promise.resolve();
+    });
+    await waitFor(() => expect(mocks.quickBarCollapseAck).toHaveBeenCalledWith(12, true));
+    expect(mocks.saveDraft).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ body: "修改后的正文" }),
+    );
+    expect(updateOcrText).toHaveBeenCalledWith(
+      expect.any(String),
+      "att-draft",
+      1,
+      "修订后的识别文字",
+    );
+    unmount();
+
+    // 落盘失败：保留本地 OCR 修订、回报 ok=false、不隐藏快捷窗。
+    handlers = new Map();
+    const failing = setupMocks({
+      getDraft: vi.fn().mockResolvedValue(draft),
+      listAttachments: vi.fn().mockResolvedValue([attachment]),
+      updateOcrText: vi.fn().mockRejectedValue(new Error("磁盘只读")),
+      quickBarCollapseAck: vi.fn().mockResolvedValue(false),
+    });
+    setEventSubscriber(capture as never);
+    const second = render(<QuickBar defaultDay="2026-12-21" />);
+    const input2 = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
+    await waitFor(() => expect(input2).not.toHaveAttribute("readonly"));
+    await user.click(await screen.findByRole("button", { name: "提取文字" }));
+    const ocrBox2 = (await screen.findByLabelText(/识别文字校对/)) as HTMLTextAreaElement;
+    fireEvent.change(ocrBox2, { target: { value: "失败也要保留的修订" } });
+    await waitFor(() =>
+      expect(handlers.get("quickbar:collapse-prepare")?.length ?? 0).toBeGreaterThan(0),
+    );
+    await act(async () => {
+      for (const handler of handlers.get("quickbar:collapse-prepare") ?? []) {
+        handler({ requestId: 13 });
+      }
+      for (let i = 0; i < 12; i += 1) await Promise.resolve();
+    });
+    await waitFor(() => expect(failing.quickBarCollapseAck).toHaveBeenCalledWith(13, false));
+    expect(ocrBox2.value).toBe("失败也要保留的修订");
+    expect(failing.hideQuickBar).not.toHaveBeenCalled();
+    expect(
+      screen.getAllByRole("alert").some((el) => el.textContent?.includes("OCR 校对文字保存失败")),
+    ).toBe(true);
+    second.unmount();
+  });
+
+  it("展开提取文字自动伸展受 min(720, floor(工作区高度*0.75)) 限幅并收起回缩，保留 900 手动上限", async () => {
+    expect(QUICK_BAR_MAX_HEIGHT).toBe(900);
+    const originalAvail = Object.getOwnPropertyDescriptor(window.screen, "availHeight");
+    Object.defineProperty(window.screen, "availHeight", { configurable: true, value: 800 });
+    try {
+      const draft = makeDraft({
+        id: "draft-h",
+        ownerKey: "new:quick:2026-12-21",
+        contextJson: JSON.stringify({ day: "2026-12-21" }),
+      });
+      const attachment = makeAttachment({
+        id: "att-h",
+        draftId: draft.id,
+        noteId: null,
+        ocrStatus: "done",
+        ocrRaw: "第一行",
+        relPath: "shot.png",
+      });
+      const mocks = setupMocks({
+        getDraft: vi.fn().mockResolvedValue(draft),
+        listAttachments: vi.fn().mockResolvedValue([attachment]),
+        resizeQuickBar: vi.fn().mockResolvedValue(112),
+      });
+      const user = userEvent.setup();
+      const { container } = render(<QuickBar defaultDay="2026-12-21" />);
+      const extract = await screen.findByRole("button", { name: "提取文字" });
+      await waitFor(() => expect(container.querySelector(".quickbar-card")).not.toBeNull());
+      const cardEl = container.querySelector(".quickbar-card") as HTMLElement;
+      const screenEl = container.querySelector(".quickbar-screen") as HTMLElement;
+      const resizeQuickBar = mocks.resizeQuickBar as ReturnType<typeof vi.fn>;
+      Object.defineProperty(cardEl, "scrollHeight", { configurable: true, value: 760 });
+      Object.defineProperty(screenEl, "scrollHeight", { configurable: true, value: 760 });
+      resizeQuickBar.mockClear();
+      await user.click(extract);
+      await waitFor(() => expect(resizeQuickBar).toHaveBeenCalledWith(600));
+
+      resizeQuickBar.mockClear();
+      Object.defineProperty(cardEl, "scrollHeight", { configurable: true, value: 200 });
+      Object.defineProperty(screenEl, "scrollHeight", { configurable: true, value: 200 });
+      const collapse = container.querySelector(
+        'button.ocr-extract-btn[aria-expanded="true"]',
+      ) as HTMLElement | null;
+      expect(collapse).not.toBeNull();
+      await user.click(collapse as HTMLElement);
+      await waitFor(() => expect(resizeQuickBar).toHaveBeenCalledWith(202));
+    } finally {
+      if (originalAvail) Object.defineProperty(window.screen, "availHeight", originalAvail);
+    }
+  });
+
+  it("OCR 校对文本停笔 500ms 自动持久化；失焦立即刷盘失败时保留本地修订", async () => {
+    const draft = makeDraft({
+      id: "draft-auto",
+      ownerKey: "new:quick:2026-12-21",
+      body: "",
+      contextJson: JSON.stringify({ day: "2026-12-21" }),
+    });
+    const attachment = makeAttachment({
+      id: "att-auto",
+      draftId: draft.id,
+      noteId: null,
+      ocrStatus: "done",
+      ocrRaw: "原始识别文本",
+      relPath: "shot.png",
+    });
+    const updateOcrText = vi.fn().mockResolvedValue({
+      applied: true,
+      reason: null,
+      attachment: { ...attachment, version: 2, ocrEdited: "自动保存的修订" },
+    });
+    setupMocks({
+      getDraft: vi.fn().mockResolvedValue(draft),
+      listAttachments: vi.fn().mockResolvedValue([attachment]),
+      updateOcrText,
+    });
+    const user = userEvent.setup();
+    const first = render(<QuickBar defaultDay="2026-12-21" />);
+    await user.click(await screen.findByRole("button", { name: "提取文字" }));
+    const ocrBox = (await screen.findByLabelText(/识别文字校对/)) as HTMLTextAreaElement;
+    fireEvent.change(ocrBox, { target: { value: "自动保存的修订" } });
+    await waitFor(() => expect(updateOcrText).toHaveBeenCalledTimes(1), { timeout: 1600 });
+    expect(updateOcrText).toHaveBeenCalledWith(expect.any(String), "att-auto", 1, "自动保存的修订");
+    first.unmount();
+
+    // 失焦刷盘失败：保留本地修订并展示重试入口
+    const failingUpdate = vi.fn().mockRejectedValue(new Error("磁盘只读"));
+    setupMocks({
+      getDraft: vi.fn().mockResolvedValue(draft),
+      listAttachments: vi.fn().mockResolvedValue([attachment]),
+      updateOcrText: failingUpdate,
+    });
+    render(<QuickBar defaultDay="2026-12-21" />);
+    await user.click(await screen.findByRole("button", { name: "提取文字" }));
+    const ocrBox2 = (await screen.findByLabelText(/识别文字校对/)) as HTMLTextAreaElement;
+    fireEvent.change(ocrBox2, { target: { value: "失焦失败的修订" } });
+    fireEvent.blur(ocrBox2);
+    await waitFor(() => expect(failingUpdate).toHaveBeenCalledTimes(1));
+    expect(ocrBox2.value).toBe("失焦失败的修订");
+    expect(
+      screen.getAllByRole("alert").some((el) => el.textContent?.includes("校对文字保存失败")),
+    ).toBe(true);
+  });
 });

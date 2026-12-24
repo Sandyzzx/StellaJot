@@ -392,3 +392,26 @@ it("另一窗口删除同一份便签时关闭未修改的页面",async()=>{
   await waitFor(()=>expect(onClose).toHaveBeenCalledTimes(1));
   expect(mocks.updateNote).not.toHaveBeenCalled();
 });
+
+it("移除「仅本地 / 可搜索」复选框，历史 localOnly 只读角标与 searchable=false「不参与搜索」提示保留", async () => {
+  const note = makeNote({ localOnly: true, searchable: false });
+  const mocks = setupMocks({ getNote: vi.fn().mockResolvedValue(note) });
+  render(<NoteCard noteId="note-1" />);
+  await screen.findByLabelText("便签正文");
+  expect(screen.queryByRole("checkbox", { name: "仅本地（禁止外发）" })).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: "可搜索" })).toBeNull();
+  expect(screen.queryByLabelText("仅本地（禁止外发）")).toBeNull();
+  expect(screen.queryByLabelText("可搜索")).toBeNull();
+  expect(screen.getByText("仅本地")).toBeInTheDocument();
+  expect(screen.getByText("不参与搜索")).toBeInTheDocument();
+  expect(screen.getByText("仅本地").closest(".note-attributes")).not.toBeNull();
+  expect(screen.getByText("不参与搜索").closest(".note-attributes")).not.toBeNull();
+  // 普通编辑保存路径不覆盖 searchable/localOnly 字段
+  const body = screen.getByLabelText("便签正文");
+  fireEvent.change(body, { target: { value: "更新后的正文" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存便签" }));
+  await waitFor(() => expect(mocks.updateNote).toHaveBeenCalled());
+  const patch = mocks.updateNote.mock.calls[0]?.[3] as Record<string, unknown>;
+  expect(patch).not.toHaveProperty("searchable");
+  expect(patch).not.toHaveProperty("localOnly");
+});

@@ -477,6 +477,11 @@ export interface DockCollapseRequest {
   requestId: number;
 }
 
+export interface QuickBarScreenshotPayload {
+  dataUrl: string;
+  name: string;
+}
+
 export interface AutostartStatus {
   enabled: boolean;
   supported: boolean;
@@ -562,11 +567,18 @@ export type DomainEventName =
   | "dock:collapsed"
   | "dock:collapse-prepare"
   | "dock:collapse-cancelled"
+  | "quickbar:collapse-prepare"
+  | "quickbar:collapse-cancelled"
+  | "quickbar:visibility"
+  | "quickbar:focus-input"
+  | "quickbar:screenshot"
+  | "quickbar:screenshot-error"
   | "image-preview:open"
   | "note:handoff"
   | "note:handoff-ack"
   | "vault:locked"
-  | "external:db-changed";
+  | "external:db-changed"
+  | "updater:status";
 
 export interface ExternalContentRevision {
   dbGeneration: number;
@@ -620,6 +632,44 @@ export interface AppVersionInfo {
   commit: string;
   commitCount: number;
   display: string;
+}
+
+// ---------------------------------------------------------------- v0.2.2：GitHub Releases 便携版自动更新
+
+export type UpdaterPhase =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "error"
+  | "applying";
+
+export interface UpdateAsset {
+  url: string;
+  sha256: string;
+  bytes: number;
+}
+
+/** 与 Rust `UpdaterStatus` 严格对齐；事件 `updater:status` 载荷同此结构。 */
+export interface UpdaterStatus {
+  phase: UpdaterPhase | string;
+  currentVersion: string;
+  available: boolean;
+  version: string | null;
+  publishedAt: string | null;
+  notes: string | null;
+  packageKind: "core" | "full" | string | null;
+  packageBytes: number | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  ready: boolean;
+  devBuild: boolean;
+  installDirWritable: boolean;
+  canApply: boolean;
+  message: string | null;
+  releaseUrl: string;
 }
 
 // ---------------------------------------------------------------- 第一阶段：旧云端助手凭据（只读状态与显式清理）

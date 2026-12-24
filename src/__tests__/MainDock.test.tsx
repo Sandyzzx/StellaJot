@@ -56,6 +56,7 @@ function setupMocks(overrides: Record<string, unknown> = {}) {
     search: vi.fn().mockResolvedValue(makeSearchResponse()),
     getSettings: vi.fn().mockResolvedValue(defaultSettings),
     setSetting: vi.fn().mockResolvedValue({ key: "", valueJson: "null" }),
+    updaterCheck: vi.fn().mockResolvedValue(null),
     listBackups: vi.fn().mockResolvedValue([]),
     getShortcutStatus: vi.fn().mockResolvedValue({
       accelerator: "Alt+Space",
@@ -807,5 +808,115 @@ describe("MainDock v1.3 阶段 A", () => {
     const carried = await screen.findByText("昨日未完成便签");
     expect(carried.closest(".note-card")?.querySelector(".carryover-tag")).not.toBeNull();
     expect(screen.queryByText("昨日已完成便签")).toBeNull();
+  });
+});
+
+describe("MainDock 应用更新静默检查", () => {
+  function captureAutoCheckTimer() {
+    let scheduled: (() => void) | null = null;
+    const originalSetTimeout = window.setTimeout.bind(window);
+    const timeoutSpy = vi.spyOn(window, "setTimeout").mockImplementation(((
+      handler: TimerHandler,
+      timeout?: number,
+      ...args: unknown[]
+    ) => {
+      if (timeout === 8000 && typeof handler === "function") {
+        scheduled = () => {
+          (handler as (...timerArgs: unknown[]) => void)(...args);
+        };
+        return 777777 as unknown as number;
+      }
+      return originalSetTimeout(handler, timeout, ...args) as unknown as number;
+    }) as typeof window.setTimeout);
+    return {
+      timeoutSpy,
+      getScheduled: () => scheduled,
+    };
+  }
+
+  const availableUpdaterStatus = {
+    phase: "available",
+    currentVersion: "0.2.1",
+    available: true,
+    version: "0.2.2",
+    publishedAt: "2026-12-24T08:00:00.000Z",
+    notes: "合成更新说明",
+    packageKind: "core",
+    packageBytes: 5_347_737,
+    downloadedBytes: 0,
+    totalBytes: 5_347_737,
+    ready: false,
+    devBuild: false,
+    installDirWritable: true,
+    canApply: true,
+    message: null,
+    releaseUrl: "https://github.com/Sandyzzx/StellaJot/releases/latest",
+  };
+
+  it("开启 auto_check 时延迟 8 秒静默检查一次，发现新版在设置按钮旁显示圆点", async () => {
+    const { mocks } = setupMocks({
+      getSettings: vi.fn().mockResolvedValue([
+        ...defaultSettings,
+        ...makeSettingsMap({ "updater.auto_check": true }),
+      ]),
+      updaterCheck: vi.fn().mockResolvedValue(availableUpdaterStatus),
+    });
+    const { timeoutSpy, getScheduled } = captureAutoCheckTimer();
+    try {
+      render(<MainDock />);
+      await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
+      await waitFor(() => expect(getScheduled()).not.toBeNull());
+      expect(mocks.updaterCheck).not.toHaveBeenCalled();
+      await act(async () => {
+        getScheduled()?.();
+      });
+      await waitFor(() => expect(mocks.updaterCheck).toHaveBeenCalledTimes(1));
+      expect(await screen.findByLabelText("发现新版本")).toBeInTheDocument();
+      const settingsButton = screen.getByRole("button", { name: "设置" });
+      expect(settingsButton).toContainElement(screen.getByLabelText("发现新版本"));
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it("静默检查失败时不报错不弹窗也不显示圆点", async () => {
+    const { mocks } = setupMocks({
+      getSettings: vi.fn().mockResolvedValue([
+        ...defaultSettings,
+        ...makeSettingsMap({ "updater.auto_check": true }),
+      ]),
+      updaterCheck: vi.fn().mockRejectedValue(new Error("offline")),
+    });
+    const { timeoutSpy, getScheduled } = captureAutoCheckTimer();
+    try {
+      render(<MainDock />);
+      await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
+      await waitFor(() => expect(getScheduled()).not.toBeNull());
+      await act(async () => {
+        getScheduled()?.();
+      });
+      await waitFor(() => expect(mocks.updaterCheck).toHaveBeenCalledTimes(1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.queryByLabelText("发现新版本")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it("默认关闭 auto_check 时不会调度更新检查", async () => {
+    const updaterCheck = vi.fn().mockResolvedValue(availableUpdaterStatus);
+    const { mocks } = setupMocks({ updaterCheck });
+    const { timeoutSpy, getScheduled } = captureAutoCheckTimer();
+    try {
+      render(<MainDock />);
+      await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(getScheduled()).toBeNull();
+      expect(updaterCheck).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText("发现新版本")).toBeNull();
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 });

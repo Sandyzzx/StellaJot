@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent,
   type PointerEvent,
   type WheelEvent,
@@ -15,7 +16,7 @@ import {
   ANNOTATION_COLORS,
   exportFlattenedPng,
   opsHaveRedaction,
-  parseAnnotationDoc,
+  parseAnnotationDocStrict,
   renderAnnotationsToCanvas,
   serializeAnnotationDoc,
   type AnnotationOp,
@@ -29,23 +30,41 @@ export interface ImageViewerProps {
 
 type ZoomMode = "fit" | "custom";
 type PendingAction = { kind: "close" } | { kind: "switch"; nextId: string };
+type DrawTool = Exclude<AnnotationTool, "pan">;
 
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 4;
 
-const TOOL_LABELS: Array<{ id: AnnotationTool; label: string; title: string }> = [
-  { id: "brush", label: "画笔", title: "自由手绘" },
-  { id: "rect", label: "矩形", title: "框选重点" },
-  { id: "arrow", label: "箭头", title: "指向标注" },
-  { id: "text", label: "文字", title: "添加文字说明" },
-  { id: "mosaic", label: "马赛克", title: "弱化背景信息" },
-  { id: "redact", label: "遮挡", title: "不透明实色遮挡敏感信息" },
+const DRAW_TOOL_GROUPS: Array<Array<{ id: DrawTool; label: string; title: string }>> = [
+  [
+    { id: "rect", label: "矩形", title: "框选重点" },
+    { id: "arrow", label: "箭头", title: "指向标注" },
+    { id: "brush", label: "画笔", title: "自由手绘" },
+    { id: "text", label: "文字", title: "添加文字说明" },
+  ],
+  [
+    { id: "mosaic", label: "马赛克", title: "弱化背景信息" },
+    { id: "redact", label: "遮挡", title: "不透明实色遮挡敏感信息" },
+    { id: "eraser", label: "橡皮擦", title: "仅擦除标注层，不伤原图" },
+  ],
 ];
+
+function toolOptionKind(tool: AnnotationTool): "none" | "stroke" | "text" | "mosaic" | "redact" | "eraser" {
+  if (tool === "pan" || tool === "mosaic") return tool === "mosaic" ? "mosaic" : "none";
+  if (tool === "text") return "text";
+  if (tool === "redact") return "redact";
+  if (tool === "eraser") return "eraser";
+  return "stroke";
+}
 
 export function ImageViewer({ attachmentId }: ImageViewerProps) {
   const [currentId, setCurrentId] = useState(attachmentId);
+  const [originalKeyTick, setOriginalKeyTick] = useState(0);
   const [preview, setPreview] = useState<AttachmentPreview | null>(null);
   const [originalPreview, setOriginalPreview] = useState<AttachmentPreview | null>(null);
+  const [originalReady, setOriginalReady] = useState(false);
+  const [annotationLocked, setAnnotationLocked] = useState(false);
+  const [lockReason, setLockReason] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [zoomMode, setZoomMode] = useState<ZoomMode>("fit");
@@ -57,18 +76,19 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
   );
   const [dragging, setDragging] = useState(false);
 
-  // 标注模式状态
-  const [annotateMode, setAnnotateMode] = useState(false);
-  const [tool, setTool] = useState<AnnotationTool>("rect");
+  // 常驻工具栏默认选中抓手（仅视图工具）；绘图与橡皮擦直接在双层画布上作画。
+  const [tool, setTool] = useState<AnnotationTool>("pan");
   const [color, setColor] = useState<string>("#e11d48");
   const [strokeWidth, setStrokeWidth] = useState<number>(4);
   const [fontSize, setFontSize] = useState<number>(24);
   const [mosaicBlock, setMosaicBlock] = useState<number>(14);
+  const [eraserWidth, setEraserWidth] = useState<number>(24);
   const [ops, setOps] = useState<AnnotationOp[]>([]);
   const [redoStack, setRedoStack] = useState<AnnotationOp[]>([]);
   const [savedJson, setSavedJson] = useState<string>(serializeAnnotationDoc([]));
   const [draftOp, setDraftOp] = useState<AnnotationOp | null>(null);
   const [textDraft, setTextDraft] = useState<{ x: number; y: number; value: string } | null>(null);
+  const textComposingRef = useRef(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; showCheckNote?: boolean } | null>(null);
@@ -78,12 +98,15 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
   const sessionTokenRef = useRef(0);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseImageRef = useRef<HTMLImageElement | null>(null);
+  const compositeImageRef = useRef<HTMLImageElement | null>(null);
   const drawingRef = useRef(false);
+  const textInputRef = useRef<HTMLInputElement | null>(null);
 
+  const editableReady = Boolean(originalPreview && originalReady && !annotationLocked);
   const dirty = useMemo(() => {
-    if (!annotateMode) return false;
+    if (annotationLocked || !originalPreview) return false;
     return serializeAnnotationDoc(ops) !== savedJson || Boolean(textDraft?.value.trim());
-  }, [annotateMode, ops, savedJson, textDraft]);
+  }, [annotationLocked, ops, originalPreview, savedJson, textDraft]);
 
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
@@ -91,17 +114,26 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
   const resetForAttachment = useCallback((nextId: string) => {
     sessionTokenRef.current += 1;
     setCurrentId(nextId);
-    setAnnotateMode(false);
+    setPreview(null);
+    setOriginalPreview(null);
+    setOriginalReady(false);
+    setAnnotationLocked(false);
+    setLockReason(null);
     setOps([]);
     setRedoStack([]);
     setSavedJson(serializeAnnotationDoc([]));
     setDraftOp(null);
     setTextDraft(null);
-    setOriginalPreview(null);
+    setTool("pan");
     setNotice(null);
     setPendingAction(null);
     setRestoreConfirmOpen(false);
+    setZoomMode("fit");
+    setScale(1);
+    setOffset({ x: 0, y: 0 });
+    setNatural(null);
     baseImageRef.current = null;
+    compositeImageRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -133,32 +165,89 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     };
   }, [currentId, resetForAttachment]);
 
+  // 首帧先展示已保存成图；仅在无标注、或严格解析成功且原图加载完成后，才切换到可编辑双层画布。
   useEffect(() => {
     let alive = true;
     const token = sessionTokenRef.current;
     setLoading(true);
     setError(null);
+    setPreview(null);
+    setOriginalPreview(null);
+    setOriginalReady(false);
+    setAnnotationLocked(false);
+    setLockReason(null);
+    setOps([]);
+    setRedoStack([]);
+    setSavedJson(serializeAnnotationDoc([]));
+    setDraftOp(null);
+    setTextDraft(null);
     setZoomMode("fit");
     setScale(1);
     setOffset({ x: 0, y: 0 });
     setNatural(null);
-    void api
-      .readAttachmentPreview(currentId)
-      .then((data) => {
+    baseImageRef.current = null;
+    compositeImageRef.current = null;
+    void (async () => {
+      let savedPreview: AttachmentPreview | null = null;
+      try {
+        const saved = await api.readAttachmentPreview(currentId);
         if (!alive || token !== sessionTokenRef.current) return;
-        setPreview(data);
+        savedPreview = saved;
+        setPreview(saved);
+        if (saved.hasAnnotation) {
+          const strict = parseAnnotationDocStrict(saved.annotationsJson);
+          if (!strict.ok) {
+            // 解析失败：绝不再请求或展示未遮挡原图，锁定只读成图。
+            setAnnotationLocked(true);
+            setLockReason(strict.reason);
+            setLoading(false);
+            return;
+          }
+          const orig = await api.readAttachmentPreview(currentId, true);
+          if (!alive || token !== sessionTokenRef.current) return;
+          setOriginalPreview(orig);
+          setOps(strict.ops);
+          setSavedJson(serializeAnnotationDoc(strict.ops));
+        } else {
+          // 无标注：当前预览即原图，直接作为可编辑底图。
+          setOriginalPreview(saved);
+          setOps([]);
+          setSavedJson(serializeAnnotationDoc([]));
+        }
         setLoading(false);
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!alive || token !== sessionTokenRef.current) return;
-        setPreview(null);
+        if (savedPreview) {
+          // 已拿到保存成图但原图读取失败：保持只读成图，不暴露任何未遮挡内容。
+          setAnnotationLocked(true);
+          setLockReason("原图暂时无法读取，已锁定为只读成图");
+        } else {
+          setPreview(null);
+        }
         setError(`读取原图失败：${errorText(err)}`);
         setLoading(false);
-      });
+      }
+    })();
     return () => {
       alive = false;
     };
   }, [currentId]);
+
+  useEffect(() => {
+    if (!textDraft) return undefined;
+    const focus = () => textInputRef.current?.focus();
+    let frame: number | null = null;
+    if (typeof window.requestAnimationFrame === "function") {
+      frame = window.requestAnimationFrame(focus);
+    } else {
+      focus();
+    }
+    return () => {
+      if (frame !== null && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(frame);
+      }
+    };
+  }, [textDraft?.x, textDraft?.y, textDraft !== null]);
 
   const performCloseWindow = useCallback(() => {
     try {
@@ -196,41 +285,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     });
   }, []);
 
-  // 进入标注模式：加载纯净原图 + 已有操作栈，确保可继续编辑（§2.1）。
-  const enterAnnotateMode = useCallback(async () => {
-    if (annotateMode) {
-      if (dirtyRef.current) {
-        setNotice({ text: "还有未保存标注，请先保存或撤销后再退出编辑" });
-        return;
-      }
-      setAnnotateMode(false);
-      setTextDraft(null);
-      setDraftOp(null);
-      return;
-    }
-    const token = sessionTokenRef.current;
-    setBusy(true);
-    setError(null);
-    try {
-      const orig = await api.readAttachmentPreview(currentId, true);
-      if (token !== sessionTokenRef.current) return;
-      setOriginalPreview(orig);
-      const parsedOps = parseAnnotationDoc(orig.annotationsJson ?? preview?.annotationsJson);
-      setOps(parsedOps);
-      setRedoStack([]);
-      setSavedJson(serializeAnnotationDoc(parsedOps));
-      setAnnotateMode(true);
-    } catch (err) {
-      if (token !== sessionTokenRef.current) return;
-      setError(`进入标注模式失败：${errorText(err)}`);
-    } finally {
-      if (token === sessionTokenRef.current) {
-        setBusy(false);
-      }
-    }
-  }, [annotateMode, currentId, preview?.annotationsJson]);
-
-  // 离屏重绘画布（当原图、ops 或 draftOp 变化时刷新）。
+  // 离屏重绘（当原图、ops、draftOp 或原图就绪状态变化时刷新）。
   const redrawCanvas = useCallback(
     (nextOps: AnnotationOp[], activeDraft: AnnotationOp | null) => {
       const canvas = canvasRef.current;
@@ -249,9 +304,9 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
   );
 
   useEffect(() => {
-    if (!annotateMode) return;
+    if (!editableReady) return;
     redrawCanvas(ops, draftOp);
-  }, [annotateMode, ops, draftOp, redrawCanvas]);
+  }, [editableReady, ops, draftOp, redrawCanvas]);
 
   const commitTextDraft = useCallback(() => {
     if (!textDraft) return;
@@ -271,43 +326,61 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     setTextDraft(null);
   }, [color, fontSize, textDraft]);
 
+  const cancelTextDraft = useCallback(() => {
+    textComposingRef.current = false;
+    setTextDraft(null);
+  }, []);
+
+  const selectTool = useCallback(
+    (next: AnnotationTool) => {
+      // 切换工具时提交正在编辑的文字。
+      if (textDraft) commitTextDraft();
+      setTool(next);
+    },
+    [commitTextDraft, textDraft],
+  );
+
   const handleUndo = useCallback(() => {
+    if (annotationLocked) return;
     setOps((prev) => {
       const last = prev[prev.length - 1];
       if (!last) return prev;
       setRedoStack((r) => [...r, last]);
       return prev.slice(0, -1);
     });
-  }, []);
+  }, [annotationLocked]);
 
   const handleRedo = useCallback(() => {
+    if (annotationLocked) return;
     setRedoStack((prev) => {
       const last = prev[prev.length - 1];
       if (!last) return prev;
       setOps((o) => [...o, last]);
       return prev.slice(0, -1);
     });
-  }, []);
+  }, [annotationLocked]);
 
-  // 键盘事件：文字输入期优先文本编辑；空格临时平移；Ctrl+Z / Ctrl+Y 撤销重做；Esc 受未保存守卫保护。
+  // 键盘事件：文字输入期交给输入框；空格临时平移；Ctrl+Z / Ctrl+Y 撤销重做；Esc 逐层退出。
   useEffect(() => {
     const isTextInputTarget = (target: EventTarget | null) =>
       target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (isTextInputTarget(event.target)) {
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
           event.preventDefault();
-          setTextDraft(null);
+          cancelTextDraft();
         }
         return;
       }
-      if (event.code === "Space" && annotateMode && !event.repeat) {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.code === "Space" && editableReady && !event.repeat) {
         event.preventDefault();
         setSpacePressed(true);
         return;
       }
-      if (annotateMode && (event.ctrlKey || event.metaKey)) {
+      if (editableReady && (event.ctrlKey || event.metaKey)) {
         const lower = event.key.toLowerCase();
         if (lower === "z" && !event.shiftKey) {
           event.preventDefault();
@@ -322,7 +395,9 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       }
       if (event.key === "Escape") {
         event.preventDefault();
-        if (pendingAction) {
+        if (textDraft) {
+          cancelTextDraft();
+        } else if (pendingAction) {
           setPendingAction(null);
         } else if (restoreConfirmOpen) {
           setRestoreConfirmOpen(false);
@@ -355,7 +430,8 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       window.removeEventListener("keyup", onKeyUp);
     };
   }, [
-    annotateMode,
+    cancelTextDraft,
+    editableReady,
     handleRedo,
     handleUndo,
     pendingAction,
@@ -364,6 +440,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     restoreConfirmOpen,
     setActualSize,
     stepZoom,
+    textDraft,
   ]);
 
   const handleWheel = (event: WheelEvent<HTMLDivElement>) => {
@@ -372,7 +449,8 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     stepZoom(delta);
   };
 
-  const canPanNow = !annotateMode ? zoomMode === "custom" : spacePressed;
+  // 抓手态随时可平移；绘图/橡皮擦工具下按住 Space 临时平移。
+  const canPanNow = tool === "pan" || spacePressed;
 
   const handleMouseDown = (event: MouseEvent<HTMLDivElement>) => {
     if (!canPanNow || event.button !== 0) return;
@@ -412,9 +490,12 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
   };
 
   const handleCanvasPointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (!annotateMode || spacePressed || event.button !== 0) return;
+    if (!editableReady || annotationLocked || spacePressed || event.button !== 0) return;
+    if (tool === "pan") return;
     const pt = toNaturalPoint(event);
     if (!pt) return;
+    // 阻止默认焦点转移，避免刚挂载的文字输入框因焦点落到别处而立即失焦。
+    event.preventDefault();
     event.stopPropagation();
     if (textDraft) {
       commitTextDraft();
@@ -429,13 +510,22 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     const initial: AnnotationOp =
       tool === "brush"
         ? { kind: "brush", color, width: strokeWidth, points: [[x, y]] }
-        : tool === "rect"
-          ? { kind: "rect", color, width: strokeWidth, x, y, w: 0, h: 0 }
-          : tool === "arrow"
-            ? { kind: "arrow", color, width: strokeWidth, x1: x, y1: y, x2: x, y2: y }
-            : tool === "mosaic"
-              ? { kind: "mosaic", blockSize: mosaicBlock, x, y, w: 0, h: 0 }
-              : { kind: "redact", color: color === "#ffffff" ? "#111827" : color, x, y, w: 0, h: 0 };
+        : tool === "eraser"
+          ? { kind: "eraser", width: eraserWidth, points: [[x, y]] }
+          : tool === "rect"
+            ? { kind: "rect", color, width: strokeWidth, x, y, w: 0, h: 0 }
+            : tool === "arrow"
+              ? { kind: "arrow", color, width: strokeWidth, x1: x, y1: y, x2: x, y2: y }
+              : tool === "mosaic"
+                ? { kind: "mosaic", blockSize: mosaicBlock, x, y, w: 0, h: 0 }
+                : {
+                    kind: "redact",
+                    color: color === "#ffffff" ? "#111827" : color,
+                    x,
+                    y,
+                    w: 0,
+                    h: 0,
+                  };
     setDraftOp(initial);
   };
 
@@ -448,6 +538,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       if (!prev) return null;
       switch (prev.kind) {
         case "brush":
+        case "eraser":
           return { ...prev, points: [...prev.points, [x, y]] };
         case "rect":
         case "mosaic":
@@ -467,7 +558,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     setDraftOp((current) => {
       if (!current) return null;
       const meaningful =
-        current.kind === "brush"
+        current.kind === "brush" || current.kind === "eraser"
           ? current.points.length >= 1
           : current.kind === "arrow"
             ? Math.hypot(current.x2 - current.x1, current.y2 - current.y1) >= 2
@@ -482,26 +573,29 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     });
   };
 
+  const effectiveOpsWithText = useCallback((): AnnotationOp[] => {
+    if (!textDraft?.value.trim()) return ops;
+    return [
+      ...ops,
+      {
+        kind: "text" as const,
+        color,
+        fontSize,
+        x: textDraft.x,
+        y: textDraft.y,
+        text: textDraft.value.trim(),
+      },
+    ];
+  }, [color, fontSize, ops, textDraft]);
+
   const handleCopyFlattened = useCallback(async () => {
     const token = sessionTokenRef.current;
     setError(null);
     setBusy(true);
     try {
-      const effectiveOps = textDraft?.value.trim()
-        ? [
-            ...ops,
-            {
-              kind: "text" as const,
-              color,
-              fontSize,
-              x: textDraft.x,
-              y: textDraft.y,
-              text: textDraft.value.trim(),
-            },
-          ]
-        : ops;
+      const effectiveOps = effectiveOpsWithText();
       let pngDataUrl: string;
-      if (annotateMode && baseImageRef.current && natural) {
+      if (editableReady && baseImageRef.current && natural) {
         pngDataUrl = exportFlattenedPng(
           baseImageRef.current,
           effectiveOps,
@@ -509,9 +603,10 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
           natural.height,
         );
       } else if (preview?.dataUrl.startsWith("data:image/png;base64,")) {
+        // 只读保护态只复制已保存成图，绝不触碰未遮挡原图。
         pngDataUrl = preview.dataUrl;
-      } else if (baseImageRef.current && natural) {
-        pngDataUrl = exportFlattenedPng(baseImageRef.current, [], natural.width, natural.height);
+      } else if (compositeImageRef.current && natural) {
+        pngDataUrl = exportFlattenedPng(compositeImageRef.current, [], natural.width, natural.height);
       } else {
         throw new Error("图片尚未加载完成，无法复制");
       }
@@ -526,28 +621,20 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         setBusy(false);
       }
     }
-  }, [annotateMode, color, fontSize, natural, ops, preview?.dataUrl, textDraft]);
+  }, [editableReady, effectiveOpsWithText, natural, preview?.dataUrl]);
 
   const handleSaveAnnotation = useCallback(async (): Promise<boolean> => {
+    if (annotationLocked) {
+      setError("标注数据异常，已锁定为只读成图，无法保存新标注");
+      return false;
+    }
     const token = sessionTokenRef.current;
     const baseImage = baseImageRef.current;
-    if (!baseImage || !natural) {
+    if (!editableReady || !baseImage || !natural) {
       setError("原图尚未加载完成，暂时无法保存标注");
       return false;
     }
-    const effectiveOps = textDraft?.value.trim()
-      ? [
-          ...ops,
-          {
-            kind: "text" as const,
-            color,
-            fontSize,
-            x: textDraft.x,
-            y: textDraft.y,
-            text: textDraft.value.trim(),
-          },
-        ]
-      : ops;
+    const effectiveOps = effectiveOpsWithText();
     if (textDraft) {
       setOps(effectiveOps);
       setTextDraft(null);
@@ -556,6 +643,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     const hadBlockedBefore = Boolean(
       originalPreview?.ocrExternalBlocked ?? preview?.ocrExternalBlocked,
     );
+    // 橡皮擦只擦标注层；历史遮挡标记仍保留在操作栈中，后端 ocr_external_blocked 只会保持/置位。
     const hasRedaction = opsHaveRedaction(effectiveOps);
     const serialized = serializeAnnotationDoc(effectiveOps);
 
@@ -624,7 +712,16 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         setBusy(false);
       }
     }
-  }, [color, currentId, fontSize, natural, ops, originalPreview, preview, textDraft]);
+  }, [
+    annotationLocked,
+    currentId,
+    editableReady,
+    effectiveOpsWithText,
+    natural,
+    originalPreview,
+    preview,
+    textDraft,
+  ]);
 
   const handleRestoreOriginal = useCallback(async () => {
     const token = sessionTokenRef.current;
@@ -638,11 +735,19 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       if (token !== sessionTokenRef.current) return;
       setPreview(refreshed);
       setOriginalPreview({ ...refreshed, version: updated.version });
+      setOriginalReady(false);
+      setAnnotationLocked(false);
+      setLockReason(null);
       setOps([]);
       setRedoStack([]);
       setSavedJson(serializeAnnotationDoc([]));
       setTextDraft(null);
+      setDraftOp(null);
+      setTool("pan");
+      baseImageRef.current = null;
+      compositeImageRef.current = null;
       setRestoreConfirmOpen(false);
+      setOriginalKeyTick((tick) => tick + 1);
       setNotice({
         text: updated.ocrExternalBlocked
           ? "已还原为原图（OCR 外发限制仍独立保留）"
@@ -685,7 +790,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
   );
 
   const handleDoubleClickImage = () => {
-    if (annotateMode) return;
+    if (textDraft) return;
     if (zoomMode === "fit") {
       setActualSize();
     } else {
@@ -693,9 +798,20 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     }
   };
 
+  const viewTransformStyle: CSSProperties | undefined =
+    zoomMode === "custom" || offset.x !== 0 || offset.y !== 0
+      ? {
+          transform: `translate(${offset.x}px, ${offset.y}px) scale(${
+            zoomMode === "custom" ? scale : 1
+          })`,
+        }
+      : undefined;
+
   const fileLabel = preview?.relPath.split("/").pop() ?? "截图原图";
   const hasSavedAnnotation = Boolean(preview?.hasAnnotation || originalPreview?.hasAnnotation);
   const noteIdForCheck = originalPreview?.noteId ?? preview?.noteId ?? null;
+  const optionKind = toolOptionKind(annotationLocked ? "pan" : tool);
+  const showImage = Boolean(preview) && (!editableReady || annotationLocked);
 
   return (
     <div className="img-viewer-window" role="dialog" aria-label="截图原图预览窗口">
@@ -712,14 +828,6 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
           ) : null}
         </div>
         <div className="img-viewer-actions">
-          <button
-            type="button"
-            className={`btn tiny ${annotateMode ? "primary" : ""}`}
-            disabled={busy || loading || !preview}
-            onClick={() => void enterAnnotateMode()}
-          >
-            {annotateMode ? "退出标注" : "标注"}
-          </button>
           {hasSavedAnnotation ? (
             <button
               type="button"
@@ -751,20 +859,10 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
           >
             +
           </button>
-          <button
-            type="button"
-            className="btn tiny"
-            title="适应窗口（0）"
-            onClick={resetFit}
-          >
+          <button type="button" className="btn tiny" title="适应窗口（0）" onClick={resetFit}>
             适应
           </button>
-          <button
-            type="button"
-            className="btn tiny"
-            title="原始尺寸（1）"
-            onClick={setActualSize}
-          >
+          <button type="button" className="btn tiny" title="原始尺寸（1）" onClick={setActualSize}>
             1:1
           </button>
           <button
@@ -779,8 +877,35 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         </div>
       </header>
 
+      {annotationLocked ? (
+        <div className="img-viewer-lock-banner" role="alert">
+          <strong>标注数据异常，为保护遮挡内容已锁定为只读成图</strong>
+          {lockReason ? <span className="img-viewer-lock-reason">（{lockReason}）</span> : null}
+          <div className="img-viewer-lock-actions">
+            <button
+              type="button"
+              className="btn tiny"
+              disabled={busy}
+              onClick={() => void handleCopyFlattened()}
+            >
+              复制成图
+            </button>
+            <button
+              type="button"
+              className="btn tiny danger"
+              disabled={busy}
+              onClick={() => setRestoreConfirmOpen(true)}
+            >
+              还原原图
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       <div
-        className={`img-viewer-stage ${canPanNow ? "is-pannable" : ""} ${dragging ? "is-dragging" : ""} ${annotateMode && !spacePressed ? "is-annotating" : ""}`}
+        className={`img-viewer-stage ${canPanNow ? "is-pannable" : ""} ${
+          dragging ? "is-dragging" : ""
+        } ${editableReady && tool !== "pan" && !spacePressed && !annotationLocked ? "is-annotating" : ""}`}
         onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
@@ -808,22 +933,16 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
           </div>
         ) : null}
 
-        {preview && !annotateMode ? (
+        {showImage && preview ? (
           <img
             src={preview.dataUrl}
             alt={fileLabel}
             draggable={false}
             className={zoomMode === "fit" ? "img-viewer-img is-fit" : "img-viewer-img is-custom"}
-            style={
-              zoomMode === "custom"
-                ? {
-                    transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
-                  }
-                : undefined
-            }
+            style={viewTransformStyle}
             onLoad={(event) => {
               const img = event.currentTarget;
-              baseImageRef.current = img;
+              compositeImageRef.current = img;
               if (img.naturalWidth > 0 && img.naturalHeight > 0) {
                 setNatural({ width: img.naturalWidth, height: img.naturalHeight });
               }
@@ -832,18 +951,13 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
           />
         ) : null}
 
-        {annotateMode && originalPreview ? (
+        {!annotationLocked && originalPreview ? (
           <div
-            className="img-annotator-wrap"
-            style={
-              zoomMode === "custom"
-                ? {
-                    transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
-                  }
-                : undefined
-            }
+            className={`img-annotator-wrap ${editableReady ? "" : "is-waiting-source"}`}
+            style={viewTransformStyle}
           >
             <img
+              key={`original-${currentId}-${originalKeyTick}`}
               src={originalPreview.dataUrl}
               alt={`${fileLabel} 原图底图`}
               className="img-annotator-hidden-source"
@@ -853,21 +967,24 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 if (img.naturalWidth > 0 && img.naturalHeight > 0) {
                   setNatural({ width: img.naturalWidth, height: img.naturalHeight });
                 }
-                redrawCanvas(ops, draftOp);
+                setOriginalReady(true);
               }}
             />
-            <canvas
-              ref={canvasRef}
-              aria-label="截图标注画布"
-              className={
-                zoomMode === "fit" ? "img-viewer-canvas is-fit" : "img-viewer-canvas is-custom"
-              }
-              onPointerDown={handleCanvasPointerDown}
-              onPointerMove={handleCanvasPointerMove}
-              onPointerUp={finishStroke}
-              onPointerCancel={finishStroke}
-            />
-            {textDraft && natural ? (
+            {originalReady ? (
+              <canvas
+                ref={canvasRef}
+                aria-label="截图标注画布"
+                className={
+                  zoomMode === "fit" ? "img-viewer-canvas is-fit" : "img-viewer-canvas is-custom"
+                }
+                onPointerDown={handleCanvasPointerDown}
+                onPointerMove={handleCanvasPointerMove}
+                onPointerUp={finishStroke}
+                onPointerCancel={finishStroke}
+                onDoubleClick={handleDoubleClickImage}
+              />
+            ) : null}
+            {originalReady && textDraft && natural ? (
               <div
                 className="img-annotator-text-pop"
                 style={{
@@ -876,50 +993,108 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 }}
               >
                 <input
+                  ref={textInputRef}
                   type="text"
-                  autoFocus
                   aria-label="标注文字内容"
                   placeholder="输入标注文字，回车确认"
                   value={textDraft.value}
+                  style={{ color, fontSize: `${fontSize}px` }}
                   onChange={(event) =>
-                    setTextDraft((prev) => (prev ? { ...prev, value: event.target.value } : null))
+                    setTextDraft((prev) =>
+                      prev ? { ...prev, value: event.target.value } : prev,
+                    )
                   }
+                  onCompositionStart={() => {
+                    textComposingRef.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    textComposingRef.current = false;
+                  }}
                   onKeyDown={(event) => {
+                    if (
+                      event.nativeEvent.isComposing ||
+                      textComposingRef.current ||
+                      event.keyCode === 229 ||
+                      event.key === "Process"
+                    ) {
+                      return;
+                    }
                     if (event.key === "Enter") {
                       event.preventDefault();
+                      event.stopPropagation();
                       commitTextDraft();
                     } else if (event.key === "Escape") {
                       event.preventDefault();
-                      setTextDraft(null);
+                      event.stopPropagation();
+                      cancelTextDraft();
                     }
                   }}
-                  onBlur={commitTextDraft}
                 />
+                <button
+                  type="button"
+                  className="img-annotator-text-confirm"
+                  aria-label="确认文字"
+                  title="确认文字（Enter）"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={commitTextDraft}
+                >
+                  ✓
+                </button>
               </div>
             ) : null}
           </div>
         ) : null}
       </div>
 
-      {annotateMode ? (
-        <section className="img-annotator-toolbar" aria-label="标注工具栏">
-          <div className="img-annotator-tools" role="group" aria-label="绘图工具">
-            {TOOL_LABELS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`btn tiny ${tool === item.id ? "primary" : ""}`}
-                aria-pressed={tool === item.id}
-                title={item.title}
-                onClick={() => setTool(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+      <section
+        className={`img-annotator-toolbar ${annotationLocked ? "is-locked" : ""}`}
+        aria-label="标注工具栏"
+        aria-disabled={annotationLocked || undefined}
+      >
+        <div className="img-annotator-tools" role="group" aria-label="绘图工具">
+          <button
+            type="button"
+            className={`btn tiny ${tool === "pan" ? "primary" : ""}`}
+            aria-pressed={tool === "pan"}
+            disabled={annotationLocked}
+            title="抓手：拖动平移，滚轮缩放，双击切换适应 / 1:1"
+            onClick={() => selectTool("pan")}
+          >
+            抓手
+          </button>
+          <span className="img-annotator-sep" aria-hidden="true" />
+          {DRAW_TOOL_GROUPS[0]!.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`btn tiny ${tool === item.id ? "primary" : ""}`}
+              aria-pressed={tool === item.id}
+              disabled={annotationLocked || busy}
+              title={item.title}
+              onClick={() => selectTool(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+          <span className="img-annotator-sep" aria-hidden="true" />
+          {DRAW_TOOL_GROUPS[1]!.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`btn tiny ${tool === item.id ? "primary" : ""}`}
+              aria-pressed={tool === item.id}
+              disabled={annotationLocked || busy}
+              title={item.title}
+              onClick={() => selectTool(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
 
+        {optionKind !== "none" ? (
           <div className="img-annotator-options">
-            {tool !== "mosaic" ? (
+            {optionKind === "stroke" || optionKind === "text" || optionKind === "redact" ? (
               <div className="img-annotator-colors" role="group" aria-label="标注颜色">
                 {ANNOTATION_COLORS.map((swatch) => (
                   <button
@@ -933,7 +1108,8 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                   />
                 ))}
               </div>
-            ) : (
+            ) : null}
+            {optionKind === "mosaic" ? (
               <label className="img-annotator-size">
                 <span>块度</span>
                 <input
@@ -946,8 +1122,8 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                   onChange={(event) => setMosaicBlock(Number(event.target.value))}
                 />
               </label>
-            )}
-            {tool === "brush" || tool === "rect" || tool === "arrow" ? (
+            ) : null}
+            {optionKind === "stroke" ? (
               <label className="img-annotator-size">
                 <span>线宽</span>
                 <input
@@ -961,7 +1137,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 />
               </label>
             ) : null}
-            {tool === "text" ? (
+            {optionKind === "text" ? (
               <label className="img-annotator-size">
                 <span>字号</span>
                 <input
@@ -975,52 +1151,68 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 />
               </label>
             ) : null}
+            {optionKind === "eraser" ? (
+              <label className="img-annotator-size">
+                <span>擦除半径</span>
+                <input
+                  type="range"
+                  min={8}
+                  max={48}
+                  step={2}
+                  aria-label="擦除半径"
+                  value={eraserWidth}
+                  onChange={(event) => setEraserWidth(Number(event.target.value))}
+                />
+              </label>
+            ) : null}
           </div>
+        ) : null}
 
-          <div className="img-annotator-ops">
-            <button
-              type="button"
-              className="btn tiny"
-              disabled={ops.length === 0 || busy}
-              title="撤销（Ctrl+Z）"
-              onClick={handleUndo}
-            >
-              撤销
-            </button>
-            <button
-              type="button"
-              className="btn tiny"
-              disabled={redoStack.length === 0 || busy}
-              title="重做（Ctrl+Y）"
-              onClick={handleRedo}
-            >
-              重做
-            </button>
-            <button
-              type="button"
-              className="btn tiny"
-              disabled={busy || !natural}
-              onClick={() => void handleCopyFlattened()}
-            >
-              复制图片
-            </button>
-            <button
-              type="button"
-              className="btn tiny primary"
-              disabled={busy || !natural}
-              onClick={() => void handleSaveAnnotation()}
-            >
-              保存标注
-            </button>
-          </div>
-        </section>
-      ) : null}
+        <div className="img-annotator-ops">
+          <span className="img-annotator-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className="btn tiny"
+            disabled={ops.length === 0 || busy || annotationLocked}
+            title="撤销（Ctrl+Z）"
+            onClick={handleUndo}
+          >
+            撤销
+          </button>
+          <button
+            type="button"
+            className="btn tiny"
+            disabled={redoStack.length === 0 || busy || annotationLocked}
+            title="重做（Ctrl+Y）"
+            onClick={handleRedo}
+          >
+            重做
+          </button>
+          <span className="img-annotator-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className="btn tiny"
+            disabled={busy || !preview}
+            onClick={() => void handleCopyFlattened()}
+          >
+            复制图片
+          </button>
+          <button
+            type="button"
+            className="btn tiny primary"
+            disabled={busy || !editableReady || annotationLocked}
+            onClick={() => void handleSaveAnnotation()}
+          >
+            保存标注
+          </button>
+        </div>
+      </section>
 
       <footer className="img-viewer-foot">
         <span>
-          {annotateMode
-            ? "按住空格临时平移 · Ctrl+Z 撤销 / Ctrl+Y 重做 · 敏感号码建议使用「遮挡」"
-            : "滚轮缩放 · 双击切换适应 / 1:1 · 点击「标注」编辑 · Esc 关闭"}
+          {annotationLocked
+            ? "标注数据异常，只读保护中 · 滚轮缩放 · 双击切换适应 / 1:1 · Esc 关闭"
+            : "抓手拖动平移 · 滚轮缩放 · 双击切换适应 / 1:1 · 按住空格临时平移 · Ctrl+Z 撤销 / Ctrl+Y 重做"}
         </span>
       </footer>
 
@@ -1068,8 +1260,9 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
           <div className="modal img-viewer-confirm" role="alertdialog" aria-label="确认还原原图">
             <h3>还原原图</h3>
             <p>
-              确定切回未标注的原图吗？今后普通图片导出将使用原图；此操作可撤销，已生效的 OCR
-              外发限制会独立保留。
+              {annotationLocked
+                ? "标注数据异常已锁定为只读成图。还原原图将解除遮挡保护并切回未遮挡的原始图片，确定继续吗？此操作仍会独立保留已生效的 OCR 外发限制。"
+                : "确定切回未标注的原图吗？今后普通图片导出将使用原图；此操作可撤销，已生效的 OCR 外发限制会独立保留。"}
             </p>
             <div className="button-row">
               <button

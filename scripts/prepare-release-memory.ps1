@@ -78,7 +78,9 @@ $packMeta = [ordered]@{
     dim = [int]$manifest.dim
     totalBytes = $totalBytes
     files = $metaFiles
-    installedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    # 随包产物固定为 0，确保相同模型在跨版本构建时 pack_meta.json 哈希确定一致，
+    # 从而让便携版自动更新能命中 5 MB 级 core 增量包而非重复下载全量模型。
+    installedAt = 0
     source = "bundled"
 }
 $metaPath = Join-Path $targetDir "pack_meta.json"

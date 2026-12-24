@@ -566,4 +566,189 @@ describe("v1.3 阶段 A：原位编辑冲突处理", () => {
     expect(second[5]).toMatchObject({ body: "我的本地修改" });
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(updated, expect.any(String), { overwrite: true }));
   });
+
+  it("冲突后「另存为新便签」继承 searchable 与 localOnly，不再写死 searchable=true", async () => {
+    const note = makeNote({
+      id: "note-inline",
+      body: "原正文",
+      color: "none",
+      localOnly: true,
+      searchable: false,
+      version: 1,
+    });
+    const latest = makeNote({ id: "note-inline", body: "其他窗口的最新正文", version: 4 });
+    const savedDrafts = new Map<string, ReturnType<typeof makeDraft>>();
+    const mocks = {
+      getNote: vi.fn().mockResolvedValue(latest),
+      saveDraft: vi.fn(async (_op: string, input: { ownerKey: string; body: string; contextJson: string }) => {
+        const drafted = makeDraft({
+          id: "edit-draft",
+          ownerKey: input.ownerKey,
+          body: input.body,
+          contextJson: input.contextJson,
+          version: (savedDrafts.get(input.ownerKey)?.version ?? 0) + 1,
+        });
+        savedDrafts.set(input.ownerKey, drafted);
+        return drafted;
+      }),
+      deleteDraft: vi.fn().mockResolvedValue(undefined),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      readAttachmentPreview: vi.fn().mockResolvedValue({ mimeType: "image/png", dataUrl: "", relPath: "" }),
+      commitDraftToNoteUpdate: vi.fn().mockRejectedValueOnce(
+        new IpcError({
+          code: "VERSION_CONFLICT",
+          message: "对象已被其他操作修改，当前版本为 4",
+          currentVersion: 4,
+          details: null,
+        }),
+      ),
+      commitDraftToNote: vi.fn().mockResolvedValue(makeNote({ id: "note-copy" })),
+      createNote: vi.fn().mockResolvedValue(makeNote({ id: "note-copy-2" })),
+      deleteNote: vi.fn(),
+      getDraft: vi.fn(async (key: string) => savedDrafts.get(key) ?? null),
+      captureRegion: vi.fn().mockResolvedValue(null),
+      dockReportActivity: vi.fn().mockResolvedValue({}),
+    };
+    installApi(mocks);
+    const user = userEvent.setup();
+    render(
+      <InlineNoteEditor
+        note={note}
+        colors={defaultColorConfig().colors}
+        colorDisplay="dot"
+        onClose={() => undefined}
+        onChanged={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    const editor = (await screen.findByLabelText("编辑便签正文")) as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: "我的本地修改" } });
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("button", { name: "另存为新便签" }));
+    await waitFor(() => expect(mocks.commitDraftToNote).toHaveBeenCalledTimes(1));
+    expect(mocks.commitDraftToNote.mock.calls[0]?.[3]).toMatchObject({
+      body: "我的本地修改",
+      localOnly: true,
+      searchable: false,
+    });
+    expect(mocks.createNote).not.toHaveBeenCalled();
+  });
+
+  it("提交保存前先刷盘未插入的 OCR 校对修订；失败时阻断提交并保留本地修订", async () => {
+    const note = makeNote({ id: "note-ocr", body: "原正文", color: "none", version: 1 });
+    const attachment = makeAttachment({
+      id: "att-note",
+      noteId: "note-ocr",
+      draftId: null,
+      ocrStatus: "done",
+      ocrRaw: "原始识别",
+      ocrEdited: null,
+      relPath: "shot.png",
+    });
+    const savedDrafts = new Map<string, ReturnType<typeof makeDraft>>();
+    const updateOcrText = vi.fn().mockResolvedValue({
+      applied: true,
+      reason: null,
+      attachment: { ...attachment, version: 2, ocrEdited: "修订后的 OCR 内容" },
+    });
+    const mocks = {
+      getNote: vi.fn(),
+      saveDraft: vi.fn(async (_op: string, input: { ownerKey: string; body: string; contextJson: string }) => {
+        const drafted = makeDraft({
+          id: "edit-draft",
+          ownerKey: input.ownerKey,
+          body: input.body,
+          contextJson: input.contextJson,
+          version: (savedDrafts.get(input.ownerKey)?.version ?? 0) + 1,
+        });
+        savedDrafts.set(input.ownerKey, drafted);
+        return drafted;
+      }),
+      deleteDraft: vi.fn().mockResolvedValue(undefined),
+      listAttachments: vi.fn().mockResolvedValue([attachment]),
+      readAttachmentPreview: vi.fn().mockResolvedValue({ mimeType: "image/png", dataUrl: "data:image/png;base64,QUJD", relPath: "shot.png" }),
+      updateOcrText,
+      commitDraftToNoteUpdate: vi.fn().mockResolvedValue(makeNote({ id: "note-ocr", body: "新正文", version: 2 })),
+      createNote: vi.fn(),
+      deleteNote: vi.fn(),
+      getDraft: vi.fn(async (key: string) => savedDrafts.get(key) ?? null),
+      captureRegion: vi.fn().mockResolvedValue(null),
+      dockReportActivity: vi.fn().mockResolvedValue({}),
+    };
+    installApi(mocks);
+    const onSaved = vi.fn();
+    const user = userEvent.setup();
+    const first = render(
+      <InlineNoteEditor
+        note={note}
+        colors={defaultColorConfig().colors}
+        colorDisplay="dot"
+        onClose={() => undefined}
+        onChanged={() => undefined}
+        onSaved={onSaved}
+      />,
+    );
+    const editor = (await screen.findByLabelText("编辑便签正文")) as HTMLTextAreaElement;
+    await user.click(await screen.findByRole("button", { name: "提取文字" }));
+    const ocrBox = (await screen.findByLabelText(/识别文字校对/)) as HTMLTextAreaElement;
+    fireEvent.change(ocrBox, { target: { value: "修订后的 OCR 内容" } });
+    fireEvent.change(editor, { target: { value: "新正文" } });
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(updateOcrText).toHaveBeenCalledWith(
+        expect.any(String),
+        "att-note",
+        1,
+        "修订后的 OCR 内容",
+      ),
+    );
+    await waitFor(() => expect(mocks.commitDraftToNoteUpdate).toHaveBeenCalled());
+    expect(updateOcrText.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.commitDraftToNoteUpdate.mock.invocationCallOrder[0]!,
+    );
+    expect(onSaved).toHaveBeenCalled();
+    first.unmount();
+
+    // 落盘失败：阻断提交、保留本地 OCR 修订并原地提示。
+    const failingUpdate = vi.fn().mockRejectedValue(new Error("磁盘只读"));
+    const failing = {
+      ...mocks,
+      saveDraft: vi.fn(async (_op: string, input: { ownerKey: string; body: string; contextJson: string }) =>
+        makeDraft({
+          id: "edit-draft-fail",
+          ownerKey: input.ownerKey,
+          body: input.body,
+          contextJson: input.contextJson,
+          version: 1,
+        }),
+      ),
+      commitDraftToNoteUpdate: vi.fn().mockResolvedValue(makeNote({ id: "note-ocr", version: 2 })),
+      updateOcrText: failingUpdate,
+      readAttachmentPreview: vi.fn().mockResolvedValue({ mimeType: "image/png", dataUrl: "data:image/png;base64,QUJD", relPath: "shot.png" }),
+    };
+    installApi(failing);
+    render(
+      <InlineNoteEditor
+        note={note}
+        colors={defaultColorConfig().colors}
+        colorDisplay="dot"
+        onClose={() => undefined}
+        onChanged={() => undefined}
+        onSaved={() => undefined}
+      />,
+    );
+    const editor2 = (await screen.findByLabelText("编辑便签正文")) as HTMLTextAreaElement;
+    await user.click(await screen.findByRole("button", { name: "提取文字" }));
+    const ocrBox2 = (await screen.findByLabelText(/识别文字校对/)) as HTMLTextAreaElement;
+    fireEvent.change(ocrBox2, { target: { value: "失败保留的修订" } });
+    fireEvent.change(editor2, { target: { value: "新正文" } });
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert").map((element) => element.textContent ?? "");
+      expect(alerts.some((text) => text.includes("OCR 校对文字保存失败"))).toBe(true);
+    });
+    expect(ocrBox2.value).toBe("失败保留的修订");
+    expect(failing.commitDraftToNoteUpdate).not.toHaveBeenCalled();
+  });
 });

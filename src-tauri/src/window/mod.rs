@@ -643,10 +643,24 @@ pub const MANUAL_ACTIVATE_GRACE_MS: i64 = 600;
 /// 等待前端写草稿确认的最长时间；超时后允许重新请求，绝不无确认强行收边。
 pub const COLLAPSE_ACK_TIMEOUT_MS: i64 = 5000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CollapseTarget {
+    Dock,
+    QuickBar,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingCollapse {
     id: u64,
     requested_at: i64,
+    /// 本次请求需要刷盘确认的目标窗口；任一目标失败只阻断自身，不影响另一窗口。
+    targets: Vec<CollapseTarget>,
+}
+
+impl PendingCollapse {
+    fn has_target(&self, target: CollapseTarget) -> bool {
+        self.targets.contains(&target)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -720,6 +734,28 @@ impl DockRuntime {
         self.activation_pending_since = None;
         self.suppress_retry = false;
         self.pending_collapse.take().map(|pending| pending.id)
+    }
+
+    fn pending_has_target(&self, id: u64, target: CollapseTarget) -> bool {
+        self.pending_collapse
+            .as_ref()
+            .map(|pending| pending.id == id && pending.has_target(target))
+            .unwrap_or(false)
+    }
+
+    /// 结算某一目标的确认；仅当所有目标都已结算时移除 pending 请求，返回是否找到匹配。
+    fn settle_target(&mut self, id: u64, target: CollapseTarget) -> bool {
+        let Some(pending) = self.pending_collapse.as_mut() else {
+            return false;
+        };
+        if pending.id != id || !pending.has_target(target) {
+            return false;
+        }
+        pending.targets.retain(|item| *item != target);
+        if pending.targets.is_empty() {
+            self.pending_collapse = None;
+        }
+        true
     }
 
     fn note_leave_observed(&mut self, now: i64) {
@@ -833,7 +869,9 @@ pub fn dock_on_foreground_gained(app: &AppHandle) {
         runtime.on_foreground_gained()
     };
     if let Some(request_id) = cancelled {
-        let _ = app.emit("dock:collapse-cancelled", CollapseEventPayload { request_id });
+        let payload = CollapseEventPayload { request_id };
+        let _ = app.emit("dock:collapse-cancelled", payload.clone());
+        let _ = app.emit("quickbar:collapse-cancelled", payload);
     }
 }
 
@@ -860,7 +898,22 @@ pub fn dock_guard_on_show(_interacted: bool) {
 
 fn dock_guard_on_collapse() {
     let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // 同一请求若还包含快捷浮窗目标，主面板收边后保留该目标等待快捷浮窗确认。
+    let preserved = runtime.pending_collapse.take().and_then(|pending| {
+        let mut remaining = pending.targets.clone();
+        remaining.retain(|target| *target == CollapseTarget::QuickBar);
+        if remaining.is_empty() {
+            None
+        } else {
+            Some(PendingCollapse {
+                id: pending.id,
+                requested_at: pending.requested_at,
+                targets: remaining,
+            })
+        }
+    });
     runtime.reset_tracking();
+    runtime.pending_collapse = preserved;
     // 只释放主面板自己的临时操作；快捷浮窗/独立便签窗的操作令牌继续各自有效。
     runtime.forget_window("main-dock");
     *handle_gesture().lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
@@ -1015,16 +1068,35 @@ fn evaluate_auto_collapse(
     runtime.pending_collapse = Some(PendingCollapse {
         id: request_id,
         requested_at: now,
+        targets: Vec::new(),
     });
     AutoCollapseOutcome::Request(request_id)
 }
 
-/// 后台空闲看门狗与失焦复核调用：满足条件时先请求前端确认草稿落盘，再执行收边。
+/// 根据两个窗口实际展开/可见状态得出本次自动收起目标；主面板收起或隐藏时快捷浮窗仍可独立判定。
+fn collapse_targets_for_windows(dock_active: bool, quick_active: bool) -> Vec<CollapseTarget> {
+    let mut targets = Vec::new();
+    if dock_active {
+        targets.push(CollapseTarget::Dock);
+    }
+    if quick_active {
+        targets.push(CollapseTarget::QuickBar);
+    }
+    targets
+}
+
+/// 后台空闲看门狗与失焦复核调用：主面板与快捷浮窗独立判定，满足条件时先请求前端确认草稿落盘，再执行收起。
 pub fn maybe_auto_collapse_dock(app: &AppHandle) -> bool {
-    let Some(window) = app.get_webview_window("main-dock") else {
-        return false;
-    };
-    if !window.is_visible().unwrap_or(false) || window_is_collapsed(&window) {
+    let dock_active = app
+        .get_webview_window("main-dock")
+        .map(|window| window.is_visible().unwrap_or(false) && !window_is_collapsed(&window))
+        .unwrap_or(false);
+    let quick_active = app
+        .get_webview_window("quick-bar")
+        .map(|window| window.is_visible().unwrap_or(false))
+        .unwrap_or(false);
+    let active_targets = collapse_targets_for_windows(dock_active, quick_active);
+    if active_targets.is_empty() {
         return false;
     }
     let Some(state) = app.try_state::<Arc<AppState>>() else {
@@ -1041,11 +1113,29 @@ pub fn maybe_auto_collapse_dock(app: &AppHandle) -> bool {
     match outcome {
         AutoCollapseOutcome::Idle => false,
         AutoCollapseOutcome::Cancelled(request_id) => {
-            let _ = app.emit("dock:collapse-cancelled", CollapseEventPayload { request_id });
+            let payload = CollapseEventPayload { request_id };
+            let _ = app.emit("dock:collapse-cancelled", payload.clone());
+            let _ = app.emit("quickbar:collapse-cancelled", payload);
             false
         }
         AutoCollapseOutcome::Request(request_id) => {
-            let _ = app.emit("dock:collapse-prepare", CollapseEventPayload { request_id });
+            let targets = active_targets;
+            {
+                let mut runtime =
+                    dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(pending) = runtime.pending_collapse.as_mut() {
+                    if pending.id == request_id {
+                        pending.targets = targets.clone();
+                    }
+                }
+            }
+            let payload = CollapseEventPayload { request_id };
+            if targets.contains(&CollapseTarget::Dock) {
+                let _ = app.emit("dock:collapse-prepare", payload.clone());
+            }
+            if targets.contains(&CollapseTarget::QuickBar) {
+                let _ = app.emit("quickbar:collapse-prepare", payload);
+            }
             false
         }
     }
@@ -1058,13 +1148,8 @@ pub fn dock_collapse_ack(app: &AppHandle, request_id: u64, ok: bool) -> Result<b
     };
     if !ok {
         let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if runtime
-            .pending_collapse
-            .as_ref()
-            .map(|pending| pending.id == request_id)
-            .unwrap_or(false)
-        {
-            runtime.pending_collapse = None;
+        if runtime.pending_has_target(request_id, CollapseTarget::Dock) {
+            runtime.settle_target(request_id, CollapseTarget::Dock);
             runtime.suppress_retry = true;
         }
         return Ok(false);
@@ -1078,19 +1163,17 @@ pub fn dock_collapse_ack(app: &AppHandle, request_id: u64, ok: bool) -> Result<b
     let collapsed = window_is_collapsed(&window);
     let proceed = {
         let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let matches = runtime
-            .pending_collapse
-            .as_ref()
-            .map(|pending| pending.id == request_id)
-            .unwrap_or(false);
-        if !matches {
+        if !runtime.pending_has_target(request_id, CollapseTarget::Dock) {
             return Ok(false);
         }
-        runtime.pending_collapse = None;
+        runtime.settle_target(request_id, CollapseTarget::Dock);
+        let others_pending = runtime.pending_collapse.is_some();
         let still_left = !focused && !runtime.has_defers();
         if !still_left || !mode_allows || !visible || collapsed {
-            runtime.pending_away_since = None;
-            runtime.away_since = None;
+            if !others_pending {
+                runtime.pending_away_since = None;
+                runtime.away_since = None;
+            }
             false
         } else {
             runtime.activation_pending_since = None;
@@ -1105,6 +1188,52 @@ pub fn dock_collapse_ack(app: &AppHandle, request_id: u64, ok: bool) -> Result<b
         Ok(()) => Ok(true),
         Err(error) => Err(error),
     }
+}
+
+/// 快捷浮窗刷盘确认：失败暂停重试并保留窗口；成功且确认仍未回到星便签时隐藏并持久化几何。
+pub fn quick_bar_collapse_ack(app: &AppHandle, request_id: u64, ok: bool) -> Result<bool> {
+    if !ok {
+        let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if runtime.pending_has_target(request_id, CollapseTarget::QuickBar) {
+            runtime.settle_target(request_id, CollapseTarget::QuickBar);
+            runtime.suppress_retry = true;
+        }
+        return Ok(false);
+    }
+    let Some(window) = app.get_webview_window("quick-bar") else {
+        return Ok(false);
+    };
+    let focused = app_has_focused_window(app);
+    let mode_allows = app
+        .try_state::<Arc<AppState>>()
+        .map(|state| !matches!(idle_collapse_mode(&state.db), IdleCollapseMode::Manual))
+        .unwrap_or(false);
+    let visible = window.is_visible().unwrap_or(false);
+    let proceed = {
+        let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !runtime.pending_has_target(request_id, CollapseTarget::QuickBar) {
+            return Ok(false);
+        }
+        runtime.settle_target(request_id, CollapseTarget::QuickBar);
+        let others_pending = runtime.pending_collapse.is_some();
+        let still_left = !focused && !runtime.has_defers();
+        if !still_left || !mode_allows || !visible {
+            if !others_pending {
+                runtime.pending_away_since = None;
+                runtime.away_since = None;
+            }
+            false
+        } else {
+            runtime.activation_pending_since = None;
+            true
+        }
+    };
+    if !proceed {
+        let _ = app.emit("quickbar:collapse-cancelled", CollapseEventPayload { request_id });
+        return Ok(false);
+    }
+    hide_quick_bar(app)?;
+    Ok(true)
 }
 
 fn current_monitor_info(window: &WebviewWindow) -> Result<(String, WorkArea)> {
@@ -2507,7 +2636,24 @@ pub fn hide_quick_bar(app: &AppHandle) -> Result<()> {
         window
             .hide()
             .map_err(|error| ApiError::internal(format!("隐藏快捷输入窗口失败：{error}")))?;
+        let _ = app.emit("quickbar:visibility", false);
     }
+    Ok(())
+}
+
+/// 托盘「新建便签」与托盘截图成功后使用：始终展示并聚焦快捷浮窗（已打开时置前，不误切关闭）。
+pub fn show_quick_bar(app: &AppHandle) -> Result<()> {
+    let window = ensure_quick_bar(app)?;
+    if !window.is_visible().unwrap_or(false) {
+        restore_quick_bar_geometry(app, &window)?;
+    }
+    window
+        .show()
+        .map_err(|error| ApiError::internal(format!("显示快捷输入窗口失败：{error}")))?;
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_focus();
+    let _ = app.emit("quickbar:visibility", true);
+    let _ = app.emit("quickbar:focus-input", ());
     Ok(())
 }
 
@@ -2904,14 +3050,14 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let show_main = MenuItem::with_id(app, "tray-show-main", "展开并聚焦主面板", true, None::<&str>)?;
-    let quick_bar = MenuItem::with_id(app, "tray-quick-bar", "快捷输入", true, None::<&str>)?;
-    let restore = MenuItem::with_id(app, "tray-restore", "恢复窗口到主屏", true, None::<&str>)?;
+    let new_note = MenuItem::with_id(app, "tray-new-note", "新建便签", true, None::<&str>)?;
+    let capture = MenuItem::with_id(app, "tray-capture", "截图", true, None::<&str>)?;
+    let show_main = MenuItem::with_id(app, "tray-show-main", "打开主面板", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "tray-quit", "退出星便签", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&show_main, &quick_bar, &restore, &separator, &quit],
+        &[&new_note, &capture, &show_main, &separator, &quit],
     )?;
 
     let mut builder = TrayIconBuilder::with_id("stellajot-tray")
@@ -2919,19 +3065,25 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray-new-note" => {
+                // 始终唤起并聚焦快捷浮窗（已打开时不误切关闭）。
+                let _ = show_quick_bar(app);
+            }
+            "tray-capture" => {
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    capture_from_tray(&handle);
+                });
+            }
             "tray-show-main" => {
                 let _ = show_main_dock(app);
             }
-            "tray-quick-bar" => {
-                let _ = toggle_quick_bar(app);
-            }
-            "tray-restore" => {
-                let _ = restore_windows_to_primary(app);
-            }
             "tray-quit" => {
+                // 退出前显式锁定私密会话、停止 OCR 子进程并置位 shutdown。
                 if let Some(state) = app.try_state::<Arc<AppState>>() {
-                    state.shutdown.store(true, Ordering::SeqCst);
-                    state.ocr.shutdown();
+                    if shutdown_for_tray_quit(state.inner().as_ref()) {
+                        let _ = app.emit("vault:locked", ());
+                    }
                 }
                 app.exit(0);
             }
@@ -2962,6 +3114,110 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     }
     builder.build(app)?;
     Ok(())
+}
+
+/// 托盘退出：显式锁定并清零私密会话、置位 shutdown、停止记忆与 OCR 子进程。返回是否清空了会话。
+pub fn shutdown_for_tray_quit(state: &AppState) -> bool {
+    state.shutdown.store(true, Ordering::SeqCst);
+    let locked = state.vault.lock();
+    state.memory.shutdown();
+    state.ocr.shutdown();
+    locked
+}
+
+/// 托盘「截图」冷启动直写草稿辅助：若快捷浮窗尚未创建，直接落盘到当日快捷草稿并触发 OCR，
+/// 避免 WebView 首次挂载前错过 `quickbar:screenshot` 事件。
+#[cfg(windows)]
+fn persist_tray_screenshot_to_quick_draft(
+    state: &AppState,
+    file_name: &str,
+    data_url: &str,
+) -> Result<()> {
+    let today = state
+        .db
+        .query_today_view(None, None, None, None)
+        .map(|view| view.today)
+        .unwrap_or_else(|_| {
+            crate::util::local_date(now_ms(), chrono_tz::Asia::Shanghai)
+        });
+    let owner_key = format!("new:quick:{today}");
+    let draft = match state.db.get_draft(&owner_key)? {
+        Some(existing) => existing,
+        None => state.db.save_draft(
+            &format!("tray-draft-{}", uuid::Uuid::new_v4()),
+            crate::storage::models::SaveDraftInput {
+                owner_key,
+                body: String::new(),
+                context_json: serde_json::json!({ "day": today }).to_string(),
+                local_only: false,
+                base_version: None,
+            },
+        )?,
+    };
+    let store = crate::storage::attachments::AttachmentStore::new(state.db.data_dir())?;
+    let attachment = store.add_from_base64(
+        &state.db,
+        &format!("tray-shot-{}", uuid::Uuid::new_v4()),
+        crate::storage::models::AttachmentOwnerInput {
+            draft_id: Some(draft.id),
+            note_id: None,
+        },
+        file_name,
+        data_url,
+    )?;
+    if attachment.ocr_status == "queued" {
+        state.kick_ocr();
+    }
+    Ok(())
+}
+
+/// 托盘「截图」后台流程：静默框选 → 成功才展示快捷浮窗并把截图写入草稿；取消绝不弹空白窗。
+fn capture_from_tray(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        match crate::commands::capture_region_from_tray(app) {
+            Ok(Some(data_url)) => {
+                let file_name = format!("screenshot-{}.png", now_ms());
+                let existed = app.get_webview_window("quick-bar").is_some();
+                if !existed {
+                    if let Some(state) = app.try_state::<Arc<AppState>>() {
+                        if let Err(error) = persist_tray_screenshot_to_quick_draft(
+                            state.inner().as_ref(),
+                            &file_name,
+                            &data_url,
+                        ) {
+                            eprintln!("[stellajot] 托盘截图写入冷启动草稿失败：{error}");
+                        }
+                    }
+                }
+                if let Err(error) = show_quick_bar(app) {
+                    eprintln!("[stellajot] 托盘截图后展示快捷窗失败：{error}");
+                    return;
+                }
+                if existed {
+                    let payload = serde_json::json!({
+                        "dataUrl": data_url,
+                        "name": file_name,
+                    });
+                    let _ = app.emit("quickbar:screenshot", payload);
+                }
+            }
+            Ok(None) => {
+                // 用户取消框选：保持操作前窗口状态，不弹出空白快捷窗。
+            }
+            Err(error) => {
+                eprintln!("[stellajot] 托盘截图失败：{error}");
+                let _ = app.emit(
+                    "quickbar:screenshot-error",
+                    serde_json::json!({ "message": error.to_string() }),
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+    }
 }
 
 // ---------------------------------------------------------------- 单元测试
@@ -3648,5 +3904,109 @@ mod tests {
         assert!(snapshot.paused());
         assert!(snapshot.composing);
         assert!(!snapshot.dragging && !snapshot.blocking);
+    }
+
+    #[test]
+    fn quick_bar_auto_collapse_is_independent_when_dock_collapsed_or_hidden() {
+        // 主面板已收起/隐藏时，只要快捷浮窗可见仍独立判定自动收起。
+        assert_eq!(
+            collapse_targets_for_windows(false, true),
+            vec![CollapseTarget::QuickBar]
+        );
+        assert!(collapse_targets_for_windows(false, false).is_empty());
+        assert_eq!(
+            collapse_targets_for_windows(true, true),
+            vec![CollapseTarget::Dock, CollapseTarget::QuickBar]
+        );
+
+        let mut runtime = DockRuntime::default();
+        runtime.note_leave_observed(1_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 1_060, false, false),
+            AutoCollapseOutcome::Request(1)
+        );
+        runtime.pending_collapse.as_mut().unwrap().targets =
+            collapse_targets_for_windows(false, true);
+        assert!(runtime.pending_has_target(1, CollapseTarget::QuickBar));
+        assert!(!runtime.pending_has_target(1, CollapseTarget::Dock));
+        // 请求未确认前不重复请求；确认成功后请求结束。
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 1_080, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        assert!(runtime.settle_target(1, CollapseTarget::QuickBar));
+        assert_eq!(runtime.pending_collapse, None);
+
+        // 失败时只结算快捷窗目标并暂停重试，窗口保留。
+        runtime.note_leave_observed(2_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 2_060, false, false),
+            AutoCollapseOutcome::Request(2)
+        );
+        runtime.pending_collapse.as_mut().unwrap().targets =
+            collapse_targets_for_windows(false, true);
+        assert!(runtime.settle_target(2, CollapseTarget::QuickBar));
+        runtime.suppress_retry = true;
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 3_000, false, false),
+            AutoCollapseOutcome::Idle
+        );
+    }
+
+    #[test]
+    fn switching_to_another_stella_window_cancels_pending_quick_bar_collapse() {
+        let mut runtime = DockRuntime::default();
+        runtime.note_leave_observed(1_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 1_060, false, false),
+            AutoCollapseOutcome::Request(1)
+        );
+        runtime.pending_collapse.as_mut().unwrap().targets =
+            collapse_targets_for_windows(false, true);
+        // 切到星便签任一窗口（主面板/便签窗/原图预览/快捷窗获得焦点）都取消离开计时与请求。
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 1_080, true, false),
+            AutoCollapseOutcome::Cancelled(1)
+        );
+        assert_eq!(runtime.pending_collapse, None);
+        assert_eq!(runtime.away_since, None);
+
+        // 同一请求同时覆盖主面板与快捷窗时，主面板确认后仍保留快捷窗目标等待其刷盘确认。
+        runtime.note_leave_observed(5_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 5_060, false, false),
+            AutoCollapseOutcome::Request(2)
+        );
+        runtime.pending_collapse.as_mut().unwrap().targets =
+            collapse_targets_for_windows(true, true);
+        assert!(runtime.settle_target(2, CollapseTarget::Dock));
+        assert!(runtime.pending_has_target(2, CollapseTarget::QuickBar));
+        assert!(runtime.settle_target(2, CollapseTarget::QuickBar));
+        assert_eq!(runtime.pending_collapse, None);
+    }
+
+    #[test]
+    fn tray_quit_locks_vault_clears_session_and_marks_shutdown() {
+        let dir = tempdir().unwrap();
+        let state = AppState::initialize_with_memory_pack(
+            dir.path().to_path_buf(),
+            dir.path().join("missing-ocr.exe"),
+            None,
+            None,
+        )
+        .unwrap();
+        let passphrase = "Correct-Horse-Battery-Staple-42";
+        state
+            .vault
+            .init_vault(&state.db, passphrase, Some(3))
+            .unwrap();
+        state.vault.unlock(&state.db, passphrase, false).unwrap();
+        assert!(state.vault.is_unlocked());
+        assert!(!state.shutdown.load(Ordering::SeqCst));
+        let locked = shutdown_for_tray_quit(&state);
+        assert!(locked);
+        assert!(state.shutdown.load(Ordering::SeqCst));
+        assert!(!state.vault.is_unlocked());
+        assert!(!shutdown_for_tray_quit(&state));
     }
 }

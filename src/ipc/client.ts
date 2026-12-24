@@ -43,6 +43,7 @@ import type {
   NoteHandoffAckPayload,
   NoteHandoffPayload,
   NotePatch,
+  QuickBarScreenshotPayload,
   RelatedRecord,
   RelatedRecordsResponse,
   OcrApplyOutcome,
@@ -71,6 +72,7 @@ import type {
   TrashEntry,
   TrashKind,
   UndoResult,
+  UpdaterStatus,
   WindowState,
 } from "./types";
 
@@ -135,6 +137,8 @@ const tauriApi = {
   dockDeferEnd: (token: string) => call<void>("dock_defer_end",{token}),
   dockCollapseAck: (requestId: number, ok: boolean) =>
     call<boolean>("dock_collapse_ack",{requestId,ok}),
+  quickBarCollapseAck: (requestId: number, ok: boolean) =>
+    call<boolean>("quick_bar_collapse_ack",{requestId,ok}),
   ocrScratch: (base64Data:string) => call<string>("ocr_scratch",{base64Data}),
   dataLocation: () => call<string>("data_location"),
   bootstrap: () => call<Bootstrap>("get_bootstrap"),
@@ -630,6 +634,13 @@ const tauriApi = {
     call<PrivateAttachmentPreview>("vault_read_attachment_preview", { attachmentId }),
   vaultDeleteAttachment: (attachmentId: string) =>
     call<boolean>("vault_delete_attachment", { attachmentId }),
+
+  // v0.2.2：GitHub Releases 便携版自动更新
+  updaterGetStatus: () => call<UpdaterStatus>("updater_get_status"),
+  updaterCheck: () => call<UpdaterStatus>("updater_check"),
+  updaterDownload: () => call<UpdaterStatus>("updater_download"),
+  updaterCancelDownload: () => call<UpdaterStatus>("updater_cancel_download"),
+  updaterApplyAndRestart: () => call<UpdaterStatus>("updater_apply_and_restart"),
 };
 
 export type StellaJotApi = typeof tauriApi;
@@ -704,6 +715,18 @@ export const events = {
     activeSubscriber<DockCollapseRequest>("dock:collapse-prepare", handler),
   onDockCollapseCancelled: (handler: EventHandler<DockCollapseRequest>) =>
     activeSubscriber<DockCollapseRequest>("dock:collapse-cancelled", handler),
+  onQuickBarCollapsePrepare: (handler: EventHandler<DockCollapseRequest>) =>
+    activeSubscriber<DockCollapseRequest>("quickbar:collapse-prepare", handler),
+  onQuickBarCollapseCancelled: (handler: EventHandler<DockCollapseRequest>) =>
+    activeSubscriber<DockCollapseRequest>("quickbar:collapse-cancelled", handler),
+  onQuickBarVisibility: (handler: EventHandler<boolean>) =>
+    activeSubscriber<boolean>("quickbar:visibility", handler),
+  onQuickBarFocusInput: (handler: EventHandler<unknown>) =>
+    activeSubscriber<unknown>("quickbar:focus-input", handler),
+  onQuickBarScreenshot: (handler: EventHandler<QuickBarScreenshotPayload>) =>
+    activeSubscriber<QuickBarScreenshotPayload>("quickbar:screenshot", handler),
+  onQuickBarScreenshotError: (handler: EventHandler<{ message: string }>) =>
+    activeSubscriber<{ message: string }>("quickbar:screenshot-error", handler),
   onImagePreviewOpen: (handler: EventHandler<string>) =>
     activeSubscriber<string>("image-preview:open", handler),
   onNoteHandoff: (handler: EventHandler<NoteHandoffPayload>) =>
@@ -714,4 +737,6 @@ export const events = {
     activeSubscriber<unknown>("vault:locked", handler),
   onExternalDbChanged: (handler: EventHandler<ExternalContentRevision>) =>
     activeSubscriber<ExternalContentRevision>("external:db-changed", handler),
+  onUpdaterStatus: (handler: EventHandler<UpdaterStatus>) =>
+    activeSubscriber<UpdaterStatus>("updater:status", handler),
 };

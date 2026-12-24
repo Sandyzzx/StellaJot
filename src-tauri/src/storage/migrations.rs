@@ -68,6 +68,9 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("mcp.consent_acked_at", "0"),
     // v0.2 P4：独立私密空间空闲自动锁定（分钟，默认 3，可选 1 / 3 / 10）
     ("vault.idle_timeout_min", "3"),
+    // v0.2.2：GitHub Releases 便携版自动更新（启动安静检查默认关闭；镜像前缀仅允许 https://）
+    ("updater.auto_check", "false"),
+    ("updater.mirror_prefix", "\"\""),
 ];
 
 pub const MAIN_TABLES: &[&str] = &[

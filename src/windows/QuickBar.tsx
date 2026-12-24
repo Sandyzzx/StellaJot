@@ -1,5 +1,8 @@
 import {Icon} from "../components/Tools";
-import { ComposerAttachments } from "../components/ComposerAttachments";
+import {
+  ComposerAttachments,
+  type ComposerAttachmentsHandle,
+} from "../components/ComposerAttachments";
 import { ColorPicker } from "../components/ColorPicker";
 import { PrivateVaultModal } from "../components/PrivateVaultModal";
 import { ReminderPicker, type ReminderPickerValue } from "../components/ReminderPicker";
@@ -253,6 +256,7 @@ export function QuickBar({
   const localOnlyRef = useRef(false);
   localOnlyRef.current = localOnly;
   const [attachments, setAttachments] = useState<DraftAttachmentView[]>([]);
+  const [ocrExpanded, setOcrExpanded] = useState(false);
   const [parse, setParse] = useState<ParseResult | null>(null);
   const [, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
@@ -265,6 +269,7 @@ export function QuickBar({
   const { toast, show, dismiss } = useToast(4000);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<ComposerAttachmentsHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const screenRef = useRef<HTMLDivElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -382,11 +387,16 @@ export function QuickBar({
       }
     }
     if (!Number.isFinite(measured) || measured <= 0) return;
-    const next = computeQuickBarHeight(measured);
+    // 展开「提取文字」时自动伸展限幅：min(720px, floor(工作区高度 * 0.75))；
+    // 普通内容仍按 900px 上限，手动拉伸上限亦由后端保留 900px 不降级。
+    const workHeight =
+      (typeof window !== "undefined" && window.screen?.availHeight) || 1080;
+    const autoMax = ocrExpanded ? Math.min(720, Math.floor(workHeight * 0.75)) : QUICK_BAR_MAX_HEIGHT;
+    const next = Math.min(computeQuickBarHeight(measured), autoMax);
     if (Math.abs(next - lastQuickBarHeightRef.current) < 1) return;
     lastQuickBarHeightRef.current = next;
     void api.resizeQuickBar(next).catch(() => undefined);
-  }, [embedded]);
+  }, [embedded, ocrExpanded]);
 
   useEffect(() => {
     if (embedded) return undefined;
@@ -593,6 +603,31 @@ export function QuickBar({
 
   const flushRef = useRef(flushDraftNow);
   flushRef.current = flushDraftNow;
+
+  // 刷盘正文草稿 + 未插入的 OCR 校对修订；任一失败返回 false 以阻断隐藏或提交。
+  const flushAllDrafts = useCallback(async (): Promise<boolean> => {
+    clearTimers();
+    try {
+      await persistDraft(false);
+    } catch {
+      draftFailedRef.current = true;
+    }
+    const draftOk = !draftFailedRef.current;
+    let ocrOk = true;
+    if (composerRef.current) {
+      try {
+        ocrOk = await composerRef.current.flushPendingOcrEdits();
+      } catch {
+        ocrOk = false;
+      }
+    }
+    if (!ocrOk) {
+      setError("OCR 校对文字保存失败，已保留本地修改，请重试");
+    }
+    return draftOk && ocrOk;
+  }, [clearTimers, persistDraft]);
+  const flushAllRef = useRef(flushAllDrafts);
+  flushAllRef.current = flushAllDrafts;
 
   const ensureDraft = useCallback((): Promise<Draft> => {
     return runDraftWrite(async () => {
@@ -886,6 +921,13 @@ export function QuickBar({
     async (nextDay: string) => {
       if (!nextDay || nextDay === entryDayRef.current) return;
       clearTimers();
+      if (composerRef.current) {
+        const ocrOk = await composerRef.current.flushPendingOcrEdits();
+        if (!ocrOk) {
+          setError("OCR 校对文字保存失败，已保留本地修改，请稍后重试");
+          return;
+        }
+      }
       await flushRef.current().catch(() => undefined);
       await saveChainRef.current.catch(() => undefined);
       resetComposerState(nextDay);
@@ -1000,9 +1042,7 @@ export function QuickBar({
       });
       const task = (async () => {
         try {
-          clearTimers();
-          await persistDraft(false);
-          return !draftFailedRef.current;
+          return await flushAllRef.current();
         } catch {
           return false;
         }
@@ -1018,7 +1058,55 @@ export function QuickBar({
     };
     window.addEventListener("stellajot:flush", onFlush);
     return () => window.removeEventListener("stellajot:flush", onFlush);
-  }, [clearTimers, persistDraft]);
+  }, []);
+
+  // 快捷浮窗专属事件：自动收起确认（先刷盘正文与 OCR 修订再 ack）、托盘截图写入草稿与聚焦正文。
+  useEffect(() => {
+    if (embedded) return undefined;
+    let alive = true;
+    const unlisteners: Array<() => void> = [];
+    const register = (promise: Promise<() => void>) => {
+      void promise
+        .then((fn) => {
+          if (alive) unlisteners.push(fn);
+          else fn();
+        })
+        .catch(() => undefined);
+    };
+    register(
+      events.onQuickBarCollapsePrepare((request) => {
+        void flushAllRef.current().then((ok) => {
+          if (!alive) return;
+          void api.quickBarCollapseAck(request.requestId, ok).catch(() => undefined);
+        });
+      }),
+    );
+    register(
+      events.onQuickBarScreenshot((payload) => {
+        if (!alive || !payload || typeof payload.dataUrl !== "string") return;
+        void uploadDataUrlRef.current(
+          payload.dataUrl,
+          payload.name || `screenshot-${Date.now()}.png`,
+        );
+      }),
+    );
+    register(
+      events.onQuickBarScreenshotError((payload) => {
+        if (!alive) return;
+        setError(`截图失败：${payload?.message || "未知错误"}`);
+      }),
+    );
+    register(
+      events.onQuickBarFocusInput(() => {
+        if (!alive || embeddedRef.current) return;
+        requestAnimationFrame(() => textareaRef.current?.focus());
+      }),
+    );
+    return () => {
+      alive = false;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, [embedded]);
 
   // 停止输入 500ms 防抖刷盘；持续输入最长每 1.5s 刷盘一次；IME 组合态期间不写盘
   useEffect(() => {
@@ -1439,6 +1527,43 @@ export function QuickBar({
     };
   };
 
+  // Esc 逐层退出：先收起二级弹层（日期/提醒/确认条），无弹层时刷盘正文与 OCR 修订后隐藏浮窗。
+  const handleWindowEscape = useCallback((): boolean => {
+    if (suspendedRef.current) return false;
+    if (
+      dateOpen ||
+      todoCustomOpen ||
+      quickLateConfirm !== null ||
+      timeBoundary !== null
+    ) {
+      setDateOpen(false);
+      setTodoCustomOpen(false);
+      setQuickLateConfirm(null);
+      setTimeBoundary(null);
+      textareaRef.current?.focus();
+      return true;
+    }
+    if (vaultOpen) return true;
+    clearTimers();
+    endComposingDefer();
+    void flushAllRef.current().then((ok) => {
+      if (!ok) return;
+      if (!embeddedRef.current) {
+        void api.hideQuickBar().catch(() => undefined);
+      }
+      onHiddenRef.current?.();
+    });
+    return true;
+  }, [
+    clearTimers,
+    dateOpen,
+    endComposingDefer,
+    quickLateConfirm,
+    timeBoundary,
+    todoCustomOpen,
+    vaultOpen,
+  ]);
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const native = event.nativeEvent;
     // IME 铁律：组合态/兼容键值 229 期间不提交、不退出、不识别命令
@@ -1452,24 +1577,7 @@ export function QuickBar({
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      // Esc 先收起当前展开的日期/自定义提醒/确认浮层，再收起浮窗。
-      if (dateOpen || todoCustomOpen || quickLateConfirm !== null) {
-        setDateOpen(false);
-        setTodoCustomOpen(false);
-        setQuickLateConfirm(null);
-        textareaRef.current?.focus();
-        return;
-      }
-      clearTimers();
-      endComposingDefer();
-      void persistDraft(false).then(() => {
-        // 落草稿失败时保持浮窗打开并显示错误，不把未保存的输入收走。
-        if (draftFailedRef.current) return;
-        if (!embeddedRef.current) {
-          void api.hideQuickBar().catch(() => undefined);
-        }
-        onHiddenRef.current?.();
-      });
+      handleWindowEscape();
       return;
     }
     if (isShiftNewlineKey(event)) {
@@ -1713,6 +1821,13 @@ export function QuickBar({
     clearTimers();
     try {
       await saveChainRef.current.catch(() => undefined);
+      if (composerRef.current) {
+        const ocrOk = await composerRef.current.flushPendingOcrEdits();
+        if (!ocrOk) {
+          setError("OCR 校对文字保存失败，已保留本地修改，请重试");
+          return;
+        }
+      }
       const currentDraft = draftRef.current;
       const opId = newOperationId();
       const day = entryDayRef.current || todayIso();
@@ -1896,16 +2011,35 @@ export function QuickBar({
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (suspendedRef.current) return;
-      if (!(dateOpen || todoCustomOpen || quickLateConfirm !== null)) return;
+      if (!(dateOpen || todoCustomOpen || quickLateConfirm !== null || timeBoundary !== null)) {
+        return;
+      }
       event.preventDefault();
       setDateOpen(false);
       setTodoCustomOpen(false);
       setQuickLateConfirm(null);
+      setTimeBoundary(null);
       textareaRef.current?.focus();
     };
     window.addEventListener("keydown", onWindowKeyDown);
     return () => window.removeEventListener("keydown", onWindowKeyDown);
-  }, [dateOpen, todoCustomOpen, quickLateConfirm]);
+  }, [dateOpen, todoCustomOpen, quickLateConfirm, timeBoundary]);
+
+  // 浮窗态全窗口 Esc：无论焦点在正文、OCR 校对框、附件还是工具栏都逐层退出；IME 组词期交给输入法。
+  useEffect(() => {
+    if (embedded) return undefined;
+    const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.repeat) return;
+      if (event.isComposing || composingRef.current || event.keyCode === 229) {
+        return;
+      }
+      if (handleWindowEscape()) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, [embedded, handleWindowEscape]);
 
   const startTransform = (mode: "move" | "resize", direction: string) => {
     draggingDeferRef.current?.end();
@@ -2569,7 +2703,11 @@ export function QuickBar({
         ) : null}
 
         <ComposerAttachments
+          ref={composerRef}
           items={attachments}
+          ocrMaxHeight={embedded ? 260 : 380}
+          onLayoutChange={() => syncQuickBarHeight()}
+          onExpandedChange={(expanded) => setOcrExpanded(expanded)}
           onChanged={async () => {
             const current = draftRef.current;
             if (current) await refreshAttachments(current.id);

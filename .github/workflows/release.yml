@@ -75,8 +75,21 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('ocr-worker/**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust target and registry
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
 
       - name: Install frontend dependencies
         run: pnpm.cmd install --frozen-lockfile
@@ -88,8 +101,17 @@ jobs:
           powershell -ExecutionPolicy Bypass -File scripts\prepare-release-ocr.ps1
           if ($LASTEXITCODE -ne 0) { throw "prepare-release-ocr failed" }
 
+      - name: Cache bundled BGE model pack
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/resources/memory-pack
+          key: ${{ runner.os }}-bge-${{ hashFiles('src-tauri/memory-pack-manifest.json', 'scripts/prepare-release-memory.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-bge-
+
       - name: Prepare and verify bundled local semantic model (BGE-small-zh-v1.5 INT8)
         run: |
+          # Cache hit still runs prepare-release-memory.ps1, which verifies size + SHA-256 of every model file.
           powershell -ExecutionPolicy Bypass -File scripts\prepare-release-memory.ps1 -Mirror huggingface
           if ($LASTEXITCODE -ne 0) { throw "prepare-release-memory failed" }
 
@@ -146,6 +168,21 @@ jobs:
           }
           Copy-Item -LiteralPath $sums -Destination "portable\SHA256SUMS.txt" -Force
 
+      - name: Generate signed updater manifest
+        env:
+          STELLAJOT_UPDATER_PRIVATE_KEY: ${{ secrets.STELLAJOT_UPDATER_PRIVATE_KEY }}
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          node scripts/generate-updater-manifest.mjs --version $ver --tag $tag
+          if ($LASTEXITCODE -ne 0) { throw "generate-updater-manifest failed" }
+          if (-not (Test-Path -LiteralPath "portable\latest.json" -PathType Leaf)) { throw "Missing portable\latest.json" }
+          if (-not (Test-Path -LiteralPath "portable\latest.json.sig" -PathType Leaf)) {
+            throw "Missing portable\latest.json.sig: configure STELLAJOT_UPDATER_PRIVATE_KEY secret matching built-in updater public key"
+          }
+          $sig = (Get-Content -LiteralPath "portable\latest.json.sig" -Raw -Encoding ASCII).Trim()
+          if ($sig -notmatch '^[0-9a-f]{128}$') { throw "latest.json.sig must be 128 lowercase hex characters" }
+
       - name: Create Draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -153,16 +190,23 @@ jobs:
           $tag = "${{ steps.meta.outputs.tag }}"
           $ver = "${{ steps.meta.outputs.version }}"
           $zip = "portable\StellaJot-v$ver-Windows-x64.zip"
+          $core = "portable\stellajot-core-v$ver-Windows-x64.zip"
           $sums = "portable\SHA256SUMS.txt"
+          $manifest = "portable\latest.json"
+          $sig = "portable\latest.json.sig"
+          foreach ($asset in @($zip, $core, $sums, $manifest, $sig)) {
+            if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing release asset: $asset" }
+          }
           $notes = (@'
           ## 星便签 StellaJot __TAG__（Windows x64 便携版）
 
           - 解压到个人可写目录即可运行，已随包内置离线 OCR（PP-OCRv6 Tiny）与本地语义模型（BGE-small-zh-v1.5 INT8），无需联网下载。
           - **覆盖升级**：先从系统托盘完全退出旧版，用压缩包内文件覆盖 `stellajot.exe`、`ocr/`、`memory-pack/` 与 `version.json`，**保留原有 `data/` 目录**即可自动无损迁移。
+          - **应用内更新**：设置 → 数据 → 关于与数据目录可检查并安装新版（GitHub Releases 便携版，Ed25519 验签；支持仅主程序增量包与完整包）。
           - **安全提示**：当前开源便携包尚未附加商业代码签名证书；若 Windows SmartScreen 提示未知发布者，请先核对 `SHA256SUMS.txt` 一致后再点击「更多信息 → 仍要运行」。
           - **变更说明**：详见仓库 [CHANGELOG.md](https://github.com/Sandyzzx/StellaJot/blob/__TAG__/CHANGELOG.md)。
           '@).Replace('__TAG__', $tag)
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
           $notes | Set-Content -LiteralPath $notesFile -Encoding UTF8
-          & gh release create $tag $zip $sums --draft --title "StellaJot $tag" --notes-file $notesFile
+          & gh release create $tag $zip $core $sums $manifest $sig --draft --title "StellaJot $tag" --notes-file $notesFile
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }

@@ -69,6 +69,10 @@ import { QuickBar } from "./QuickBar";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { ReminderPicker, type ReminderPickerValue } from "../components/ReminderPicker";
 import { resolveMemoryFlags, sourceKindLabel } from "../lib/memory";
+import {
+  UPDATER_AUTO_CHECK_DELAY_MS,
+  isUpdaterAutoCheckEnabled,
+} from "../lib/updater";
 
 export interface MainDockProps {
   reduceMotion?: boolean;
@@ -423,8 +427,10 @@ export function MainDock({
   const [mutedCount, setMutedCount] = useState(0);
   const [expandedClusterKeys, setExpandedClusterKeys] = useState<Set<string>>(() => new Set());
   const [renamingClusterKey, setRenamingClusterKey] = useState<string | null>(null);
+  const [openClusterMenuKey, setOpenClusterMenuKey] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [updaterAvailable, setUpdaterAvailable] = useState(false);
   const [draftList, setDraftList] = useState<Draft[]>([]);
   const [vaultInitialView, setVaultInitialView] = useState<"compose" | "list">("list");
   const [vaultHasOrdinaryDraft, setVaultHasOrdinaryDraft] = useState(false);
@@ -551,6 +557,10 @@ export function MainDock({
   });
 
   const memoryFlags = useMemo(() => resolveMemoryFlags(settingsEntries), [settingsEntries]);
+  const updaterAutoCheckEnabled = useMemo(
+    () => isUpdaterAutoCheckEnabled(settingsEntries),
+    [settingsEntries],
+  );
   const topicsAvailable = Boolean(
     memoryStatus?.installed && memoryFlags.enabled && memoryFlags.recommendEnabled,
   );
@@ -1055,10 +1065,15 @@ export function MainDock({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (openClusterMenuKey) {
+        event.preventDefault();
+        setOpenClusterMenuKey(null);
+        return;
+      }
       if (dockCollapsed || settingsOpen || draftsOpen || trashOpen || vaultOpen || previewModal || focusedItem) return;
       if (editingNoteId) return;
       const target = event.target as HTMLElement | null;
-      if (target?.closest("input,textarea,select,[contenteditable='true']")) return;
+      if (target && typeof target.closest === "function" && target.closest("input,textarea,select,[contenteditable='true']")) return;
       void handleCollapseRight();
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1071,6 +1086,7 @@ export function MainDock({
     previewModal,
     focusedItem,
     editingNoteId,
+    openClusterMenuKey,
     handleCollapseRight,
   ]);
 
@@ -1137,6 +1153,21 @@ export function MainDock({
       // 设置读取失败保持当前显示
     }
   }, []);
+
+  // 仅当用户开启 `updater.auto_check` 时，启动后延迟 8 秒静默检查一次；失败不打扰记录。
+  useEffect(() => {
+    if (!updaterAutoCheckEnabled) return undefined;
+    const timer = window.setTimeout(() => {
+      if (!aliveRef.current) return;
+      void api
+        .updaterCheck()
+        .then((status) => {
+          if (aliveRef.current && status?.available) setUpdaterAvailable(true);
+        })
+        .catch(() => undefined);
+    }, UPDATER_AUTO_CHECK_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [updaterAutoCheckEnabled]);
 
   const refreshDrafts = useCallback(async () => {
     try {
@@ -2557,7 +2588,28 @@ export function MainDock({
     });
   };
 
+  useEffect(() => {
+    if (!openClusterMenuKey) return undefined;
+    const onDocumentClick = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (target && typeof target.closest === "function" && target.closest(".topic-actions")) {
+        return;
+      }
+      setOpenClusterMenuKey(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) setOpenClusterMenuKey(null);
+    };
+    document.addEventListener("click", onDocumentClick);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("click", onDocumentClick);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openClusterMenuKey]);
+
   const beginRenameCluster = (cluster: MemoryCluster) => {
+    setOpenClusterMenuKey(null);
     setRenamingClusterKey(cluster.clusterKey);
     setRenameValue(cluster.title);
   };
@@ -2580,6 +2632,7 @@ export function MainDock({
   };
 
   const muteCluster = async (cluster: MemoryCluster) => {
+    setOpenClusterMenuKey(null);
     try {
       await api.updateMemoryCluster(newOperationId(), cluster.clusterKey, undefined, true);
       setClusters((previous) => previous.filter((entry) => entry.clusterKey !== cluster.clusterKey));
@@ -2655,18 +2708,26 @@ export function MainDock({
       <ul className="topic-list">
         {clusters.map((cluster) => {
           const expanded = expandedClusterKeys.has(cluster.clusterKey);
+          const formatTopicDate = (value: string | null | undefined) => {
+            if (!value) return "未定日期";
+            const matched = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+            if (!matched) return value;
+            return `${Number(matched[2])}月${Number(matched[3])}日`;
+          };
           const span =
             cluster.firstDate && cluster.latestDate
               ? cluster.firstDate === cluster.latestDate
-                ? cluster.firstDate
-                : `${cluster.firstDate} ~ ${cluster.latestDate}`
-              : cluster.firstDate ?? cluster.latestDate ?? "未定日期";
+                ? formatTopicDate(cluster.firstDate)
+                : `${formatTopicDate(cluster.firstDate)} — ${formatTopicDate(cluster.latestDate)}`
+              : formatTopicDate(cluster.firstDate ?? cluster.latestDate);
           const renaming = renamingClusterKey === cluster.clusterKey;
+          const menuOpen = openClusterMenuKey === cluster.clusterKey;
           return (
             <li
               key={cluster.clusterKey}
               className="topic-card"
               data-cluster-key={cluster.clusterKey}
+              data-expanded={expanded ? "true" : "false"}
             >
               <div className="topic-card-head">
                 <button
@@ -2675,30 +2736,61 @@ export function MainDock({
                   aria-expanded={expanded}
                   onClick={() => toggleClusterExpanded(cluster.clusterKey)}
                 >
-                  <span className="topic-title">{cluster.title}</span>
+                  <span className="topic-title" title={cluster.title}>
+                    {cluster.title}
+                  </span>
                   <span className="topic-meta">
-                    <span>{cluster.recordCount} 条</span>
                     <span>{span}</span>
-                    {cluster.todoCount > 0 ? <span>待办 {cluster.todoCount}</span> : null}
+                    <span aria-hidden="true">·</span>
+                    <span>{cluster.recordCount} 条</span>
+                    {cluster.todoCount > 0 ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>待办 {cluster.todoCount}</span>
+                      </>
+                    ) : null}
                   </span>
                 </button>
                 <div className="topic-actions">
                   <button
                     type="button"
-                    className="link-btn"
-                    aria-label={`重命名主题 ${cluster.title}`}
-                    onClick={() => beginRenameCluster(cluster)}
+                    className="topic-more-btn"
+                    aria-label={`更多操作 ${cluster.title}`}
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    onClick={() =>
+                      setOpenClusterMenuKey((current) =>
+                        current === cluster.clusterKey ? null : cluster.clusterKey,
+                      )
+                    }
                   >
-                    改名
+                    ⋯
                   </button>
-                  <button
-                    type="button"
-                    className="link-btn"
-                    aria-label={`忽略主题 ${cluster.title}`}
-                    onClick={() => void muteCluster(cluster)}
-                  >
-                    忽略此主题
-                  </button>
+                  {menuOpen ? (
+                    <div className="topic-menu" role="menu" aria-label={`主题操作 ${cluster.title}`}>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="topic-menu-item"
+                        aria-label={`重命名主题 ${cluster.title}`}
+                        onClick={() => beginRenameCluster(cluster)}
+                      >
+                        改名
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="topic-menu-item danger"
+                        aria-label={`忽略主题 ${cluster.title}`}
+                        onClick={() => void muteCluster(cluster)}
+                      >
+                        忽略此主题
+                      </button>
+                    </div>
+                  ) : null}
+                  <span className="topic-caret" aria-hidden="true">
+                    {expanded ? "⌄" : "›"}
+                  </span>
                 </div>
               </div>
               {renaming ? (
@@ -3488,11 +3580,19 @@ export function MainDock({
         </button>
         <button
           type="button"
-          className="link-btn dock-foot-link dock-bottom-btn"
+          className="link-btn dock-foot-link dock-bottom-btn dock-settings-btn"
           aria-label="设置"
           onClick={() => void openSettingsSafe()}
         >
           设置
+          {updaterAvailable ? (
+            <span
+              className="dock-update-dot"
+              role="status"
+              aria-label="发现新版本"
+              title="发现新版本"
+            />
+          ) : null}
         </button>
       </footer>
 

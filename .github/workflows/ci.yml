@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify-windows:
-    name: Windows Full Gate (OCR + Frontend + Rust + IPC)
+  frontend:
+    name: Frontend Build + Vitest + Baseline Check
     runs-on: windows-latest
     defaults:
       run:
@@ -36,16 +36,83 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      - name: Install frontend dependencies
+        run: pnpm.cmd install --frozen-lockfile
+
+      - name: Frontend production build
+        run: |
+          pnpm.cmd run build
+          if ($LASTEXITCODE -ne 0) { throw "frontend build failed" }
+
+      - name: Frontend Vitest suite
+        run: |
+          pnpm.cmd test
+          if ($LASTEXITCODE -ne 0) { throw "vitest failed" }
+
+      - name: Design baseline SHA-256 + OCR model integrity check
+        run: |
+          $ErrorActionPreference = "Stop"
+          $expected = @(
+            @{ Name = "StellaJot-v1.2.md"; Hash = "449DE5B4B67206A021350EFB2D24F12C2F33CE9CFBDEE083A9E4B7BC9BBCE67A" },
+            @{ Name = "StellaJot-design-review.md"; Hash = "BFE0F308E73B7B085381D4DE5D064B9D16A5B5ABE5B5292C3A1FD7E40AE4A785" },
+            @{ Name = "StellaJot-QuickBar-v1.2.html"; Hash = "4FAE1CE01CFD856DE237DBDBCC8B26D09059383C0B696DC2CF23B5BE31C162E7" }
+          )
+          foreach ($entry in $expected) {
+            $actual = (Get-FileHash -LiteralPath $entry.Name -Algorithm SHA256).Hash
+            if ($actual -ne $entry.Hash) { throw "design baseline changed: $($entry.Name)" }
+            Write-Host "[baseline] $($entry.Name) $actual (match)"
+          }
+          $manifest = Get-Content -LiteralPath "ocr-worker\models\manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          foreach ($file in $manifest.files) {
+            $full = Join-Path "ocr-worker\models" (([string]$file.path) -replace "/", "\")
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { throw "missing ocr model: $full" }
+            if ((Get-Item -LiteralPath $full).Length -ne [int64]$file.bytes) { throw "ocr model size mismatch: $full" }
+            $hash = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash
+            if ($hash -ne ([string]$file.sha256).ToUpperInvariant()) { throw "ocr model sha256 mismatch: $full" }
+          }
+          Write-Host "[baseline] OCR model manifest verified"
+
+      - name: Upload frontend dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: dist
+          retention-days: 1
+
+  ocr-worker:
+    name: .NET OCR Worker Build + Test + Publish
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('ocr-worker/**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
 
-      - name: Install frontend dependencies
-        run: pnpm.cmd install --frozen-lockfile
+      - name: Build and test offline OCR worker
+        run: |
+          dotnet build ocr-worker\StellaJot.OcrWorker.sln -c Release --nologo -v q
+          if ($LASTEXITCODE -ne 0) { throw "dotnet build failed" }
+          $testOutput = dotnet test ocr-worker\StellaJot.OcrWorker.sln -c Release --no-build --nologo -v q 2>&1 | Tee-Object -Variable testLines
+          if ($LASTEXITCODE -ne 0) { throw "dotnet test failed" }
+          $joined = ($testLines -join "`n")
+          if ($joined -notmatch "78") { throw "dotnet test did not report the expected 78 tests" }
+          Write-Host "[dotnet] verified 78 tests reported"
 
       - name: Publish offline OCR worker and verify models
         run: |
@@ -53,11 +120,92 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
           powershell -ExecutionPolicy Bypass -File scripts\prepare-release-ocr.ps1
           if ($LASTEXITCODE -ne 0) { throw "prepare-release-ocr failed" }
+
+      - name: Upload OCR publish artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ocr-publish
+          path: ocr-worker/publish/win-x64
+          retention-days: 1
+
+  verify-windows:
+    name: Rust Check + Test + IPC Contract
+    runs-on: windows-latest
+    needs: [frontend, ocr-worker]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust target and registry
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Download frontend dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: dist
+
+      - name: Download OCR publish artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ocr-publish
+          path: ocr-worker/publish/win-x64
+
+      - name: Prepare CI resources
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\prepare-release-ocr.ps1
+          if ($LASTEXITCODE -ne 0) { throw "prepare-release-ocr failed" }
           # tauri_build validates bundle.resources paths exist even during cargo check;
           # CI does not package the 24 MiB BGE weights, so create the empty placeholder directory.
           New-Item -ItemType Directory -Path src-tauri/resources/memory-pack -Force | Out-Null
 
-      - name: Run 5-gate verification suite
+      - name: Rust cargo check (0 warnings)
         run: |
-          powershell -ExecutionPolicy Bypass -File scripts\verify-all.ps1
-          if ($LASTEXITCODE -ne 0) { throw "verify-all failed" }
+          $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          $output = @(cargo check --manifest-path src-tauri\Cargo.toml --all-targets --color never 2>&1 | ForEach-Object { "$_" })
+          $code = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { throw "cargo check failed" }
+          $warnings = @($output | Where-Object { $_ -match "(^|\s)warning(\[|:)" })
+          if ($warnings.Count -gt 0) { throw "cargo check produced $($warnings.Count) warning(s)" }
+          Write-Host "[cargo-check] verified 0 warnings"
+
+      - name: Rust cargo test (single-threaded)
+        run: |
+          $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          $output = @(cargo test --manifest-path src-tauri\Cargo.toml --color never -- --test-threads=1 2>&1 | ForEach-Object { "$_" })
+          $code = $LASTEXITCODE
+          $output | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { throw "cargo test failed" }
+          $results = @($output | Where-Object { $_ -match "test result:" })
+          if ($results.Count -eq 0) { throw "cargo test produced no test result lines" }
+          foreach ($line in $results) {
+            if ($line -notmatch "test result: ok\. \d+ passed; 0 failed") { throw "cargo test reported a failure: $line" }
+          }
+          Write-Host "[cargo-test] passed"
+
+      - name: IPC contract consistency
+        run: |
+          $ErrorActionPreference = "Stop"
+          $libText = Get-Content -LiteralPath "src-tauri\src\lib.rs" -Raw -Encoding UTF8
+          $handlerMatch = [regex]::Match($libText, "generate_handler!\[(.*?)\]\)", [System.Text.RegularExpressions.RegexOptions]::Singleline)
+          if (-not $handlerMatch.Success) { throw "generate_handler! block not found in lib.rs" }
+          $rustCommands = @([regex]::Matches($handlerMatch.Groups[1].Value, "commands::([a-z0-9_]+)") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+          $commandsText = Get-Content -LiteralPath "src-tauri\src\commands\mod.rs" -Raw -Encoding UTF8
+          $definedCommands = @([regex]::Matches($commandsText, "#\[tauri::command\]\s*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+          $clientText = Get-Content -LiteralPath "src\ipc\client.ts" -Raw -Encoding UTF8
+          $tsCommands = @([regex]::Matches($clientText, "call<[^\r\n(]*?>\(""([a-z0-9_]+)""") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+          $diffTs = @(Compare-Object -ReferenceObject $rustCommands -DifferenceObject $tsCommands)
+          $diffDefined = @(Compare-Object -ReferenceObject $rustCommands -DifferenceObject $definedCommands)
+          if ($diffTs.Count -gt 0 -or $diffDefined.Count -gt 0) { throw "IPC contract mismatch" }
+          Write-Host "[ipc] RUST_HANDLER=$($rustCommands.Count) RUST_DEFINED=$($definedCommands.Count) TS_CLIENT=$($tsCommands.Count) MATCH=identical"

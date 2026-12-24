@@ -1,3 +1,4 @@
+pub mod app_version;
 pub mod autostart;
 pub mod commands;
 #[cfg(windows)]
@@ -12,6 +13,7 @@ pub mod schedule;
 pub mod scheduler;
 pub mod sound;
 pub mod storage;
+pub mod updater;
 pub mod util;
 pub mod vault;
 pub mod window;
@@ -30,6 +32,7 @@ use crate::memory::MemoryService;
 use crate::ocr::{OcrConfig, OcrService};
 use crate::storage::models::DomainEvent;
 use crate::storage::{Database, EventSink};
+use crate::updater::UpdaterService;
 use crate::vault::VaultService;
 use crate::window::ShortcutStatus;
 
@@ -48,6 +51,8 @@ pub struct AppState {
     pub memory: Arc<MemoryService>,
     /// v0.2 P4：独立加密私密空间（仅内存会话密钥，锁定/锁屏/收边/退出/空闲自动清零）。
     pub vault: Arc<VaultService>,
+    /// v0.2.2：GitHub Releases 便携版自动更新（WinHTTP + Ed25519 验签 + 安全回滚替换）。
+    pub updater: Arc<UpdaterService>,
     /// 非阻塞唤醒后台 OCR 消费线程的通道（容量 1，写满即合并信号）。
     ocr_kick: SyncSender<()>,
     /// 非阻塞唤醒提醒调度线程（写事务提交后、醒来/恢复时重新计算最近提醒）。
@@ -78,6 +83,8 @@ impl AppState {
         bundled_memory_pack: Option<PathBuf>,
     ) -> Result<Self> {
         std::fs::create_dir_all(&data_dir)?;
+        // 启动静默清理应用更新遗留的 staging-* / rollback-* / download-* 临时目录。
+        let updater = Arc::new(UpdaterService::new(data_dir.clone()));
         let db = Arc::new(Database::open(data_dir.join("stellajot.db"), &data_dir)?);
         // 启动自检：中断的 OCR 作业回到 queued、agent 作业标记 interrupted、清理 .tmp 与孤立文件。
         let _report = db.reconcile_on_startup()?;
@@ -180,6 +187,7 @@ impl AppState {
             credentials,
             memory,
             vault,
+            updater,
             ocr_kick,
             reminder_kick,
             reminder_rx: Mutex::new(Some(reminder_rx)),
@@ -190,6 +198,27 @@ impl AppState {
     /// 非阻塞唤醒后台 OCR 消费线程（通道满时合并为一次唤醒）。
     pub fn kick_ocr(&self) {
         let _ = self.ocr_kick.try_send(());
+    }
+}
+
+/// 单实例锁文件句柄（退出前释放，允许自动更新替换后的新进程取得锁）。
+pub struct InstanceLock {
+    file: Mutex<Option<std::fs::File>>,
+}
+
+impl InstanceLock {
+    pub fn new(file: std::fs::File) -> Self {
+        Self {
+            file: Mutex::new(Some(file)),
+        }
+    }
+
+    pub fn release(&self) {
+        let mut guard = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = guard.take();
     }
 }
 
@@ -436,7 +465,9 @@ pub fn run() {
                 let lock=std::fs::OpenOptions::new().create(true).truncate(false).write(true)
                     .share_mode(0).open(data_dir.join(".instance-lock"));
                 match lock {
-                    Ok(file)=>{ app.manage(file); }
+                    Ok(file) => {
+                        app.manage(InstanceLock::new(file));
+                    }
                     Err(e) if e.raw_os_error()==Some(32)=>{
                         single_instance::signal_existing_instance();
                         app.handle().exit(0);
@@ -740,6 +771,7 @@ pub fn run() {
             commands::dock_defer_begin,
             commands::dock_defer_end,
             commands::dock_collapse_ack,
+            commands::quick_bar_collapse_ack,
             commands::data_location,
             commands::get_settings,
             commands::set_setting,
@@ -888,6 +920,12 @@ pub fn run() {
             commands::vault_add_attachment_bytes,
             commands::vault_read_attachment_preview,
             commands::vault_delete_attachment,
+            // v0.2.2：GitHub Releases 便携版自动更新（检查/下载/取消/重启替换）
+            commands::updater_get_status,
+            commands::updater_check,
+            commands::updater_download,
+            commands::updater_cancel_download,
+            commands::updater_apply_and_restart,
         ])
         .build(tauri::generate_context!())
         .expect("构建 StellaJot 失败")

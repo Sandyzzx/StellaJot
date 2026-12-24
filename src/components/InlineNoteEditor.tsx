@@ -26,7 +26,11 @@ import {
 import { relativeDayLabel, todayIso } from "../lib/format";
 import { toolbarDensity, useElementWidth } from "../lib/useContainerWidth";
 import { ColorPicker } from "./ColorPicker";
-import { ComposerAttachments, type ComposerAttachmentItem } from "./ComposerAttachments";
+import {
+  ComposerAttachments,
+  type ComposerAttachmentItem,
+  type ComposerAttachmentsHandle,
+} from "./ComposerAttachments";
 
 export interface InlineNoteEditorProps {
   note: Note;
@@ -125,6 +129,7 @@ export function InlineNoteEditor({
   const draftRef = useRef<Draft | null>(null);
   const pendingRef = useRef<PendingItem[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<ComposerAttachmentsHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastCursorRef = useRef<{ start: number; end: number }>({
     start: initialCursor ?? note.body.length,
@@ -383,6 +388,13 @@ export function InlineNoteEditor({
       setError("暂时无法在大窗继续，请等待图片上传完成或处理失败附件，原稿已保留");
       return;
     }
+    if (composerRef.current) {
+      const ocrOk = await composerRef.current.flushPendingOcrEdits();
+      if (!ocrOk) {
+        setError("OCR 校对文字保存失败，已保留本地修改，暂时无法在大窗继续");
+        return;
+      }
+    }
     setHandingOff(true);
     setError(null);
     const revAtStart = editRevisionRef.current;
@@ -497,6 +509,10 @@ export function InlineNoteEditor({
         if (saveTimerRef.current !== null) {
           window.clearTimeout(saveTimerRef.current);
           saveTimerRef.current = null;
+        }
+        if (composerRef.current) {
+          const ocrOk = await composerRef.current.flushPendingOcrEdits();
+          if (!ocrOk) return false;
         }
         const dirty =
           bodyRef.current !== baseNoteRef.current.body ||
@@ -754,6 +770,13 @@ export function InlineNoteEditor({
       setError("请等待图片保存完成，或重试未保存的图片");
       return;
     }
+    if (composerRef.current) {
+      const ocrOk = await composerRef.current.flushPendingOcrEdits();
+      if (!ocrOk) {
+        setError("OCR 校对文字保存失败，已保留本地修改，请重试");
+        return;
+      }
+    }
     savingRef.current = true;
     setSaving(true);
     if (saveTimerRef.current !== null) {
@@ -893,6 +916,13 @@ export function InlineNoteEditor({
 
   const saveAsNew = async () => {
     if (saving) return;
+    if (composerRef.current) {
+      const ocrOk = await composerRef.current.flushPendingOcrEdits();
+      if (!ocrOk) {
+        setError("OCR 校对文字保存失败，已保留本地修改，请重试");
+        return;
+      }
+    }
     setSaving(true);
     try {
       let currentDraft = draftRef.current;
@@ -909,7 +939,7 @@ export function InlineNoteEditor({
           day: dayNow,
           color: colorNow,
           localOnly: baseNoteRef.current.localOnly,
-          searchable: true,
+          searchable: baseNoteRef.current.searchable,
         } satisfies CreateNoteInput);
       } else {
         created = await api.createNote(opId, {
@@ -918,7 +948,7 @@ export function InlineNoteEditor({
           day: dayNow,
           color: colorNow,
           localOnly: baseNoteRef.current.localOnly,
-          searchable: true,
+          searchable: baseNoteRef.current.searchable,
         });
       }
       savedRef.current = true;
@@ -961,6 +991,13 @@ export function InlineNoteEditor({
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
+    }
+    if (composerRef.current) {
+      const ocrOk = await composerRef.current.flushPendingOcrEdits();
+      if (!ocrOk) {
+        setError("OCR 校对文字保存失败，已保留本地修改，暂不收起");
+        return;
+      }
     }
     await flushDraft(false).catch(() => undefined);
     // 落草稿失败时留在原位并显示错误，输入与暂存均保留，不收起。
@@ -1425,7 +1462,9 @@ export function InlineNoteEditor({
       ) : null}
 
       <ComposerAttachments
+        ref={composerRef}
         items={items}
+        ocrMaxHeight={320}
         label="便签图片附件"
         onChanged={refreshAfterAttachmentChange}
         onInsertText={insertTextAtCursor}

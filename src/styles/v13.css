@@ -1029,6 +1029,37 @@ html[data-dock-collapsed="true"] .app-shell {
   margin-left: auto;
 }
 
+.note-attributes .local-only-flag,
+.note-attributes .searchable-off-flag {
+  margin-left: 0;
+  font-size: 10.5px;
+  line-height: 1.6;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-muted);
+  color: var(--ink-sub);
+  white-space: nowrap;
+}
+
+.note-attributes .searchable-off-flag {
+  color: var(--ink-faint);
+}
+
+.attachment-status-note.error {
+  color: var(--danger);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ocr-editor textarea {
+  min-height: 184px;
+  max-width: 100%;
+  resize: vertical;
+  overflow-y: auto;
+}
+
 .inline-editor-actions {
   display: flex;
   flex-wrap: wrap;

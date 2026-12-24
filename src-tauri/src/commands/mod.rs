@@ -45,11 +45,12 @@ pub struct AppVersionInfo {
 /// 统一构建版本：由 build.rs 读取 git rev-list --count HEAD 注入，设置/程序文件属性同源。
 #[tauri::command]
 pub fn get_app_version() -> AppVersionInfo {
+    let info = crate::app_version::current();
     AppVersionInfo {
-        version: env!("STELLAJOT_VERSION").to_string(),
-        base_version: env!("STELLAJOT_BASE_VERSION").to_string(),
-        dirty: env!("STELLAJOT_VERSION_DIRTY") == "true",
-        commit: env!("STELLAJOT_COMMIT").to_string(),
+        version: info.version.to_string(),
+        base_version: info.base_version.to_string(),
+        dirty: info.dirty,
+        commit: info.commit.to_string(),
         commit_count: env!("STELLAJOT_COMMIT_COUNT").parse::<u64>().unwrap_or(1),
         display: env!("STELLAJOT_VERSION_DISPLAY").to_string(),
     }
@@ -201,6 +202,35 @@ impl Drop for CaptureRestore<'_> {
     }
 }
 
+#[cfg(windows)]
+static CAPTURE_SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(windows)]
+fn run_capture_region_flow(app: &AppHandle) -> Result<(bool, Option<crate::capture::SelectionOutcome>)> {
+    let _session = CAPTURE_SESSION
+        .try_lock()
+        .map_err(|_| ApiError::internal("已有截图正在进行"))?;
+    // 截图期间由 RAII 保护推迟自动收边，结束/异常退出自动释放。
+    let dock_defer = crate::window::begin_system_defer("screenshot", "capture-region");
+    let mut restore = CaptureRestore::new(app);
+    // 先创建隐藏选区窗口与双缓冲，再集中隐藏窗口、等待合成并抓取干净底图。
+    let outcome = crate::capture::capture_region(|| restore.hide_all());
+    match outcome {
+        Ok(outcome) => {
+            let captured = outcome.pixels.is_some();
+            // 取消/失焦时选区窗已失焦：恢复窗口不激活、不抢回用户正在使用的应用。
+            restore.restore(captured && !outcome.focus_lost);
+            drop(dock_defer);
+            Ok((captured, Some(outcome)))
+        }
+        Err(error) => {
+            restore.restore(true);
+            drop(dock_defer);
+            Err(error)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn capture_region(app: AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>> {
     let allowed = matches!(window.label(), "quick-bar" | "main-dock")
@@ -210,33 +240,12 @@ pub async fn capture_region(app: AppHandle, window: tauri::WebviewWindow) -> Res
     }
     #[cfg(windows)]
     {
-        use std::sync::Mutex;
-        static SESSION: Mutex<()> = Mutex::new(());
         tauri::async_runtime::spawn_blocking(move || {
-            let _session = SESSION
-                .try_lock()
-                .map_err(|_| ApiError::internal("已有截图正在进行"))?;
-            // 截图期间由 RAII 保护推迟自动收边，结束/异常退出自动释放。
-            let dock_defer = crate::window::begin_system_defer("screenshot", "capture-region");
-            let mut restore = CaptureRestore::new(&app);
-            // 先创建隐藏选区窗口与双缓冲，再集中隐藏窗口、等待合成并抓取干净底图。
-            let outcome = crate::capture::capture_region(|| restore.hide_all());
-            match outcome {
-                Ok(outcome) => {
-                    // 取消/失焦时选区窗已失焦：恢复窗口不激活、不抢回用户正在使用的应用。
-                    restore.restore(!outcome.focus_lost);
-                    drop(dock_defer);
-                    // 选区窗已撤掉、窗口已恢复后才编码 PNG；前端异步上传与离线 OCR。
-                    match outcome.pixels {
-                        Some(pixels) => pixels.encode_png_data_url().map(Some),
-                        None => Ok(None),
-                    }
-                }
-                Err(error) => {
-                    restore.restore(true);
-                    drop(dock_defer);
-                    Err(error)
-                }
+            let (_, outcome) = run_capture_region_flow(&app)?;
+            // 选区窗已撤掉、窗口已恢复后才编码 PNG；前端异步上传与离线 OCR。
+            match outcome.and_then(|outcome| outcome.pixels) {
+                Some(pixels) => pixels.encode_png_data_url().map(Some),
+                None => Ok(None),
             }
         })
         .await
@@ -246,6 +255,17 @@ pub async fn capture_region(app: AppHandle, window: tauri::WebviewWindow) -> Res
     {
         let _ = app;
         Err(ApiError::internal("当前系统请使用本地图片"))
+    }
+}
+
+/// 托盘「截图」：不预先弹出快捷窗，直接静默进入区域框选；
+/// 取消时仅恢复操作前窗口状态并返回 None，成功返回 PNG data URL 供调用方展示快捷窗并写入草稿。
+#[cfg(windows)]
+pub fn capture_region_from_tray(app: &AppHandle) -> Result<Option<String>> {
+    let (_, outcome) = run_capture_region_flow(app)?;
+    match outcome.and_then(|outcome| outcome.pixels) {
+        Some(pixels) => pixels.encode_png_data_url().map(Some),
+        None => Ok(None),
     }
 }
 
@@ -1383,6 +1403,12 @@ pub fn dock_collapse_ack(app: AppHandle, request_id: u64, ok: bool) -> Result<bo
     crate::window::dock_collapse_ack(&app, request_id, ok)
 }
 
+/// 快捷浮窗刷盘确认后回复自动收起请求；返回是否真正隐藏了快捷浮窗。
+#[tauri::command]
+pub fn quick_bar_collapse_ack(app: AppHandle, request_id: u64, ok: bool) -> Result<bool> {
+    crate::window::quick_bar_collapse_ack(&app, request_id, ok)
+}
+
 /// 登录 Windows 时启动：读取实际注册表项与当前程序路径，返回便携路径失效信息。
 #[tauri::command]
 pub fn get_autostart_status() -> Result<AutostartStatus> {
@@ -1772,4 +1798,90 @@ pub fn vault_read_attachment_preview(
 #[tauri::command]
 pub fn vault_delete_attachment(state: SharedState<'_>, attachment_id: String) -> Result<bool> {
     state.vault.delete_attachment(&state.db, &attachment_id)
+}
+
+// ---------------------------------------------------------------- v0.2.2：GitHub Releases 便携版自动更新
+
+fn updater_mirror_prefix(state: &AppState) -> Result<String> {
+    Ok(state
+        .db
+        .get_setting_json(crate::updater::UPDATER_MIRROR_PREFIX_KEY)?
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+pub fn updater_get_status(state: SharedState<'_>) -> crate::updater::UpdaterStatus {
+    state.updater.snapshot()
+}
+
+#[tauri::command]
+pub async fn updater_check(
+    app: AppHandle,
+    state: SharedState<'_>,
+) -> Result<crate::updater::UpdaterStatus> {
+    let state = state.inner().clone();
+    let mirror = updater_mirror_prefix(state.as_ref())?;
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let emit = |status: &crate::updater::UpdaterStatus| {
+            let _ = app_handle.emit("updater:status", status);
+        };
+        state.updater.check(&mirror, &emit)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("检查更新线程异常：{error}")))?
+}
+
+#[tauri::command]
+pub async fn updater_download(
+    app: AppHandle,
+    state: SharedState<'_>,
+) -> Result<crate::updater::UpdaterStatus> {
+    let state = state.inner().clone();
+    let mirror = updater_mirror_prefix(state.as_ref())?;
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let emit = |status: &crate::updater::UpdaterStatus| {
+            let _ = app_handle.emit("updater:status", status);
+        };
+        state.updater.download(&mirror, &emit)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("下载更新线程异常：{error}")))?
+}
+
+#[tauri::command]
+pub fn updater_cancel_download(
+    app: AppHandle,
+    state: SharedState<'_>,
+) -> crate::updater::UpdaterStatus {
+    let status = state.updater.cancel_download();
+    let _ = app.emit("updater:status", &status);
+    status
+}
+
+#[tauri::command]
+pub fn updater_apply_and_restart(
+    app: AppHandle,
+    state: SharedState<'_>,
+) -> Result<crate::updater::UpdaterStatus> {
+    let state_arc = state.inner().clone();
+    let emit = |status: &crate::updater::UpdaterStatus| {
+        let _ = app.emit("updater:status", status);
+    };
+    let plan = state_arc.updater.begin_apply(&emit)?;
+    // 锁定清零私密会话（并发 vault:locked）、停止 OCR/记忆子进程并置位 shutdown。
+    let locked = crate::window::shutdown_for_tray_quit(state_arc.as_ref());
+    if locked {
+        let _ = app.emit("vault:locked", ());
+    }
+    // 释放单实例锁文件句柄，允许替换完成后的新进程正常取得实例锁。
+    if let Some(lock) = app.try_state::<crate::InstanceLock>() {
+        lock.release();
+    }
+    crate::updater::launch_replace_script(&plan)?;
+    let status = state_arc.updater.snapshot();
+    app.exit(0);
+    Ok(status)
 }

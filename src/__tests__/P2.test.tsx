@@ -120,18 +120,19 @@ describe("P2 截图标注、遮挡提示、未保存守卫与单文件 ZIP 备�
     Object.defineProperty(img, "naturalHeight", { value: 300, configurable: true });
     fireEvent.load(img);
 
-    // 默认看图优先，不展开工具栏
-    expect(screen.queryByRole("region", { name: "标注工具栏" })).toBeNull();
-
-    // 点击标注 -> 请求纯净原图（preferOriginal = true）
-    await user.click(screen.getByRole("button", { name: "标注" }));
-    await waitFor(() => expect(readAttachmentPreview).toHaveBeenCalledWith("att-1", true));
+    // v0.2.2：移除顶栏「标注 / 退出标注」开关，底部常驻工具栏默认选中抓手。
     expect(await screen.findByRole("region", { name: "标注工具栏" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "标注" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "退出标注" })).toBeNull();
+    expect(screen.getByRole("button", { name: "抓手" })).toHaveAttribute("aria-pressed", "true");
+    // 无标注时直接使用当前原图，不额外请求 preferOriginal。
+    expect(readAttachmentPreview).toHaveBeenCalledWith("att-1");
 
-    const baseImg = screen.getByAltText("att-1.png 原图底图");
+    const baseImg = await screen.findByAltText("att-1.png 原图底图");
     Object.defineProperty(baseImg, "naturalWidth", { value: 400, configurable: true });
     Object.defineProperty(baseImg, "naturalHeight", { value: 300, configurable: true });
     fireEvent.load(baseImg);
+    expect(await screen.findByLabelText("截图标注画布")).toBeInTheDocument();
 
     // 选择「遮挡」工具并在画布上拖拽绘制一笔
     await user.click(screen.getByRole("button", { name: "遮挡" }));

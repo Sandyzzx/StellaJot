@@ -122,6 +122,8 @@ function buildMockInitScript(scenario) {
       const TODAY = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 
       const TINY_IMG = "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" rx="8" fill="#dbeafe"/><circle cx="40" cy="30" r="10" fill="#60a5fa"/><path d="M12 68 L48 38 L78 60 L96 46 L112 68 Z" fill="#93c5fd"/></svg>');
+      const DEMO_IMG = "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><rect width="640" height="400" fill="#f8fafc"/><rect x="0" y="0" width="640" height="58" fill="#dbeafe"/><text x="28" y="37" font-family="Segoe UI, sans-serif" font-size="22" font-weight="700" fill="#1e3a8a">StellaJot Demo Receipt (synthetic)</text><rect x="28" y="86" width="584" height="2" fill="#cbd5e1"/><text x="28" y="130" font-family="Segoe UI, sans-serif" font-size="18" fill="#334155">Order No: 2026-1224-DEMO</text><text x="28" y="168" font-family="Segoe UI, sans-serif" font-size="18" fill="#334155">Customer: Synthetic Sample Only</text><text x="28" y="206" font-family="Segoe UI, sans-serif" font-size="18" fill="#334155">Amount: 1280.00 CNY</text><text x="28" y="244" font-family="Segoe UI, sans-serif" font-size="18" fill="#334155">Card: 0000 0000 0000 0000 (placeholder)</text><rect x="28" y="282" width="200" height="64" rx="10" fill="#bfdbfe"/><text x="48" y="320" font-family="Segoe UI, sans-serif" font-size="18" font-weight="600" fill="#1d4ed8">Paid / Demo</text><rect x="260" y="282" width="352" height="64" rx="10" fill="#e2e8f0"/><text x="282" y="320" font-family="Segoe UI, sans-serif" font-size="16" fill="#475569">Generated for visual verification</text></svg>');
+      const LONG_OCR_TEXT = "合成报销单据文字样本\\n第一行：差旅报销单据核对清单\\n第二行：交通费票据 1280 元\\n第三行：住宿费发票 860 元\\n第四行：请于周五前提交财务\\n第五行：附件与原图仅在本机保存\\n第六行：所有内容均为隔离合成样本";
 
       const longText20 = Array.from({ length: 12 }, (_, i) => "第 " + (i + 1) + " 行：合成长便签排版验收文本，用于验证 5 行折叠渐隐与展开全文操作条在 320px / 440px 侧栏下清晰且不撑破卡片。").join("\\n");
       const longText6 = "第一行：本周设计评审纪要摘要\\n第二行：确认长便签 5 行折叠规则\\n第三行：私密空间离区即清前端 DOM\\n第四行：MCP 写入自动刷新可见视图\\n第五行：授权客户端支持四项完整管理\\n第六行：超出五行时显示展开全文按钮";
@@ -309,17 +311,95 @@ function buildMockInitScript(scenario) {
         { key: "app.tz", valueJson: JSON.stringify("Asia/Shanghai") },
         { key: "app.idle_collapse_sec", valueJson: JSON.stringify("manual") },
         { key: "schedule.day_start_hour", valueJson: JSON.stringify(4) },
-        { key: "memory.enabled", valueJson: JSON.stringify(false) },
+        { key: "memory.enabled", valueJson: JSON.stringify(Boolean(SCENARIO.memoryOn)) },
+        { key: "memory.recommend_enabled", valueJson: JSON.stringify(Boolean(SCENARIO.memoryOn)) },
+        { key: "memory.input_hint_enabled", valueJson: JSON.stringify(false) },
+        { key: "updater.auto_check", valueJson: JSON.stringify(Boolean(SCENARIO.updaterAutoCheck)) },
+        { key: "updater.mirror_prefix", valueJson: JSON.stringify("") },
       ];
+
+      const clusterTimeline = (items) => items.map((item, index) => ({
+        sourceKind: item.kind || "note",
+        sourceId: item.id || ("n-" + index),
+        noteId: item.kind && item.kind !== "note" ? "n-short" : (item.id || ("n-" + index)),
+        title: item.title,
+        snippet: item.snippet || item.title,
+        date: item.date,
+        createdAt: NOW - (index + 1) * 3600000,
+        status: item.status ?? null,
+      }));
+      const memoryClusters = SCENARIO.memoryOn ? [
+        {
+          clusterKey: "topic-demo-mcp",
+          title: "星便签 · MCP 接入",
+          recordCount: 6,
+          todoCount: 1,
+          firstDate: "2026-12-21",
+          latestDate: "2026-12-24",
+          latestUpdatedAt: NOW - 600000,
+          timeline: clusterTimeline([
+            { id: "n-short", date: "2026-12-21", title: "确认 MCP 接入范围", snippet: "只读检索与写入提案分开授权" },
+            { id: "n-long-expand", date: "2026-12-23", title: "MCP 客户端联调", snippet: "核对授权列表与审计记录" },
+            { kind: "item", id: "it-demo", date: "2026-12-24", title: "整理 MCP 接入说明", snippet: "补充桌面端策略开关", status: "open" },
+          ]),
+        },
+        {
+          clusterKey: "topic-demo-annual",
+          title: "年度工作总结",
+          recordCount: 4,
+          todoCount: 0,
+          firstDate: "2026-12-18",
+          latestDate: "2026-12-23",
+          latestUpdatedAt: NOW - 1200000,
+          timeline: clusterTimeline([
+            { id: "n-done-long", date: "2026-12-18", title: "年度工作总结提纲", snippet: "梳理年度重点成果与数据" },
+            { id: "n-long-fold", date: "2026-12-23", title: "年度数据核对", snippet: "核对各部门汇总口径" },
+          ]),
+        },
+        {
+          clusterKey: "topic-demo-travel",
+          title: "差旅报销 · 发票",
+          recordCount: 3,
+          todoCount: 2,
+          firstDate: "2026-12-10",
+          latestDate: "2026-12-15",
+          latestUpdatedAt: NOW - 3600000,
+          timeline: clusterTimeline([
+            { id: "n-short", date: "2026-12-10", title: "差旅报销票据整理", snippet: "交通与住宿发票分类" },
+            { kind: "item", id: "it-demo-2", date: "2026-12-15", title: "提交差旅报销", snippet: "周五前交财务", status: "open" },
+          ]),
+        },
+      ] : [];
+
+      const demoNote = SCENARIO.note || null;
+      const demoAttachments = SCENARIO.attachments || [];
+      const demoPreview = (id, preferOriginal) => {
+        if (SCENARIO.previews) {
+          const exact = SCENARIO.previews[(id || "att-1") + (preferOriginal ? ":orig" : "")];
+          if (exact) return exact;
+          const fallback = SCENARIO.previews[id || "att-1"];
+          if (fallback) {
+            return preferOriginal && fallback.originalDataUrl
+              ? { ...fallback, dataUrl: fallback.originalDataUrl }
+              : fallback;
+          }
+        }
+        return null;
+      };
 
       const listeners = new Map();
       let cbSeq = 1;
       const callbacks = new Map();
 
+      const ROUTE_HASH = String(SCENARIO.hash || "");
+      const WINDOW_LABEL = ROUTE_HASH.startsWith("note/")
+        ? "note-win-" + ROUTE_HASH.slice(5).split("?")[0]
+        : ROUTE_HASH.startsWith("quick-bar") ? "quick-bar" : "main-dock";
+
       window.__TAURI_INTERNALS__ = {
         metadata: {
-          currentWindow: { label: "main-dock" },
-          currentWebview: { windowLabel: "main-dock", label: "main-dock" },
+          currentWindow: { label: WINDOW_LABEL },
+          currentWebview: { windowLabel: WINDOW_LABEL, label: WINDOW_LABEL },
         },
         transformCallback: (fn, once) => {
           const id = cbSeq++;
@@ -363,22 +443,45 @@ function buildMockInitScript(scenario) {
                 completedToday: [],
               };
             case "list_notes":
-              return notes;
+              return demoNote ? [demoNote, ...notes] : notes;
             case "list_day_notes":
-              return notes;
+              return demoNote ? [demoNote, ...notes] : notes;
+            case "get_note": {
+              if (demoNote && (args.id === demoNote.id || !args.id)) return demoNote;
+              const found = notes.find((item) => item.id === args.id);
+              return found || demoNote || notes[0];
+            }
             case "list_items":
               return [];
             case "list_drafts":
               return drafts;
             case "get_draft":
+              if (SCENARIO.draft) {
+                const owner = String(args.ownerKey || "");
+                if (!SCENARIO.draftOwnerKey || owner.includes("quick")) return SCENARIO.draft;
+              }
               return null;
-            case "list_attachments":
+            case "save_draft":
+              return SCENARIO.draft || drafts[0] || null;
+            case "delete_draft":
+              return null;
+            case "list_attachments": {
+              const byNote = String(args.noteId || "");
+              const byDraft = String(args.draftId || "");
+              const fromScenario = demoAttachments.filter((item) =>
+                (byNote && item.noteId === byNote) || (byDraft && item.draftId === byDraft),
+              );
+              if (fromScenario.length > 0) return fromScenario;
               if (args.noteId === "n-long-expand") {
                 return [{ id: "att-1", noteId: "n-long-expand", draftId: null, relPath: "sample-note.png", mimeType: "image/png", sizeBytes: 1200, ocrStatus: "done", ocrText: "示例截图", ocrExternalBlocked: false, version: 1, createdAt: NOW }];
               }
               return [];
-            case "read_attachment_preview":
-              return { id: args.id || "att-1", relPath: "sample-note.png", mimeType: "image/png", dataUrl: TINY_IMG };
+            }
+            case "read_attachment_preview": {
+              const preview = demoPreview(args.attachmentId || args.id, Boolean(args.preferOriginal));
+              if (preview) return preview;
+              return { id: args.attachmentId || args.id || "att-1", relPath: "sample-note.png", mimeType: "image/png", dataUrl: TINY_IMG };
+            }
             case "list_trash":
               return trash;
             case "reminder_unhandled":
@@ -390,7 +493,42 @@ function buildMockInitScript(scenario) {
             case "dock_report_activity":
               return null;
             case "get_memory_status":
+              if (SCENARIO.memoryOn) {
+                return {
+                  installed: true,
+                  enabled: true,
+                  modelId: "bge-small-zh-v1.5-int8",
+                  modelName: "BGE-small-zh-v1.5 INT8",
+                  dim: 512,
+                  packDir: "C:\\\\Temp\\\\StellaJot-Demo\\\\memory-pack",
+                  packBytes: 24600000,
+                  packSource: "bundled",
+                  installedAt: NOW - 86400000,
+                  indexed: 4,
+                  total: 4,
+                  pending: 0,
+                  indexing: false,
+                  loaded: false,
+                  state: "idle",
+                  lastError: null,
+                  ocrBusy: false,
+                  recommendEnabled: true,
+                  inputHintEnabled: false,
+                };
+              }
               return { enabled: false, installed: false, packVersion: null, indexReady: false, indexedChunks: 0 };
+            case "list_memory_clusters":
+              return { enabled: Boolean(SCENARIO.memoryOn), clusters: memoryClusters, mutedCount: 0 };
+            case "update_memory_cluster":
+              return true;
+            case "resize_quick_bar":
+              return 380;
+            case "run_ocr_jobs":
+              return [];
+            case "parse_time":
+              return { input: "", normalizedText: "", hasExplicitDate: false, hasExplicitTime: false, candidates: [] };
+            case "today_ms":
+              return NOW;
             case "get_app_version":
               return { version: "0.2.1-dev.local", baseVersion: "0.2.1", commit: "local", commitCount: 1, dirty: true, display: "0.2.1 开发版" };
             case "get_autostart_status":
@@ -398,11 +536,35 @@ function buildMockInitScript(scenario) {
             case "get_shortcut_status":
               return { quickBar: "Alt+Shift+S", registered: true };
             case "data_location":
-              return { dataDir: "C:\\\\Temp\\\\StellaJot-Demo", dbPath: "C:\\\\Temp\\\\StellaJot-Demo\\\\stellajot.db", portable: false };
+              return "C:\\\\Temp\\\\StellaJot-Demo\\\\data";
             case "list_backups":
               return [];
             case "get_legacy_credential_status":
               return { hasCredentials: false, items: [] };
+            case "updater_get_status":
+              return SCENARIO.updaterStatus || {
+                phase: "idle",
+                currentVersion: "0.2.1",
+                available: false,
+                version: null,
+                publishedAt: null,
+                notes: null,
+                packageKind: null,
+                packageBytes: null,
+                downloadedBytes: 0,
+                totalBytes: null,
+                ready: false,
+                devBuild: false,
+                installDirWritable: true,
+                canApply: true,
+                message: null,
+                releaseUrl: "https://github.com/Sandyzzx/StellaJot/releases/latest",
+              };
+            case "updater_check":
+            case "updater_download":
+            case "updater_cancel_download":
+            case "updater_apply_and_restart":
+              return SCENARIO.updaterStatus || null;
             case "ocr_health":
               return { available: true, running: false, modelLoaded: false };
             case "get_mcp_status":
@@ -446,16 +608,17 @@ async function captureScenario(cdp, baseUrl, outFile, width, height, scenario, a
   try {
     await cdp.send("Page.navigate", { url: "about:blank" });
     await sleep(100);
-    await cdp.send("Page.navigate", { url: `${baseUrl}/?s=${encodeURIComponent(outFile)}` });
-    // Wait for MainDock tabs to actually render
+    const hash = scenario.hash ? `#/${scenario.hash}` : "";
+    await cdp.send("Page.navigate", { url: `${baseUrl}/?s=${encodeURIComponent(outFile)}${hash}` });
+    // Wait for the routed page root to actually render
     await cdp.eval(`(async () => {
-      for (let i = 0; i < 40; i++) {
-        if (document.querySelector(".dock-foot")) return true;
+      for (let i = 0; i < 60; i++) {
+        if (document.querySelector(${JSON.stringify(scenario.waitSelector || ".dock-foot")})) return true;
         await new Promise(r => setTimeout(r, 100));
       }
       return false;
     })()`);
-    await sleep(300);
+    await sleep(350);
     let debugState = "";
     if (afterLoadFn) {
       debugState = String((await cdp.eval(afterLoadFn)) ?? "");
@@ -534,6 +697,33 @@ async function main() {
         await new Promise(r => setTimeout(r, 100));
       }
       return "not-found:" + ${JSON.stringify(label)};
+    })()
+  `;
+
+  const nowDate = new Date();
+  const NOW = Date.now();
+  const TODAY = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(nowDate.getDate()).padStart(2, "0")}`;
+  const DEMO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><rect width="640" height="400" fill="#f8fafc"/><rect x="0" y="0" width="640" height="58" fill="#dbeafe"/><text x="28" y="37" font-family="Segoe UI, sans-serif" font-size="22" font-weight="700" fill="#1e3a8a">StellaJot Demo Receipt (synthetic)</text><rect x="28" y="86" width="584" height="2" fill="#cbd5e1"/><text x="28" y="130" font-family="Segoe UI, sans-serif" font-size="18" fill="#334155">Order No: 2026-1224-DEMO</text><text x="28" y="168" font-family="Segoe UI, sans-serif" font-size="18" fill="#334155">Customer: Synthetic Sample Only</text><text x="28" y="206" font-family="Segoe UI, sans-serif" font-size="18" fill="#334155">Amount: 1280.00 CNY</text><text x="28" y="244" font-family="Segoe UI, sans-serif" font-size="18" fill="#334155">Card: 0000 0000 0000 0000 (placeholder)</text><rect x="28" y="282" width="200" height="64" rx="10" fill="#bfdbfe"/><text x="48" y="320" font-family="Segoe UI, sans-serif" font-size="18" font-weight="600" fill="#1d4ed8">Paid / Demo</text><rect x="260" y="282" width="352" height="64" rx="10" fill="#e2e8f0"/><text x="282" y="320" font-family="Segoe UI, sans-serif" font-size="16" fill="#475569">Generated for visual verification</text></svg>';
+  const DEMO_IMG = "data:image/svg+xml;base64," + Buffer.from(DEMO_SVG).toString("base64");
+  const LONG_OCR_TEXT = "合成报销单据文字样本\n第一行：差旅报销单据核对清单\n第二行：交通费票据 1280 元\n第三行：住宿费发票 860 元\n第四行：请于周五前提交财务\n第五行：附件与原图仅在本机保存\n第六行：所有内容均为隔离合成样本";
+  const demoPreview = (overrides = {}) => ({
+    mimeType: "image/svg+xml",
+    dataUrl: DEMO_IMG,
+    relPath: "2026/12/demo-receipt.png",
+    version: 2,
+    hasAnnotation: false,
+    annotationsJson: null,
+    ocrExternalBlocked: false,
+    ...overrides,
+  });
+  const waitForCanvas = `for (let i = 0; i < 50; i++) { if (document.querySelector(".img-viewer-canvas")) break; await new Promise(r => setTimeout(r, 100)); }`;
+  const clickToolButton = (label) => `
+    (async () => {
+      ${waitForCanvas}
+      const btn = Array.from(document.querySelectorAll('.img-annotator-toolbar button')).find(b => b.textContent && b.textContent.trim() === ${JSON.stringify(label)});
+      if (btn) btn.click();
+      await new Promise(r => setTimeout(r, 150));
+      return btn ? "tool:" + ${JSON.stringify(label)} : "tool-missing:" + ${JSON.stringify(label)};
     })()
   `;
 
@@ -647,6 +837,314 @@ async function main() {
       return "mcp-global-off-missing";
     })()`;
     await captureScenario(cdp, url, "07b-settings-mcp-revoked-320.png", 320, 780, { mcpGlobalOff: true }, openMcpGlobalOff);
+
+    // 08 v0.2.2 脉络新卡片（标题主视觉 + 单行浅灰副标 + 更多菜单 + 展开时间线）
+    const openTopicsExpanded = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(t => t.textContent && t.textContent.trim().startsWith("脉络"));
+        if (tab) { tab.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const card = document.querySelector('.topic-card');
+        if (card) {
+          const toggle = card.querySelector('.topic-toggle');
+          if (toggle) toggle.click();
+          await new Promise(r => setTimeout(r, 150));
+          return "topics-expanded:" + (document.querySelectorAll('.topic-card').length);
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "topics-missing";
+    })()`;
+    await captureScenario(cdp, url, "08-topics-320.png", 320, 780, { memoryOn: true }, openTopicsExpanded);
+    await captureScenario(cdp, url, "08-topics-440.png", 440, 780, { memoryOn: true }, openTopicsExpanded);
+    const openTopicsMenu = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(t => t.textContent && t.textContent.trim().startsWith("脉络"));
+        if (tab) { tab.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const btn = document.querySelector('.topic-more-btn');
+        if (btn) { btn.click(); await new Promise(r => setTimeout(r, 150)); return "topic-menu-opened"; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "topic-menu-missing";
+    })()`;
+    await captureScenario(cdp, url, "08b-topics-menu-320.png", 320, 780, { memoryOn: true }, openTopicsMenu);
+
+    // 09 v0.2.2 截图编辑窗：默认抓手 / 文字工具输入态 / 橡皮擦局部擦除态 / 解析失败只读保护态
+    const basePreview = demoPreview();
+    await captureScenario(
+      cdp,
+      url,
+      "09-image-pan-900.png",
+      900,
+      620,
+      {
+        hash: "image/att-edit",
+        waitSelector: ".img-viewer-window",
+        previews: { "att-edit": basePreview, "att-edit:orig": basePreview },
+      },
+      `(async () => { ${waitForCanvas} return document.querySelector(".img-viewer-canvas") ? "canvas-ready" : "canvas-missing"; })()`,
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "09b-image-text-900.png",
+      900,
+      620,
+      {
+        hash: "image/att-edit",
+        waitSelector: ".img-viewer-window",
+        previews: { "att-edit": basePreview, "att-edit:orig": basePreview },
+      },
+      `(async () => {
+        ${waitForCanvas}
+        const btn = Array.from(document.querySelectorAll('.img-annotator-toolbar button')).find(b => b.textContent && b.textContent.trim() === "文字");
+        if (btn) btn.click();
+        await new Promise(r => setTimeout(r, 150));
+        const canvas = document.querySelector('.img-viewer-canvas');
+        if (!canvas) return "no-canvas";
+        const rect = canvas.getBoundingClientRect();
+        canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: rect.left + rect.width * 0.24, clientY: rect.top + rect.height * 0.36, button: 0, pointerId: 1 }));
+        await new Promise(r => setTimeout(r, 220));
+        const input = document.querySelector('.img-annotator-text-pop input');
+        if (!input) return "no-text-input";
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, "会议要点：周五前确认");
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 220));
+        return "text-input-ready";
+      })()`,
+    );
+    const eraserOps = [
+      { kind: "redact", color: "#111827", x: 300, y: 120, w: 280, h: 74 },
+      { kind: "mosaic", blockSize: 18, x: 300, y: 214, w: 280, h: 74 },
+      { kind: "eraser", width: 26, points: [[312, 150], [380, 166], [460, 148], [560, 160]] },
+    ];
+    const eraserPreview = demoPreview({
+      hasAnnotation: true,
+      annotationsJson: JSON.stringify({ version: 1, ops: eraserOps }),
+      version: 3,
+    });
+    await captureScenario(
+      cdp,
+      url,
+      "09c-image-eraser-900.png",
+      900,
+      620,
+      {
+        hash: "image/att-eraser",
+        waitSelector: ".img-viewer-window",
+        previews: { "att-eraser": eraserPreview, "att-eraser:orig": demoPreview() },
+      },
+      clickToolButton("橡皮擦"),
+    );
+    const lockedPreview = demoPreview({
+      hasAnnotation: true,
+      annotationsJson: '{"version":1,"ops":[{"kind":"redact",',
+      version: 3,
+    });
+    await captureScenario(
+      cdp,
+      url,
+      "09d-image-locked-900.png",
+      900,
+      620,
+      {
+        hash: "image/att-locked",
+        waitSelector: ".img-viewer-window",
+        previews: { "att-locked": lockedPreview },
+      },
+      `(async () => {
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector('.img-viewer-lock-banner')) return "lock-banner-visible";
+          await new Promise(r => setTimeout(r, 100));
+        }
+        return "lock-banner-missing";
+      })()`,
+    );
+
+    // 10 v0.2.2 独立便签窗：移除过时开关 + 历史只读提示 + 加长 OCR 校对框
+    const standaloneNote = {
+      id: "n-standalone",
+      title: "",
+      body: "合成独立便签：周五前核对差旅报销单据，交通与住宿发票分类整理后交财务。",
+      day: TODAY,
+      color: "amber",
+      localOnly: true,
+      searchable: false,
+      version: 2,
+      createdAt: NOW - 86400000,
+      updatedAt: NOW - 3600000,
+      deletedAt: null,
+    };
+    const noteAttachment = {
+      id: "att-note-ocr",
+      noteId: "n-standalone",
+      draftId: null,
+      relPath: "2026/12/receipt-demo.png",
+      digest: "b".repeat(64),
+      ocrStatus: "done",
+      ocrRaw: LONG_OCR_TEXT,
+      ocrEdited: null,
+      linesJson: null,
+      modelVersion: "pp-ocrv6-tiny",
+      version: 2,
+      createdAt: NOW - 3600000,
+      deletedAt: null,
+    };
+    await captureScenario(
+      cdp,
+      url,
+      "10-note-standalone-ocr-440.png",
+      440,
+      780,
+      {
+        hash: "note/n-standalone",
+        waitSelector: ".note-card",
+        note: standaloneNote,
+        attachments: [noteAttachment],
+        previews: { "att-note-ocr": { mimeType: "image/svg+xml", dataUrl: DEMO_IMG, relPath: noteAttachment.relPath } },
+      },
+      `(async () => {
+        for (let i = 0; i < 50; i++) {
+          const btn = Array.from(document.querySelectorAll('.attachment-strip button')).find(b => b.textContent && b.textContent.trim() === "展开");
+          if (btn) { btn.click(); break; }
+          await new Promise(r => setTimeout(r, 100));
+        }
+        await new Promise(r => setTimeout(r, 300));
+        const ta = document.querySelector('.ocr-editor textarea');
+        return ta ? "ocr-rows=" + ta.getAttribute('rows') + " height=" + Math.round(ta.getBoundingClientRect().height) : "ocr-editor-missing";
+      })()`,
+    );
+
+    // 11 v0.2.2 快捷浮窗：展开「提取文字」后的加长 OCR 校对框与整体比例
+    const quickDraft = {
+      id: "draft-demo-ocr",
+      ownerKey: "new:quick:" + TODAY,
+      body: "整理差旅报销材料",
+      contextJson: JSON.stringify({ day: TODAY, color: "amber" }),
+      localOnly: false,
+      version: 1,
+      updatedAt: NOW - 120000,
+    };
+    const quickAttachment = {
+      id: "att-draft-ocr",
+      noteId: null,
+      draftId: "draft-demo-ocr",
+      relPath: "receipt-demo.png",
+      digest: "c".repeat(64),
+      ocrStatus: "done",
+      ocrRaw: LONG_OCR_TEXT,
+      ocrEdited: null,
+      linesJson: null,
+      modelVersion: "pp-ocrv6-tiny",
+      version: 2,
+      createdAt: NOW - 120000,
+      deletedAt: null,
+    };
+    await captureScenario(
+      cdp,
+      url,
+      "11-quickbar-ocr-440.png",
+      440,
+      450,
+      {
+        hash: "quick-bar",
+        waitSelector: ".quickbar-screen",
+        draft: quickDraft,
+        attachments: [quickAttachment],
+        previews: { "att-draft-ocr": { mimeType: "image/svg+xml", dataUrl: DEMO_IMG, relPath: quickAttachment.relPath } },
+      },
+      `(async () => {
+        for (let i = 0; i < 50; i++) {
+          const btn = Array.from(document.querySelectorAll('.composer-attachments button')).find(b => b.textContent && b.textContent.trim() === "提取文字");
+          if (btn) { btn.click(); break; }
+          await new Promise(r => setTimeout(r, 100));
+        }
+        await new Promise(r => setTimeout(r, 350));
+        const ta = document.querySelector('.ocr-editor textarea');
+        return ta ? "quick-ocr-rows=" + ta.getAttribute('rows') + " height=" + Math.round(ta.getBoundingClientRect().height) : "quick-ocr-missing";
+      })()`,
+    );
+
+    // 12 v0.2.2 设置 -> 数据 -> 关于与数据目录：应用更新发现新版 / 已就绪状态
+    const updaterAvailableStatus = {
+      phase: "available",
+      currentVersion: "0.2.1",
+      available: true,
+      version: "0.2.2",
+      publishedAt: "2026-12-24T08:00:00.000Z",
+      notes:
+        "快捷浮窗自动收起与草稿保护更可靠\n截图标注新增橡皮擦与文字工具\n脉络卡片标题更清晰，减少视觉干扰",
+      packageKind: "core",
+      packageBytes: 5347737,
+      downloadedBytes: 0,
+      totalBytes: 5347737,
+      ready: false,
+      devBuild: false,
+      installDirWritable: true,
+      canApply: true,
+      message: null,
+      releaseUrl: "https://github.com/Sandyzzx/StellaJot/releases/latest",
+    };
+    const updaterReadyStatus = {
+      ...updaterAvailableStatus,
+      phase: "ready",
+      packageKind: "full",
+      packageBytes: 41104179,
+      downloadedBytes: 41104179,
+      totalBytes: 41104179,
+      ready: true,
+      notes:
+        "完整更新 v0.2.2：含离线 OCR 与本地记忆增强模型\n快捷浮窗、截图编辑与脉络卡片体验改进",
+    };
+    const openUpdaterAbout = (clickCheck, expectedText) => `(async () => {
+      const settingsBtn = document.querySelector('button[aria-label="设置"]');
+      if (settingsBtn) settingsBtn.click();
+      for (let i = 0; i < 40; i++) {
+        const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(t => t.textContent && t.textContent.trim() === "数据");
+        if (tab) { tab.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const btn = document.querySelector('button[aria-label="检查更新"]');
+        if (btn) { ${clickCheck ? "btn.click();" : ""} break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 60; i++) {
+        const el = document.querySelector('.updater-status');
+        if (el && el.textContent && el.textContent.includes(${JSON.stringify(expectedText)})) {
+          const details = el.closest('details');
+          (details || el).scrollIntoView({ block: "start" });
+          await new Promise(r => setTimeout(r, 250));
+          return "updater-visible:" + Math.round(el.getBoundingClientRect().height);
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "updater-status-missing";
+    })()`;
+    await captureScenario(
+      cdp,
+      url,
+      "12-settings-updater-320.png",
+      320,
+      780,
+      { updaterStatus: updaterAvailableStatus },
+      openUpdaterAbout(true, "发现新版本"),
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "12b-settings-updater-440.png",
+      440,
+      780,
+      { updaterStatus: updaterReadyStatus },
+      openUpdaterAbout(false, "更新已就绪"),
+    );
 
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {

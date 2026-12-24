@@ -7,7 +7,9 @@
     - Dev build (no `-ReleaseTag`): `<Cargo.toml version>-dev.<short-sha>`.
     - Validates OCR models + bundled BGE memory pack SHA-256, verifies exe ProductVersion and clean contents
       (strictly `stellajot.exe`, `ocr/`, `memory-pack/`, `version.json`; no `data/`, logs or backups).
-    - Outputs `portable/StellaJot-v<version>-Windows-x64.zip` and `.SHA256SUMS.txt`; refuses to overwrite existing files.
+    - Outputs `portable/StellaJot-v<version>-Windows-x64.zip`, `.SHA256SUMS.txt` and
+      `portable/stellajot-core-v<version>-Windows-x64.zip` (core: only `stellajot.exe` + `version.json`);
+      refuses to overwrite existing files.
 #>
 [CmdletBinding()]
 param(
@@ -20,7 +22,7 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $RepoRoot
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = "2" }
+if (-not $env:CARGO_BUILD_JOBS -and -not $env:CI) { $env:CARGO_BUILD_JOBS = "2" }
 
 function Invoke-Git([string[]]$GitArgs) {
     $out = & git -C $RepoRoot @GitArgs 2>$null
@@ -79,12 +81,15 @@ if (-not [string]::IsNullOrWhiteSpace($trimmedTag)) {
 }
 
 $folderName = "StellaJot-v$version-Windows-x64"
+$coreFolderName = "stellajot-core-v$version-Windows-x64"
 $portableRoot = Join-Path $RepoRoot "portable"
 $targetDir = Join-Path $portableRoot $folderName
 $zipPath = Join-Path $portableRoot "$folderName.zip"
+$coreDir = Join-Path $portableRoot $coreFolderName
+$coreZipPath = Join-Path $portableRoot "$coreFolderName.zip"
 $sumsPath = Join-Path $portableRoot "$folderName.SHA256SUMS.txt"
-if ((Test-Path -LiteralPath $targetDir) -or (Test-Path -LiteralPath $zipPath)) {
-    throw "目标发布包已存在：$folderName。为保护已有发布物，脚本拒绝覆盖；请先人工确认并移走旧包。"
+if ((Test-Path -LiteralPath $targetDir) -or (Test-Path -LiteralPath $zipPath) -or (Test-Path -LiteralPath $coreDir) -or (Test-Path -LiteralPath $coreZipPath)) {
+    throw "目标发布包已存在：$folderName / $coreFolderName。为保护已有发布物，脚本拒绝覆盖；请先人工确认并移走旧包。"
 }
 
 Write-Host "[version] base=$baseVersion tag='$trimmedTag' commit=$commit dirty=$dirty => $version"
@@ -155,5 +160,22 @@ $size = (Get-Item -LiteralPath $zipPath).Length
 $zipName = Split-Path -Leaf $zipPath
 "$($hash.ToLowerInvariant())  $zipName" | Set-Content -LiteralPath $sumsPath -Encoding ASCII
 
+# v0.2.2：增量主程序包（仅 stellajot.exe + version.json），供便携版自动更新按本地清单匹配时选用。
+New-Item -ItemType Directory -Path $coreDir -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $targetDir "stellajot.exe") -Destination (Join-Path $coreDir "stellajot.exe")
+Copy-Item -LiteralPath (Join-Path $targetDir "version.json") -Destination (Join-Path $coreDir "version.json")
+$coreAllowedTop = @("stellajot.exe", "version.json")
+$actualCoreTop = @(Get-ChildItem -LiteralPath $coreDir -Force | Select-Object -ExpandProperty Name)
+foreach ($entry in $actualCoreTop) {
+    if ($coreAllowedTop -notcontains $entry) {
+        throw "增量主程序包包含未授权项：$entry"
+    }
+}
+Compress-Archive -Path (Join-Path $coreDir "*") -DestinationPath $coreZipPath -CompressionLevel Optimal
+$coreHash = (Get-FileHash -LiteralPath $coreZipPath -Algorithm SHA256).Hash
+$coreSize = (Get-Item -LiteralPath $coreZipPath).Length
+Remove-Item -LiteralPath $coreDir -Recurse -Force
+
 Write-Host "[package] $zipPath ($size bytes) sha256=$hash"
+Write-Host "[package-core] $coreZipPath ($coreSize bytes) sha256=$coreHash"
 Write-Host "[sums]    $sumsPath"

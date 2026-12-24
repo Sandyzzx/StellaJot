@@ -483,12 +483,18 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
     const card = title.closest(".topic-card") as HTMLElement;
     expect(card).not.toBeNull();
     expect(within(card).getByText("2 条")).toBeInTheDocument();
-    expect(within(card).getByText("2026-12-03 ~ 2026-12-05")).toBeInTheDocument();
+    expect(within(card).getByText("12月3日 — 12月5日")).toBeInTheDocument();
     expect(within(card).getByText("待办 1")).toBeInTheDocument();
+    // 标题主视觉单行、副标单行浅灰，改名/忽略收纳进 ⋯ 更多菜单。
+    expect(card.querySelector(".topic-title")).toHaveTextContent("年度人才工作总结");
+    expect(card.querySelector(".topic-meta")).not.toBeNull();
+    expect(within(card).queryByText("改名")).toBeNull();
+    expect(within(card).queryByText("忽略此主题")).toBeNull();
+    expect(within(card).getByRole("button", { name: "更多操作 年度人才工作总结" })).toBeInTheDocument();
 
     // 默认折叠时间线；展开后按时间线显示日期、原文片段与待办状态。
     expect(within(card).queryByText("各部门年度数据与激励机制")).toBeNull();
-    await user.click(within(card).getByRole("button", { name: /2 条/ }));
+    await user.click(within(card).getByRole("button", { name: /12月3日 — 12月5日/ }));
     expect(within(card).getByText("各部门年度数据")).toBeInTheDocument();
     expect(within(card).getByText("各部门年度数据与激励机制")).toBeInTheDocument();
     expect(within(card).getByText("整理年度总结")).toBeInTheDocument();
@@ -511,7 +517,10 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
     const title = await screen.findByText("年度人才工作总结");
     const card = title.closest(".topic-card") as HTMLElement;
 
-    await user.click(within(card).getByRole("button", { name: "重命名主题 年度人才工作总结" }));
+    // 更多菜单收纳「改名 / 忽略此主题」，无障碍标签保留完整主题名称。
+    await user.click(within(card).getByRole("button", { name: "更多操作 年度人才工作总结" }));
+    expect(within(card).getByRole("menu", { name: "主题操作 年度人才工作总结" })).toBeInTheDocument();
+    await user.click(within(card).getByRole("menuitem", { name: "重命名主题 年度人才工作总结" }));
     const renameInput = within(card).getByLabelText("主题名称") as HTMLInputElement;
     expect(renameInput.value).toBe("年度人才工作总结");
     fireEvent.change(renameInput, { target: { value: "我的年度总结" } });
@@ -526,7 +535,8 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
     );
     expect(await within(card).findByText("我的年度总结")).toBeInTheDocument();
 
-    await user.click(within(card).getByRole("button", { name: "忽略主题 我的年度总结" }));
+    await user.click(within(card).getByRole("button", { name: "更多操作 我的年度总结" }));
+    await user.click(within(card).getByRole("menuitem", { name: "忽略主题 我的年度总结" }));
     await waitFor(() =>
       expect(mocks.updateMemoryCluster).toHaveBeenCalledWith(
         expect.any(String),
@@ -538,6 +548,23 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
     await waitFor(() => expect(screen.queryByText("我的年度总结")).toBeNull());
     expect(await screen.findByText("已忽略 1 个主题")).toBeInTheDocument();
     expect(screen.getByText(/还没有形成主题脉络/)).toBeInTheDocument();
+  });
+
+  it("脉络卡片更多菜单可用 Esc 收起且不挤压标题", async () => {
+    setupMainDockMocks();
+    const user = userEvent.setup();
+    render(<MainDock />);
+    await screen.findByText("今日便签");
+    await user.click(await screen.findByRole("tab", { name: "脉络" }));
+    const title = await screen.findByText("年度人才工作总结");
+    const card = title.closest(".topic-card") as HTMLElement;
+    const moreBtn = within(card).getByRole("button", { name: "更多操作 年度人才工作总结" });
+    await user.click(moreBtn);
+    expect(moreBtn).toHaveAttribute("aria-expanded", "true");
+    expect(within(card).getByRole("menu")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(within(card).queryByRole("menu")).toBeNull());
+    expect(moreBtn).toHaveAttribute("aria-expanded", "false");
   });
 
   it("未安装增强包或关闭推荐开关时不渲染「脉络」入口，首页零变化", async () => {

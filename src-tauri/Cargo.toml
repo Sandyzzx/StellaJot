@@ -1,6 +1,6 @@
 [package]
 name = "stellajot"
-version = "0.2.1"
+version = "0.2.2"
 description = "星便签 StellaJot 桌面应用核心"
 authors = ["StellaJot"]
 edition = "2021"
@@ -22,6 +22,13 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+# 开发/测试态定向优化密码学原语（仅提升 dev/test 运行速度，不影响 Release 产物与安全参数）。
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.aes-gcm]
+opt-level = 3
+
 [features]
 # 生产构建必须启用 custom-protocol 才会将 dist/ 静态资源内嵌到可执行文件，不依赖 localhost:1420。
 custom-protocol = ["tauri/custom-protocol"]
@@ -35,6 +42,8 @@ rusqlite = { version = "0.32", features = ["bundled", "backup", "functions", "se
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = { version = "0.10", features = ["serde"] }
 sha2 = "0.10"
+# v0.2.2：GitHub Releases 便携版自动更新清单 Ed25519 严格验签（纯 Rust）。
+ed25519-dalek = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
 # P2：单文件 ZIP 备份与换机恢复（复用 Cargo.lock 中已有版本，零新增外部依赖下载）。
