@@ -11,10 +11,10 @@ import {
 } from "react";
 import { InlineNoteEditor } from "../components/InlineNoteEditor";
 import { LongNoteBody } from "../components/LongNoteBody";
-import { PrivateVaultModal } from "../components/PrivateVaultModal";
+import { PrivateVaultPanel } from "../components/PrivateVaultModal";
 import { SearchPanel } from "../components/SearchPanel";
 import { ToastBanner } from "../components/ToastBanner";
-import { TrashModal } from "../components/TrashModal";
+import { TrashPanel } from "../components/TrashModal";
 import { hideActiveTooltip } from "../components/Tooltip";
 import { useToast } from "../hooks/useToast";
 import { api, events, IpcError } from "../ipc/client";
@@ -408,7 +408,15 @@ export function MainDock({
   const [today, setToday] = useState(() => todayIso());
   const [selectedDay, setSelectedDay] = useState(() => initialDay ?? todayIso());
   const [viewMode, setViewMode] = useState<ViewMode>("main");
-  const [homeView, setHomeView] = useState<"schedule" | "topics">("schedule");
+  type DockView = "schedule" | "topics" | "private" | "drafts" | "trash";
+  const [dockView, setDockView] = useState<DockView>("schedule");
+  const homeView: "schedule" | "topics" = dockView === "topics" ? "topics" : "schedule";
+  const setHomeView = useCallback((next: "schedule" | "topics" | ((cur: "schedule" | "topics") => "schedule" | "topics")) => {
+    setDockView((cur) => {
+      const base: "schedule" | "topics" = cur === "topics" ? "topics" : "schedule";
+      return typeof next === "function" ? next(base) : next;
+    });
+  }, []);
   const [memoryStatus, setMemoryStatus] = useState<MemoryStatus | null>(null);
   const [clusters, setClusters] = useState<MemoryCluster[]>([]);
   const [clustersLoading, setClustersLoading] = useState(false);
@@ -417,17 +425,36 @@ export function MainDock({
   const [renamingClusterKey, setRenamingClusterKey] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [draftsOpen, setDraftsOpen] = useState(false);
   const [draftList, setDraftList] = useState<Draft[]>([]);
-  const [trashOpen, setTrashOpen] = useState(false);
-  const [vaultOpen, setVaultOpen] = useState(false);
   const [vaultInitialView, setVaultInitialView] = useState<"compose" | "list">("list");
   const [vaultHasOrdinaryDraft, setVaultHasOrdinaryDraft] = useState(false);
+  const privateFlushRef = useRef<(() => Promise<boolean>) | null>(null);
+  const draftsOpen = dockView === "drafts";
+  const trashOpen = dockView === "trash";
+  const vaultOpen = dockView === "private";
+  const navigateDockView = useCallback(async (target: DockView) => {
+    if (target === dockView) return;
+    if (dockView === "private" && privateFlushRef.current) {
+      const ok = await privateFlushRef.current();
+      if (!ok) return;
+    }
+    setViewMode("main");
+    setDockView(target);
+  }, [dockView]);
   const openPrivateVault = useCallback((view: "compose" | "list", hasDraft = false) => {
     setVaultInitialView(view);
     setVaultHasOrdinaryDraft(hasDraft);
-    setVaultOpen(true);
+    setViewMode("main");
+    setDockView("private");
   }, []);
+  const openSettingsSafe = useCallback(async () => {
+    if (dockView === "private" && privateFlushRef.current) {
+      const ok = await privateFlushRef.current();
+      if (!ok) return;
+      setDockView("schedule");
+    }
+    setSettingsOpen(true);
+  }, [dockView]);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [settingsEntries, setSettingsEntries] = useState<SettingEntry[]>([]);
   const [colorConfig, setColorConfig] = useState<ColorConfig>(() => parseColorConfig([]));
@@ -1002,9 +1029,7 @@ export function MainDock({
     setReminderEditId(null);
     setFocusedItem(null);
     setUnhandledOpen(false);
-    setDraftsOpen(false);
-    setTrashOpen(false);
-    setVaultOpen(false);
+    setDockView("schedule");
     setCollapseNotice(null);
     return undefined;
   }, [dockCollapsed, cancelHandleDrag]);
@@ -1264,11 +1289,35 @@ export function MainDock({
     };
   }, [refreshUnhandled]);
 
+  const appliedExternalRevRef = useRef<{ dbGeneration: number; revision: number } | null>(null);
+  const dockViewRef = useRef(dockView);
+  dockViewRef.current = dockView;
+
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
     let alive = true;
     const handleEvent = () => {
       if (alive) void refresh(true);
+    };
+    const applyExternalRevision = async (incoming?: { dbGeneration: number; revision: number }) => {
+      if (!alive) return;
+      try {
+        const rev = incoming ?? (await api.getExternalContentRevision());
+        const prev = appliedExternalRevRef.current;
+        if (prev && prev.dbGeneration === rev.dbGeneration && prev.revision === rev.revision) {
+          return;
+        }
+        appliedExternalRevRef.current = rev;
+        // v0.2.1 §3.1：仅刷新当前可见普通视图，不顺带重取设置/草稿/记忆，不打断私密输入或抢焦点。
+        const currentView = dockViewRef.current;
+        if (currentView === "private") return;
+        if (currentView === "schedule" || currentView === "topics") {
+          void refresh(false);
+        }
+        void refreshUnhandled();
+      } catch {
+        // 读取失败保留旧基线，下轮补齐
+      }
     };
     const bind = async () => {
       try {
@@ -1277,27 +1326,45 @@ export function MainDock({
           events.onItemChanged(handleEvent),
           events.onOcrDone(handleEvent),
           events.onPolicyChanged(handleEvent),
+          events.onExternalDbChanged((payload) => {
+            if (alive) void applyExternalRevision(payload);
+          }),
         ]);
         if (!alive) {
           for (const unlisten of bindings) unlisten();
           return;
         }
         unlisteners.push(...bindings);
+        if (alive) {
+          void api
+            .getExternalContentRevision()
+            .then((rev) => {
+              if (alive) appliedExternalRevRef.current = rev;
+            })
+            .catch(() => undefined);
+        }
       } catch {
         // 浏览器预览/测试环境无事件总线时忽略
       }
     };
     void bind();
     const onVisibility = () => {
-      if (document.visibilityState === "visible" && alive) void refresh(true);
+      if (document.visibilityState === "visible" && alive) {
+        void applyExternalRevision();
+      }
+    };
+    const onFocus = () => {
+      if (alive) void applyExternalRevision();
     };
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
     return () => {
       alive = false;
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [refresh]);
+  }, [refresh, refreshUnhandled]);
 
   const week = useMemo(() => weekDays(selectedDay), [selectedDay]);
   const markedDays = useMemo(() => {
@@ -1896,11 +1963,15 @@ export function MainDock({
 
   const openDrafts = async () => {
     await refreshDrafts();
-    setDraftsOpen(true);
+    if (dockView === "drafts") {
+      await navigateDockView("schedule");
+    } else {
+      await navigateDockView("drafts");
+    }
   };
 
   const restoreDraft = async (draft: Draft) => {
-    setDraftsOpen(false);
+    setDockView("schedule");
     const owner = draft.ownerKey;
     const ctx = (() => {
       try {
@@ -3082,6 +3153,40 @@ export function MainDock({
         </div>
       </header>
 
+      <div className="dock-nav-bar">
+        <div className="home-view-switch" role="tablist" aria-label="主视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={dockView === "schedule"}
+            className={`view-tab dock-nav-tab ${dockView === "schedule" ? "active" : ""}`}
+            onClick={() => void navigateDockView("schedule")}
+          >
+            日程
+          </button>
+          {topicsAvailable ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dockView === "topics"}
+              className={`view-tab dock-nav-tab ${dockView === "topics" ? "active" : ""}`}
+              onClick={() => void navigateDockView("topics")}
+            >
+              脉络
+            </button>
+          ) : null}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={dockView === "private"}
+            className={`view-tab dock-nav-tab ${dockView === "private" ? "active" : ""}`}
+            onClick={() => void navigateDockView("private")}
+          >
+            私密
+          </button>
+        </div>
+      </div>
+
       {reminders.length > 0 ? (
         <section className="unhandled-reminders" role="region" aria-label="未处理提醒">
           <button
@@ -3148,6 +3253,7 @@ export function MainDock({
         </section>
       ) : null}
 
+      {dockView === "schedule" ? (
       <nav className="week-strip" aria-label="七天周日历">
         <button
           type="button"
@@ -3190,6 +3296,7 @@ export function MainDock({
           ›
         </button>
       </nav>
+      ) : null}
 
       {error ? (
         <div className="inline-error" role="alert">
@@ -3212,6 +3319,7 @@ export function MainDock({
         </section>
       ) : (
         <>
+          {dockView === "schedule" ? (
           <section className="compose-slot" aria-label="随手记">
             <QuickBar
               key={`${selectedDay}-${composerKey}`}
@@ -3240,6 +3348,7 @@ export function MainDock({
               onHidden={() => void handleCollapseRight()}
             />
           </section>
+          ) : null}
           <main
             ref={bodyRef}
             className="dock-body"
@@ -3247,124 +3356,145 @@ export function MainDock({
               scrollPosRef.current = event.currentTarget.scrollTop;
             }}
           >
-            {topicsAvailable ? (
-              <div className="home-view-switch" role="tablist" aria-label="首页视图">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={homeView === "schedule"}
-                  className={`view-tab ${homeView === "schedule" ? "active" : ""}`}
-                  onClick={() => setHomeView("schedule")}
-                >
-                  日程
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={homeView === "topics"}
-                  className={`view-tab ${homeView === "topics" ? "active" : ""}`}
-                  onClick={() => setHomeView("topics")}
-                >
-                  脉络
-                </button>
-              </div>
-            ) : null}
-            {topicsAvailable && homeView === "topics" ? renderTopicsView() : renderMainList()}
+            {dockView === "private" ? (
+              <PrivateVaultPanel
+                active
+                initialView={vaultInitialView}
+                hasOrdinaryDraft={vaultHasOrdinaryDraft}
+                flushRef={privateFlushRef}
+              />
+            ) : dockView === "drafts" ? (
+              <section className="dock-panel-root" aria-label="草稿">
+                <header className="dock-panel-head">
+                  <strong>草稿 · {draftList.length} 条</strong>
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    onClick={() => void navigateDockView("schedule")}
+                  >
+                    返回日程
+                  </button>
+                </header>
+                {draftList.length === 0 ? (
+                  <p className="empty-hint vault-empty">还没有草稿</p>
+                ) : (
+                  <ul className="notes-list vault-card-list" aria-label="草稿列表">
+                    {draftList.map((draft) => {
+                      const stored = (() => {
+                        try {
+                          return JSON.parse(draft.contextJson) as { day?: string; color?: string };
+                        } catch {
+                          return {};
+                        }
+                      })();
+                      const ownerLabel = draft.ownerKey.startsWith("edit:")
+                        ? "编辑草稿"
+                        : draft.ownerKey.startsWith("new:quick:")
+                          ? "快捷浮窗"
+                          : draft.ownerKey.startsWith("new:dock:")
+                            ? `首页 ${stored.day ?? ""}`
+                            : draft.ownerKey.startsWith("recovered:")
+                              ? "找回草稿"
+                              : draft.ownerKey === "quick-bar"
+                                ? "旧版浮窗草稿"
+                                : "旧版首页草稿";
+                      return (
+                        <li
+                          key={draft.id}
+                          className={`a3-card vault-a3-card color-${stored.color || "none"}`}
+                        >
+                          <div className="dock-entry-meta">
+                            <span>{ownerLabel}</span>
+                            {stored.color && stored.color !== NONE_COLOR ? (
+                              <>
+                                <span>·</span>
+                                <span>{colorName(stored.color, colorConfig.colors)}</span>
+                              </>
+                            ) : null}
+                            <span>·</span>
+                            <span>{formatDateTime(draft.updatedAt)}</span>
+                          </div>
+                          <LongNoteBody
+                            text={draft.body.trim() || "（图片或空白草稿）"}
+                            showOpenWindow={false}
+                          />
+                          <div className="dock-entry-foot">
+                            <span />
+                            <div className="button-row">
+                              <button
+                                type="button"
+                                className="btn tiny"
+                                onClick={async () => {
+                                  try {
+                                    await api.deleteDraft(newOperationId(), draft.id, draft.version);
+                                    await refreshDrafts();
+                                  } catch (err) {
+                                    show("丢弃草稿失败", { tone: "error", detail: errorText(err) });
+                                  }
+                                }}
+                              >
+                                丢弃
+                              </button>
+                              <button
+                                type="button"
+                                className="btn tiny primary"
+                                onClick={() => void restoreDraft(draft)}
+                              >
+                                继续编辑
+                              </button>
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+            ) : dockView === "trash" ? (
+              <TrashPanel
+                active
+                onBack={() => void navigateDockView("schedule")}
+                onChanged={() => void refresh(true)}
+              />
+            ) : topicsAvailable && dockView === "topics" ? (
+              renderTopicsView()
+            ) : (
+              renderMainList()
+            )}
           </main>
         </>
       )}
 
       <footer className="dock-foot">
-        <button type="button" className="link-btn draft-link" onClick={() => void openDrafts()}>
+        <button
+          type="button"
+          className={`link-btn draft-link dock-bottom-btn ${dockView === "drafts" ? "is-active" : ""}`}
+          aria-pressed={dockView === "drafts"}
+          onClick={() => void openDrafts()}
+        >
           <Icon name="draft" />
           草稿{draftList.length > 0 ? ` (${draftList.length})` : ""}
         </button>
         <button
           type="button"
-          className="link-btn dock-foot-link"
-          aria-label="私密"
-          onClick={() => openPrivateVault("list")}
-        >
-          私密
-        </button>
-        <button
-          type="button"
-          className="link-btn dock-foot-link"
+          className={`link-btn dock-foot-link dock-bottom-btn ${dockView === "trash" ? "is-active" : ""}`}
           aria-label="回收站"
-          onClick={() => setTrashOpen(true)}
+          aria-pressed={dockView === "trash"}
+          onClick={() =>
+            void navigateDockView(dockView === "trash" ? "schedule" : "trash")
+          }
         >
           回收站
         </button>
         <button
           type="button"
-          className="link-btn dock-foot-link"
+          className="link-btn dock-foot-link dock-bottom-btn"
           aria-label="设置"
-          onClick={() => setSettingsOpen(true)}
+          onClick={() => void openSettingsSafe()}
         >
           设置
         </button>
       </footer>
-
-      {draftsOpen ? (
-        <div className="modal-backdrop" onClick={() => setDraftsOpen(false)}>
-          <section
-            className="modal draft-picker"
-            role="dialog"
-            aria-modal="true"
-            aria-label="找回草稿"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <header className="modal-head">
-              <strong>找回草稿</strong>
-              <button className="btn tiny" onClick={() => setDraftsOpen(false)}>
-                关闭
-              </button>
-            </header>
-            {draftList.length === 0 ? (
-              <p className="muted small">暂无草稿。输入停止 500 ms 会自动保存草稿。</p>
-            ) : (
-              draftList.map((draft) => {
-                const stored = (() => {
-                  try {
-                    return JSON.parse(draft.contextJson) as { day?: string; color?: string };
-                  } catch {
-                    return {};
-                  }
-                })();
-                const ownerLabel = draft.ownerKey.startsWith("edit:")
-                  ? "编辑草稿"
-                  : draft.ownerKey.startsWith("new:quick:")
-                    ? "快捷浮窗"
-                    : draft.ownerKey.startsWith("new:dock:")
-                      ? `首页输入 ${stored.day ?? ""}`
-                      : draft.ownerKey.startsWith("recovered:")
-                        ? "找回草稿"
-                        : draft.ownerKey === "quick-bar"
-                          ? "旧版浮窗草稿"
-                          : "旧版首页草稿";
-                return (
-                  <button
-                    type="button"
-                    className="draft-choice"
-                    key={draft.id}
-                    onClick={() => void restoreDraft(draft)}
-                  >
-                    <strong>{ownerLabel}</strong>
-                    <span>{draft.body.trim().slice(0, 56) || "图片或空白草稿"}</span>
-                    <span className="muted small">
-                      {formatDateTime(draft.updatedAt)}
-                      {stored.color && stored.color !== NONE_COLOR
-                        ? ` · ${colorName(stored.color, colorConfig.colors)}`
-                        : ""}
-                    </span>
-                  </button>
-                );
-              })
-            )}
-            <small>新建草稿按日期与入口区分，编辑草稿按原便签 ID 归属；只有「放弃修改」会清除编辑草稿。</small>
-          </section>
-        </div>
-      ) : null}
 
       {focusedItem ? (
         <div className="modal-backdrop" role="presentation" onClick={() => setFocusedItem(null)}>
@@ -3472,24 +3602,9 @@ export function MainDock({
         }}
         onOpenTrash={() => {
           setSettingsOpen(false);
-          setTrashOpen(true);
+          void navigateDockView("trash");
         }}
       />
-
-      <TrashModal
-        open={trashOpen}
-        onClose={() => setTrashOpen(false)}
-        onChanged={() => void refresh(true)}
-      />
-
-      {vaultOpen ? (
-        <PrivateVaultModal
-          open={vaultOpen}
-          initialView={vaultInitialView}
-          hasOrdinaryDraft={vaultHasOrdinaryDraft}
-          onClose={() => setVaultOpen(false)}
-        />
-      ) : null}
 
       {toast && !toastConsumed && !dockCollapsed ? (
         <div className="toast-wrap dock-toast">

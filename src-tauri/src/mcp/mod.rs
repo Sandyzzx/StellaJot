@@ -49,13 +49,22 @@ pub struct McpClient {
     pub revoked_at: Option<i64>,
 }
 
-/// 仅在创建客户端时返回一次：包含明文令牌与可直接复制的 MCP JSON 配置片段。
+/// 仅在创建客户端或轮换令牌时返回一次：包含明文令牌与可直接复制的 MCP JSON 配置片段。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedMcpClient {
     pub client: McpClient,
     pub token: String,
     pub config_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateMcpClientResult {
+    pub client: McpClient,
+    pub status: McpStatus,
+    pub token: Option<String>,
+    pub config_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -537,7 +546,7 @@ pub fn revoke_mcp_client(
             "UPDATE mcp_clients SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
             params![revoked_at, client_id],
         )?;
-        let summary = format!("撤销 MCP 客户端「{}」授权", client.name);
+        let summary = format!("取消 MCP 客户端「{}」授权（可恢复）", client.name);
         insert_audit(
             tx,
             &AuditInput {
@@ -557,12 +566,264 @@ pub fn revoke_mcp_client(
     get_mcp_status(db)
 }
 
+pub fn restore_mcp_client(
+    db: &Database,
+    operation_id: &str,
+    client_id: &str,
+) -> Result<McpStatus> {
+    let client_id = client_id.trim().to_string();
+    if client_id.is_empty() {
+        return Err(ApiError::validation("clientId 不能为空"));
+    }
+    db.execute_idempotent::<bool, _>(operation_id, "user", move |tx, _op, _batch| {
+        let sql = format!("SELECT {CLIENT_COLS} FROM mcp_clients WHERE id = ?1");
+        let client = tx
+            .query_row(&sql, params![client_id], client_from_row)
+            .optional()?
+            .ok_or_else(|| ApiError::not_found(format!("MCP 客户端 {client_id} 不存在")))?;
+        if client.revoked_at.is_none() {
+            return Ok((false, Vec::new()));
+        }
+        tx.execute(
+            "UPDATE mcp_clients SET revoked_at = NULL WHERE id = ?1 AND revoked_at IS NOT NULL",
+            params![client_id],
+        )?;
+        let summary = format!("恢复 MCP 客户端「{}」授权", client.name);
+        insert_audit(
+            tx,
+            &AuditInput {
+                client_id: Some(&client.id),
+                client_name: &client.name,
+                tool_name: "restore_mcp_client",
+                action_kind: "auth",
+                target_kind: None,
+                target_id: None,
+                outcome: "ok",
+                summary: &summary,
+                batch_id: None,
+            },
+        )?;
+        Ok((true, Vec::new()))
+    })?;
+    get_mcp_status(db)
+}
+
+pub fn update_mcp_client(
+    db: &Database,
+    operation_id: &str,
+    client_id: &str,
+    name: &str,
+    scope: &str,
+    rotate_token: Option<bool>,
+) -> Result<UpdateMcpClientResult> {
+    let operation_id = operation_id.trim();
+    if operation_id.is_empty() {
+        return Err(ApiError::validation("operationId 不能为空"));
+    }
+    let client_id = client_id.trim().to_string();
+    if client_id.is_empty() {
+        return Err(ApiError::validation("clientId 不能为空"));
+    }
+    let name = validate_client_name(name)?;
+    let scope = validate_scope(scope)?;
+    let should_rotate = rotate_token.unwrap_or(false);
+
+    // 幂等缓存只存非敏感客户端快照，绝不把明文令牌写入 operations 表（v0.2.1 §4.2）。
+    let (updated_client, rotated_token): (McpClient, Option<String>) = db.with_tx(|tx| {
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT result_json FROM operations WHERE operation_id = ?1",
+                params![operation_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(json) = existing {
+            let cached: McpClient = serde_json::from_str(&json)?;
+            return Ok((cached, None));
+        }
+
+        let sql = format!("SELECT {CLIENT_COLS} FROM mcp_clients WHERE id = ?1");
+        let existing_client = tx
+            .query_row(&sql, params![client_id], client_from_row)
+            .optional()?
+            .ok_or_else(|| ApiError::not_found(format!("MCP 客户端 {client_id} 不存在")))?;
+
+        let (next_client, token_opt) = if should_rotate {
+            let new_token = format!(
+                "{TOKEN_PREFIX}{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            );
+            let new_hash = sha256_hex(new_token.as_bytes());
+            let new_prefix = format!("{}…", &new_token[..TOKEN_PREFIX.len() + 4]);
+            tx.execute(
+                "UPDATE mcp_clients SET name = ?1, scope = ?2, token_hash = ?3, token_prefix = ?4 WHERE id = ?5",
+                params![name, scope, new_hash, new_prefix, client_id],
+            )?;
+            let mut c = existing_client;
+            c.name = name.clone();
+            c.scope = scope.clone();
+            c.token_prefix = new_prefix;
+            (c, Some(new_token))
+        } else {
+            tx.execute(
+                "UPDATE mcp_clients SET name = ?1, scope = ?2 WHERE id = ?3",
+                params![name, scope, client_id],
+            )?;
+            let mut c = existing_client;
+            c.name = name.clone();
+            c.scope = scope.clone();
+            (c, None)
+        };
+
+        let summary = format!(
+            "修改 MCP 客户端「{}」（范围：{}{}{}",
+            next_client.name,
+            if next_client.scope == "read_write" { "只读+写入" } else { "仅只读" },
+            if should_rotate { "，已更换令牌" } else { "" },
+            if next_client.revoked_at.is_some() { "，保持已取消状态）" } else { "）" }
+        );
+        insert_audit(
+            tx,
+            &AuditInput {
+                client_id: Some(&next_client.id),
+                client_name: &next_client.name,
+                tool_name: "update_mcp_client",
+                action_kind: "auth",
+                target_kind: None,
+                target_id: None,
+                outcome: "ok",
+                summary: &summary,
+                batch_id: None,
+            },
+        )?;
+        let result_json = serde_json::to_string(&next_client)?;
+        let batch_id = uuid::Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO operations(operation_id, batch_id, result_json, created_at) VALUES(?1, ?2, ?3, ?4)",
+            params![operation_id, batch_id, result_json, now_ms()],
+        )?;
+        Ok((next_client, token_opt))
+    })?;
+    let status = get_mcp_status(db)?;
+    let config_json = rotated_token
+        .as_deref()
+        .map(|t| build_mcp_config_json(db, t));
+    Ok(UpdateMcpClientResult {
+        client: updated_client,
+        status,
+        token: rotated_token,
+        config_json,
+    })
+}
+
+pub fn delete_mcp_client(
+    db: &Database,
+    operation_id: &str,
+    client_id: &str,
+) -> Result<McpStatus> {
+    let client_id = client_id.trim().to_string();
+    if client_id.is_empty() {
+        return Err(ApiError::validation("clientId 不能为空"));
+    }
+    db.execute_idempotent::<bool, _>(operation_id, "user", move |tx, _op, _batch| {
+        let sql = format!("SELECT {CLIENT_COLS} FROM mcp_clients WHERE id = ?1");
+        let client = tx
+            .query_row(&sql, params![client_id], client_from_row)
+            .optional()?
+            .ok_or_else(|| ApiError::not_found(format!("MCP 客户端 {client_id} 不存在")))?;
+        let summary = format!("删除 MCP 客户端「{}」授权（保留历史审计，不删便签）", client.name);
+        insert_audit(
+            tx,
+            &AuditInput {
+                client_id: None,
+                client_name: &client.name,
+                tool_name: "delete_mcp_client",
+                action_kind: "auth",
+                target_kind: None,
+                target_id: None,
+                outcome: "ok",
+                summary: &summary,
+                batch_id: None,
+            },
+        )?;
+        tx.execute("DELETE FROM mcp_clients WHERE id = ?1", params![client_id])?;
+        Ok((true, Vec::new()))
+    })?;
+    get_mcp_status(db)
+}
+
 // ---------------------------------------------------------------- 认证与即时生效
 
 pub(crate) struct AuthClient {
     pub id: String,
     pub name: String,
     pub scope: String,
+    pub token_hash: String,
+}
+
+/// 在同一连接/事务内复核客户端是否仍具备读取权限（用于返回结果前防撤权竞态）。
+pub(crate) fn recheck_read_auth_conn(
+    conn: &Connection,
+    client_id: &str,
+    token_hash: &str,
+) -> Result<()> {
+    let policy = read_mcp_policy(conn)?;
+    if !policy.read_enabled_effective() {
+        return Err(ApiError::new(
+            "MCP_DISABLED",
+            "本地 MCP 外部接入未开启或只读查询已关闭。",
+        ));
+    }
+    let client = find_client_by_hash(conn, token_hash)?;
+    let Some(client) = client else {
+        return Err(ApiError::new("MCP_UNAUTHORIZED", "MCP 访问令牌无效或已更换。"));
+    };
+    if client.id != client_id {
+        return Err(ApiError::new("MCP_UNAUTHORIZED", "MCP 客户端身份已变更。"));
+    }
+    if client.revoked_at.is_some() {
+        return Err(ApiError::new(
+            "MCP_REVOKED",
+            "MCP 客户端已取消授权，可在星便签设置中恢复或重新授权。",
+        ));
+    }
+    Ok(())
+}
+
+/// 在同一写事务内复核全局开关及客户端是否仍未撤权/未轮换/未降权（v0.2.1 §4.2）。
+pub(crate) fn recheck_write_auth_conn(
+    conn: &Connection,
+    client_id: &str,
+    token_hash: &str,
+) -> Result<()> {
+    let policy = read_mcp_policy(conn)?;
+    if !policy.write_enabled_effective() {
+        return Err(ApiError::new(
+            "MCP_WRITE_NOT_AUTHORIZED",
+            "外部写入开关已关闭，已拦截本次写入。",
+        ));
+    }
+    let client = find_client_by_hash(conn, token_hash)?;
+    let Some(client) = client else {
+        return Err(ApiError::new("MCP_UNAUTHORIZED", "MCP 访问令牌无效或已更换。"));
+    };
+    if client.id != client_id {
+        return Err(ApiError::new("MCP_UNAUTHORIZED", "MCP 客户端身份已变更。"));
+    }
+    if client.revoked_at.is_some() {
+        return Err(ApiError::new(
+            "MCP_REVOKED",
+            "MCP 客户端已取消授权，已拦截本次写入。",
+        ));
+    }
+    if client.scope != "read_write" {
+        return Err(ApiError::new(
+            "MCP_WRITE_NOT_AUTHORIZED",
+            "当前客户端已被降为只读，已拦截本次写入。",
+        ));
+    }
+    Ok(())
 }
 
 /// 每次 tools/list 与 tools/call 都实时读取 SQLite 策略与客户端表。
@@ -657,7 +918,7 @@ pub(crate) fn authenticate(
         );
         return Err(ApiError::new(
             "MCP_REVOKED",
-            "MCP 客户端授权已撤销，请在星便签设置中重新创建并授权客户端。",
+            "MCP 客户端已取消授权，可在星便签设置中恢复或重新授权。",
         ));
     }
     db.with_conn(|conn| {
@@ -671,6 +932,7 @@ pub(crate) fn authenticate(
         id: client.id,
         name: client.name,
         scope: client.scope,
+        token_hash: hash,
     })
 }
 

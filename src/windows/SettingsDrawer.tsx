@@ -156,6 +156,12 @@ export function SettingsDrawer({
   const [createdMcpClient, setCreatedMcpClient] = useState<CreatedMcpClient | null>(null);
   const [mcpBusy, setMcpBusy] = useState(false);
   const [mcpNote, setMcpNote] = useState<string | null>(null);
+  const [editingClientId, setEditingClientId] = useState<string | null>(null);
+  const [editClientName, setEditClientName] = useState("");
+  const [editClientScope, setEditClientScope] = useState<McpScope>("read");
+  const [editRotateToken, setEditRotateToken] = useState(false);
+  const [clientMenuId, setClientMenuId] = useState<string | null>(null);
+  const [confirmDeleteClientId, setConfirmDeleteClientId] = useState<string | null>(null);
   const dragColorIndex = useRef<number | null>(null);
 
   useEffect(() => {
@@ -191,8 +197,23 @@ export function SettingsDrawer({
     if (!open) return;
     setCreatedMcpClient(null);
     setMcpNote(null);
+    setEditingClientId(null);
+    setEditRotateToken(false);
+    setClientMenuId(null);
+    setConfirmDeleteClientId(null);
     void refreshMcpData();
   }, [open, refreshMcpData]);
+
+  // 切离「接入」选项卡时立即清空一次性明文令牌与配置片段（v0.2.1 §4.2）。
+  useEffect(() => {
+    if (activeTab !== "mcp") {
+      setCreatedMcpClient(null);
+      setEditingClientId(null);
+      setEditRotateToken(false);
+      setClientMenuId(null);
+      setConfirmDeleteClientId(null);
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (!open) return;
@@ -870,10 +891,105 @@ export function SettingsDrawer({
     try {
       const nextStatus = await api.revokeMcpClient(newOperationId(), clientId);
       applyMcpStatus(nextStatus);
-      setMcpNote(`已撤销「${name}」授权：后续 MCP 调用将立即被拒绝。`);
+      setClientMenuId(null);
+      setMcpNote(`已取消「${name}」授权：后续 MCP 调用将立即被拒绝，可随时恢复。`);
       await refreshMcpData();
     } catch (err) {
-      const message = `撤销 MCP 客户端失败：${errorText(err)}`;
+      const message = `取消授权失败：${errorText(err)}`;
+      setMcpNote(message);
+      setError(message);
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const handleRestoreMcpClient = async (clientId: string, name: string) => {
+    setError(null);
+    setMcpNote(null);
+    setMcpBusy(true);
+    try {
+      const nextStatus = await api.restoreMcpClient(newOperationId(), clientId);
+      applyMcpStatus(nextStatus);
+      setClientMenuId(null);
+      setMcpNote(`已恢复「${name}」授权：将按当前全局开关生效（不会自动开启全局开关）。`);
+      await refreshMcpData();
+    } catch (err) {
+      const message = `恢复授权失败：${errorText(err)}`;
+      setMcpNote(message);
+      setError(message);
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const handleStartEditMcpClient = (client: { id: string; name: string; scope: string }) => {
+    setEditingClientId(client.id);
+    setEditClientName(client.name);
+    setEditClientScope(client.scope === "read_write" ? "read_write" : "read");
+    setEditRotateToken(false);
+    setClientMenuId(null);
+    setConfirmDeleteClientId(null);
+    setMcpNote(null);
+  };
+
+  const handleSaveEditMcpClient = async (clientId: string) => {
+    const trimmed = editClientName.trim();
+    if (!trimmed) {
+      setMcpNote("客户端名称不能为空。");
+      return;
+    }
+    setError(null);
+    setMcpNote(null);
+    setMcpBusy(true);
+    if (editRotateToken) {
+      setCreatedMcpClient(null);
+    }
+    try {
+      const result = await api.updateMcpClient(
+        newOperationId(),
+        clientId,
+        trimmed,
+        editClientScope,
+        editRotateToken,
+      );
+      applyMcpStatus(result.status);
+      setEditingClientId(null);
+      setEditRotateToken(false);
+      if (result.token && result.configJson) {
+        setCreatedMcpClient({
+          client: result.client,
+          token: result.token,
+          configJson: result.configJson,
+        });
+        setMcpNote(`已更新「${result.client.name}」并更换令牌：旧令牌已失效，新明文令牌仅显示这一次。`);
+      } else {
+        setMcpNote(`已保存「${result.client.name}」的修改。`);
+      }
+      await refreshMcpData();
+    } catch (err) {
+      const message = `修改客户端失败：${errorText(err)}`;
+      setMcpNote(message);
+      setError(message);
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const handleDeleteMcpClient = async (clientId: string, name: string) => {
+    setError(null);
+    setMcpNote(null);
+    setMcpBusy(true);
+    try {
+      const nextStatus = await api.deleteMcpClient(newOperationId(), clientId);
+      applyMcpStatus(nextStatus);
+      setCreatedMcpClient((cur) => (cur?.client.id === clientId ? null : cur));
+      if (editingClientId === clientId) setEditingClientId(null);
+      setConfirmDeleteClientId(null);
+      setClientMenuId(null);
+      setMcpNote(`已删除「${name}」授权：历史审计仍保留，便签不受影响。`);
+      await refreshMcpData();
+    } catch (err) {
+      const message = `删除授权失败：${errorText(err)}`;
       setMcpNote(message);
       setError(message);
     } finally {
@@ -1895,35 +2011,215 @@ export function SettingsDrawer({
 
                       <ul className="mcp-client-list" aria-label="已授权 MCP 客户端">
                         {mcpStatus && mcpStatus.clients.length > 0 ? (
-                          mcpStatus.clients.map((client) => (
-                            <li
-                              key={client.id}
-                              className="mcp-client-row"
-                              data-client-id={client.id}
-                            >
-                              <div className="mcp-row-main">
-                                <strong>{client.name}</strong>
-                                <span className="mcp-badge">{mcpScopeLabel(client.scope)}</span>
-                                <span className="mcp-badge">
-                                  {client.revokedAt ? "已撤销" : "有效"}
-                                </span>
-                                <span className="muted small">
-                                  <code>{client.tokenPrefix}</code> ·{" "}
-                                  {client.lastUsedAt
-                                    ? formatDateTime(client.lastUsedAt)
-                                    : "尚未使用"}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                className="btn tiny danger"
-                                disabled={mcpBusy || Boolean(client.revokedAt)}
-                                onClick={() => void handleRevokeMcpClient(client.id, client.name)}
+                          mcpStatus.clients.map((client) => {
+                            const isRevoked = Boolean(client.revokedAt);
+                            const effective = isRevoked
+                              ? { label: "已取消授权", cls: "revoked" }
+                              : !mcpReadOn
+                                ? { label: "全局已关闭", cls: "disabled" }
+                                : !mcpWriteOn || client.scope !== "read_write"
+                                  ? { label: "当前只读", cls: "readonly" }
+                                  : { label: "当前可读写", cls: "readwrite" };
+                            const isEditing = editingClientId === client.id;
+                            const isConfirmingDelete = confirmDeleteClientId === client.id;
+                            const isMenuOpen = clientMenuId === client.id;
+                            return (
+                              <li
+                                key={client.id}
+                                className={`mcp-client-row ${isRevoked ? "is-revoked" : ""}`}
+                                data-client-id={client.id}
                               >
-                                撤销授权
-                              </button>
-                            </li>
-                          ))
+                                <div className="mcp-client-top">
+                                  <strong className="mcp-client-name" title={client.name}>
+                                    {client.name}
+                                  </strong>
+                                  <span className={`mcp-effective-badge is-${effective.cls}`}>
+                                    {effective.label}
+                                  </span>
+                                </div>
+                                <div className="mcp-client-meta muted small">
+                                  <span>配置：{mcpScopeLabel(client.scope)}</span>
+                                  <span>·</span>
+                                  <code>{client.tokenPrefix}</code>
+                                  <span>·</span>
+                                  <span>
+                                    {client.lastUsedAt
+                                      ? formatDateTime(client.lastUsedAt)
+                                      : "尚未使用"}
+                                  </span>
+                                </div>
+                                <div className="mcp-client-actions">
+                                  <button
+                                    type="button"
+                                    className="btn tiny"
+                                    disabled={mcpBusy}
+                                    onClick={() =>
+                                      isEditing
+                                        ? setEditingClientId(null)
+                                        : handleStartEditMcpClient(client)
+                                    }
+                                  >
+                                    {isEditing ? "收起修改" : "修改"}
+                                  </button>
+                                  {isRevoked ? (
+                                    <button
+                                      type="button"
+                                      className="btn tiny primary"
+                                      disabled={mcpBusy}
+                                      onClick={() =>
+                                        void handleRestoreMcpClient(client.id, client.name)
+                                      }
+                                    >
+                                      恢复授权
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="btn tiny"
+                                      disabled={mcpBusy}
+                                      onClick={() =>
+                                        void handleRevokeMcpClient(client.id, client.name)
+                                      }
+                                    >
+                                      取消授权
+                                    </button>
+                                  )}
+                                  <div className="mcp-more-wrap">
+                                    <button
+                                      type="button"
+                                      className="btn tiny mcp-more-btn"
+                                      aria-label={`更多操作：${client.name}`}
+                                      aria-expanded={isMenuOpen}
+                                      disabled={mcpBusy}
+                                      onClick={() =>
+                                        setClientMenuId((cur) =>
+                                          cur === client.id ? null : client.id,
+                                        )
+                                      }
+                                    >
+                                      ⋯
+                                    </button>
+                                    {isMenuOpen ? (
+                                      <div className="mcp-more-menu" role="menu">
+                                        <button
+                                          type="button"
+                                          role="menuitem"
+                                          className="mcp-more-item danger"
+                                          onClick={() => {
+                                            setClientMenuId(null);
+                                            setConfirmDeleteClientId(client.id);
+                                          }}
+                                        >
+                                          删除授权
+                                        </button>
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                </div>
+
+                                {isEditing ? (
+                                  <div
+                                    className="mcp-edit-panel"
+                                    role="group"
+                                    aria-label={`修改客户端 ${client.name}`}
+                                  >
+                                    <label className="field-row">
+                                      <span>名称</span>
+                                      <input
+                                        aria-label="修改客户端名称"
+                                        value={editClientName}
+                                        disabled={mcpBusy}
+                                        onChange={(event) => setEditClientName(event.target.value)}
+                                      />
+                                    </label>
+                                    <label className="field-row">
+                                      <span>配置范围</span>
+                                      <select
+                                        aria-label="修改客户端权限范围"
+                                        value={editClientScope}
+                                        disabled={mcpBusy}
+                                        onChange={(event) =>
+                                          setEditClientScope(event.target.value as McpScope)
+                                        }
+                                      >
+                                        <option value="read">仅只读</option>
+                                        <option value="read_write">只读 + 写入</option>
+                                      </select>
+                                    </label>
+                                    <label className="check-row mcp-check-row">
+                                      <input
+                                        type="checkbox"
+                                        checked={editRotateToken}
+                                        disabled={mcpBusy}
+                                        onChange={(event) =>
+                                          setEditRotateToken(event.target.checked)
+                                        }
+                                      />
+                                      <span>同时更换令牌（原配置将失效）</span>
+                                    </label>
+                                    {isRevoked ? (
+                                      <p className="field-hint">
+                                        当前为已取消状态，修改不会自动恢复授权。
+                                      </p>
+                                    ) : null}
+                                    <div className="button-row">
+                                      <button
+                                        type="button"
+                                        className="btn tiny primary"
+                                        disabled={mcpBusy || !editClientName.trim()}
+                                        onClick={() => void handleSaveEditMcpClient(client.id)}
+                                      >
+                                        保存修改
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn tiny"
+                                        disabled={mcpBusy}
+                                        onClick={() => {
+                                          setEditingClientId(null);
+                                          setEditRotateToken(false);
+                                        }}
+                                      >
+                                        取消
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : null}
+
+                                {isConfirmingDelete ? (
+                                  <div
+                                    className="mcp-delete-confirm"
+                                    role="alertdialog"
+                                    aria-label={`确认删除 ${client.name}`}
+                                  >
+                                    <p className="small">
+                                      删除「<strong>{client.name}</strong>」授权后需重新接入；历史审计仍保留，不删除便签。
+                                    </p>
+                                    <div className="button-row">
+                                      <button
+                                        type="button"
+                                        className="btn tiny"
+                                        disabled={mcpBusy}
+                                        onClick={() => setConfirmDeleteClientId(null)}
+                                      >
+                                        取消
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn tiny danger"
+                                        disabled={mcpBusy}
+                                        onClick={() =>
+                                          void handleDeleteMcpClient(client.id, client.name)
+                                        }
+                                      >
+                                        确认删除
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : null}
+                              </li>
+                            );
+                          })
                         ) : (
                           <li className="muted small">尚未授权任何外部 Agent 客户端。</li>
                         )}

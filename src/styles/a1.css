@@ -2059,7 +2059,6 @@
   outline-offset: 2px;
 }
 .main-dock .a3-card .a3-card-body {
-  display: block;
   margin: 0;
   padding: 0;
   font-size: 14px;
@@ -2068,8 +2067,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
-  -webkit-line-clamp: unset;
-  overflow: visible;
 }
 .main-dock .a3-card.is-completed .a3-card-body {
   color: var(--ink-faint);

@@ -684,6 +684,45 @@ pub fn run() {
                     eprintln!("[StellaJot] 启动空闲收边线程失败：{error}");
                 }
             }
+            // v0.2.1 §3.1：单一轻量外部 DB 内容修订观察线程（每 500 ms 轻读 internal.mcp_content_revision）。
+            // 仅在真正有 MCP 业务写入或库代次变化时广播 external:db-changed（不含正文）并唤醒提醒调度。
+            {
+                let watch_handle = handle.clone();
+                let watch_state = state.clone();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("stellajot-external-db-watch".to_string())
+                    .spawn(move || {
+                        let mut last_seen = watch_state.db.get_external_content_revision().ok();
+                        loop {
+                            std::thread::sleep(Duration::from_millis(500));
+                            if watch_state.shutdown.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            match watch_state.db.get_external_content_revision() {
+                                Ok(current) => {
+                                    let changed = match last_seen.as_ref() {
+                                        None => true,
+                                        Some(prev) => {
+                                            prev.db_generation != current.db_generation
+                                                || prev.revision != current.revision
+                                        }
+                                    };
+                                    if changed {
+                                        last_seen = Some(current.clone());
+                                        let _ = watch_handle.emit("external:db-changed", &current);
+                                        let _ = watch_state.reminder_kick.try_send(());
+                                    }
+                                }
+                                Err(_) => {
+                                    // 读取失败保留旧基线，下轮重试
+                                }
+                            }
+                        }
+                    })
+                {
+                    eprintln!("[StellaJot] 启动外部内容修订观察线程失败：{error}");
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -810,6 +849,10 @@ pub fn run() {
             commands::set_mcp_policy,
             commands::create_mcp_client,
             commands::revoke_mcp_client,
+            commands::restore_mcp_client,
+            commands::update_mcp_client,
+            commands::delete_mcp_client,
+            commands::get_external_content_revision,
             commands::list_mcp_write_requests,
             commands::approve_mcp_write_request,
             commands::reject_mcp_write_request,
@@ -830,6 +873,7 @@ pub fn run() {
             commands::vault_unlock,
             commands::vault_lock,
             commands::vault_change_passphrase,
+            commands::vault_regenerate_recovery_key,
             commands::vault_set_idle_timeout,
             commands::vault_reset_and_wipe,
             commands::vault_list_notes,

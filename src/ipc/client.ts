@@ -22,6 +22,7 @@ import type {
   Draft,
   DueReminder,
   ExportReport,
+  ExternalContentRevision,
   InPlaceRestoreReport,
   Item,
   ItemFilter,
@@ -34,6 +35,7 @@ import type {
   McpStatus,
   McpWriteDecisionResult,
   McpWriteRequest,
+  UpdateMcpClientResult,
   MemoryClustersResponse,
   MemoryPackMirror,
   MemoryStatus,
@@ -372,6 +374,26 @@ const tauriApi = {
     call<CreatedMcpClient>("create_mcp_client", { operationId, name, scope }),
   revokeMcpClient: (operationId: string, clientId: string) =>
     call<McpStatus>("revoke_mcp_client", { operationId, clientId }),
+  restoreMcpClient: (operationId: string, clientId: string) =>
+    call<McpStatus>("restore_mcp_client", { operationId, clientId }),
+  updateMcpClient: (
+    operationId: string,
+    clientId: string,
+    name: string,
+    scope: McpScope,
+    rotateToken = false,
+  ) =>
+    call<UpdateMcpClientResult>("update_mcp_client", {
+      operationId,
+      clientId,
+      name,
+      scope,
+      rotateToken,
+    }),
+  deleteMcpClient: (operationId: string, clientId: string) =>
+    call<McpStatus>("delete_mcp_client", { operationId, clientId }),
+  getExternalContentRevision: () =>
+    call<ExternalContentRevision>("get_external_content_revision"),
   listMcpWriteRequests: (status?: string, limit?: number) =>
     call<McpWriteRequest[]>("list_mcp_write_requests", {
       status: status ?? null,
@@ -536,6 +558,10 @@ const tauriApi = {
       useRecoveryKey,
       newPassphrase,
     }),
+  vaultRegenerateRecoveryKey: (currentPassphrase: string) =>
+    call<VaultInitResult>("vault_regenerate_recovery_key", {
+      currentPassphrase,
+    }),
   vaultSetIdleTimeout: (minutes: number) =>
     call<VaultStatus>("vault_set_idle_timeout", { minutes }),
   vaultResetAndWipe: (expectedVaultId: string, expectedVaultVersion: number) =>
@@ -573,8 +599,18 @@ const tauriApi = {
     call<boolean>("vault_delete_note", { noteId, baseVersion }),
   vaultRestoreNote: (noteId: string) => call<boolean>("vault_restore_note", { noteId }),
   vaultPurgeTrash: () => call<number>("vault_purge_trash"),
-  vaultSaveDraft: (ownerKey: string, body: string, color?: string | null) =>
-    call<PrivateDraft>("vault_save_draft", { ownerKey, body, color: color ?? null }),
+  vaultSaveDraft: (
+    ownerKey: string,
+    body: string,
+    color?: string | null,
+    baseVersion?: number | null,
+  ) =>
+    call<PrivateDraft>("vault_save_draft", {
+      ownerKey,
+      body,
+      color: color ?? null,
+      ...(baseVersion !== undefined ? { baseVersion } : {}),
+    }),
   vaultGetDraft: (ownerKey: string) =>
     call<PrivateDraft | null>("vault_get_draft", { ownerKey }),
   vaultDeleteDraft: (ownerKey: string) => call<boolean>("vault_delete_draft", { ownerKey }),
@@ -676,4 +712,6 @@ export const events = {
     activeSubscriber<NoteHandoffAckPayload>("note:handoff-ack", handler),
   onVaultLocked: (handler: EventHandler<unknown>) =>
     activeSubscriber<unknown>("vault:locked", handler),
+  onExternalDbChanged: (handler: EventHandler<ExternalContentRevision>) =>
+    activeSubscriber<ExternalContentRevision>("external:db-changed", handler),
 };

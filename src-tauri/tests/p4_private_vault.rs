@@ -589,3 +589,41 @@ fn e5_tampered_ciphertext_and_attachment_fail_closed_without_data_loss() {
     };
     assert_eq!(count, 1, "认证失败不得静默删除损坏的私密便签");
 }
+
+#[test]
+fn v021_regenerate_recovery_key_replaces_only_recovery_slot_and_preserves_notes() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("stellajot.db");
+    let db = Database::open(&db_path, dir.path()).unwrap();
+    let vault = VaultService::new();
+
+    let pass = "VaultPass#2026";
+    let init = vault.init_vault(&db, pass, Some(3)).unwrap();
+    let note = vault
+        .create_note(&db, "REGEN_PRESERVE_BODY", Some("blue"), None)
+        .unwrap();
+
+    // 口令错误拒绝重生成
+    let bad = vault.regenerate_recovery_key(&db, "WrongPass").unwrap_err();
+    assert_eq!(bad.code, "VAULT_AUTH_FAILED");
+
+    // 正确口令重生成恢复密钥：仅递增 vault_version，不删内容
+    let regen = vault.regenerate_recovery_key(&db, pass).unwrap();
+    assert_ne!(regen.recovery_key, init.recovery_key);
+    assert_eq!(regen.status.vault_version, init.status.vault_version + 1);
+
+    // 锁定后：旧恢复密钥失效，新恢复密钥与原口令均可解锁，正文完整
+    vault.lock();
+    let old_err = vault.unlock(&db, &init.recovery_key, true).unwrap_err();
+    assert_eq!(old_err.code, "VAULT_AUTH_FAILED");
+
+    vault.unlock(&db, &regen.recovery_key, true).unwrap();
+    let list = vault.list_notes(&db, None, None, false).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, note.id);
+    assert_eq!(list[0].body, "REGEN_PRESERVE_BODY");
+
+    vault.lock();
+    vault.unlock(&db, pass, false).unwrap();
+    assert!(vault.is_unlocked());
+}

@@ -661,7 +661,11 @@ pub fn call_tool_at(
             )));
         }
         let action_kind = if name.starts_with("delete_") { "delete" } else { "write" };
-        let outcome = match name {
+        let write_guard = crate::storage::McpWriteGuard {
+            client_id: client.id.clone(),
+            token_hash: client.token_hash.clone(),
+        };
+        let outcome = crate::storage::with_mcp_write_guard(write_guard, || match name {
             "create_note" => write_create_note(db, &client, args, &today),
             "update_note" => write_update_note(db, &client, args, &today),
             "delete_note" => write_delete_note(db, &client, args),
@@ -673,7 +677,7 @@ pub fn call_tool_at(
             "delete_attachment" => write_delete_attachment(db, &client, args),
             "update_attachment_ocr" => write_update_attachment_ocr(db, &client, args),
             _ => unreachable!("write tool name checked above"),
-        };
+        });
         return match outcome {
             Ok((payload, target_kind, target_id, summary)) => {
                 log_audit(
@@ -722,6 +726,23 @@ pub fn call_tool_at(
     };
     match outcome {
         Ok(payload) => {
+            if let Err(error) = db.with_conn(|conn| {
+                crate::mcp::recheck_read_auth_conn(conn, &client.id, &client.token_hash)
+            }) {
+                log_audit(
+                    db,
+                    Some(&client.id),
+                    &client.name,
+                    name,
+                    "read",
+                    None,
+                    None,
+                    "denied",
+                    &format!("读取返回前权限已变更：{}", truncate_chars(&error.message, 200)),
+                    None,
+                );
+                return Err(ToolCallError::protocol(error));
+            }
             log_audit(
                 db,
                 Some(&client.id),

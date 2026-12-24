@@ -600,3 +600,154 @@ fn d3_writable_client_strictly_blocked_from_excluded_records_and_revoked_cursor(
         .unwrap();
     assert!(count > 0);
 }
+
+#[test]
+fn v021_external_content_revision_and_client_lifecycle_management() {
+    use stellajot_lib::mcp::{
+        delete_mcp_client, get_mcp_status, list_mcp_audit_log, restore_mcp_client,
+        update_mcp_client,
+    };
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("stellajot.db");
+    let db = Database::open(&db_path, dir.path()).unwrap();
+    set_mcp_policy(&db, "op-pol-v21", true, true, true, Some(true)).unwrap();
+    let rw = create_mcp_client(&db, "op-cli-v21", "EditorAgent", "read_write").unwrap();
+
+    // 初始修订号为 0，且不对 get_settings / set_setting 暴露 internal.* 键
+    let rev0 = db.get_external_content_revision().unwrap();
+    assert_eq!(rev0.revision, 0);
+    assert!(
+        db.get_settings()
+            .unwrap()
+            .iter()
+            .all(|s| !s.key.starts_with("internal."))
+    );
+    assert!(
+        db.set_setting("op-block-internal", "internal.mcp_content_revision", "99")
+            .is_err()
+    );
+
+    // MCP 只读查询（会写 last_used_at 和审计）不递增修订号
+    let _ = call_tool(
+        &db,
+        None,
+        Some(&rw.token),
+        "get_notes",
+        &json!({ "day": "2026-12-23" }),
+    )
+    .unwrap();
+    assert_eq!(db.get_external_content_revision().unwrap().revision, 0);
+
+    // MCP 写操作递增修订号一次；幂等重放不重复递增
+    let create_args = json!({
+        "body": "天气晴朗",
+        "day": "2026-12-23",
+        "requestId": "mcp-fixed-op-1"
+    });
+    let _ = call_tool(&db, None, Some(&rw.token), "create_note", &create_args).unwrap();
+    let rev1 = db.get_external_content_revision().unwrap();
+    assert_eq!(rev1.revision, 1);
+    let _ = call_tool(&db, None, Some(&rw.token), "create_note", &create_args).unwrap();
+    assert_eq!(db.get_external_content_revision().unwrap().revision, 1);
+
+    // 失败的写操作（回滚）不递增修订号
+    let _ = call_tool(
+        &db,
+        None,
+        Some(&rw.token),
+        "update_note",
+        &json!({ "noteId": "missing-id", "baseVersion": 1, "body": "x" }),
+    )
+    .unwrap_err();
+    assert_eq!(db.get_external_content_revision().unwrap().revision, 1);
+
+    // 取消授权 -> 可恢复；原令牌恢复有效且不自动打开全局开关
+    revoke_mcp_client(&db, "op-rev-1", &rw.client.id).unwrap();
+    assert_eq!(
+        call_tool(&db, None, Some(&rw.token), "get_notes", &json!({ "day": "2026-12-23" }))
+            .unwrap_err()
+            .error
+            .code,
+        "MCP_REVOKED"
+    );
+
+    // 已取消态修改名称和范围，仍保持已取消状态
+    let upd_revoked = update_mcp_client(
+        &db,
+        "op-upd-rev",
+        &rw.client.id,
+        "EditorAgent-Renamed",
+        "read",
+        Some(false),
+    )
+    .unwrap();
+    assert!(upd_revoked.client.revoked_at.is_some());
+    assert_eq!(upd_revoked.client.name, "EditorAgent-Renamed");
+    assert_eq!(upd_revoked.client.scope, "read");
+
+    // 恢复授权后：可读，但因已降权为 read 不可写
+    restore_mcp_client(&db, "op-res-1", &rw.client.id).unwrap();
+    let _ = call_tool(&db, None, Some(&rw.token), "get_notes", &json!({ "day": "2026-12-23" }))
+        .unwrap();
+    assert_eq!(
+        call_tool(
+            &db,
+            None,
+            Some(&rw.token),
+            "create_note",
+            &json!({ "body": "should deny", "day": "2026-12-23" }),
+        )
+        .unwrap_err()
+        .error
+        .code,
+        "MCP_WRITE_NOT_AUTHORIZED"
+    );
+
+    // 轮换令牌：旧令牌立即失效，新令牌有效；幂等重放不重复发令牌
+    let rotated = update_mcp_client(
+        &db,
+        "op-rot-1",
+        &rw.client.id,
+        "EditorAgent-Renamed",
+        "read_write",
+        Some(true),
+    )
+    .unwrap();
+    let new_token = rotated.token.clone().expect("rotate must return new token");
+    assert_ne!(new_token, rw.token);
+    let replayed = update_mcp_client(
+        &db,
+        "op-rot-1",
+        &rw.client.id,
+        "EditorAgent-Renamed",
+        "read_write",
+        Some(true),
+    )
+    .unwrap();
+    assert!(replayed.token.is_none(), "幂等重放不得重复发放明文令牌");
+
+    assert_eq!(
+        call_tool(&db, None, Some(&rw.token), "get_notes", &json!({ "day": "2026-12-23" }))
+            .unwrap_err()
+            .error
+            .code,
+        "MCP_UNAUTHORIZED"
+    );
+    let _ = call_tool(&db, None, Some(&new_token), "get_notes", &json!({ "day": "2026-12-23" }))
+        .unwrap();
+
+    // 删除客户端：卡片消失，审计历史保留名称，便签不删除
+    delete_mcp_client(&db, "op-del-1", &rw.client.id).unwrap();
+    assert!(get_mcp_status(&db).unwrap().clients.is_empty());
+    assert_eq!(
+        call_tool(&db, None, Some(&new_token), "get_notes", &json!({ "day": "2026-12-23" }))
+            .unwrap_err()
+            .error
+            .code,
+        "MCP_UNAUTHORIZED"
+    );
+    let audits = list_mcp_audit_log(&db, Some(50)).unwrap();
+    assert!(audits.iter().any(|a| a.tool_name == "delete_mcp_client" && a.client_name == "EditorAgent-Renamed"));
+    assert_eq!(db.list_notes(10, 0).unwrap().len(), 1);
+}

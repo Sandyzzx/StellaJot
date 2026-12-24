@@ -3,6 +3,13 @@ import { api } from "../ipc/client";
 import { newOperationId, type TrashEntry } from "../ipc/types";
 import { errorText } from "../lib/errors";
 import { formatDateTime, remainingDays } from "../lib/format";
+import { LongNoteBody } from "./LongNoteBody";
+
+export interface TrashPanelProps {
+  active?: boolean;
+  onBack?: () => void;
+  onChanged?: () => void;
+}
 
 export interface TrashModalProps {
   open: boolean;
@@ -16,7 +23,7 @@ const KIND_LABEL: Record<string, string> = {
   attachment: "附件",
 };
 
-export function TrashModal({ open, onClose, onChanged }: TrashModalProps) {
+export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps) {
   const [entries, setEntries] = useState<TrashEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,14 +45,14 @@ export function TrashModal({ open, onClose, onChanged }: TrashModalProps) {
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!active) return;
     setStatus(null);
     setError(null);
     setConfirmPurge(false);
     void reload();
-  }, [open, reload]);
+  }, [active, reload]);
 
-  if (!open) return null;
+  if (!active) return null;
 
   const handleRestore = async (entry: TrashEntry) => {
     if (busy) return;
@@ -70,7 +77,7 @@ export function TrashModal({ open, onClose, onChanged }: TrashModalProps) {
     try {
       const report = await api.purgeTrash(newOperationId(), false);
       setStatus(
-        `已清理过期项：便签 ${report.notes}、待办 ${report.items}、附件 ${report.attachments}，清理文件 ${report.filesRemoved} 个`,
+        `已清理过期项：便签 ${report.notes}、待办 ${report.items}、附件 ${report.attachments}`,
       );
       await reload();
       onChanged?.();
@@ -90,7 +97,7 @@ export function TrashModal({ open, onClose, onChanged }: TrashModalProps) {
       const report = await api.purgeTrash(newOperationId(), true);
       setConfirmPurge(false);
       setStatus(
-        `已清空回收站 ${count} 项：便签 ${report.notes}、待办 ${report.items}、附件 ${report.attachments}，清理文件 ${report.filesRemoved} 个`,
+        `已清空回收站 ${count} 项（便签 ${report.notes}、待办 ${report.items}、附件 ${report.attachments}）`,
       );
       await reload();
       onChanged?.();
@@ -102,53 +109,100 @@ export function TrashModal({ open, onClose, onChanged }: TrashModalProps) {
   };
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={onClose}>
-      <section
-        className="modal trash-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="回收站"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <header className="modal-head">
-          <div>
-            <strong>回收站</strong>
-            <span className="muted"> · 删除的便签、待办与附件保留至到期后清理</span>
+    <section className="dock-panel-root" aria-label="回收站">
+      <header className="dock-panel-head">
+        <strong>回收站 · {entries.length} 条</strong>
+        {onBack ? (
+          <div className="dock-panel-actions">
+            <button type="button" className="btn tiny" onClick={onBack}>
+              返回日程
+            </button>
           </div>
-          <button type="button" className="btn tiny" aria-label="关闭回收站" onClick={onClose}>
-            关闭
+        ) : null}
+      </header>
+      <div className="dock-panel-subbar" role="toolbar" aria-label="回收站批量操作">
+        {entries.length > 0 ? (
+          <button
+            type="button"
+            className="btn tiny"
+            disabled={busy}
+            onClick={() => void handlePurgeExpired()}
+          >
+            清理过期项
           </button>
-        </header>
-
-        {error ? (
-          <p className="inline-error" role="alert">
-            {error}
-          </p>
         ) : null}
-        {status ? (
-          <p className="inline-status" role="status">
-            {status}
-          </p>
-        ) : null}
+        <button
+          type="button"
+          className="btn tiny danger"
+          disabled={busy || entries.length === 0}
+          onClick={() => setConfirmPurge(true)}
+        >
+          清空回收站
+        </button>
+      </div>
 
-        {loading && entries.length === 0 ? (
-          <p className="muted">正在读取回收站…</p>
-        ) : entries.length === 0 ? (
-          <p className="empty-hint">回收站是空的。删除的内容会在这里保留到保留期结束。</p>
-        ) : (
-          <ul className="trash-list">
-            {entries.map((entry) => (
-              <li key={`${entry.targetKind}:${entry.id}`} className="trash-row">
-                <div className="trash-main">
-                  <span className={`kind-badge kind-${entry.targetKind}`}>
-                    {KIND_LABEL[entry.targetKind] ?? entry.targetKind}
-                  </span>
-                  <strong className="trash-title">{entry.title || "（无标题）"}</strong>
-                  <span className="trash-meta">
-                    删除于 {formatDateTime(entry.deletedAt)} · 到期 {" "}
-                    {formatDateTime(entry.expiresAt)}（剩余 {remainingDays(entry.expiresAt)} 天）
-                  </span>
-                </div>
+      {error ? (
+        <p className="inline-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {status ? (
+        <p className="inline-status" role="status">
+          {status}
+        </p>
+      ) : null}
+
+      {confirmPurge ? (
+        <div className="dock-panel-confirm" role="alertdialog" aria-label="确认清空回收站">
+          <p>
+            将永久清空回收站中的 <strong>{entries.length}</strong> 项（便签、待办与附件），此操作不可撤销。
+          </p>
+          <div className="button-row">
+            <button
+              type="button"
+              className="btn tiny"
+              disabled={busy}
+              onClick={() => setConfirmPurge(false)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn tiny danger"
+              disabled={busy}
+              onClick={() => void handlePurgeAll()}
+            >
+              确认清空
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {loading && entries.length === 0 ? (
+        <p className="empty-hint vault-empty">正在读取回收站…</p>
+      ) : entries.length === 0 ? (
+        <p className="empty-hint vault-empty">回收站是空的</p>
+      ) : (
+        <ul className="notes-list vault-card-list" aria-label="回收站列表">
+          {entries.map((entry) => (
+            <li
+              key={`${entry.targetKind}:${entry.id}`}
+              className={`a3-card vault-a3-card color-none`}
+            >
+              <div className="dock-entry-meta">
+                <span className={`kind-badge kind-${entry.targetKind}`}>
+                  {KIND_LABEL[entry.targetKind] ?? entry.targetKind}
+                </span>
+                <span>删除于 {formatDateTime(entry.deletedAt)}</span>
+                <span>·</span>
+                <span>剩余 {remainingDays(entry.expiresAt)} 天</span>
+              </div>
+              <LongNoteBody
+                text={entry.title || "（无标题）"}
+                showOpenWindow={false}
+              />
+              <div className="dock-entry-foot">
+                <span className="muted small">到期 {formatDateTime(entry.expiresAt)}</span>
                 <button
                   type="button"
                   className="btn tiny"
@@ -157,55 +211,27 @@ export function TrashModal({ open, onClose, onChanged }: TrashModalProps) {
                 >
                   恢复
                 </button>
-              </li>
-            ))}
-          </ul>
-        )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
 
-        {confirmPurge ? (
-          <div className="confirm-box" role="alertdialog" aria-label="确认清空回收站">
-            <p>
-              将永久清空回收站中的 <strong>{entries.length}</strong> 项（便签、待办与附件），并删除不再被引用的原图文件。此操作不可撤销。
-            </p>
-            <div className="confirm-actions">
-              <button
-                type="button"
-                className="btn tiny danger"
-                disabled={busy}
-                onClick={() => void handlePurgeAll()}
-              >
-                确认清空
-              </button>
-              <button type="button" className="btn tiny" onClick={() => setConfirmPurge(false)}>
-                取消
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        <footer className="modal-footer">
-          <button type="button" className="btn tiny" disabled={busy} onClick={() => void reload()}>
-            刷新
-          </button>
-          <div className="modal-footer-actions">
-            <button
-              type="button"
-              className="btn tiny"
-              disabled={busy}
-              onClick={() => void handlePurgeExpired()}
-            >
-              清理过期项
-            </button>
-            <button
-              type="button"
-              className="btn tiny danger"
-              disabled={busy || entries.length === 0}
-              onClick={() => setConfirmPurge(true)}
-            >
-              清空回收站
-            </button>
-          </div>
-        </footer>
+export function TrashModal({ open, onClose, onChanged }: TrashModalProps) {
+  if (!open) return null;
+  return (
+    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+      <section
+        className="modal trash-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="回收站"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <TrashPanel active={open} onBack={onClose} onChanged={onChanged} />
       </section>
     </div>
   );

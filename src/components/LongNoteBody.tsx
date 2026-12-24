@@ -3,7 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 export interface LongNoteBodyProps {
   text: string;
   ghost?: boolean;
-  onOpenWindow: (large: boolean) => void;
+  onOpenWindow?: (large: boolean) => void;
+  showOpenWindow?: boolean;
 }
 
 /**
@@ -12,7 +13,12 @@ export interface LongNoteBodyProps {
  * - 正好 5 行不折叠；超出时显示 5 行渐隐预览与「展开全文（共 N 字） / 独立窗打开」；
  * - 展开/收起保持当前卡片阅读位置，点击操作条或选字复制不触发进入编辑。
  */
-export function LongNoteBody({ text, ghost = false, onOpenWindow }: LongNoteBodyProps) {
+export function LongNoteBody({
+  text,
+  ghost = false,
+  onOpenWindow,
+  showOpenWindow = true,
+}: LongNoteBodyProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLParagraphElement>(null);
   const [expanded, setExpanded] = useState(false);
@@ -120,19 +126,23 @@ export function LongNoteBody({ text, ghost = false, onOpenWindow }: LongNoteBody
               </>
             )}
           </button>
-          <span className="long-note-sep" aria-hidden="true">
-            ·
-          </span>
-          <button
-            type="button"
-            className="long-note-btn"
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpenWindow(true);
-            }}
-          >
-            独立窗打开
-          </button>
+          {showOpenWindow && onOpenWindow ? (
+            <>
+              <span className="long-note-sep" aria-hidden="true">
+                ·
+              </span>
+              <button
+                type="button"
+                className="long-note-btn"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenWindow(true);
+                }}
+              >
+                独立窗打开
+              </button>
+            </>
+          ) : null}
         </div>
       ) : null}
     </div>

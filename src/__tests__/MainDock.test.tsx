@@ -525,9 +525,9 @@ describe("MainDock v1.3 阶段 A", () => {
     await waitFor(() => expect(mocks.listDrafts).toHaveBeenCalled());
     const draftButton = await screen.findByRole("button", { name: /草稿 \(1\)/ });
     await user.click(draftButton);
-    const dialog = await screen.findByRole("dialog", { name: "找回草稿" });
-    expect(within(dialog).getByText("旧日期草稿内容")).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: /旧日期草稿内容/ }));
+    const draftPanel = await screen.findByRole("region", { name: "草稿" });
+    expect(within(draftPanel).getByText("旧日期草稿内容")).toBeInTheDocument();
+    await user.click(within(draftPanel).getByRole("button", { name: "继续编辑" }));
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).toHaveValue("旧日期草稿内容"));
     expect(screen.getByRole("button", { name: new RegExp(`^${oldDay}`) })).toHaveAttribute(
       "aria-pressed",
@@ -684,6 +684,7 @@ describe("MainDock v1.3 阶段 A", () => {
         "dock:collapse-cancelled",
         "dock:collapse-prepare",
         "dock:collapsed",
+        "external:db-changed",
         "item:changed",
         "note:changed",
         "ocr:done",

@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PrivateVaultModal } from "../components/PrivateVaultModal";
+import { PrivateVaultModal, PrivateVaultPanel } from "../components/PrivateVaultModal";
 import { resetRuntime, setEventSubscriber, setRuntimeApi } from "../ipc/client";
 import type { PrivateNote, VaultStatus } from "../ipc/types";
 import { defaultColorConfig } from "../lib/colors";
@@ -40,7 +40,7 @@ function makePrivateNote(overrides: Partial<PrivateNote> = {}): PrivateNote {
   };
 }
 
-describe("P4 独立私密空间（§5.1-§5.4）", () => {
+describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
   it("QuickBar 点击锁按钮保持普通草稿原位不动，并打开独立私密新建提示", async () => {
     const saveDraft = vi.fn().mockResolvedValue(makeDraft({ body: "普通草稿内容" }));
     const onOpenPrivateCompose = vi.fn();
@@ -70,9 +70,64 @@ describe("P4 独立私密空间（§5.1-§5.4）", () => {
     expect((textarea as HTMLTextAreaElement).value).toBe("普通草稿内容");
   });
 
+  it("回归：初始化展示恢复密钥尚未确认时触发 vault:locked，立即清空恢复密钥与复制入口", async () => {
+    const syntheticKey = "SJ-11112222-33334444-55556666-77778888";
+    let lockedListener: (() => void) | null = null;
+    setEventSubscriber(async (event, handler) => {
+      if (event === "vault:locked") {
+        lockedListener = () => (handler as (payload: unknown) => void)({});
+      }
+      return () => {
+        if (event === "vault:locked") lockedListener = null;
+      };
+    });
+
+    setRuntimeApi({
+      vaultStatus: vi.fn().mockResolvedValue(
+        makeVaultStatus({ initialized: false, unlocked: false, vaultId: null, vaultVersion: 0, sessionToken: 0 }),
+      ),
+      vaultInit: vi.fn().mockResolvedValue({
+        status: makeVaultStatus({ initialized: true, unlocked: true, sessionToken: 5 }),
+        recoveryKey: syntheticKey,
+      }),
+      vaultListNotes: vi.fn().mockResolvedValue([]),
+      vaultGetDraft: vi.fn().mockResolvedValue(null),
+      vaultLock: vi.fn().mockResolvedValue(
+        makeVaultStatus({ initialized: true, unlocked: false, sessionToken: 0 }),
+      ),
+    });
+
+    const { container } = render(<PrivateVaultPanel active initialView="compose" />);
+
+    expect(await screen.findByText("设置独立口令")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("设置独立口令"), {
+      target: { value: "MySecretPass2026" },
+    });
+    fireEvent.change(screen.getByLabelText("确认独立口令"), {
+      target: { value: "MySecretPass2026" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "启用私密空间" }));
+
+    // 确认此时恢复密钥可见
+    expect(await screen.findByText(syntheticKey)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制恢复密钥" })).toBeInTheDocument();
+
+    // 在用户尚未点击「我已妥善保存恢复密钥」前，触发 vault:locked
+    expect(lockedListener).not.toBeNull();
+    act(() => {
+      lockedListener!();
+    });
+
+    // DOM 与可见界面都必须立即移除恢复密钥和复制入口，并回到锁定态
+    expect(await screen.findByRole("heading", { name: "私密空间已锁定" })).toBeInTheDocument();
+    expect(screen.queryByText(syntheticKey)).toBeNull();
+    expect(screen.queryByRole("button", { name: "复制恢复密钥" })).toBeNull();
+    expect(container.textContent).not.toContain(syntheticKey);
+  });
+
   it("首次初始化展示一次性恢复密钥，确认后支持 Enter 保存、Ctrl+Enter 与 Shift+Enter 换行，且 vault:locked 立即清屏", async () => {
     const vaultInit = vi.fn().mockResolvedValue({
-      status: makeVaultStatus({ initialized: true, unlocked: true }),
+      status: makeVaultStatus({ initialized: true, unlocked: true, sessionToken: 2 }),
       recoveryKey: "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567",
     });
     const vaultCreateNote = vi.fn().mockResolvedValue(
@@ -100,14 +155,16 @@ describe("P4 独立私密空间（§5.1-§5.4）", () => {
 
     setRuntimeApi({
       vaultStatus: vi.fn().mockResolvedValue(
-        makeVaultStatus({ initialized: false, unlocked: false, vaultId: null, vaultVersion: 0 }),
+        makeVaultStatus({ initialized: false, unlocked: false, vaultId: null, vaultVersion: 0, sessionToken: 0 }),
       ),
       vaultInit,
       vaultListNotes,
       vaultGetDraft: vi.fn().mockResolvedValue(null),
       vaultSaveDraft,
       vaultCreateNote,
-      vaultLock: vi.fn().mockResolvedValue(true),
+      vaultLock: vi.fn().mockResolvedValue(
+        makeVaultStatus({ initialized: true, unlocked: false, sessionToken: 0 }),
+      ),
     });
 
     render(
@@ -119,7 +176,6 @@ describe("P4 独立私密空间（§5.1-§5.4）", () => {
       />,
     );
 
-    // 1) 初始化页
     expect(await screen.findByText("设置独立口令")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("设置独立口令"), {
       target: { value: "MySecretPass2026" },
@@ -129,7 +185,6 @@ describe("P4 独立私密空间（§5.1-§5.4）", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "启用私密空间" }));
 
-    // 2) 一次性恢复密钥确认页
     expect(
       await screen.findByText("ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567"),
     ).toBeInTheDocument();
@@ -137,10 +192,7 @@ describe("P4 独立私密空间（§5.1-§5.4）", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "我已妥善保存恢复密钥" }));
 
-    // 3) 私密新建页：显示普通草稿留原位提示 + 统一按键规则
-    expect(
-      await screen.findByText("这里从新内容开始加密，原来的草稿仍在普通区"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("原草稿仍在普通区")).toBeInTheDocument();
     const editor = screen.getByLabelText("私密便签正文") as HTMLTextAreaElement;
     fireEvent.change(editor, { target: { value: "第一行" } });
     editor.setSelectionRange(3, 3);
@@ -162,53 +214,89 @@ describe("P4 独立私密空间（§5.1-§5.4）", () => {
         "private:compose",
       );
     });
-    expect(await screen.findByText("已加密存入私密空间")).toBeInTheDocument();
+    expect(await screen.findByText("已加密保存")).toBeInTheDocument();
 
-    // 4) 后端触发 vault:locked：前端立刻清空私密明文回到锁定态
     expect(lockedListener).not.toBeNull();
-    lockedListener!();
-    expect(await screen.findByText("输入口令解锁私密空间")).toBeInTheDocument();
+    act(() => {
+      lockedListener!();
+    });
+    expect(await screen.findByRole("heading", { name: "私密空间已锁定" })).toBeInTheDocument();
     expect(screen.queryByText("第一行")).toBeNull();
+  });
+
+  it("管理页验证口令后重新生成恢复密钥，且同样受 vault:locked 清屏保护", async () => {
+    const newSyntheticKey = "SJ-AAAA1111-BBBB2222-CCCC3333-DDDD4444";
+    const vaultRegenerateRecoveryKey = vi.fn().mockResolvedValue({
+      status: makeVaultStatus({ vaultVersion: 2, sessionToken: 9 }),
+      recoveryKey: newSyntheticKey,
+    });
+    let lockedListener: (() => void) | null = null;
+    setEventSubscriber(async (event, handler) => {
+      if (event === "vault:locked") {
+        lockedListener = () => (handler as (payload: unknown) => void)({});
+      }
+      return () => {
+        if (event === "vault:locked") lockedListener = null;
+      };
+    });
+
+    setRuntimeApi({
+      vaultStatus: vi.fn().mockResolvedValue(makeVaultStatus({ sessionToken: 9 })),
+      vaultListNotes: vi.fn().mockResolvedValue([]),
+      vaultGetDraft: vi.fn().mockResolvedValue(null),
+      vaultRegenerateRecoveryKey,
+    });
+
+    const { container } = render(<PrivateVaultPanel active initialView="list" />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "私密管理" }));
+    fireEvent.change(await screen.findByLabelText("验证口令以重生成恢复密钥"), {
+      target: { value: "CurrentPass123" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "重新生成恢复密钥" }));
+
+    expect(await screen.findByText(newSyntheticKey)).toBeInTheDocument();
+    expect(vaultRegenerateRecoveryKey).toHaveBeenCalledWith("CurrentPass123");
+
+    act(() => {
+      lockedListener!();
+    });
+    expect(await screen.findByRole("heading", { name: "私密空间已锁定" })).toBeInTheDocument();
+    expect(container.textContent).not.toContain(newSyntheticKey);
   });
 
   it("忘记口令重置密钥并清空私密空间需要两步独立确认，默认焦点均在「取消」，Esc 立即取消", async () => {
     const vaultResetAndWipe = vi.fn().mockResolvedValue(
-      makeVaultStatus({ initialized: false, unlocked: false, vaultId: null, vaultVersion: 0 }),
+      makeVaultStatus({ initialized: false, unlocked: false, vaultId: null, vaultVersion: 0, sessionToken: 0 }),
     );
 
     setRuntimeApi({
       vaultStatus: vi.fn().mockResolvedValue(
-        makeVaultStatus({ initialized: true, unlocked: false, vaultId: "vault-007", vaultVersion: 3 }),
+        makeVaultStatus({ initialized: true, unlocked: false, vaultId: "vault-007", vaultVersion: 3, sessionToken: 0 }),
       ),
       vaultResetAndWipe,
     });
 
-    render(<PrivateVaultModal open initialView="list" onClose={vi.fn()} />);
+    render(<PrivateVaultPanel active initialView="list" />);
 
     const resetTrigger = await screen.findByRole("button", {
-      name: "忘记口令 / 重置密钥并清空私密空间",
+      name: "忘记口令 / 重置密钥并清空",
     });
     fireEvent.click(resetTrigger);
 
-    // 第一步确认：默认焦点在「取消」，不触发实际重置
     const cancel1 = await screen.findByRole("button", { name: "取消" });
     expect(document.activeElement).toBe(cancel1);
     expect(vaultResetAndWipe).not.toHaveBeenCalled();
 
-    // 按 Esc 关闭确认框，不触发重置
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByRole("alertdialog")).toBeNull();
     });
     expect(vaultResetAndWipe).not.toHaveBeenCalled();
 
-    // 重新进入第一步 -> 点「继续重置」进入第二步
-    fireEvent.click(
-      screen.getByRole("button", { name: "忘记口令 / 重置密钥并清空私密空间" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "忘记口令 / 重置密钥并清空" }));
     fireEvent.click(await screen.findByRole("button", { name: "继续重置" }));
 
-    // 第二步确认：默认焦点也在「取消」，文案包含关键警示
     expect(
       await screen.findByText(/确定清空并重置密钥？此操作无法撤销/),
     ).toBeInTheDocument();
@@ -216,7 +304,6 @@ describe("P4 独立私密空间（§5.1-§5.4）", () => {
     expect(document.activeElement).toBe(cancel2);
     expect(vaultResetAndWipe).not.toHaveBeenCalled();
 
-    // 点击最终确认 -> 传入精确 vaultId 与 vaultVersion，回到首次初始化界面
     fireEvent.click(screen.getByRole("button", { name: "确认删除并重置" }));
     await waitFor(() => {
       expect(vaultResetAndWipe).toHaveBeenCalledWith("vault-007", 3);

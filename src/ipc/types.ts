@@ -565,7 +565,13 @@ export type DomainEventName =
   | "image-preview:open"
   | "note:handoff"
   | "note:handoff-ack"
-  | "vault:locked";
+  | "vault:locked"
+  | "external:db-changed";
+
+export interface ExternalContentRevision {
+  dbGeneration: number;
+  revision: number;
+}
 
 export interface NoteHandoffPayload {
   noteId: string;
@@ -731,6 +737,13 @@ export interface CreatedMcpClient {
   configJson: string;
 }
 
+export interface UpdateMcpClientResult {
+  client: McpClient;
+  status: McpStatus;
+  token: string | null;
+  configJson: string | null;
+}
+
 export interface McpStatus {
   enabled: boolean;
   readEnabled: boolean;
@@ -828,6 +841,7 @@ export interface PrivateDraft {
   ownerKey: string;
   body: string;
   color: string;
+  baseVersion?: number | null;
   version: number;
   updatedAt: number;
   attachments: PrivateAttachmentInfo[];

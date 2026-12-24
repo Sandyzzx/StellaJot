@@ -123,6 +123,8 @@ pub struct PrivateDraft {
     pub owner_key: String,
     pub body: String,
     pub color: String,
+    #[serde(default)]
+    pub base_version: Option<i64>,
     pub version: i64,
     pub updated_at: i64,
     pub attachments: Vec<PrivateAttachmentInfo>,
@@ -149,6 +151,8 @@ struct NotePayload {
 struct DraftPayload {
     body: String,
     color: String,
+    #[serde(default)]
+    base_version: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -494,6 +498,70 @@ impl VaultService {
             });
         }
         self.status(db)
+    }
+
+    /// 验证当前独立口令后仅重封装恢复密钥槽并递增 `vault_version`（v0.2.1 §1.2）。
+    /// 不改动 DEK、密文正文与旧备份凭据；旧恢复密钥对当前库立即失效，新恢复密钥仅返回一次。
+    pub fn regenerate_recovery_key(
+        &self,
+        db: &Database,
+        current_passphrase: &str,
+    ) -> Result<VaultInitResult> {
+        let _ = self.require_unlocked()?;
+        let meta = read_vault_meta(db)?
+            .ok_or_else(|| ApiError::validation("私密空间尚未初始化"))?;
+        let dek = unwrap_dek_with_secret(&meta, current_passphrase, false)?;
+
+        let recovery_raw = Zeroizing::new(random_bytes_32()?);
+        let recovery_key = format_recovery_key(&recovery_raw);
+        let normalized_recovery = normalize_recovery_key(&recovery_key);
+        let new_recovery_salt = random_bytes_16()?;
+        let rec_kek = derive_kek(
+            normalized_recovery.as_bytes(),
+            &new_recovery_salt,
+            &meta.kdf_params,
+        )?;
+        let new_wrapped_recovery = aes_encrypt(
+            &rec_kek,
+            dek.as_slice(),
+            format!("stellajot-vault-v1:dek:recovery:{}", meta.vault_id).as_bytes(),
+        )?;
+        let ts = now_ms();
+        db.with_tx(|tx| {
+            let changed = tx.execute(
+                "UPDATE private_vault_meta
+                 SET recovery_salt=?1, wrapped_dek_recovery=?2,
+                     vault_version=vault_version+1, updated_at=?3
+                 WHERE singleton=1 AND vault_id=?4 AND vault_version=?5",
+                params![
+                    new_recovery_salt.as_slice(),
+                    new_wrapped_recovery,
+                    ts,
+                    meta.vault_id,
+                    meta.vault_version
+                ],
+            )?;
+            if changed == 0 {
+                return Err(ApiError::conflict(meta.vault_version));
+            }
+            Ok(())
+        })?;
+        // 刷新当前解锁会话时间戳
+        {
+            let mut guard = self
+                .session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(sess) = guard.as_mut() {
+                if sess.vault_id == meta.vault_id {
+                    sess.last_activity_ms = now_ms();
+                }
+            }
+        }
+        Ok(VaultInitResult {
+            status: self.status(db)?,
+            recovery_key,
+        })
     }
 
     pub fn set_idle_timeout(&self, db: &Database, minutes: i64) -> Result<VaultStatus> {
@@ -911,6 +979,17 @@ impl VaultService {
         body: &str,
         color: Option<&str>,
     ) -> Result<PrivateDraft> {
+        self.save_draft_with_base(db, owner_key, body, color, None)
+    }
+
+    pub fn save_draft_with_base(
+        &self,
+        db: &Database,
+        owner_key: &str,
+        body: &str,
+        color: Option<&str>,
+        base_version: Option<i64>,
+    ) -> Result<PrivateDraft> {
         let (vault_id, dek, _) = self.require_unlocked()?;
         let owner_key = owner_key.trim();
         if owner_key.is_empty() || owner_key.len() > 120 {
@@ -935,6 +1014,7 @@ impl VaultService {
         let payload = DraftPayload {
             body: body.to_string(),
             color: color.clone(),
+            base_version,
         };
         let ciphertext = encrypt_json(&dek, &payload, &draft_aad(&vault_id, owner_key, next_ver))?;
         db.with_tx(|tx| {
@@ -952,6 +1032,7 @@ impl VaultService {
             owner_key: owner_key.to_string(),
             body: body.to_string(),
             color,
+            base_version,
             version: next_ver,
             updated_at: ts,
             attachments,
@@ -983,6 +1064,7 @@ impl VaultService {
             owner_key: owner_key.to_string(),
             body: payload.body,
             color: payload.color,
+            base_version: payload.base_version,
             version,
             updated_at,
             attachments,

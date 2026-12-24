@@ -1479,6 +1479,47 @@ pub fn revoke_mcp_client(
     crate::mcp::revoke_mcp_client(&state.db, &operation_id, &client_id)
 }
 
+/// 恢复已取消授权的 MCP 客户端（不打开全局开关，原令牌按当前全局权限恢复有效）。
+#[tauri::command]
+pub fn restore_mcp_client(
+    state: SharedState<'_>,
+    operation_id: String,
+    client_id: String,
+) -> Result<crate::mcp::McpStatus> {
+    crate::mcp::restore_mcp_client(&state.db, &operation_id, &client_id)
+}
+
+/// 原位修改 MCP 客户端名称与权限范围，可选轮换令牌（旧令牌立即失效）。
+#[tauri::command]
+pub fn update_mcp_client(
+    state: SharedState<'_>,
+    operation_id: String,
+    client_id: String,
+    name: String,
+    scope: String,
+    rotate_token: Option<bool>,
+) -> Result<crate::mcp::UpdateMcpClientResult> {
+    crate::mcp::update_mcp_client(&state.db, &operation_id, &client_id, &name, &scope, rotate_token)
+}
+
+/// 删除 MCP 客户端授权（同一事务内删除行并保留审计历史，不删除便签）。
+#[tauri::command]
+pub fn delete_mcp_client(
+    state: SharedState<'_>,
+    operation_id: String,
+    client_id: String,
+) -> Result<crate::mcp::McpStatus> {
+    crate::mcp::delete_mcp_client(&state.db, &operation_id, &client_id)
+}
+
+/// 查询外部 MCP 内容修订号与库代次（用于丢事件、聚焦/展开补齐）。
+#[tauri::command]
+pub fn get_external_content_revision(
+    state: SharedState<'_>,
+) -> Result<crate::storage::models::ExternalContentRevision> {
+    state.db.get_external_content_revision()
+}
+
 /// 列出 MCP 写入提案（可按 status 过滤），供桌面端审批队列与审计撤销入口使用。
 #[tauri::command]
 pub fn list_mcp_write_requests(
@@ -1580,6 +1621,14 @@ pub fn vault_change_passphrase(
 }
 
 #[tauri::command]
+pub fn vault_regenerate_recovery_key(
+    state: SharedState<'_>,
+    current_passphrase: String,
+) -> Result<crate::vault::VaultInitResult> {
+    state.vault.regenerate_recovery_key(&state.db, &current_passphrase)
+}
+
+#[tauri::command]
 pub fn vault_set_idle_timeout(
     state: SharedState<'_>,
     minutes: i64,
@@ -1673,10 +1722,11 @@ pub fn vault_save_draft(
     owner_key: String,
     body: String,
     color: Option<String>,
+    base_version: Option<i64>,
 ) -> Result<crate::vault::PrivateDraft> {
     state
         .vault
-        .save_draft(&state.db, &owner_key, &body, color.as_deref())
+        .save_draft_with_base(&state.db, &owner_key, &body, color.as_deref(), base_version)
 }
 
 #[tauri::command]

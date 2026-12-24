@@ -366,6 +366,13 @@ pub struct HistoryEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct ExternalContentRevision {
+    pub db_generation: u64,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct SettingEntry {
     pub key: String,
     pub value_json: String,

@@ -10,19 +10,61 @@ pub mod undo;
 pub mod writer;
 pub mod zip_archive;
 
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use crate::error::{ApiError, Result};
 use crate::util::{now_ms, DEFAULT_TZ};
 use models::{
-    Bootstrap, DomainEvent, DomainEventName, HistoryEntry, SettingEntry,
+    Bootstrap, DomainEvent, DomainEventName, ExternalContentRevision, HistoryEntry, SettingEntry,
 };
+
+pub const INTERNAL_MCP_CONTENT_REVISION_KEY: &str = "internal.mcp_content_revision";
+
+#[derive(Debug, Clone)]
+pub struct McpWriteGuard {
+    pub client_id: String,
+    pub token_hash: String,
+}
+
+thread_local! {
+    static ACTIVE_MCP_WRITE_GUARD: RefCell<Option<McpWriteGuard>> = const { RefCell::new(None) };
+}
+
+pub fn with_mcp_write_guard<T>(guard: McpWriteGuard, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<McpWriteGuard>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ACTIVE_MCP_WRITE_GUARD.with(|slot| {
+                *slot.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    let prev = ACTIVE_MCP_WRITE_GUARD.with(|slot| slot.borrow_mut().replace(guard));
+    let _reset = Reset(prev);
+    f()
+}
+
+fn current_mcp_write_guard() -> Option<McpWriteGuard> {
+    ACTIVE_MCP_WRITE_GUARD.with(|slot| slot.borrow().clone())
+}
+
+static DB_GENERATION_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub fn current_db_generation() -> u64 {
+    DB_GENERATION_SEQ.load(Ordering::SeqCst)
+}
+
+pub fn bump_db_generation() -> u64 {
+    DB_GENERATION_SEQ.fetch_add(1, Ordering::SeqCst).saturating_add(1)
+}
 
 pub trait EventSink: Send + Sync {
     fn emit(&self, event: DomainEvent);
@@ -176,7 +218,12 @@ impl Database {
         }
 
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let mcp_guard = current_mcp_write_guard();
+        let tx = if mcp_guard.is_some() {
+            conn.transaction_with_behavior(TransactionBehavior::Immediate)?
+        } else {
+            conn.transaction()?
+        };
 
         let existing: Option<String> = tx
             .query_row(
@@ -186,9 +233,16 @@ impl Database {
             )
             .optional()?;
         if let Some(result_json) = existing {
+            if let Some(ref guard) = mcp_guard {
+                crate::mcp::recheck_write_auth_conn(&tx, &guard.client_id, &guard.token_hash)?;
+            }
             let value: T = serde_json::from_str(&result_json)?;
-            // tx 在 drop 时回滚；重放不产生任何写入。
+            // tx 在 drop 时回滚；重放不产生任何写入，也不递增修订号。
             return Ok(value);
+        }
+
+        if let Some(ref guard) = mcp_guard {
+            crate::mcp::recheck_write_auth_conn(&tx, &guard.client_id, &guard.token_hash)?;
         }
 
         let batch_id = uuid::Uuid::new_v4().to_string();
@@ -198,6 +252,11 @@ impl Database {
             "INSERT INTO operations(operation_id, batch_id, result_json, created_at) VALUES(?1, ?2, ?3, ?4)",
             params![operation_id, batch_id, result_json, now_ms()],
         )?;
+        // v0.2.1 §3.1：仅当 MCP 写操作真正产生业务变更（非重放命中、非空操作、未回滚）时，
+        // 在同一事务内递增 internal.mcp_content_revision 一次。
+        if mcp_guard.is_some() && !events.is_empty() {
+            increment_external_content_revision(&tx)?;
+        }
         tx.commit()?;
         drop(conn);
         self.emit_all(events);
@@ -223,7 +282,9 @@ impl Database {
 
     pub fn get_settings(&self) -> Result<Vec<SettingEntry>> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT key, value_json FROM settings ORDER BY key")?;
+            let mut stmt = conn.prepare(
+                "SELECT key, value_json FROM settings WHERE key NOT LIKE 'internal.%' ORDER BY key",
+            )?;
             let rows = stmt.query_map([], |row| {
                 Ok(SettingEntry {
                     key: row.get(0)?,
@@ -231,6 +292,14 @@ impl Database {
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn get_external_content_revision(&self) -> Result<ExternalContentRevision> {
+        let revision = self.with_conn(read_external_content_revision)?;
+        Ok(ExternalContentRevision {
+            db_generation: current_db_generation(),
+            revision,
         })
     }
 
@@ -245,7 +314,9 @@ impl Database {
             let item_count = count_where(conn, "items", "deleted_at IS NULL")?;
             let pending_proposal_count =
                 count_where(conn, "proposals", "status = 'pending'")?;
-            let mut stmt = conn.prepare("SELECT key, value_json FROM settings ORDER BY key")?;
+            let mut stmt = conn.prepare(
+                "SELECT key, value_json FROM settings WHERE key NOT LIKE 'internal.%' ORDER BY key",
+            )?;
             let settings = stmt
                 .query_map([], |row| {
                     Ok(SettingEntry {
@@ -269,6 +340,9 @@ impl Database {
             .map_err(|e| ApiError::validation(format!("设置值必须是合法 JSON：{e}")))?;
         if key.trim().is_empty() {
             return Err(ApiError::validation("设置键不能为空"));
+        }
+        if key.trim().starts_with("internal.") {
+            return Err(ApiError::validation("禁止修改内部保留设置键"));
         }
         let key = key.to_string();
         let value_json = serde_json::to_string(&parsed)?;
@@ -540,6 +614,43 @@ pub(crate) fn count_where(conn: &Connection, table: &str, condition: &str) -> Re
 
 pub(crate) fn next_version(current: i64) -> i64 {
     current.saturating_add(1)
+}
+
+pub(crate) fn read_external_content_revision(conn: &Connection) -> Result<i64> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value_json FROM settings WHERE key = ?1",
+            params![INTERNAL_MCP_CONTENT_REVISION_KEY],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(text) = raw else {
+        return Ok(0);
+    };
+    if let Ok(n) = text.trim().trim_matches('"').parse::<i64>() {
+        return Ok(n.max(0));
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(&text) {
+        if let Some(n) = v.as_i64() {
+            return Ok(n.max(0));
+        }
+        if let Some(s) = v.as_str() {
+            if let Ok(n) = s.trim().parse::<i64>() {
+                return Ok(n.max(0));
+            }
+        }
+    }
+    Ok(0)
+}
+
+pub(crate) fn increment_external_content_revision(tx: &Transaction<'_>) -> Result<i64> {
+    let next = read_external_content_revision(tx)?.saturating_add(1);
+    tx.execute(
+        "INSERT INTO settings(key, value_json) VALUES(?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        params![INTERNAL_MCP_CONTENT_REVISION_KEY, next.to_string()],
+    )?;
+    Ok(next)
 }
 
 /// 兼容旧调用：检查数据库完整性。

@@ -729,10 +729,6 @@ body {
   color: var(--ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-line-clamp: 5;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 .main-dock .note-card.is-completed .note-body-text {

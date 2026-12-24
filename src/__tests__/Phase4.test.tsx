@@ -195,7 +195,7 @@ describe("P3 个人 Agent 接入（MCP v2）：两档极简权限开关与客户
     const clientList = within(section).getByLabelText("已授权 MCP 客户端");
     const clientRow = within(clientList).getByText("Claude Desktop").closest("li") as HTMLElement;
     expect(clientRow).toHaveTextContent("只读 + 写入");
-    await user.click(within(clientRow).getByRole("button", { name: "撤销授权" }));
+    await user.click(within(clientRow).getByRole("button", { name: "取消授权" }));
     await waitFor(() =>
       expect(revokeMcpClient).toHaveBeenCalledWith(expect.any(String), "client-new"),
     );
@@ -203,8 +203,8 @@ describe("P3 个人 Agent 接入（MCP v2）：两档极简权限开关与客户
       const refreshedRow = within(within(section).getByLabelText("已授权 MCP 客户端"))
         .getByText("Claude Desktop")
         .closest("li") as HTMLElement;
-      expect(refreshedRow).toHaveTextContent("已撤销");
-      expect(within(refreshedRow).getByRole("button", { name: "撤销授权" })).toBeDisabled();
+      expect(refreshedRow).toHaveTextContent("已取消授权");
+      expect(within(refreshedRow).getByRole("button", { name: "恢复授权" })).toBeInTheDocument();
     });
 
     // 关闭读取同时关闭写入；重新开启读取不自动恢复写入
