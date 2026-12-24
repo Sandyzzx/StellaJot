@@ -2587,7 +2587,7 @@ impl Database {
             let condition = if purge_all {
                 "deleted_at IS NOT NULL".to_string()
             } else {
-                format!("deleted_at IS NOT NULL AND deleted_at < {cutoff}")
+                format!("deleted_at IS NOT NULL AND deleted_at <= {cutoff}")
             };
 
             let note_ids: Vec<String> = {
