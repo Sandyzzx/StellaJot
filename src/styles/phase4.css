@@ -393,8 +393,9 @@
 .settings-drawer .mcp-more-menu {
   position: absolute;
   right: 0;
-  top: calc(100% + 4px);
-  z-index: 20;
+  bottom: calc(100% + 4px);
+  top: auto;
+  z-index: 30;
   min-width: 104px;
   padding: 4px;
   border: 1px solid var(--line-soft);
@@ -411,6 +412,7 @@
   border-radius: 6px;
   font-size: 12px;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
   color: var(--ink);
 }

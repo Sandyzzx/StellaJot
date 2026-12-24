@@ -28,12 +28,6 @@
       <sub><b>私密空间</b> · 独立口令加密存放</sub>
     </td>
   </tr>
-  <tr>
-    <td colspan="3" align="center">
-      <img src="./docs/screenshots/image-editor.png" width="640" alt="截图放大查看、文字标注、马赛克遮挡与橡皮擦" /><br />
-      <sub><b>截图放大与随手标注</b> · 矩形、箭头、画笔、文字、马赛克、遮挡与橡皮擦（保留原图随时可还原）</sub>
-    </td>
-  </tr>
 </table>
 
 </div>
@@ -156,4 +150,13 @@ StellaJot/
 - [本地 MCP 接入指南](./docs/MCP.md)
 - [产品设计指南](./docs/StellaJot-product-design.md)
 - [更新日志](./CHANGELOG.md)
+- 作者：[Sandyzzx](https://github.com/Sandyzzx)
 - 本项目基于 [MIT License](./LICENSE) 开源，欢迎提 Issue 或 Pull Request。
+
+---
+
+<div align="center">
+
+<sub>Made by <a href="https://github.com/Sandyzzx"><b>Sandyzzx</b></a> · <i>For my Stella</i></sub>
+
+</div>

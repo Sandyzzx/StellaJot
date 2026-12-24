@@ -1,8 +1,9 @@
 [package]
 name = "stellajot"
-version = "0.2.2"
+version = "0.2.3"
 description = "星便签 StellaJot 桌面应用核心"
-authors = ["StellaJot"]
+authors = ["Sandyzzx <https://github.com/Sandyzzx>"]
+repository = "https://github.com/Sandyzzx/StellaJot"
 edition = "2021"
 rust-version = "1.88"
 

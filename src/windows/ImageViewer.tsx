@@ -22,7 +22,7 @@ import {
   type AnnotationOp,
   type AnnotationTool,
 } from "../lib/annotationCanvas";
-import { errorText } from "../lib/errors";
+import { errorText, isIpcCode } from "../lib/errors";
 
 export interface ImageViewerProps {
   attachmentId: string;
@@ -31,6 +31,32 @@ export interface ImageViewerProps {
 type ZoomMode = "fit" | "custom";
 type PendingAction = { kind: "close" } | { kind: "switch"; nextId: string };
 type DrawTool = Exclude<AnnotationTool, "pan">;
+type AnnotationSnapshot = {
+  hasAnnotation: boolean;
+  rawJson: string | null;
+  normalizedJson: string | null;
+};
+
+function snapshotFromPreview(item: AttachmentPreview): AnnotationSnapshot {
+  if (!item.hasAnnotation) {
+    return { hasAnnotation: false, rawJson: null, normalizedJson: serializeAnnotationDoc([]) };
+  }
+  const strict = parseAnnotationDocStrict(item.annotationsJson);
+  return {
+    hasAnnotation: true,
+    rawJson: item.annotationsJson ?? null,
+    normalizedJson: strict.ok ? serializeAnnotationDoc(strict.ops) : null,
+  };
+}
+
+function sameAnnotationSnapshot(a: AnnotationSnapshot, b: AnnotationSnapshot): boolean {
+  if (a.hasAnnotation !== b.hasAnnotation) return false;
+  if (!a.hasAnnotation) return true;
+  if (a.normalizedJson !== null && b.normalizedJson !== null) {
+    return a.normalizedJson === b.normalizedJson;
+  }
+  return a.rawJson === b.rawJson;
+}
 
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 4;
@@ -96,6 +122,9 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
   const [restoreConfirmOpen, setRestoreConfirmOpen] = useState(false);
 
   const sessionTokenRef = useRef(0);
+  const loadedSnapshotRef = useRef<AnnotationSnapshot | null>(null);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseImageRef = useRef<HTMLImageElement | null>(null);
   const compositeImageRef = useRef<HTMLImageElement | null>(null);
@@ -113,6 +142,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
 
   const resetForAttachment = useCallback((nextId: string) => {
     sessionTokenRef.current += 1;
+    loadedSnapshotRef.current = null;
     setCurrentId(nextId);
     setPreview(null);
     setOriginalPreview(null);
@@ -193,6 +223,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         const saved = await api.readAttachmentPreview(currentId);
         if (!alive || token !== sessionTokenRef.current) return;
         savedPreview = saved;
+        loadedSnapshotRef.current = snapshotFromPreview(saved);
         setPreview(saved);
         if (saved.hasAnnotation) {
           const strict = parseAnnotationDocStrict(saved.annotationsJson);
@@ -230,6 +261,55 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     })();
     return () => {
       alive = false;
+    };
+  }, [currentId]);
+
+  // 后台 OCR 完成或外部仅更新非标注字段（ocr_raw/ocr_edited/ocr_external_blocked 等）时，
+  // 静默同步最新版本号与元数据，避免保存标注时因后台 OCR 推进版本号而误报 VERSION_CONFLICT。
+  useEffect(() => {
+    let alive = true;
+    const token = sessionTokenRef.current;
+    const unlisteners: Array<() => void> = [];
+    void events
+      .onOcrDone((event) => {
+        if (!alive || token !== sessionTokenRef.current || busyRef.current) return;
+        if (event.id !== currentId) return;
+        void api
+          .readAttachmentPreview(currentId)
+          .then((latest) => {
+            if (!alive || token !== sessionTokenRef.current || busyRef.current) return;
+            const baseline = loadedSnapshotRef.current;
+            if (!baseline || !sameAnnotationSnapshot(baseline, snapshotFromPreview(latest))) {
+              return;
+            }
+            const syncMeta = (prev: AttachmentPreview | null): AttachmentPreview | null =>
+              prev
+                ? {
+                    ...prev,
+                    ...(latest.version !== undefined ? { version: latest.version } : {}),
+                    ...(latest.ocrExternalBlocked !== undefined
+                      ? { ocrExternalBlocked: latest.ocrExternalBlocked }
+                      : {}),
+                    ...(latest.hasOcrText !== undefined ? { hasOcrText: latest.hasOcrText } : {}),
+                    ...(latest.ocrInsertedInNote !== undefined
+                      ? { ocrInsertedInNote: latest.ocrInsertedInNote }
+                      : {}),
+                    ...(latest.noteId !== undefined ? { noteId: latest.noteId } : {}),
+                  }
+                : prev;
+            setPreview(syncMeta);
+            setOriginalPreview(syncMeta);
+          })
+          .catch(() => undefined);
+      })
+      .then((fn) => {
+        if (alive) unlisteners.push(fn);
+        else fn();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      unlisteners.forEach((fn) => fn());
     };
   }, [currentId]);
 
@@ -640,9 +720,11 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       setTextDraft(null);
     }
     const baseVersion = originalPreview?.version ?? preview?.version ?? 1;
-    const hadBlockedBefore = Boolean(
+    let hadBlockedBefore = Boolean(
       originalPreview?.ocrExternalBlocked ?? preview?.ocrExternalBlocked,
     );
+    let insertedInNote = Boolean(originalPreview?.ocrInsertedInNote || preview?.ocrInsertedInNote);
+    let hostNoteId = originalPreview?.noteId ?? preview?.noteId ?? null;
     // 橡皮擦只擦标注层；历史遮挡标记仍保留在操作栈中，后端 ocr_external_blocked 只会保持/置位。
     const hasRedaction = opsHaveRedaction(effectiveOps);
     const serialized = serializeAnnotationDoc(effectiveOps);
@@ -651,17 +733,52 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     setError(null);
     try {
       const pngDataUrl = exportFlattenedPng(baseImage, effectiveOps, natural.width, natural.height);
-      const updated = await api.saveAttachmentAnnotation(
-        newOperationId(),
-        currentId,
-        baseVersion,
-        pngDataUrl,
-        serialized,
-        hasRedaction,
-      );
+      let updated;
+      try {
+        updated = await api.saveAttachmentAnnotation(
+          newOperationId(),
+          currentId,
+          baseVersion,
+          pngDataUrl,
+          serialized,
+          hasRedaction,
+        );
+      } catch (saveErr) {
+        if (!isIpcCode(saveErr, "VERSION_CONFLICT")) throw saveErr;
+        // 常见场景：后台 OCR 刚写完或草稿/OCR 修订推进了附件版本号，但标注内容本身并未被其他窗口改动。
+        // 拉取最新预览核验标注快照一致后自动用最新版本重试一次；若标注本身确已变更则保留冲突报错。
+        const latest = await api.readAttachmentPreview(currentId).catch(() => null);
+        if (token !== sessionTokenRef.current) return false;
+        const baseline = loadedSnapshotRef.current;
+        if (
+          !latest ||
+          !baseline ||
+          latest.version === undefined ||
+          latest.version === baseVersion ||
+          !sameAnnotationSnapshot(baseline, snapshotFromPreview(latest))
+        ) {
+          throw saveErr;
+        }
+        hadBlockedBefore = Boolean(latest.ocrExternalBlocked);
+        insertedInNote = Boolean(latest.ocrInsertedInNote);
+        hostNoteId = latest.noteId ?? hostNoteId;
+        updated = await api.saveAttachmentAnnotation(
+          newOperationId(),
+          currentId,
+          latest.version,
+          pngDataUrl,
+          serialized,
+          hasRedaction,
+        );
+      }
       if (token !== sessionTokenRef.current) return false;
       const refreshed = await api.readAttachmentPreview(currentId).catch(() => null);
       if (token !== sessionTokenRef.current) return false;
+      loadedSnapshotRef.current = {
+        hasAnnotation: true,
+        rawJson: serialized,
+        normalizedJson: serialized,
+      };
       if (refreshed) {
         setPreview(refreshed);
       } else {
@@ -674,6 +791,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 hasAnnotation: true,
                 annotationsJson: serialized,
                 ocrExternalBlocked: updated.ocrExternalBlocked,
+                noteId: updated.noteId,
               }
             : prev,
         );
@@ -686,6 +804,10 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
               hasAnnotation: true,
               annotationsJson: serialized,
               ocrExternalBlocked: updated.ocrExternalBlocked,
+              ...(refreshed?.ocrInsertedInNote !== undefined
+                ? { ocrInsertedInNote: refreshed.ocrInsertedInNote }
+                : {}),
+              noteId: refreshed?.noteId ?? updated.noteId ?? prev.noteId,
             }
           : prev,
       );
@@ -693,8 +815,8 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       const firstRedaction = hasRedaction && !hadBlockedBefore;
       const showCheckNote = Boolean(
         hasRedaction &&
-          (originalPreview?.ocrInsertedInNote || preview?.ocrInsertedInNote) &&
-          (originalPreview?.noteId || preview?.noteId),
+          (refreshed?.ocrInsertedInNote ?? insertedInNote) &&
+          (refreshed?.noteId ?? updated.noteId ?? hostNoteId),
       );
       setNotice({
         text: firstRedaction
@@ -729,10 +851,33 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     setBusy(true);
     setError(null);
     try {
-      const updated = await api.clearAttachmentAnnotation(newOperationId(), currentId, baseVersion);
+      let updated;
+      try {
+        updated = await api.clearAttachmentAnnotation(newOperationId(), currentId, baseVersion);
+      } catch (clearErr) {
+        if (!isIpcCode(clearErr, "VERSION_CONFLICT")) throw clearErr;
+        const latest = await api.readAttachmentPreview(currentId).catch(() => null);
+        if (token !== sessionTokenRef.current) return;
+        const baseline = loadedSnapshotRef.current;
+        if (
+          !latest ||
+          !baseline ||
+          latest.version === undefined ||
+          latest.version === baseVersion ||
+          !sameAnnotationSnapshot(baseline, snapshotFromPreview(latest))
+        ) {
+          throw clearErr;
+        }
+        updated = await api.clearAttachmentAnnotation(
+          newOperationId(),
+          currentId,
+          latest.version,
+        );
+      }
       if (token !== sessionTokenRef.current) return;
       const refreshed = await api.readAttachmentPreview(currentId);
       if (token !== sessionTokenRef.current) return;
+      loadedSnapshotRef.current = snapshotFromPreview(refreshed);
       setPreview(refreshed);
       setOriginalPreview({ ...refreshed, version: updated.version });
       setOriginalReady(false);

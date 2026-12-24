@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resetRuntime, setEventSubscriber, setRuntimeApi } from "../ipc/client";
+import { IpcError, resetRuntime, setEventSubscriber, setRuntimeApi } from "../ipc/client";
 import {
   parseAnnotationDocStrict,
   renderAnnotationsToCanvas,
@@ -481,5 +481,112 @@ describe("ImageViewer 独立大尺寸原图预览窗", () => {
     await act(async () => {
       await Promise.resolve();
     });
+  });
+
+  it("后台 OCR 推进版本号但标注未变时，保存标注自动同步最新版本重试成功；若标注本身被改则保留冲突报错", async () => {
+    mockCanvasForJsdom();
+    let serverVersion = 1;
+    let serverHasAnnotation = false;
+    let serverAnnotationsJson: string | null = null;
+    const readAttachmentPreview = vi.fn(async () => ({
+      mimeType: "image/png",
+      dataUrl: FAKE_PNG,
+      relPath: "2026/12/ocr-race.png",
+      version: serverVersion,
+      hasAnnotation: serverHasAnnotation,
+      annotationsJson: serverAnnotationsJson,
+      ocrExternalBlocked: false,
+      hasOcrText: serverVersion >= 2,
+    }));
+    const saveAttachmentAnnotation = vi.fn(
+      async (
+        _op: string,
+        _id: string,
+        baseVersion: number,
+        _png: string,
+        annotationsJson: string,
+        hasRedaction: boolean,
+      ) => {
+        if (baseVersion !== serverVersion) {
+          throw new IpcError({
+            code: "VERSION_CONFLICT",
+            message: `对象已被其他操作修改，当前版本为 ${serverVersion}，请重新读取后再提交。`,
+            currentVersion: serverVersion,
+            details: null,
+          });
+        }
+        serverVersion += 1;
+        serverHasAnnotation = true;
+        serverAnnotationsJson = annotationsJson;
+        return {
+          id: "att-ocr",
+          noteId: "note-1",
+          draftId: null,
+          relPath: "2026/12/ocr-race.png",
+          digest: "d",
+          ocrStatus: "done",
+          ocrRaw: "demo",
+          ocrEdited: null,
+          linesJson: null,
+          modelVersion: null,
+          version: serverVersion,
+          createdAt: 1,
+          deletedAt: null,
+          annotationsJson,
+          ocrExternalBlocked: hasRedaction,
+        };
+      },
+    );
+    const ocrHandlers: Array<(ev: { id: string; version: number; kind: string }) => void> = [];
+    setRuntimeApi({ readAttachmentPreview, saveAttachmentAnnotation } as never);
+    setEventSubscriber(async (event, handler) => {
+      if (event === "ocr:done") {
+        ocrHandlers.push(handler as (ev: { id: string; version: number; kind: string }) => void);
+      }
+      return () => undefined;
+    });
+
+    const user = userEvent.setup();
+    render(<ImageViewer attachmentId="att-ocr" />);
+    const baseImg = await screen.findByAltText("ocr-race.png 原图底图");
+    Object.defineProperty(baseImg, "naturalWidth", { value: 400, configurable: true });
+    Object.defineProperty(baseImg, "naturalHeight", { value: 300, configurable: true });
+    fireEvent.load(baseImg);
+    const canvas = await screen.findByLabelText("截图标注画布");
+    prepCanvas(canvas);
+
+    // 场景 1：未收到事件时后台 OCR 已将版本从 1 推进到 2（标注仍为空），保存应自动拉新版本 2 重试并成功
+    serverVersion = 2;
+    await user.click(screen.getByRole("button", { name: "矩形" }));
+    pointerStroke(canvas, [20, 20], [120, 90]);
+    await user.click(screen.getByRole("button", { name: "保存标注" }));
+
+    await waitFor(() => expect(saveAttachmentAnnotation).toHaveBeenCalledTimes(2));
+    expect(saveAttachmentAnnotation.mock.calls[0]?.[2]).toBe(1);
+    expect(saveAttachmentAnnotation.mock.calls[1]?.[2]).toBe(2);
+    expect(await screen.findByRole("status")).toHaveTextContent("标注已保存，原图已安全保留");
+
+    // 场景 2：收到 ocr:done 事件（仅非标注字段变化，版本 3 -> 4），ImageViewer 静默同步版本后首次提交即成功
+    serverVersion = 4;
+    await act(async () => {
+      ocrHandlers.forEach((fn) => fn({ id: "att-ocr", version: 4, kind: "ocr:done" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    pointerStroke(canvas, [30, 30], [150, 120]);
+    await user.click(screen.getByRole("button", { name: "保存标注" }));
+    await waitFor(() => expect(saveAttachmentAnnotation).toHaveBeenCalledTimes(3));
+    expect(saveAttachmentAnnotation.mock.calls[2]?.[2]).toBe(4);
+
+    // 场景 3：另一处真的修改了 annotationsJson（版本 5 -> 6），绝不静默覆盖，明确提示冲突
+    serverVersion = 6;
+    serverAnnotationsJson = JSON.stringify({
+      version: 1,
+      ops: [{ kind: "rect", color: "#000000", width: 2, x: 1, y: 1, w: 50, h: 50 }],
+    });
+    pointerStroke(canvas, [40, 40], [160, 130]);
+    await user.click(screen.getByRole("button", { name: "保存标注" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("当前版本为 6");
+    expect(saveAttachmentAnnotation).toHaveBeenCalledTimes(4);
   });
 });

@@ -1,8 +1,17 @@
 {
   "name": "stellajot",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.3",
   "description": "星便签 StellaJot · 本地优先、按日程流转的极简桌面便签",
+  "author": {
+    "name": "Sandyzzx",
+    "url": "https://github.com/Sandyzzx"
+  },
+  "homepage": "https://github.com/Sandyzzx/StellaJot",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sandyzzx/StellaJot.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -339,6 +339,11 @@
   overflow: hidden;
 }
 
+.settings-v2 details.sj-fold[open],
+.settings-v2 details.sj-fold.sj-fold-inline {
+  overflow: visible;
+}
+
 .settings-v2 details.sj-fold.sj-fold-inline {
   background: transparent;
   border: 0;
@@ -596,6 +601,32 @@
 
 .settings-v2 .updater-mirror input {
   width: 100%;
+}
+
+.settings-v2 .sj-author-link {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--primary, var(--violet));
+  text-decoration: none;
+  border-bottom: 1px dashed color-mix(in srgb, var(--primary, var(--violet)) 45%, transparent);
+  transition:
+    color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
+}
+
+.settings-v2 .sj-author-link:hover {
+  border-bottom-color: currentColor;
+}
+
+.settings-v2 .sj-dedication {
+  margin: 4px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+  text-align: center;
+  font-size: 11.5px;
+  font-style: italic;
+  letter-spacing: 0.04em;
+  color: var(--ink-faint);
 }
 
 .dock-foot .link-btn.dock-settings-btn {

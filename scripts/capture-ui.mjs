@@ -838,6 +838,36 @@ async function main() {
     })()`;
     await captureScenario(cdp, url, "07b-settings-mcp-revoked-320.png", 320, 780, { mcpGlobalOff: true }, openMcpGlobalOff);
 
+    // 07c 设置 -> 接入（最后一个已授权客户端展开「⋯」更多菜单，验证「删除授权」不被裁剪遮挡）
+    const openMcpLastMoreMenu = `(async () => {
+      const settingsBtn = document.querySelector('button[aria-label="设置"]');
+      if (settingsBtn) settingsBtn.click();
+      for (let i = 0; i < 30; i++) {
+        const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+        const mcpTab = tabs.find(t => t.textContent && t.textContent.trim() === "接入");
+        if (mcpTab) { mcpTab.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 30; i++) {
+        const details = document.querySelector(".sj-fold-inline");
+        if (details) {
+          details.setAttribute("open", "");
+          const moreBtns = Array.from(document.querySelectorAll(".mcp-more-btn"));
+          const lastBtn = moreBtns[moreBtns.length - 1];
+          if (lastBtn) {
+            lastBtn.scrollIntoView({ block: "end" });
+            lastBtn.click();
+            await new Promise(r => setTimeout(r, 150));
+            return "mcp-more-menu-opened:" + moreBtns.length;
+          }
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "mcp-more-menu-missing";
+    })()`;
+    await captureScenario(cdp, url, "07c-settings-mcp-menu-320.png", 320, 780, {}, openMcpLastMoreMenu);
+    await captureScenario(cdp, url, "07c-settings-mcp-menu-440.png", 440, 780, {}, openMcpLastMoreMenu);
+
     // 08 v0.2.2 脉络新卡片（标题主视觉 + 单行浅灰副标 + 更多菜单 + 展开时间线）
     const openTopicsExpanded = `(async () => {
       for (let i = 0; i < 40; i++) {

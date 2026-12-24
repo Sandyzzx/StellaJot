@@ -2773,6 +2773,18 @@ export function SettingsDrawer({
                       {versionInfo ? versionInfo.display : "正在读取…"}
                     </span>
                   </div>
+                  <div className="sj-row" aria-label="作者">
+                    <span className="sj-row-title">作者</span>
+                    <a
+                      className="sj-author-link"
+                      href="https://github.com/Sandyzzx"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="https://github.com/Sandyzzx"
+                    >
+                      Sandyzzx
+                    </a>
+                  </div>
                   <div className="updater-block" aria-label="应用更新">
                     <div className="sj-row">
                       <span className="sj-row-left">
@@ -2855,6 +2867,9 @@ export function SettingsDrawer({
                   {dataPath ? <code className="sj-path">{dataPath}</code> : null}
                   <p className="field-hint">
                     数据仅存本机，依赖操作系统账户权限保护；「仅本地」不表示加密。
+                  </p>
+                  <p className="sj-dedication" aria-label="献词">
+                    For my Stella
                   </p>
                 </div>
               </details>
