@@ -2,7 +2,7 @@
 
 All notable changes to **StellaJot (星便签)** are documented in this file.
 
-## [Unreleased] - v0.2.1
+## [0.2.1] - 2026-12-24
 
 ### 视觉验收规范与核心缺陷修复（A）
 - **固化截图视觉验收流程**：新增仓库根目录 `AGENTS.md` 与 `scripts/capture-ui.mjs`（Edge Headless + CDP，隔离合成数据），支持按 `320×780` / `440×780` 自动截取全套真实渲染页面并强制逐图复核。
