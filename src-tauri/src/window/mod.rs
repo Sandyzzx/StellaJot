@@ -1534,6 +1534,12 @@ fn collapse_targets_for_windows(dock_active: bool, quick_active: bool) -> Vec<Co
     targets
 }
 
+/// 只读内存状态，避免稳定前台或收边期间每帧跨线程查询窗口及数据库。
+pub fn dock_needs_fast_poll() -> bool {
+    let runtime = dock_runtime().lock().unwrap_or_else(|p| p.into_inner());
+    runtime.pending_away_since.is_some() || runtime.activation_pending_since.is_some()
+}
+
 /// 后台空闲看门狗与失焦复核调用：主面板与快捷浮窗独立判定，满足条件时先请求前端确认草稿落盘，再执行收起。
 pub fn maybe_auto_collapse_dock(app: &AppHandle) -> bool {
     let dock_active = app
@@ -1546,18 +1552,22 @@ pub fn maybe_auto_collapse_dock(app: &AppHandle) -> bool {
         .unwrap_or(false);
     let active_targets = collapse_targets_for_windows(dock_active, quick_active);
     if active_targets.is_empty() {
+        dock_runtime().lock().unwrap_or_else(|p| p.into_inner()).reset_tracking();
+        return false;
+    }
+    if app_has_focused_window(app) {
+        dock_on_foreground_gained(app);
         return false;
     }
     let Some(state) = app.try_state::<Arc<AppState>>() else {
         return false;
     };
     let mode = idle_collapse_mode(&state.db);
-    let focused = app_has_focused_window(app);
     let now = now_ms();
     let outcome = {
         let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let deferred = runtime.has_defers();
-        evaluate_auto_collapse(&mut runtime, mode, now, focused, deferred)
+        evaluate_auto_collapse(&mut runtime, mode, now, false, deferred)
     };
     match outcome {
         AutoCollapseOutcome::Idle => false,
@@ -2656,7 +2666,8 @@ pub fn quick_bar_transform_start(app: &AppHandle, mode: &str, direction: &str) -
     {
         return Err(ApiError::validation("未知缩放方向"));
     }
-    let window = ensure_quick_bar(app)?;
+    let window = app.get_webview_window("quick-bar")
+        .ok_or_else(|| ApiError::validation("快捷输入窗口尚未打开"))?;
     let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
     let cursor = app
         .cursor_position()
@@ -3168,6 +3179,10 @@ pub fn show_system_notification(_app: &AppHandle, _title: &str, _body: &str) -> 
 // ---------------------------------------------------------------- 窗口路由与唤起
 
 pub fn ensure_quick_bar(app: &AppHandle) -> Result<WebviewWindow> {
+    // Only background callers may build a WebView2. Serialize simultaneous
+    // first opens from the shortcut, tray and IPC.
+    static CREATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = CREATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(window) = app.get_webview_window("quick-bar") {
         return Ok(window);
     }
@@ -3544,7 +3559,7 @@ pub fn restore_windows_to_primary(app: &AppHandle) -> Result<Vec<RestoredWindow>
     let (monitors, primary) = monitor_descriptors(app);
     let mut restored = Vec::new();
     for (label, window) in app.webview_windows() {
-        if label == "reminder" || label == "img-preview" {
+        if matches!(label.as_str(), "reminder" | "img-preview" | "img-preview-vault") {
             // 提醒窗与独立原图预览窗均按实时工作区定位，不写入通用 window_states。
             continue;
         }
@@ -3796,7 +3811,8 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-new-note" => {
                 // 始终唤起并聚焦快捷浮窗（已打开时不误切关闭）。
-                let _ = show_quick_bar(app);
+                let handle = app.clone();
+                tauri::async_runtime::spawn_blocking(move || show_quick_bar(&handle));
             }
             "tray-capture" => {
                 let handle = app.clone();

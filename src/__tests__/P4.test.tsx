@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PrivateVaultModal, PrivateVaultPanel } from "../components/PrivateVaultModal";
+import { VaultThumbnail } from "../components/VaultThumbnail";
 import { resetRuntime, setEventSubscriber, setRuntimeApi } from "../ipc/client";
 import type { PrivateNote, VaultStatus } from "../ipc/types";
 import { defaultColorConfig } from "../lib/colors";
@@ -13,6 +14,7 @@ afterEach(() => {
   resetRuntime();
   setEventSubscriber(null);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function makeVaultStatus(overrides: Partial<VaultStatus> = {}): VaultStatus {
@@ -393,6 +395,15 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
   });
 
   it("私密卡片自动展示加密缩略图、支持双击打开独立加密标注窗、清单进度、复制正文与防误触工具栏顺序", async () => {
+    vi.stubGlobal("Image", class {
+      naturalWidth = 1600;
+      naturalHeight = 900;
+      async decode() {}
+      removeAttribute() {}
+    });
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,AA==");
     const vaultOpenImagePreview = vi.fn().mockResolvedValue("img-preview-vault");
     const vaultReadAttachmentPreview = vi.fn().mockResolvedValue({
       id: "patt-99",
@@ -440,6 +451,8 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
     const thumbBtn = await screen.findByRole("button", {
       name: "查看并标注加密图片 secret-receipt.png",
     });
+    expect(await screen.findByAltText("secret-receipt.png")).toHaveAttribute("src", "data:image/png;base64,AA==");
+    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 336, 189);
     expect(screen.getByText("已标注")).toBeInTheDocument();
     expect(screen.getByText("已完成 1/2")).toBeInTheDocument();
 
@@ -454,6 +467,39 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
     const buttons = Array.from(toolbar.querySelectorAll("button"));
     expect(buttons[0]).toHaveAttribute("aria-label", "删除便签");
     expect(buttons[buttons.length - 1]).toHaveAttribute("aria-label", "保存");
+  });
+
+  it("私密缩略图仅在进入视口时串行解密，离开私密页取消排队读取", async () => {
+    const observers: Array<(visible: boolean) => void> = [];
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+        observers.push((visible) => cb([{ isIntersecting: visible }]));
+      }
+      observe() {}
+      disconnect() {}
+    });
+    let finish!: () => void;
+    const read = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    setRuntimeApi({ vaultReadAttachmentPreview: read } as never);
+    const { unmount } = render(<>
+      {["a", "b", "c"].map((id) => (
+        <VaultThumbnail key={id} onOpen={vi.fn()} attachment={{
+          id, originalName: id, mimeType: "image/png", sizeBytes: 42,
+          createdAt: 0, noteId: "note", draftOwnerKey: null,
+        }} />
+      ))}
+    </>);
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => {
+      observers[0]!(true);
+      observers[0]!(true);
+      observers[1]!(true);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith("a");
+    unmount();
+    await act(async () => finish());
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("ImageViewer 支持 vault: 加密图片读取与标注，且收到 vault:locked 立即清空明文", async () => {

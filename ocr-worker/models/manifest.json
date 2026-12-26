@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "worker_revision": 2,
   "engine": {
     "name": "RapidOcrNet",
     "version": "4.2.0",

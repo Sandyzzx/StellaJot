@@ -13,7 +13,8 @@ use crate::storage::Database;
 /// 并在写回前由 `Database::apply_ocr_result` 复核附件版本、摘要、归属与删除状态。
 pub struct OcrService {
     config: OcrConfig,
-    client: Mutex<Option<OcrClient>>,
+    // Client and last completed request share a lock so reclamation can't race inference.
+    client: Mutex<Option<(OcrClient, Instant)>>,
     run_lock: Mutex<()>,
     busy: AtomicBool,
 }
@@ -134,10 +135,12 @@ impl OcrService {
                 true,
                 None,
             );
-            *guard = Some(client);
+            *guard = Some((client, Instant::now()));
         }
-        let client = guard.as_mut().expect("客户端已在上方惰性创建");
-        f(client).map_err(ApiError::from)
+        let (client, last_used) = guard.as_mut().expect("客户端已在上方惰性创建");
+        let result = f(client);
+        *last_used = Instant::now();
+        result.map_err(ApiError::from)
     }
 
     /// 惰性启动子进程并执行 `health`（不加载模型、不访问网络）。
@@ -152,8 +155,22 @@ impl OcrService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match guard.as_mut() {
-            Some(client) => client.unload().map_err(ApiError::from),
+            Some((client, _)) => client.unload().map_err(ApiError::from),
             None => Ok(false),
+        }
+    }
+
+    /// The worker's own model unload still retains the runtime and native buffers.
+    pub(crate) fn shutdown_if_idle(&self) {
+        let timeout = self.config.idle_timeout_sec;
+        if timeout == 0 { return; }
+        let Ok(mut guard) = self.client.try_lock() else { return };
+        let expired = guard.as_ref().is_some_and(|(_, used)| used.elapsed().as_secs() >= timeout);
+        if expired {
+            let retired = guard.take();
+            drop(guard);
+            // OcrClient::drop shuts down and joins the reader threads.
+            drop(retired);
         }
     }
 
@@ -163,7 +180,7 @@ impl OcrService {
             .client
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(mut client) = guard.take() {
+        if let Some((mut client, _)) = guard.take() {
             client.shutdown();
         }
     }
@@ -354,6 +371,26 @@ impl Drop for OcrService {
 mod tests {
     use super::*;
     use crate::ocr::client::OcrConfig;
+
+    #[test]
+    fn idle_reaper_skips_active_and_recent_clients() {
+        let service = OcrService::new(OcrConfig {
+            exe_path: "unused".into(), models_dir: None,
+            attachments_root: "unused".into(), idle_timeout_sec: 90,
+        });
+        let mut guard = service.client.lock().unwrap();
+        *guard = Some((OcrClient::new(service.config.clone()), Instant::now() - std::time::Duration::from_secs(91)));
+        service.shutdown_if_idle();
+        assert!(guard.is_some());
+        drop(guard);
+        service.with_client(|_| Ok(())).unwrap();
+        service.shutdown_if_idle();
+        let mut guard = service.client.lock().unwrap();
+        guard.as_mut().unwrap().1 -= std::time::Duration::from_secs(91);
+        drop(guard);
+        service.shutdown_if_idle();
+        assert!(service.client.lock().unwrap().is_none());
+    }
 
     #[test]
     fn diagnostics_log_elapsed_and_error_category_without_image_or_text() {

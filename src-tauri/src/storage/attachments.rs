@@ -366,6 +366,49 @@ impl Database {
         attachment_id: &str,
         prefer_original: bool,
     ) -> Result<AttachmentPreview> {
+        let (attachment, note_body, file_path) =
+            self.resolve_attachment_preview(attachment_id, prefer_original)?;
+        let bytes = std::fs::read(&file_path).map_err(|_| ApiError::not_found("附件文件不可读取"))?;
+        let mime_type = mime_type_for_rel_path(file_path.to_string_lossy().as_ref());
+        let data_url = format!("data:{mime_type};base64,{}", base64_encode(&bytes));
+        let ocr_text = attachment
+            .ocr_edited
+            .as_deref()
+            .or(attachment.ocr_raw.as_deref())
+            .unwrap_or("");
+        let has_ocr_text = !ocr_text.trim().is_empty();
+        let ocr_inserted_in_note = has_ocr_text
+            && note_body
+                .as_deref()
+                .map(|body| ocr_appears_in_note_body(body, ocr_text))
+                .unwrap_or(false);
+        Ok(AttachmentPreview {
+            mime_type: mime_type.to_string(),
+            data_url,
+            rel_path: attachment.rel_path,
+            version: attachment.version,
+            has_annotation: attachment.annotated_rel_path.is_some(),
+            annotations_json: attachment.annotations_json,
+            ocr_external_blocked: attachment.ocr_external_blocked,
+            has_ocr_text,
+            note_id: attachment.note_id,
+            ocr_inserted_in_note,
+        })
+    }
+
+    // The independent viewer reads the pixels itself. Validate ownership and
+    // readability here without allocating a second full base64 image.
+    pub(crate) fn validate_attachment_preview(&self, attachment_id: &str) -> Result<()> {
+        let (_, _, path) = self.resolve_attachment_preview(attachment_id, false)?;
+        std::fs::File::open(path).map_err(|_| ApiError::not_found("附件文件不可读取"))?;
+        Ok(())
+    }
+
+    fn resolve_attachment_preview(
+        &self,
+        attachment_id: &str,
+        prefer_original: bool,
+    ) -> Result<(Attachment, Option<String>, PathBuf)> {
         let attachment = self
             .with_conn(|conn| {
                 use rusqlite::OptionalExtension;
@@ -457,32 +500,7 @@ impl Database {
         if !file_path.starts_with(&root) {
             return Err(ApiError::not_found("附件原图路径越界"));
         }
-        let bytes = std::fs::read(&file_path).map_err(|_| ApiError::not_found("附件文件不可读取"))?;
-        let mime_type = mime_type_for_rel_path(rel_to_read);
-        let data_url = format!("data:{mime_type};base64,{}", base64_encode(&bytes));
-        let ocr_text = attachment
-            .ocr_edited
-            .as_deref()
-            .or(attachment.ocr_raw.as_deref())
-            .unwrap_or("");
-        let has_ocr_text = !ocr_text.trim().is_empty();
-        let ocr_inserted_in_note = has_ocr_text
-            && note_body
-                .as_deref()
-                .map(|body| ocr_appears_in_note_body(body, ocr_text))
-                .unwrap_or(false);
-        Ok(AttachmentPreview {
-            mime_type: mime_type.to_string(),
-            data_url,
-            rel_path: attachment.rel_path,
-            version: attachment.version,
-            has_annotation: attachment.annotated_rel_path.is_some(),
-            annotations_json: attachment.annotations_json,
-            ocr_external_blocked: attachment.ocr_external_blocked,
-            has_ocr_text,
-            note_id: attachment.note_id,
-            ocr_inserted_in_note,
-        })
+        Ok((attachment, note_body, file_path))
     }
 
     /// 保存截图标注：先落盘并校验成图 PNG，再在单事务中更新附件标注引用与遮挡外发限制。

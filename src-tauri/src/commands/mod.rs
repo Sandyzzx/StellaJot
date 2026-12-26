@@ -29,6 +29,17 @@ use crate::AppState;
 
 type SharedState<'a> = State<'a, Arc<AppState>>;
 
+// Keep image I/O, inference and vector scans off WebView2's message loop.
+async fn background_read<T: Send + 'static>(
+    state: SharedState<'_>,
+    read: impl FnOnce(&AppState) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || read(&state))
+        .await
+        .map_err(|error| ApiError::internal(format!("后台读取失败：{error}")))?
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppVersionInfo {
@@ -602,14 +613,16 @@ pub fn add_attachment_bytes(
 }
 
 #[tauri::command]
-pub fn read_attachment_preview(
+pub async fn read_attachment_preview(
     state: SharedState<'_>,
     attachment_id: String,
     prefer_original: Option<bool>,
 ) -> Result<AttachmentPreview> {
-    state
-        .db
-        .read_attachment_preview_with_options(&attachment_id, prefer_original.unwrap_or(false))
+    background_read(state, move |state| {
+        state
+            .db
+            .read_attachment_preview_with_options(&attachment_id, prefer_original.unwrap_or(false))
+    }).await
 }
 
 #[tauri::command]
@@ -737,17 +750,19 @@ pub fn ocr_unload(state: SharedState<'_>) -> Result<bool> {
 // ---------------------------------------------------------------- 搜索
 
 #[tauri::command]
-pub fn search(state: SharedState<'_>, query: SearchQuery) -> Result<SearchResponse> {
-    if let Some((query_vec, model_id)) = state.memory.embed_query_for_search(&state.db, &query.text)
-    {
-        if let Ok(response) = state
-            .db
-            .search_hybrid(&query, Some(&query_vec), Some(&model_id))
+pub async fn search(state: SharedState<'_>, query: SearchQuery) -> Result<SearchResponse> {
+    background_read(state, move |state| {
+        if let Some((query_vec, model_id)) = state.memory.embed_query_for_search(&state.db, &query.text)
         {
-            return Ok(response);
+            if let Ok(response) = state
+                .db
+                .search_hybrid(&query, Some(&query_vec), Some(&model_id))
+            {
+                return Ok(response);
+            }
         }
-    }
-    state.db.search(&query)
+        state.db.search(&query)
+    }).await
 }
 
 #[tauri::command]
@@ -758,8 +773,10 @@ pub fn rebuild_search_index(state: SharedState<'_>) -> Result<i64> {
 // ---------------------------------------------------------------- 本地记忆增强
 
 #[tauri::command]
-pub fn get_memory_status(state: SharedState<'_>) -> Result<MemoryStatus> {
-    state.memory.status(&state.db)
+pub async fn get_memory_status(state: SharedState<'_>) -> Result<MemoryStatus> {
+    background_read(state, move |state| {
+        state.memory.status(&state.db)
+    }).await
 }
 
 #[tauri::command]
@@ -825,35 +842,39 @@ pub fn unload_memory_model(state: SharedState<'_>) -> Result<bool> {
 // ---------------------------------------------------------------- 第三阶段：自然关联、输入轻提示与主题脉络
 
 #[tauri::command]
-pub fn get_related_records(
+pub async fn get_related_records(
     state: SharedState<'_>,
     source_kind: String,
     source_id: String,
     limit: Option<i64>,
 ) -> Result<RelatedRecordsResponse> {
-    crate::memory::related::get_related_records(
-        &state.db,
-        &state.memory,
-        &source_kind,
-        &source_id,
-        limit,
-    )
+    background_read(state, move |state| {
+        crate::memory::related::get_related_records(
+            &state.db,
+            &state.memory,
+            &source_kind,
+            &source_id,
+            limit,
+        )
+    }).await
 }
 
 #[tauri::command]
-pub fn get_input_related_hints(
+pub async fn get_input_related_hints(
     state: SharedState<'_>,
     text: String,
     exclude_note_id: Option<String>,
     limit: Option<i64>,
 ) -> Result<Vec<RelatedRecord>> {
-    crate::memory::related::get_input_related_hints(
-        &state.db,
-        &state.memory,
-        &text,
-        exclude_note_id.as_deref(),
-        limit,
-    )
+    background_read(state, move |state| {
+        crate::memory::related::get_input_related_hints(
+            &state.db,
+            &state.memory,
+            &text,
+            exclude_note_id.as_deref(),
+            limit,
+        )
+    }).await
 }
 
 #[tauri::command]
@@ -895,11 +916,13 @@ pub fn restore_related_record(
 }
 
 #[tauri::command]
-pub fn list_memory_clusters(
+pub async fn list_memory_clusters(
     state: SharedState<'_>,
     limit: Option<i64>,
 ) -> Result<MemoryClustersResponse> {
-    crate::memory::cluster::list_memory_clusters(&state.db, &state.memory, limit)
+    background_read(state, move |state| {
+        crate::memory::cluster::list_memory_clusters(&state.db, &state.memory, limit)
+    }).await
 }
 
 #[tauri::command]
@@ -1130,8 +1153,9 @@ pub fn list_window_states(state: SharedState<'_>) -> Result<Vec<WindowState>> {
 }
 
 #[tauri::command]
-pub fn toggle_quick_bar(app: AppHandle) -> Result<bool> {
-    crate::window::toggle_quick_bar(&app)
+pub async fn toggle_quick_bar(app: AppHandle) -> Result<bool> {
+    tauri::async_runtime::spawn_blocking(move || crate::window::toggle_quick_bar(&app))
+        .await.map_err(|error| ApiError::internal(format!("唤起快捷窗失败：{error}")))?
 }
 
 #[tauri::command]
@@ -1184,7 +1208,7 @@ pub async fn open_attachment_preview_window(
     app: AppHandle,
     attachment_id: String,
 ) -> Result<String> {
-    let _ = state.db.read_attachment_preview(&attachment_id)?;
+    state.db.validate_attachment_preview(&attachment_id)?;
     crate::window::open_image_preview_window(&app, &attachment_id)
 }
 
@@ -1856,28 +1880,37 @@ pub fn vault_add_attachment_bytes(
 }
 
 #[tauri::command]
-pub fn vault_read_attachment_preview(
+pub async fn vault_read_attachment_preview(
     state: SharedState<'_>,
     attachment_id: String,
     prefer_original: Option<bool>,
 ) -> Result<crate::vault::PrivateAttachmentPreview> {
-    state.vault.read_attachment_preview_with_options(
-        &state.db,
-        &attachment_id,
-        prefer_original.unwrap_or(false),
-    )
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.vault.read_attachment_preview_with_options(
+            &state.db,
+            &attachment_id,
+            prefer_original.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("读取加密图片线程异常：{error}")))?
 }
 
+// Windows WebView2 创建窗口需要主线程处理消息，同步 IPC 在此处会死锁。
 #[tauri::command]
-pub fn vault_open_image_preview(
+pub async fn vault_open_image_preview(
     app: AppHandle,
     state: SharedState<'_>,
     attachment_id: String,
 ) -> Result<String> {
-    let _ = state
-        .vault
-        .read_attachment_preview_with_options(&state.db, &attachment_id, false)?;
-    crate::window::open_vault_image_preview_window(&app, &attachment_id)
+    let token = state.vault.preview_session(&state.db, &attachment_id)?;
+    let label = crate::window::open_vault_image_preview_window(&app, &attachment_id)?;
+    if !state.vault.preview_session_active(token) {
+        crate::window::close_vault_image_preview_window(&app);
+        return Err(ApiError::new("VAULT_LOCKED", "私密会话已失效"));
+    }
+    Ok(label)
 }
 
 #[tauri::command]

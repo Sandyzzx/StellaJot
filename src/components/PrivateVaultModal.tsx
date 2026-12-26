@@ -13,10 +13,10 @@ import {
 import { api, events } from "../ipc/client";
 import type {
   PrivateAttachmentInfo,
-  PrivateAttachmentPreview,
   PrivateNote,
   VaultStatus,
 } from "../ipc/types";
+import { VaultThumbnail } from "./VaultThumbnail";
 import { copyText } from "../lib/clipboard";
 import {
   insertNewlineAtSelection,
@@ -164,12 +164,11 @@ export function PrivateVaultPanel({
   const [editAttachments, setEditAttachments] = useState<PrivateAttachmentInfo[]>([]);
   const [editDirty, setEditDirty] = useState(false);
 
-  const [previews, setPreviews] = useState<Record<string, PrivateAttachmentPreview>>({});
+  const [thumbnailVersions, setThumbnailVersions] = useState<Record<string, number>>({});
   const [submitting, setSubmitting] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
   const [busyScreenshot, setBusyScreenshot] = useState(false);
   const [dropTarget, setDropTarget] = useState<"compose" | "edit" | null>(null);
-  const loadingPreviewIdsRef = useRef<Set<string>>(new Set());
 
   // 更换口令
   const [changeCurrent, setChangeCurrent] = useState("");
@@ -260,8 +259,7 @@ export function PrivateVaultPanel({
     setEditColor("none");
     setEditAttachments([]);
     setEditDirty(false);
-    setPreviews({});
-    loadingPreviewIdsRef.current.clear();
+    setThumbnailVersions({});
     setDropTarget(null);
     setDraftDirty(false);
     setPassphrase("");
@@ -421,19 +419,7 @@ export function PrivateVaultPanel({
     void events
       .onVaultAttachmentChanged((payload) => {
         if (!alive || !payload?.id || sessionTokenRef.current <= 0) return;
-        const token = sessionTokenRef.current;
-        const gen = requestGenRef.current;
-        loadingPreviewIdsRef.current.delete(payload.id);
-        void api
-          .vaultReadAttachmentPreview(payload.id)
-          .then((preview) => {
-            if (!alive || !mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
-              return;
-            }
-            setPreviews((prev) => ({ ...prev, [payload.id]: preview }));
-          })
-          .catch(() => undefined);
-        void loadNotes(searchQuery, token, gen);
+        setThumbnailVersions((prev) => ({ ...prev, [payload.id]: payload.version }));
       })
       .then((fn) => {
         if (alive) unlisteners.push(fn);
@@ -444,7 +430,7 @@ export function PrivateVaultPanel({
       alive = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [active, status?.unlocked, searchQuery, loadNotes]);
+  }, [active, status?.unlocked]);
 
   useEffect(() => {
     if (!active) {
@@ -460,13 +446,12 @@ export function PrivateVaultPanel({
     void refreshStatus().then((st) => {
       if (!st?.unlocked || !mountedRef.current) return;
       const gen = requestGenRef.current;
-      void loadNotes("", st.sessionToken, gen);
       void loadComposeDraft(st.sessionToken, gen);
       if (initialView === "compose") {
         window.setTimeout(() => composeInputRef.current?.focus(), 0);
       }
     });
-  }, [active, initialView, refreshStatus, loadComposeDraft, loadNotes, clearUnlockedMemoryState]);
+  }, [active, initialView, refreshStatus, loadComposeDraft, clearUnlockedMemoryState]);
 
   // 与普通便签 InlineNoteEditor 一致：在 DOM 提交正文后同步自增高度，未超出上限时隐藏滚动条
   useLayoutEffect(() => {
@@ -587,29 +572,6 @@ export function PrivateVaultPanel({
     [status?.unlocked],
   );
 
-  const loadAttachmentPreview = useCallback(async (attId: string, silent = false) => {
-    const token = sessionTokenRef.current;
-    const gen = requestGenRef.current;
-    if (token <= 0 || loadingPreviewIdsRef.current.has(attId)) return;
-    loadingPreviewIdsRef.current.add(attId);
-    try {
-      const preview = await api.vaultReadAttachmentPreview(attId);
-      if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
-        return;
-      }
-      setPreviews((prev) => ({ ...prev, [attId]: preview }));
-    } catch (err) {
-      if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
-        return;
-      }
-      if (!silent) {
-        setError(`读取加密图片失败：${errorText(err)}`);
-      }
-    } finally {
-      loadingPreviewIdsRef.current.delete(attId);
-    }
-  }, []);
-
   const openVaultImageViewer = useCallback(async (attId: string) => {
     if (sessionTokenRef.current <= 0) return;
     setError(null);
@@ -622,32 +584,14 @@ export function PrivateVaultPanel({
     }
   }, []);
 
-  // 已解锁后自动解密加载可见卡片、新建区、编辑区中的图片缩略图（与普通便签一致，锁定时立即清零）
-  useEffect(() => {
-    if (!active || !status?.unlocked || sessionTokenRef.current <= 0 || innerView !== "main") {
-      return;
-    }
-    const ids = new Set<string>();
-    for (const n of notes) {
-      for (const att of n.attachments) ids.add(att.id);
-    }
-    for (const att of composeAttachments) ids.add(att.id);
-    for (const att of editAttachments) ids.add(att.id);
-    for (const id of ids) {
-      if (!previews[id] && !loadingPreviewIdsRef.current.has(id)) {
-        void loadAttachmentPreview(id, true);
-      }
-    }
-  }, [
-    active,
-    status?.unlocked,
-    innerView,
-    notes,
-    composeAttachments,
-    editAttachments,
-    previews,
-    loadAttachmentPreview,
-  ]);
+  const renderThumbnail = (att: PrivateAttachmentInfo, draft = false) => (
+    <VaultThumbnail
+      key={[att.id, att.version, thumbnailVersions[att.id]].join(":")}
+      attachment={att}
+      draft={draft}
+      onOpen={openVaultImageViewer}
+    />
+  );
 
   const handleInitVault = async () => {
     setError(null);
@@ -704,10 +648,7 @@ export function PrivateVaultPanel({
       setStatus(next);
       onLockStateChange?.(true);
       setPassphrase("");
-      await Promise.all([
-        loadNotes("", next.sessionToken, gen),
-        loadComposeDraft(next.sessionToken, gen),
-      ]);
+      await loadComposeDraft(next.sessionToken, gen);
       if (initialView === "compose") {
         window.setTimeout(() => composeInputRef.current?.focus(), 0);
       }
@@ -757,7 +698,6 @@ export function PrivateVaultPanel({
       } else {
         setComposeAttachments((prev) => [...prev, info]);
       }
-      void loadAttachmentPreview(info.id);
     } catch (err) {
       if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
         return;
@@ -1390,29 +1330,9 @@ export function PrivateVaultPanel({
                       {editAttachments.length > 0 ? (
                         <ul className="vault-draft-atts" aria-label="编辑中加密附件">
                           {editAttachments.map((att) => {
-                            const prev = previews[att.id];
                             return (
                               <li key={att.id} className="vault-draft-att-item">
-                                {prev ? (
-                                  <img
-                                    src={prev.dataUrl}
-                                    alt={att.originalName}
-                                    title="双击放大查看与标注"
-                                    className="vault-draft-att-thumb"
-                                    onDoubleClick={() => void openVaultImageViewer(att.id)}
-                                  />
-                                ) : (
-                                  <button
-                                    type="button"
-                                    className="btn tiny"
-                                    onClick={() => void loadAttachmentPreview(att.id)}
-                                  >
-                                    {att.originalName}
-                                  </button>
-                                )}
-                                {att.hasAnnotation || prev?.hasAnnotation ? (
-                                  <span className="vault-att-annotated-badge">已标注</span>
-                                ) : null}
+                                {renderThumbnail(att, true)}
                                 <button
                                   type="button"
                                   className="vault-draft-att-remove"
@@ -1583,46 +1503,9 @@ export function PrivateVaultPanel({
                       {note.attachments.length > 0 ? (
                         <div className="vault-note-atts">
                           {note.attachments.map((att) => {
-                            const prev = previews[att.id];
-                            const hasAnn = Boolean(att.hasAnnotation || prev?.hasAnnotation);
                             return (
                               <div key={att.id} className="vault-att-chip">
-                                {prev ? (
-                                  <button
-                                    type="button"
-                                    className="vault-att-thumb-btn"
-                                    aria-label={`查看并标注加密图片 ${att.originalName}`}
-                                    title="双击放大查看与标注"
-                                    onDoubleClick={(event) => {
-                                      event.stopPropagation();
-                                      void openVaultImageViewer(att.id);
-                                    }}
-                                    onKeyDown={(event) => {
-                                      if (event.key === "Enter") {
-                                        event.preventDefault();
-                                        event.stopPropagation();
-                                        void openVaultImageViewer(att.id);
-                                      }
-                                    }}
-                                  >
-                                    <img
-                                      src={prev.dataUrl}
-                                      alt={att.originalName}
-                                      className="vault-att-thumb"
-                                    />
-                                    {hasAnn ? (
-                                      <span className="vault-att-annotated-badge">已标注</span>
-                                    ) : null}
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    className="btn tiny"
-                                    onClick={() => void loadAttachmentPreview(att.id)}
-                                  >
-                                    查看 · {att.originalName}
-                                  </button>
-                                )}
+                                {renderThumbnail(att)}
                               </div>
                             );
                           })}
@@ -1941,29 +1824,9 @@ export function PrivateVaultPanel({
             {composeAttachments.length > 0 ? (
               <ul className="vault-draft-atts" aria-label="私密草稿加密附件">
                 {composeAttachments.map((att) => {
-                  const prev = previews[att.id];
                   return (
                     <li key={att.id} className="vault-draft-att-item">
-                      {prev ? (
-                        <img
-                          src={prev.dataUrl}
-                          alt={att.originalName}
-                          title="双击放大查看与标注"
-                          className="vault-draft-att-thumb"
-                          onDoubleClick={() => void openVaultImageViewer(att.id)}
-                        />
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn tiny"
-                          onClick={() => void loadAttachmentPreview(att.id)}
-                        >
-                          {att.originalName}
-                        </button>
-                      )}
-                      {att.hasAnnotation || prev?.hasAnnotation ? (
-                        <span className="vault-att-annotated-badge">已标注</span>
-                      ) : null}
+                      {renderThumbnail(att, true)}
                       <button
                         type="button"
                         className="vault-draft-att-remove"

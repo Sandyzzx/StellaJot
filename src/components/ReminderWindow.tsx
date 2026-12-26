@@ -161,12 +161,14 @@ export function ReminderWindow({
           return;
         }
         unlisteners.push(...bindings);
+        // 首次创建时 show 事件可能早于前端挂载。先订阅，再补读一次。
+        if (document.visibilityState === "visible") void receiveShow();
       } catch {
         // 测试/预览环境无事件总线时忽略
       }
     };
     void bind();
-    // 预创建的隐藏 WebView 可能错过首次 show，恢复可见时从本机队列补读。
+    // 后续复用窗口时从本机队列补读。
     const onVisible = () => {
       if (document.visibilityState === "visible") void receiveShow();
     };

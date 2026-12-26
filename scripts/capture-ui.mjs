@@ -739,7 +739,11 @@ function buildMockInitScript(scenario) {
             case "reminder_unhandled":
               return [];
             case "reminder_pending":
-              return [];
+              return SCENARIO.hash === "reminder" ? [{
+                key: "sample-reminder", remindAt: NOW, overdueMs: 0, missed: false,
+                state: "pending", displayCount: 0, displayedAt: null,
+                item: { id: "sample-todo", title: "核对出差报销单", kind: "todo", remindAt: NOW, planDay: TODAY }
+              }] : [];
             case "get_dock_collapsed":
               return false;
             case "get_dock_edge":
@@ -1096,6 +1100,25 @@ async function main() {
       return "advanced-missing";
     })()`;
     await captureScenario(cdp, url, "07d-settings-advanced-320.png", 320, 780, {}, openAdvancedCollapsed);
+    const openMemory = `(async () => {
+      await ${openAdvancedCollapsed};
+      document.querySelector('button[aria-label="管理本地记忆"]')?.click();
+      await new Promise(r => setTimeout(r, 200));
+      const grid = document.querySelector(".memory-status-grid");
+      if (!grid) return "memory-missing";
+      grid.closest("details").open = true;
+      grid.scrollIntoView({block:"center"});
+      return "memory-status";
+    })()`;
+    for (const width of [320, 440]) {
+      await captureScenario(cdp, url, `07e-memory-${width}.png`, width, 780, { memoryOn: true }, openMemory);
+    }
+    await captureScenario(cdp, url, "07f-search-320.png", 320, 780, { memoryOn: true },
+      `document.querySelector('button[title="搜索"]')?.click()`);
+    await captureScenario(cdp, url, "07g-reminder.png", 308, 140,
+      { hash: "reminder", waitSelector: ".reminder-primary-line" });
+    await captureScenario(cdp, url, "07h-quick.png", 440, 96,
+      { hash: "quick-bar", waitSelector: ".quickbar-input" });
 
     const openMcpAndEdit = `(async () => {
       const settingsBtn = document.querySelector('button[aria-label="设置"]');

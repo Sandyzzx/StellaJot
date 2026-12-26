@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SearchPanel } from "../components/SearchPanel";
@@ -284,6 +284,22 @@ function hybridResponse(): SearchResponse {
 }
 
 describe("第二阶段验收：SearchPanel 混合检索展示", () => {
+  it("较慢的旧搜索失败时保留最近一次的成功结果", async () => {
+    let rejectOld!: (error: Error) => void;
+    const older = new Promise<never>((_, reject) => { rejectOld = reject; });
+    installApi({ search: vi.fn().mockReturnValueOnce(older).mockResolvedValue(hybridResponse()) });
+    render(<SearchPanel />);
+    const input = screen.getByLabelText("搜索便签、待办与截图文字");
+    for (const value of ["出差", "出差报销"]) {
+      fireEvent.change(input, { target: { value } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    }
+    expect(await screen.findByRole("status")).toHaveTextContent("3 条结果");
+    await act(async () => rejectOld(new Error("过期请求")));
+    expect(screen.queryByText(/过期请求/)).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("3 条结果");
+  });
+
   it("展示混合检索模式、精确/语义/混合命中徽章与日期来源，点击语义结果回跳原文", async () => {
     const onOpenHit = vi.fn();
     const search = vi.fn(async () => hybridResponse());
@@ -291,7 +307,7 @@ describe("第二阶段验收：SearchPanel 混合检索展示", () => {
     const user = userEvent.setup();
     render(<SearchPanel onOpenHit={onOpenHit} />);
     const input = screen.getByLabelText("搜索便签、待办与截图文字") as HTMLInputElement;
-    expect(input.placeholder).toBe("搜索便签、待办与截图文字（支持关键词或大意）");
+    expect(input.placeholder).toBe("输入关键词或大意");
 
     await user.type(input, "出差报销");
     await user.click(screen.getByRole("button", { name: "搜索" }));

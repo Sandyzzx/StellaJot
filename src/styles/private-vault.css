@@ -201,6 +201,17 @@
   box-shadow: 0 2px 8px color-mix(in srgb, var(--primary) 14%, transparent);
 }
 
+.vault-att-placeholder {
+  width: 160px;
+  height: 96px;
+}
+
+.vault-att-thumb-btn > span:not(.vault-att-annotated-badge) {
+  display: grid;
+  place-items: center;
+  color: var(--ink-muted);
+}
+
 .vault-att-thumb {
   display: block;
   max-width: 168px;

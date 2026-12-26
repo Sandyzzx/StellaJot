@@ -242,6 +242,7 @@ describe("QuickBar 快捷输入（记录、截图命令与防误触；内置助�
     await waitFor(() => expect(mocks.deleteDraft).toHaveBeenCalledTimes(1));
     expect(mocks.deleteDraft.mock.calls[0]?.[1]).toBe("draft-1");
     expect(mocks.deleteDraft.mock.calls[0]?.[2]).toBe(3);
+    expect(mocks.saveDraft).not.toHaveBeenCalled();
     expect(input.value).toBe("");
   });
 

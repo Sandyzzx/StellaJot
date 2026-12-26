@@ -2138,7 +2138,7 @@ export function SettingsDrawer({
                           </dd>
                           <dt>模型内存</dt>
                           <dd>
-                            {memoryStatus.loaded ? "已加载" : "未加载（空闲 5 分钟自动释放）"}
+                            {memoryStatus.loaded ? "已加载" : "未加载（空闲约 90 秒释放）"}
                           </dd>
                           {memoryStatus.packSource ? (
                             <>

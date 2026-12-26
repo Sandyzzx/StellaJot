@@ -135,7 +135,15 @@ impl AppState {
             std::thread::Builder::new()
                 .name("stellajot-ocr-worker".to_string())
                 .spawn(move || {
-                    while ocr_rx.recv().is_ok() {
+                    loop {
+                        use std::sync::mpsc::RecvTimeoutError;
+                        let wake = ocr_rx.recv_timeout(std::time::Duration::from_secs(5));
+                        ocr.shutdown_if_idle();
+                        match wake {
+                            Ok(()) => {}
+                            Err(RecvTimeoutError::Timeout) => continue,
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
                         while ocr_rx.try_recv().is_ok() {}
                         match ocr.run_pending(&db, 8) {
                             Ok(_) => {}
@@ -480,7 +488,8 @@ pub fn run() {
                             }
                         }
                     }
-                    let _ = window::toggle_quick_bar(app);
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || window::toggle_quick_bar(&handle));
                 })
                 .build(),
         )
@@ -543,13 +552,7 @@ pub fn run() {
             if let Err(error) = window::setup_tray(&handle) {
                 eprintln!("[StellaJot] 系统托盘初始化失败：{error}");
             }
-            // 预创建隐藏快捷输入浮窗与独立提醒窗，失败时按需重试创建。
-            if let Err(error) = window::ensure_quick_bar(&handle) {
-                eprintln!("[StellaJot] 预创建快捷输入窗口失败：{error}");
-            }
-            if let Err(error) = window::ensure_reminder_window(&handle) {
-                eprintln!("[StellaJot] 预创建提醒窗口失败：{error}");
-            }
+            // 快捷窗和提醒窗首次唤醒时在后台创建，后续复用。
             // 启动先读取用户保存的热键偏好，未设置时使用 Alt+Space；冲突时不阻塞启动。
             let preferred_accel = state
                 .db
@@ -604,6 +607,7 @@ pub fn run() {
                                 if locked {
                                     if !was_locked {
                                         if reminder_state.vault.lock() {
+                                            window::close_vault_image_preview_window(&reminder_handle);
                                             let _ = reminder_handle.emit("vault:locked", ());
                                         }
                                         let _ = window::hide_reminder_window(&reminder_handle);
@@ -727,7 +731,7 @@ pub fn run() {
                     }
                 }
             }
-            // 离开收边看门狗：每 50ms 复核前台归属、临时操作令牌与离开时长；
+            // 平稳时每 250ms 兜底，焦点交接期间每 50ms 复核；
             // 失焦线程在 60ms 内短复核，立即模式从外部点击到开始收边不超过 200ms；每秒做一次多屏可见性自愈。
             {
                 let idle_handle = handle.clone();
@@ -743,7 +747,9 @@ pub fn run() {
                             if shutdown {
                                 break;
                             }
-                            let _ = window::maybe_auto_collapse_dock(&idle_handle);
+                            if tick % 5 == 0 || window::dock_needs_fast_poll() {
+                                let _ = window::maybe_auto_collapse_dock(&idle_handle);
+                            }
                             if tick % 20 == 0 {
                                 let _ = window::ensure_windows_visible(&idle_handle);
                                 if let Some(state) = idle_handle.try_state::<Arc<AppState>>() {

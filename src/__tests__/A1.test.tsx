@@ -545,6 +545,18 @@ describe("A.1 卡片原位编辑（单一正文、Enter 保存、Shift+Enter 换
 });
 
 describe("A.1 独立提醒小窗与未处理入口", () => {
+  it("首次按需创建时无需再次收到事件即可展示待提醒事项", async () => {
+    const entry = makeReminder(makeItem({ title: "首次唤醒", remindAt: Date.now() }));
+    const mocks = baseApi({
+      reminderPending: vi.fn().mockResolvedValue([entry]),
+      reminderAckDisplay: vi.fn().mockResolvedValue([{ ...entry, state: "displayed" }]),
+    });
+    captureEvents();
+    render(<ReminderWindow soundEnabled={false} />);
+    expect(await screen.findByText("首次唤醒")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.reminderAckDisplay).toHaveBeenCalledWith([entry.key]));
+  });
+
   it("隐藏窗口错过首次展示事件后，重新可见时补读队列并回执", async () => {
     const item = makeItem({ title: "补读提醒", remindAt: Date.now() });
     const entry = makeReminder(item, { key: "visible-again" });

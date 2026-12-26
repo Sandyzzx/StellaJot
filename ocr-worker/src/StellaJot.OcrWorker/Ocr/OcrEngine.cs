@@ -119,7 +119,17 @@ internal sealed class OcrEngine : IDisposable
             try
             {
                 candidate = new RapidOcr();
-                candidate.InitModels(set, 0);
+                // Detection and recognition run sequentially. Avoid a default pool
+                // per model and retaining the largest screenshot's scratch buffers.
+                using var session = new Microsoft.ML.OnnxRuntime.SessionOptions
+                {
+                    IntraOpNumThreads = 4,
+                    InterOpNumThreads = 1,
+                    EnableCpuMemArena = false,
+                    EnableMemoryPattern = false
+                };
+                session.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
+                candidate.InitModels(set, session);
             }
             catch (Exception ex)
             {

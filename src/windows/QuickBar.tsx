@@ -292,6 +292,8 @@ export function QuickBar({
   const toolsRef = useRef<HTMLDivElement | null>(null);
   const measuredToolsWidth = useElementWidth(toolsRef);
   const density = toolbarDensity(measuredToolsWidth);
+  const showChecklistLabel = density === "wide" &&
+    (measuredToolsWidth === 0 || measuredToolsWidth >= (embedded ? 420 : 480));
   const entryDayRef = useRef(entryDay);
   const todoDayRef = useRef(todoDay);
   const todoDueAtRef = useRef(todoDueAt);
@@ -785,12 +787,14 @@ export function QuickBar({
       setRecovered(markRecovered);
       lastCursorRef.current = { start: existing.body.length, end: existing.body.length };
 
-      lastSavedRef.current = { body: existing.body, contextJson: existing.contextJson };
+      // Compare with the restored fields, so merely focusing and blurring an
+      // older draft with missing optional fields does not write a new version.
+      lastSavedRef.current = { body: existing.body, contextJson: currentContextJson() };
       setSaveState("saved");
       void refreshAttachments(existing.id);
       onDraftChangedRef.current?.();
     },
-    [refreshAttachments],
+    [currentContextJson, refreshAttachments],
   );
 
   const applyEmergencySnapshot = useCallback((ownerKey: string): boolean => {
@@ -1189,6 +1193,13 @@ export function QuickBar({
       unlisteners.forEach((fn) => fn());
     };
   }, [embedded]);
+
+  // 首次打开时原生聚焦事件可能早于浮窗挂载。
+  useEffect(() => {
+    if (!embedded && hydrated && !document.hidden && document.activeElement === document.body) {
+      textareaRef.current?.focus();
+    }
+  }, [embedded, hydrated]);
 
   // 停止输入 500ms 防抖刷盘；持续输入最长每 1.5s 刷盘一次；IME 组合态期间不写盘
   useEffect(() => {
@@ -2690,7 +2701,7 @@ export function QuickBar({
             ) : null}
           </div>
           {!todo ? (
-            <Tip text={density === "wide" && embedded ? null : "切换清单（行首 [] + 空格也可）"}>
+            <Tip text={showChecklistLabel ? null : "切换清单（行首 [] + 空格也可）"}>
               <button
                 type="button"
                 className="tool checklist-btn"
@@ -2726,7 +2737,7 @@ export function QuickBar({
                 }}
               >
                 <Icon name="checklist" />
-                {density === "wide" && (embedded || measuredToolsWidth >= 480) ? (
+                {showChecklistLabel ? (
                   <span className="tool-label">清单</span>
                 ) : null}
               </button>

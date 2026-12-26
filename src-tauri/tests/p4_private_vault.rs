@@ -647,6 +647,9 @@ fn vault_attachment_encrypted_annotations_save_read_restore_and_cleanup() {
         .unwrap();
     assert_eq!(att.version, 1);
     assert!(!att.has_annotation);
+    let session = vault.preview_session(&db, &att.id).unwrap();
+    assert!(vault.preview_session_active(session));
+    assert!(vault.preview_session(&db, "missing").is_err());
 
     // 1) 保存加密标注成图与操作栈
     let ann_json = r##"{"version":1,"ops":[{"kind":"redact","color":"#111827","x":2,"y":2,"w":8,"h":8}]}"##;
@@ -693,6 +696,8 @@ fn vault_attachment_encrypted_annotations_save_read_restore_and_cleanup() {
     assert_eq!(conflict.code, "VERSION_CONFLICT");
 
     vault.lock();
+    assert!(!vault.preview_session_active(session));
+    assert_eq!(vault.preview_session(&db, &att.id).unwrap_err().code, "VAULT_LOCKED");
     let locked_err = vault
         .save_attachment_annotation(&db, &att.id, 2, &orig_png, ann_json)
         .unwrap_err();
@@ -700,6 +705,7 @@ fn vault_attachment_encrypted_annotations_save_read_restore_and_cleanup() {
 
     // 4) 重新解锁后还原原图，旧 .ann.enc 文件必须清理
     vault.unlock(&db, pass, false).unwrap();
+    assert!(!vault.preview_session_active(session));
     let cleared = vault.clear_attachment_annotation(&db, &att.id, 2).unwrap();
     assert_eq!(cleared.version, 3);
     assert!(!cleared.has_annotation);

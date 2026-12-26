@@ -195,23 +195,31 @@ function NoteCover({
   const [preview, setPreview] = useState<AttachmentPreview | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    let live = true;
-    const load = () => {
+    let visible = false;
+    let loading = false;
+    const setVisible = (next: boolean) => {
+      if (visible === next) return;
+      visible = next;
+      if (!visible) {
+        // Release full-size data URLs as the user scrolls through a long day.
+        setPreview(null);
+        return;
+      }
+      if (loading) return;
+      loading = true;
+      setFailed(false);
       void api.readAttachmentPreview(id).then(
-        (value) => { if (live) setPreview(value); },
-        () => { if (live) setFailed(true); },
-      );
+        (value) => { if (visible) setPreview(value); },
+        () => { if (visible) setFailed(true); },
+      ).finally(() => { loading = false; });
     };
     const observer = typeof IntersectionObserver === "undefined" ? null :
       new IntersectionObserver((entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          observer?.disconnect();
-          load();
-        }
-      }, { rootMargin: "120px" });
+        setVisible(entries[entries.length - 1]?.isIntersecting ?? false);
+      }, { rootMargin: "320px" });
     if (observer && button.current) observer.observe(button.current);
-    else load();
-    return () => { live = false; observer?.disconnect(); };
+    else setVisible(true);
+    return () => { visible = false; observer?.disconnect(); };
   }, [id]);
   return (
     <button

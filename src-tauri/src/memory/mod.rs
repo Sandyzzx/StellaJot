@@ -29,7 +29,7 @@ pub const MEMORY_BUNDLED_AUTO_ENABLED_KEY: &str = "memory.bundled_auto_enabled";
 pub const MEMORY_RECOMMEND_ENABLED_KEY: &str = "memory.recommend_enabled";
 pub const MEMORY_INPUT_HINT_ENABLED_KEY: &str = "memory.input_hint_enabled";
 pub const MEMORY_MODEL_ID_KEY: &str = "memory.model_id";
-pub const IDLE_UNLOAD: Duration = Duration::from_secs(300);
+pub const IDLE_UNLOAD: Duration = Duration::from_secs(90);
 const INDEX_BATCH_SIZE: i64 = 8;
 
 /// 设置页/状态栏展示的本地记忆增强状态（camelCase 与前端 types.ts 对齐）。
@@ -284,9 +284,10 @@ impl MemoryService {
             if self.shutdown.load(Ordering::SeqCst) {
                 break;
             }
-            match rx.recv_timeout(Duration::from_secs(30)) {
+            match rx.recv_timeout(Duration::from_secs(10)) {
                 Ok(()) => {
                     while rx.try_recv().is_ok() {}
+                    self.unload_if_idle(IDLE_UNLOAD);
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     self.unload_if_idle(IDLE_UNLOAD);
@@ -621,7 +622,7 @@ impl MemoryService {
             .embedder
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+            .take()
         {
             freed |= embedder.unload();
         }
@@ -648,7 +649,7 @@ impl MemoryService {
 
     /// 供搜索命令使用：仅当已启用且增强包可用时编码查询；任何失败返回 `None` 由调用方降级。
     pub fn embed_query_for_search(&self, db: &Database, query: &str) -> Option<(Vec<f32>, String)> {
-        if !self.enabled_in_db(db).ok()? || !self.installed() {
+        if query.trim().is_empty() || !self.enabled_in_db(db).ok()? || !self.installed() {
             return None;
         }
         let embedder = match self.current_embedder(db) {
@@ -718,9 +719,8 @@ impl MemoryService {
             if self.is_ocr_busy() {
                 break;
             }
-            let embedder = self.current_embedder(db)?;
-            let model_id = embedder.model_id().to_string();
-            let dim = embedder.dim();
+            // A wake-up with no pending documents should not allocate the tokenizer.
+            let (model_id, dim) = self.model_identity(db)?;
             let pending: Vec<(String, String, String, String, i64)> = db.with_conn(|conn| {
                 let mut stmt = conn.prepare(
                     "SELECT d.source_kind, d.source_id, d.normalized,
@@ -760,6 +760,10 @@ impl MemoryService {
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })?;
             if pending.is_empty() {
+                break;
+            }
+            let embedder = self.current_embedder(db)?;
+            if embedder.model_id() != model_id || embedder.dim() != dim {
                 break;
             }
             let mut progressed = false;

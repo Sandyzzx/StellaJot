@@ -114,6 +114,35 @@ function noteCardBodies(scope: ParentNode = document) {
 }
 
 describe("MainDock v1.3 阶段 A", () => {
+  it("图片移出预加载区释放原图，滚回时重新读取", async () => {
+    const note = makeNote({ day: todayIso(), body: "", coverId: "cover" });
+    const { mocks } = setupMocks({ listDayNotes: vi.fn().mockResolvedValue([note]) });
+    let notify: (visible: boolean) => void = () => {};
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private callback: (rows: { isIntersecting: boolean }[]) => void) {}
+      observe(element: Element) {
+        if (element.matches(".note-cover")) {
+          notify = (visible) => this.callback([{ isIntersecting: visible }]);
+        }
+      }
+      disconnect() {}
+    });
+    try {
+      render(<MainDock />);
+      await screen.findByRole("button", { name: "查看便签原图" });
+      expect(mocks.readAttachmentPreview).not.toHaveBeenCalled();
+      act(() => notify(true));
+      await screen.findByAltText("便签图片");
+      act(() => notify(false));
+      expect(screen.queryByAltText("便签图片")).toBeNull();
+      act(() => notify(true));
+      await screen.findByAltText("便签图片");
+      expect(mocks.readAttachmentPreview).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("纯图片便签可从卡片直接预览，点击图片不展开编辑", async () => {
     const note = makeNote({ day: todayIso(), body: "", coverId: "cover" });
     const { mocks } = setupMocks({ listDayNotes: vi.fn().mockResolvedValue([note]) });

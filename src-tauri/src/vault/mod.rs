@@ -1280,6 +1280,27 @@ impl VaultService {
         })
     }
 
+    /// 窗口创建只验证附件归属和会话。完整密文由预览窗读取一次。
+    pub fn preview_session(&self, db: &Database, attachment_id: &str) -> Result<u64> {
+        let (_, _, token) = self.require_unlocked()?;
+        let exists: bool = db.with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM private_attachments WHERE id=?1 AND deleted_at IS NULL)",
+                params![attachment_id],
+                |row| row.get(0),
+            )?)
+        })?;
+        if !exists {
+            return Err(ApiError::not_found("私密附件不存在或已删除"));
+        }
+        Ok(token)
+    }
+
+    pub fn preview_session_active(&self, token: u64) -> bool {
+        self.session.lock().unwrap_or_else(|p| p.into_inner())
+            .as_ref().is_some_and(|s| s.session_token == token)
+    }
+
     pub fn read_attachment_preview(
         &self,
         db: &Database,
@@ -1296,7 +1317,7 @@ impl VaultService {
         attachment_id: &str,
         prefer_original: bool,
     ) -> Result<PrivateAttachmentPreview> {
-        let (vault_id, dek, _) = self.require_unlocked()?;
+        let (vault_id, dek, token) = self.require_unlocked()?;
         let row: (String, Vec<u8>, String, Option<i64>) = db
             .with_conn(|conn| {
                 conn.query_row(
@@ -1361,6 +1382,9 @@ impl VaultService {
             "私密附件解密失败",
         )?;
         let data_url = format!("data:{};base64,{}", target_mime, base64_encode(&plain));
+        if !self.preview_session_active(token) {
+            return Err(ApiError::new("VAULT_LOCKED", "私密会话已失效"));
+        }
         Ok(PrivateAttachmentPreview {
             id: attachment_id.to_string(),
             original_name: meta.original_name,

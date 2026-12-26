@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { api } from "../ipc/client";
 import type { SearchHit, SearchResponse } from "../ipc/types";
 import { errorText } from "../lib/errors";
@@ -39,6 +39,7 @@ export function SearchPanel({ onOpenHit, initialQuery = "" }: SearchPanelProps) 
   const [dateTo, setDateTo] = useState("");
   const [result, setResult] = useState<SearchResponse | null>(null);
   const [searching, setSearching] = useState(false);
+  const latestSearch = useRef(0);
   const [error, setError] = useState<string | null>(null);
 
   const runSearch = async (event?: FormEvent) => {
@@ -48,6 +49,7 @@ export function SearchPanel({ onOpenHit, initialQuery = "" }: SearchPanelProps) 
       setError("请输入搜索词，例如“老王”“报价”或“确认报价”。");
       return;
     }
+    const request = ++latestSearch.current;
     setSearching(true);
     setError(null);
     try {
@@ -58,11 +60,11 @@ export function SearchPanel({ onOpenHit, initialQuery = "" }: SearchPanelProps) 
         dateTo: dateTo || null,
         limit: 30,
       });
-      setResult(response);
+      if (request === latestSearch.current) setResult(response);
     } catch (err) {
-      setError(`搜索失败：${errorText(err)}`);
+      if (request === latestSearch.current) setError(`搜索失败：${errorText(err)}`);
     } finally {
-      setSearching(false);
+      if (request === latestSearch.current) setSearching(false);
     }
   };
 
@@ -81,7 +83,7 @@ export function SearchPanel({ onOpenHit, initialQuery = "" }: SearchPanelProps) 
           <input
             type="search"
             aria-label="搜索便签、待办与截图文字"
-            placeholder="搜索便签、待办与截图文字（支持关键词或大意）"
+            placeholder="输入关键词或大意"
             value={text}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={handleKeyDown}
@@ -189,8 +191,7 @@ export function SearchPanel({ onOpenHit, initialQuery = "" }: SearchPanelProps) 
         </div>
       ) : (
         <p className="empty-hint">
-          本地检索索引包含便签标题与正文、独立待办和截图 OCR 文字。未安装本地记忆增强时按关键词与
-          FTS5 trigram 检索；安装并启用后可按大意补充找回原文，全部在本机完成。
+          可搜索便签、待办和截图文字。开启本地记忆后，也能按大意查找。搜索全程在本机完成。
         </p>
       )}
     </section>
