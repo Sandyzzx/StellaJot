@@ -418,6 +418,9 @@ function buildMockInitScript(scenario) {
       const callbacks = new Map();
 
       const ROUTE_HASH = String(SCENARIO.hash || "");
+      if (SCENARIO.platformOverride) {
+        window.__STELLAJOT_PLATFORM_OVERRIDE__ = SCENARIO.platformOverride;
+      }
       const WINDOW_LABEL = ROUTE_HASH.startsWith("note/")
         ? "note-win-" + ROUTE_HASH.slice(5).split("?")[0]
         : ROUTE_HASH.startsWith("quick-bar") ? "quick-bar" : "main-dock";
@@ -1806,6 +1809,16 @@ async function main() {
     })()`;
     await captureScenario(cdp, url, "24b-dark-settings-320.png", 320, 780, { theme: "dusk" }, openDarkSettings);
     await captureScenario(cdp, url, "24c-dark-private-locked-320.png", 320, 780, { theme: "dusk", vaultLocked: true }, clickTab("私密"));
+    // 25 HarmonyOS 移动端设置页（验证隐藏 Windows 专属项 + 展示鸿蒙原生能力卡片）
+    await captureScenario(
+      cdp,
+      url,
+      "25-ohos-mobile-settings-320.png",
+      320,
+      780,
+      { platformOverride: "harmonyos-mobile" },
+      openDarkSettings,
+    );
 
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {

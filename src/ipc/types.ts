@@ -165,6 +165,8 @@ export interface Attachment {
   annotationsJson?: string | null;
   annotationDigest?: string | null;
   ocrExternalBlocked?: boolean;
+  mediaKind?: "image" | "audio";
+  durationMs?: number | null;
 }
 
 export interface Job {
@@ -478,6 +480,8 @@ export interface AttachmentPreview {
   hasOcrText?: boolean;
   noteId?: string | null;
   ocrInsertedInNote?: boolean;
+  mediaKind?: "image" | "audio";
+  durationMs?: number | null;
 }
 
 export interface WindowState {

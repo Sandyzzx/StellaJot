@@ -1,5 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { invokePlatform, subscribePlatformEvent } from "../platform/bridge";
 import type {
   AddAttachmentInput,
   ApiErrorShape,
@@ -123,7 +123,7 @@ export class IpcError extends Error {
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try {
-    return await invoke<T>(command, args);
+    return await invokePlatform<T>(command, args);
   } catch (error) {
     throw IpcError.from(error);
   }
@@ -764,7 +764,7 @@ type EventHandler<T> = (payload: T) => void;
 type EventSubscriber = <T>(event: DomainEventName, handler: EventHandler<T>) => Promise<UnlistenFn>;
 
 function tauriSubscriber<T>(event: DomainEventName, handler: EventHandler<T>): Promise<UnlistenFn> {
-  return listen<T>(event, (e) => handler(e.payload));
+  return subscribePlatformEvent<T>(event, handler);
 }
 
 let activeSubscriber: EventSubscriber = tauriSubscriber;

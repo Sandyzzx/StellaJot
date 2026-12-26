@@ -38,6 +38,7 @@ import {
   updaterProgressPercent,
   validateMirrorPrefixInput,
 } from "../lib/updater";
+import { getPlatformCapabilities, nativeMobile } from "../platform/bridge";
 
 export interface SettingsDrawerProps {
   open: boolean;
@@ -126,6 +127,9 @@ export function SettingsDrawer({
   focusHotkeyRequest = 0,
   onShortcutChanged,
 }: SettingsDrawerProps) {
+  const caps = getPlatformCapabilities();
+  const isOhos = caps.platform === "harmonyos-mobile" || caps.platform === "harmonyos-pc";
+  const [widgetSyncNote, setWidgetSyncNote] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [advancedMemoryOpen, setAdvancedMemoryOpen] = useState(false);
   const [advancedMcpOpen, setAdvancedMcpOpen] = useState(false);
@@ -1560,95 +1564,105 @@ export function SettingsDrawer({
               </section>
 
               <section className="settings-group sj-card" aria-label="窗口与行为">
-                <h3>窗口与行为</h3>
-                <label className="sj-row">
-                  <span className="sj-row-title">离开星便签后收起</span>
-                  <select
-                    className="sj-select"
-                    aria-label="离开星便签后收起"
-                    value={idleValue}
-                    onChange={(event) =>
-                      void updateSetting(
-                        "app.idle_collapse_sec",
-                        event.target.value === "instant"
-                          ? "instant"
-                          : event.target.value === "manual"
-                            ? "manual"
-                            : Number(event.target.value),
-                      )
-                    }
-                  >
-                    <option value="instant">立即（0 秒）</option>
-                    <option value="10">10 秒</option>
-                    <option value="30">30 秒</option>
-                    <option value="60">1 分钟</option>
-                    <option value="manual">仅手动</option>
-                  </select>
-                </label>
-                <p className="field-hint sj-sub-hint" role="status">
-                  {idleDescription}
-                </p>
+                <h3>{isOhos ? "系统与体验" : "窗口与行为"}</h3>
+                {caps.supportsEdgeDock ? (
+                  <>
+                    <label className="sj-row">
+                      <span className="sj-row-title">离开星便签后收起</span>
+                      <select
+                        className="sj-select"
+                        aria-label="离开星便签后收起"
+                        value={idleValue}
+                        onChange={(event) =>
+                          void updateSetting(
+                            "app.idle_collapse_sec",
+                            event.target.value === "instant"
+                              ? "instant"
+                              : event.target.value === "manual"
+                                ? "manual"
+                                : Number(event.target.value),
+                          )
+                        }
+                      >
+                        <option value="instant">立即（0 秒）</option>
+                        <option value="10">10 秒</option>
+                        <option value="30">30 秒</option>
+                        <option value="60">1 分钟</option>
+                        <option value="manual">仅手动</option>
+                      </select>
+                    </label>
+                    <p className="field-hint sj-sub-hint" role="status">
+                      {idleDescription}
+                    </p>
+                  </>
+                ) : null}
 
-                <label className="sj-row">
-                  <span className="sj-row-left">
-                    <span className="sj-row-title">登录 Windows 时启动</span>
-                    <span className="sj-row-sub">静默显示右侧拉手，不抢焦点</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    className="sj-switch"
-                    aria-label="登录 Windows 时启动"
-                    checked={autostart ? autostart.enabled : Boolean(map["app.autostart"])}
-                    disabled={autostartBusy || autostart?.supported === false}
-                    onChange={(event) => void handleAutostart(event.target.checked)}
-                  />
-                </label>
-                {autostart?.pathMismatch ? (
-                  <div className="inline-warn" role="alert">
-                    <p>{autostart.message}</p>
-                    <button
-                      type="button"
-                      className="btn tiny primary"
-                      disabled={autostartBusy}
-                      onClick={() => void handleAutostart(true)}
-                    >
-                      重新绑定当前程序路径
-                    </button>
+                {caps.supportsAutostart ? (
+                  <>
+                    <label className="sj-row">
+                      <span className="sj-row-left">
+                        <span className="sj-row-title">登录 Windows 时启动</span>
+                        <span className="sj-row-sub">静默显示右侧拉手，不抢焦点</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="sj-switch"
+                        aria-label="登录 Windows 时启动"
+                        checked={autostart ? autostart.enabled : Boolean(map["app.autostart"])}
+                        disabled={autostartBusy || autostart?.supported === false}
+                        onChange={(event) => void handleAutostart(event.target.checked)}
+                      />
+                    </label>
+                    {autostart?.pathMismatch ? (
+                      <div className="inline-warn" role="alert">
+                        <p>{autostart.message}</p>
+                        <button
+                          type="button"
+                          className="btn tiny primary"
+                          disabled={autostartBusy}
+                          onClick={() => void handleAutostart(true)}
+                        >
+                          重新绑定当前程序路径
+                        </button>
+                      </div>
+                    ) : null}
+                    {autostartNote ? (
+                      <p className="inline-status" role="status">
+                        {autostartNote}
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
+
+                {caps.supportsGlobalHotkey ? (
+                  <div className="sj-row">
+                    <span className="sj-row-title">快捷浮窗热键</span>
+                    <span className="sj-row-right">
+                      {shortcut ? (
+                        <>
+                          <kbd className="sj-kbd">{shortcut.accelerator}</kbd>
+                          <span className={`sj-pill ${shortcut.registered ? "ok" : "warn"}`}>
+                            {shortcut.registered ? "已就绪" : "未注册"}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="sj-row-sub">托盘菜单「新建便签」可用</span>
+                      )}
+                      <button
+                        ref={hotkeyBtnRef}
+                        type="button"
+                        className="btn tiny"
+                        disabled={shortcutBusy}
+                        aria-expanded={recordingShortcut}
+                        onClick={() =>
+                          recordingShortcut ? stopShortcutRecording() : startShortcutRecording()
+                        }
+                      >
+                        {recordingShortcut ? "取消" : "修改"}
+                      </button>
+                    </span>
                   </div>
                 ) : null}
-                {autostartNote ? (
-                  <p className="inline-status" role="status">
-                    {autostartNote}
-                  </p>
-                ) : null}
-
-                <div className="sj-row">
-                  <span className="sj-row-title">快捷浮窗热键</span>
-                  <span className="sj-row-right">
-                    {shortcut ? (
-                      <>
-                        <kbd className="sj-kbd">{shortcut.accelerator}</kbd>
-                        <span className={`sj-pill ${shortcut.registered ? "ok" : "warn"}`}>
-                          {shortcut.registered ? "已就绪" : "未注册"}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="sj-row-sub">托盘菜单「新建便签」可用</span>
-                    )}
-                    <button
-                      ref={hotkeyBtnRef}
-                      type="button"
-                      className="btn tiny"
-                      disabled={shortcutBusy}
-                      aria-expanded={recordingShortcut}
-                      onClick={() =>
-                        recordingShortcut ? stopShortcutRecording() : startShortcutRecording()
-                      }
-                    >
-                      {recordingShortcut ? "取消" : "修改"}
-                    </button>
-                  </span>
-                </div>
                 {recordingShortcut ? (
                   <div className="shortcut-recorder" role="region" aria-label="录制新热键">
                     <p className="shortcut-recorder-prompt">
@@ -1699,6 +1713,49 @@ export function SettingsDrawer({
                   </select>
                 </label>
               </section>
+
+              {isOhos ? (
+                <section className="settings-group sj-card" aria-label="鸿蒙系统能力">
+                  <h3>鸿蒙原生能力</h3>
+                  <div className="sj-row">
+                    <span className="sj-row-left">
+                      <span className="sj-row-title">桌面万能卡片</span>
+                      <span className="sj-row-sub">1×1 / 2×2 / 2×4 / 4×4 · 桌面勾选与私密盲写</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      onClick={() => {
+                        void nativeMobile
+                          .widgetSyncAll()
+                          .then(() => setWidgetSyncNote("已同步刷新全部桌面万能卡片"))
+                          .catch(() => setWidgetSyncNote("当前环境暂无已添加桌面卡片"));
+                      }}
+                    >
+                      立即刷新
+                    </button>
+                  </div>
+                  <div className="sj-row">
+                    <span className="sj-row-left">
+                      <span className="sj-row-title">实况窗与小艺意图</span>
+                      <span className="sj-row-sub">录音中/临近提醒实况胶囊 · 小艺免解锁私密盲写</span>
+                    </span>
+                    <span className="sj-pill ok">已就绪</span>
+                  </div>
+                  <div className="sj-row">
+                    <span className="sj-row-left">
+                      <span className="sj-row-title">离线 OCR 与私密防截屏</span>
+                      <span className="sj-row-sub">Core Vision / Core Speech 端侧离线 · 进入私密自动防截屏</span>
+                    </span>
+                    <span className="sj-pill ok">本地离线</span>
+                  </div>
+                  {widgetSyncNote ? (
+                    <p className="inline-status" role="status">
+                      {widgetSyncNote}
+                    </p>
+                  ) : null}
+                </section>
+              ) : null}
 
               <section className="settings-group sj-card" aria-label="日程与声音">
                 <h3>日程与声音</h3>
@@ -2929,34 +2986,36 @@ export function SettingsDrawer({
                 </div>
               </details>
 
-              <details className="sj-fold">
-                <summary>窗口与布局重置</summary>
-                <div className="sj-fold-body">
-                  <div className="button-row">
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      onClick={() => void resetDockWidth()}
-                    >
-                      恢复推荐宽度（320）
-                    </button>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      onClick={() => void resetDockHandlePosition()}
-                    >
-                      恢复默认位置
-                    </button>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      onClick={() => void restoreWindows()}
-                    >
-                      恢复所有窗口到主屏
-                    </button>
+              {caps.supportsEdgeDock ? (
+                <details className="sj-fold">
+                  <summary>窗口与布局重置</summary>
+                  <div className="sj-fold-body">
+                    <div className="button-row">
+                      <button
+                        type="button"
+                        className="btn tiny"
+                        onClick={() => void resetDockWidth()}
+                      >
+                        恢复推荐宽度（320）
+                      </button>
+                      <button
+                        type="button"
+                        className="btn tiny"
+                        onClick={() => void resetDockHandlePosition()}
+                      >
+                        恢复默认位置
+                      </button>
+                      <button
+                        type="button"
+                        className="btn tiny"
+                        onClick={() => void restoreWindows()}
+                      >
+                        恢复所有窗口到主屏
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </details>
+                </details>
+              ) : null}
 
               <details className="sj-fold" open>
                 <summary>关于与数据目录</summary>
@@ -2978,7 +3037,8 @@ export function SettingsDrawer({
                       Sandyzzx
                     </button>
                   </div>
-                  <div className="updater-block" aria-label="应用更新">
+                  {caps.supportsInAppUpdater ? (
+                    <div className="updater-block" aria-label="应用更新">
                     <div className="sj-row">
                       <span className="sj-row-left">
                         <span className="sj-row-title">应用更新</span>
@@ -3057,6 +3117,7 @@ export function SettingsDrawer({
                       </div>
                     </details>
                   </div>
+                  ) : null}
                   {dataPath ? <code className="sj-path">{dataPath}</code> : null}
                   <p className="field-hint">
                     数据仅存本机，依赖操作系统账户权限保护；「仅本地」不表示加密。

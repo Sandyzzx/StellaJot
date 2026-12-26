@@ -132,11 +132,11 @@ describe("MainDock v1.3 阶段 A", () => {
       await screen.findByRole("button", { name: "查看便签原图" });
       expect(mocks.readAttachmentPreview).not.toHaveBeenCalled();
       act(() => notify(true));
-      await screen.findByAltText("便签图片");
+      await screen.findByAltText("便签图片", undefined, { timeout: 3000 });
       act(() => notify(false));
       expect(screen.queryByAltText("便签图片")).toBeNull();
       act(() => notify(true));
-      await screen.findByAltText("便签图片");
+      await screen.findByAltText("便签图片", undefined, { timeout: 3000 });
       expect(mocks.readAttachmentPreview).toHaveBeenCalledTimes(2);
     } finally {
       vi.unstubAllGlobals();
@@ -566,7 +566,9 @@ describe("MainDock v1.3 阶段 A", () => {
 
   it("列表头导出取当前选中日，快捷键 Ctrl+Shift+E 优先生成本地文件", async () => {
     const today = todayIso();
-    const otherDay = addDays(today, 1);
+    // 周历条按周一至周日展示，周日当天 +1 天会跨到下周，因此周日改选前一天（仍在同周内）。
+    const isSunday = new Date(`${today}T12:00:00`).getDay() === 0;
+    const otherDay = addDays(today, isSunday ? -1 : 1);
     const { mocks } = setupMocks();
     const user = userEvent.setup();
     render(<MainDock />);

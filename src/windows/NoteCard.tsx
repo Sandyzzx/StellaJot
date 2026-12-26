@@ -1,4 +1,4 @@
-import {getCurrentWindow} from "@tauri-apps/api/window";
+import { closeCurrentSurface, onSurfaceCloseRequested } from "../platform/bridge";
 import {Icon} from "../components/Tools";
 import {
   useCallback,
@@ -286,7 +286,7 @@ export function NoteCard({
     dirtyRef.current=false;
     noteRef.current=null;
     if(host.standalone){
-      try {await getCurrentWindow().destroy()}
+      try {await closeCurrentSurface()}
       catch {setLoadError("便签已移入回收站，请关闭此窗口")}
     }else if(opId && host.onDeleted)host.onDeleted(opId);
     else host.onClose?.();
@@ -808,13 +808,13 @@ export function NoteCard({
     if(composingRef.current)return;
     await saveNowRef.current(false);
     if(dirtyRef.current||conflictRef.current)return;
-    if(standalone)await getCurrentWindow().destroy();
+    if(standalone)await closeCurrentSurface();
     else onClose?.();
   },[standalone,onClose]);
   useEffect(()=>{
-    if(!standalone || !("__TAURI_INTERNALS__" in window))return;
-    const listener=getCurrentWindow().onCloseRequested(e=>{
-      e.preventDefault();void closeCard();
+    if(!standalone)return;
+    const listener=onSurfaceCloseRequested(()=>{
+      void closeCard();
     });
     return ()=>{void listener.then(off=>off())};
   },[standalone,closeCard]);

@@ -1,4 +1,4 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { closeCurrentSurface } from "../platform/bridge";
 import {
   useCallback,
   useEffect,
@@ -317,11 +317,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
           const ctx = canvas.getContext("2d");
           ctx?.clearRect(0, 0, canvas.width, canvas.height);
         }
-        try {
-          void getCurrentWindow().destroy();
-        } catch {
-          window.close();
-        }
+        void closeCurrentSurface();
       })
       .then((fn) => {
         if (alive) unlisteners.push(fn);
@@ -470,11 +466,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
   }, [textDraft?.x, textDraft?.y, textDraft !== null]);
 
   const performCloseWindow = useCallback(() => {
-    try {
-      void getCurrentWindow().destroy();
-    } catch {
-      window.close();
-    }
+    void closeCurrentSurface();
   }, []);
 
   const requestClose = useCallback(() => {

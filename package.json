@@ -16,6 +16,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:ohos": "tsc --noEmit && node scripts/build-ohos-webapp.mjs",
     "test": "vitest run",
     "preview": "vite preview",
     "tauri": "tauri"

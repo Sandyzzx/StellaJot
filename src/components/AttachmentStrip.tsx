@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../ipc/client";
 import { newOperationId, type Attachment, type OcrLine } from "../ipc/types";
 import { errorText, parseJsonSafe } from "../lib/errors";
+import { resolveOhosMediaUrl } from "../platform/bridge";
 
 export interface AttachmentStripProps {
   attachments: Attachment[];
@@ -24,6 +25,19 @@ const STATUS_LABEL: Record<string, string> = {
   cancelled: "已取消",
   skipped: "未识别",
 };
+
+function isAudioAttachment(attachment: Attachment): boolean {
+  if (attachment.mediaKind === "audio") return true;
+  return /\.(wav|m4a|mp3|ogg|aac|webm)$/i.test(attachment.relPath);
+}
+
+function formatAudioDuration(durationMs?: number | null): string {
+  if (!durationMs || durationMs <= 0) return "语音";
+  const totalSec = Math.max(1, Math.round(durationMs / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
 
 function ocrTextOf(attachment: Attachment): string {
   return attachment.ocrEdited ?? attachment.ocrRaw ?? "";
@@ -244,28 +258,56 @@ export function AttachmentStrip({
         const expanded = expandedId === attachment.id;
         const busy = busyId === attachment.id;
         const status = attachment.ocrStatus;
+        const audio = isAudioAttachment(attachment);
+        const ohosMediaSrc = resolveOhosMediaUrl("normal", attachment.id);
+        const mediaSrc = ohosMediaSrc ?? (preview && preview !== "error" ? preview.dataUrl : null);
         return (
-          <article key={attachment.id} className={`attachment-item status-${status}`}>
+          <article
+            key={attachment.id}
+            className={`attachment-item status-${status}${audio ? " is-audio" : ""}`}
+          >
             <div className="attachment-main">
-              <button
-                type="button"
-                className="attachment-thumb"
-                aria-label={`查看原图 ${attachment.relPath}`}
-                title="单击查看行框，双击放大到独立窗口"
-                onClick={() => openViewer(attachment)}
-                onDoubleClick={(event) => {
-                  event.stopPropagation();
-                  openLargePreview(attachment.id);
-                }}
-              >
-                {preview && preview !== "error" ? (
-                  <img src={preview.dataUrl} alt={`截图 ${attachment.relPath}`} />
-                ) : (
-                  <span className="thumb-fallback">{preview === "error" ? "原图不可用" : "加载中…"}</span>
-                )}
-              </button>
+              {audio ? (
+                <div className="attachment-audio-box" aria-label={`语音附件 ${attachment.relPath}`}>
+                  <span className="attachment-audio-badge">
+                    🎙 语音 · {formatAudioDuration(attachment.durationMs)}
+                  </span>
+                  {mediaSrc ? (
+                    <audio
+                      className="attachment-audio-player"
+                      controls
+                      preload="metadata"
+                      src={mediaSrc}
+                    />
+                  ) : (
+                    <span className="thumb-fallback">
+                      {preview === "error" ? "音频不可用" : "加载中…"}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="attachment-thumb"
+                  aria-label={`查看原图 ${attachment.relPath}`}
+                  title="单击查看行框，双击放大到独立窗口"
+                  onClick={() => openViewer(attachment)}
+                  onDoubleClick={(event) => {
+                    event.stopPropagation();
+                    openLargePreview(attachment.id);
+                  }}
+                >
+                  {mediaSrc ? (
+                    <img src={mediaSrc} alt={`截图 ${attachment.relPath}`} />
+                  ) : (
+                    <span className="thumb-fallback">{preview === "error" ? "原图不可用" : "加载中…"}</span>
+                  )}
+                </button>
+              )}
               <div className="attachment-meta">
-                <span className={`ocr-badge ocr-${status}`}>{STATUS_LABEL[status] ?? status}</span>
+                <span className={`ocr-badge ocr-${status}`}>
+                  {audio && status === "done" ? "已转写" : (STATUS_LABEL[status] ?? status)}
+                </span>
                 {attachment.modelVersion ? (
                   <span className="attachment-model">{attachment.modelVersion}</span>
                 ) : null}
