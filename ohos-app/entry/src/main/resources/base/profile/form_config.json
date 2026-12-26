@@ -1,0 +1,80 @@
+{
+  "forms": [
+    {
+      "name": "widget_1x1_quick",
+      "displayName": "极速单点",
+      "description": "$string:widget_1x1_desc",
+      "src": "./ets/widgets/Widget1x1QuickCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": false,
+      "updateEnabled": false,
+      "scheduledUpdateTime": "04:00",
+      "updateDuration": 0,
+      "defaultDimension": "1*2",
+      "supportDimensions": [
+        "1*2"
+      ]
+    },
+    {
+      "name": "widget_2x2_quick",
+      "displayName": "极速记录",
+      "description": "$string:widget_2x2_desc",
+      "src": "./ets/widgets/Widget2x2QuickCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": false,
+      "updateEnabled": false,
+      "scheduledUpdateTime": "04:00",
+      "updateDuration": 0,
+      "defaultDimension": "2*2",
+      "supportDimensions": [
+        "2*2"
+      ]
+    },
+    {
+      "name": "widget_2x4_today",
+      "displayName": "今日待办",
+      "description": "$string:widget_2x4_desc",
+      "src": "./ets/widgets/Widget2x4TodayCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": true,
+      "updateEnabled": false,
+      "scheduledUpdateTime": "04:00",
+      "updateDuration": 0,
+      "defaultDimension": "2*4",
+      "supportDimensions": [
+        "2*4"
+      ]
+    },
+    {
+      "name": "widget_4x4_agenda",
+      "displayName": "日程与速记",
+      "description": "$string:widget_4x4_desc",
+      "src": "./ets/widgets/Widget4x4AgendaCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": false,
+      "updateEnabled": false,
+      "scheduledUpdateTime": "04:00",
+      "updateDuration": 0,
+      "defaultDimension": "4*4",
+      "supportDimensions": [
+        "4*4"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "星便签本地优先日程便签与私密空间主模块"
+    },
+    {
+      "name": "entry_ability_desc",
+      "value": "星便签主界面"
+    },
+    {
+      "name": "entry_ability_label",
+      "value": "星便签"
+    },
+    {
+      "name": "widget_ability_label",
+      "value": "星便签卡片"
+    },
+    {
+      "name": "widget_ability_desc",
+      "value": "在桌面直接勾选待办、一键速记、拍照、语音转文字与私密盲写"
+    },
+    {
+      "name": "widget_1x1_desc",
+      "value": "1×1 极速单点卡：一键速记或私密盲写"
+    },
+    {
+      "name": "widget_2x2_desc",
+      "value": "2×2 极速记录卡：今日进度与四合一快捷入口"
+    },
+    {
+      "name": "widget_2x4_desc",
+      "value": "2×4 今日待办卡：桌面直接勾选完成与快速新建"
+    },
+    {
+      "name": "widget_4x4_desc",
+      "value": "4×4 日程与速记综合卡：待办打卡与最近便签预览"
+    },
+    {
+      "name": "perm_microphone_reason",
+      "value": "用于离线语音速记与录音转文字，音频与私密记录仅保存在设备本地"
+    },
+    {
+      "name": "perm_reminder_reason",
+      "value": "用于在待办与重复日程到点时通过系统代理准时提醒"
+    },
+    {
+      "name": "perm_privacy_window_reason",
+      "value": "用于在查看和编辑加密私密便签时启用系统级防截屏与防录屏保护"
+    }
+  ]
+}

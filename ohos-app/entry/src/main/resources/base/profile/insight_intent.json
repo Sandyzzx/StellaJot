@@ -1,0 +1,29 @@
+{
+  "insightIntents": [
+    {
+      "intentName": "CreateNoteIntent",
+      "domain": "ProductivityDomain",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/services/IntentService.ets",
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "background",
+          "foreground"
+        ]
+      }
+    },
+    {
+      "intentName": "QuickPrivateCaptureIntent",
+      "domain": "ProductivityDomain",
+      "intentVersion": "1.0.1",
+      "srcEntry": "./ets/services/IntentService.ets",
+      "uiAbility": {
+        "ability": "EntryAbility",
+        "executeMode": [
+          "background"
+        ]
+      }
+    }
+  ]
+}

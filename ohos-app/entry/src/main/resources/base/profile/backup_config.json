@@ -1,0 +1,13 @@
+{
+  "allowToBackupRestore": true,
+  "includes": [
+    "/data/storage/el2/base/haps/entry/files/stellajot.db",
+    "/data/storage/el2/base/haps/entry/files/attachments/",
+    "/data/storage/el2/base/haps/entry/files/private_attachments/"
+  ],
+  "excludes": [
+    "/data/storage/el2/base/haps/entry/files/attachments/.tmp/",
+    "/data/storage/el2/base/haps/entry/files/private_attachments/.tmp/",
+    "/data/storage/el2/base/haps/entry/cache/"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "stellajot-harmonyos",
+  "version": "0.3.1",
+  "description": "星便签 StellaJot · HarmonyOS NEXT / 鸿蒙电脑本地优先便签",
+  "dependencies": {},
+  "devDependencies": {
+    "@ohos/hypium": "1.0.19"
+  }
+}

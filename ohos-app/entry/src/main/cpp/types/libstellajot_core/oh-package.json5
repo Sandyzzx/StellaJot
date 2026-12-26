@@ -1,0 +1,6 @@
+{
+  "name": "libstellajot_core.so",
+  "types": "./index.d.ts",
+  "version": "0.3.1",
+  "description": "星便签 Rust 跨平台核心 N-API 原生库类型声明"
+}
