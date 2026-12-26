@@ -31,34 +31,17 @@
 
 <table>
   <tr>
-    <td align="center" valign="top" width="25%">
-      <img src="./docs/screenshots/home-schedule.png" width="190" alt="星夜浅色日程主页" /><br />
-      <sub><b>日程主页 · 星夜</b><br />周历打点、清单进度与 5 行折叠</sub>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/showcase-home-light.png" width="230" alt="星夜浅色日程主页" /><br />
+      <sub><b>日程主页 · 星夜浅色</b><br />周历打点、清单进度与 5 行优雅折叠</sub>
     </td>
-    <td align="center" valign="top" width="25%">
-      <img src="./docs/screenshots/home-dark.png" width="190" alt="暮紫暗色日程主页" /><br />
-      <sub><b>暗色模式 · 暮紫</b><br />四套主题预览，高对比护眼配色</sub>
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/showcase-dark-upcoming.png" width="230" alt="暮紫暗色近 7 天与重复提醒" /><br />
+      <sub><b>近 7 天 · 暮紫暗色</b><br />重复提醒与未来安排集中一览</sub>
     </td>
-    <td align="center" valign="top" width="25%">
-      <img src="./docs/screenshots/upcoming-7days.png" width="190" alt="近 7 天日程与重复提醒" /><br />
-      <sub><b>近 7 天 · 重复提醒</b><br />集中查看待办与循环日程，一键直达</sub>
-    </td>
-    <td align="center" valign="top" width="25%">
-      <img src="./docs/screenshots/private-vault.png" width="190" alt="独立加密私密空间" /><br />
+    <td align="center" valign="top" width="33%">
+      <img src="./docs/screenshots/showcase-private-vault.png" width="230" alt="独立加密私密空间" /><br />
       <sub><b>独立加密私密空间</b><br />加密缩略图、双击标注与离区清屏</sub>
-    </td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <td align="center" valign="middle" width="44%">
-      <img src="./docs/screenshots/quickbar-private.png" width="340" alt="Alt+Space 快捷浮窗免解锁私密写入" /><br />
-      <sub><b>快捷浮窗免解锁私密写入</b> · <code>Alt + Space</code> 点锁复用输入框，公钥封印直写</sub>
-    </td>
-    <td align="center" valign="middle" width="56%">
-      <img src="./docs/screenshots/image-annotator.png" width="420" alt="离线截图放大与双层标注画布" /><br />
-      <sub><b>离线截图查看与标注</b> · 矩形 / 箭头 / 画笔 / 文字 / 马赛克 / 遮挡 / 橡皮擦</sub>
     </td>
   </tr>
 </table>
