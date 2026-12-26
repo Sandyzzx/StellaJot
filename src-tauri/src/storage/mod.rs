@@ -89,10 +89,15 @@ impl Database {
         std::fs::create_dir_all(&data_dir)?;
         let mut conn = Connection::open(&path)?;
         configure_connection(&conn)?;
-        // v1.3 数据迁移前先建立完整可回退快照；失败则不执行迁移。
-        let snapshot = migrations::create_v13_snapshot(&conn, &data_dir)?;
+        // v1.3 / v12 数据迁移前先建立完整可回退快照（含私密附件密文）；同一轮升级不重复堆叠快照。
+        let snapshot_v13 = migrations::create_v13_snapshot(&conn, &data_dir)?;
+        let snapshot_v12 = if snapshot_v13.is_some() {
+            None
+        } else {
+            migrations::create_v12_snapshot(&conn, &data_dir)?
+        };
         migrations::migrate(&mut conn)?;
-        if let Some(snapshot_path) = snapshot {
+        if let Some(snapshot_path) = snapshot_v13 {
             let snapshot_text = serde_json::to_string(&snapshot_path.to_string_lossy().to_string())?;
             conn.execute(
                 "INSERT INTO settings(key,value_json) VALUES('migration.v13_snapshot',?1)
@@ -101,6 +106,19 @@ impl Database {
             )?;
             conn.execute(
                 "INSERT INTO settings(key,value_json) VALUES('migration.v13_migrated_at',?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                params![now_ms().to_string()],
+            )?;
+        }
+        if let Some(snapshot_path) = snapshot_v12 {
+            let snapshot_text = serde_json::to_string(&snapshot_path.to_string_lossy().to_string())?;
+            conn.execute(
+                "INSERT INTO settings(key,value_json) VALUES('migration.v12_snapshot',?1)
+                 ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                params![snapshot_text],
+            )?;
+            conn.execute(
+                "INSERT INTO settings(key,value_json) VALUES('migration.v12_migrated_at',?1)
                  ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
                 params![now_ms().to_string()],
             )?;
@@ -585,10 +603,42 @@ pub(crate) fn record_history(
     before: Option<Value>,
     after: Option<Value>,
 ) -> Result<()> {
-    let delta = serde_json::json!({
+    record_history_with_meta(
+        tx,
+        operation_id,
+        batch_id,
+        actor,
+        target_kind,
+        target_id,
+        before_version,
+        after_version,
+        before,
+        after,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_history_with_meta(
+    tx: &Transaction<'_>,
+    operation_id: &str,
+    batch_id: &str,
+    actor: &str,
+    target_kind: &str,
+    target_id: &str,
+    before_version: Option<i64>,
+    after_version: Option<i64>,
+    before: Option<Value>,
+    after: Option<Value>,
+    extra: Option<(&str, Value)>,
+) -> Result<()> {
+    let mut delta = serde_json::json!({
         "before": before,
         "after": after,
     });
+    if let (Some((key, val)), Some(obj)) = (extra, delta.as_object_mut()) {
+        obj.insert(key.to_string(), val);
+    }
     tx.execute(
         "INSERT INTO history(operation_id,batch_id,actor,target_kind,target_id,before_version,after_version,delta_json,created_at)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",

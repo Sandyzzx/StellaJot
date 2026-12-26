@@ -17,9 +17,10 @@ use crate::storage::attachments::AttachmentStore;
 use crate::storage::models::{
     Attachment, AttachmentOwnerInput, AttachmentPreview, BackupEntry, BackupInspection,
     BackupReport, Bootstrap, CreateItemInput, CreateNoteInput, Draft, ExportReport,
-    InPlaceRestoreReport, Item, ItemFilter, ItemPatch, Job, Note, NotePatch, OcrApplyOutcome,
+    InPlaceRestoreReport, Item, ItemFilter, ItemPatch, Job, MarkedDay, Note, NotePatch, OcrApplyOutcome,
     OcrJobOutcome, PurgeReport, ReconcileReport, RestoreReport, SaveDraftInput, SearchQuery,
-    SearchResponse, SettingEntry, TodayView, TrashEntry, UndoResult, WindowState,
+    SearchResponse, SettingEntry, TodayView, TrashEntry, TrashPage, TrashPurgePreview, UndoResult,
+    WindowState,
 };
 use crate::storage::Database;
 use crate::util::DEFAULT_TZ;
@@ -938,6 +939,27 @@ pub fn list_trash(state: SharedState<'_>, limit: Option<i64>) -> Result<Vec<Tras
 }
 
 #[tauri::command]
+pub fn list_trash_page(
+    state: SharedState<'_>,
+    limit: Option<i64>,
+    cursor: Option<String>,
+) -> Result<TrashPage> {
+    state
+        .db
+        .list_trash_page(limit.unwrap_or(100), cursor.as_deref())
+}
+
+#[tauri::command]
+pub fn preview_purge_trash(
+    state: SharedState<'_>,
+    purge_all: Option<bool>,
+) -> Result<TrashPurgePreview> {
+    state
+        .db
+        .preview_purge_trash(purge_all.unwrap_or(false))
+}
+
+#[tauri::command]
 pub fn restore_from_trash(
     state: SharedState<'_>,
     operation_id: String,
@@ -954,10 +976,18 @@ pub fn purge_trash(
     state: SharedState<'_>,
     operation_id: String,
     purge_all: Option<bool>,
+    confirmation_digest: Option<String>,
 ) -> Result<PurgeReport> {
+    let digest = confirmation_digest
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            ApiError::validation("缺少回收站清理确认标识，请先预览并刷新确认范围后再操作。")
+        })?;
     state
         .db
-        .purge_trash(&operation_id, purge_all.unwrap_or(false))
+        .purge_trash_with_digest(&operation_id, purge_all.unwrap_or(false), Some(digest))
 }
 
 // ---------------------------------------------------------------- 备份 / 恢复 / 导出
@@ -1178,6 +1208,43 @@ pub fn get_shortcut_status(state: SharedState<'_>) -> Result<ShortcutStatus> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone())
+}
+
+#[tauri::command]
+pub fn set_shortcut_recording(state: SharedState<'_>, recording: bool) -> Result<bool> {
+    state
+        .shortcut_recording
+        .store(recording, std::sync::atomic::Ordering::SeqCst);
+    Ok(recording)
+}
+
+#[tauri::command]
+pub fn set_quick_bar_shortcut(
+    app: AppHandle,
+    state: SharedState<'_>,
+    operation_id: String,
+    accelerator: String,
+) -> Result<ShortcutStatus> {
+    Ok(crate::window::switch_quick_bar_shortcut(
+        &app,
+        &state,
+        &operation_id,
+        &accelerator,
+    ))
+}
+
+#[tauri::command]
+pub fn list_marked_days(
+    state: SharedState<'_>,
+    from_day: String,
+    to_day: String,
+) -> Result<Vec<MarkedDay>> {
+    state.db.list_marked_days(&from_day, &to_day, None, None)
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<bool> {
+    crate::platform_win::open_external_url(&url)
 }
 
 // ---------------------------------------------------------------- 时间解析
@@ -1884,4 +1951,80 @@ pub fn updater_apply_and_restart(
     let status = state_arc.updater.snapshot();
     app.exit(0);
     Ok(status)
+}
+
+#[tauri::command]
+pub fn skip_recurring_occurrence(
+    state: SharedState<'_>,
+    operation_id: String,
+    id: String,
+    base_version: i64,
+    expected_occurrence_key: Option<String>,
+) -> Result<Item> {
+    state.db.skip_recurring_occurrence(
+        &operation_id,
+        &id,
+        base_version,
+        expected_occurrence_key.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn stop_recurring_series(
+    state: SharedState<'_>,
+    operation_id: String,
+    id: String,
+    base_version: i64,
+    expected_occurrence_key: Option<String>,
+) -> Result<Item> {
+    state.db.stop_recurring_series(
+        &operation_id,
+        &id,
+        base_version,
+        expected_occurrence_key.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn preview_recurring_series(
+    state: SharedState<'_>,
+    item_id: String,
+) -> Result<crate::storage::models::RecurringSeriesPreview> {
+    state.db.preview_recurring_series(&item_id)
+}
+
+#[tauri::command]
+pub fn delete_recurring_item(
+    state: SharedState<'_>,
+    operation_id: String,
+    id: String,
+    base_version: i64,
+    scope: String,
+    expected_occurrence_key: Option<String>,
+) -> Result<crate::storage::models::RecurringDeleteResult> {
+    state.db.delete_recurring_item(
+        &operation_id,
+        &id,
+        base_version,
+        &scope,
+        expected_occurrence_key.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn purge_trash_entry(
+    state: SharedState<'_>,
+    operation_id: String,
+    target_kind: String,
+    target_id: String,
+    expected_deleted_at: i64,
+) -> Result<PurgeReport> {
+    state
+        .db
+        .purge_trash_entry(&operation_id, &target_kind, &target_id, expected_deleted_at)
+}
+
+#[tauri::command]
+pub fn get_dock_edge(app: AppHandle) -> Result<String> {
+    Ok(crate::window::dock_get_edge(&app))
 }

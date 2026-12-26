@@ -12,9 +12,103 @@
   overflow: hidden;
 }
 
-.long-note-wrap.is-clamped .note-body-text.note-body-clamp {
-  -webkit-mask-image: linear-gradient(180deg, #000 72%, rgba(0, 0, 0, 0.25) 100%);
-  mask-image: linear-gradient(180deg, #000 72%, rgba(0, 0, 0, 0.25) 100%);
+.long-note-wrap.is-clamped .note-body-text.note-body-clamp,
+.long-note-wrap.is-clamped .note-rich-body.note-rich-clamp {
+  -webkit-mask-image: linear-gradient(180deg, #000 62%, rgba(0, 0, 0, 0.16) 100%);
+  mask-image: linear-gradient(180deg, #000 62%, rgba(0, 0, 0, 0.16) 100%);
+}
+
+/* v0.3.0 §4.3 含清单/网址正文：块级行高 5 行折叠，不对交互复选框套 -webkit-line-clamp */
+.note-rich-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.note-rich-body.note-rich-clamp {
+  max-height: calc(5 * 1.62em);
+  overflow: hidden;
+}
+
+.note-rich-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.checklist-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.checklist-box {
+  flex: 0 0 auto;
+  margin-top: 3px;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.checklist-box:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.checklist-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.checklist-row.is-checked .checklist-text {
+  text-decoration: line-through;
+  color: var(--ink-faint);
+}
+
+.note-inline-url {
+  color: var(--link, var(--primary));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-all;
+  cursor: pointer;
+}
+
+.note-inline-url:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+
+.note-url-context-menu {
+  position: fixed;
+  z-index: 260;
+  min-width: 140px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated, var(--surface));
+  box-shadow: var(--shadow-float, 0 8px 24px rgba(15, 18, 34, 0.18));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.note-url-context-menu [role="menuitem"] {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.note-url-context-menu [role="menuitem"]:hover,
+.note-url-context-menu [role="menuitem"]:focus-visible {
+  background: var(--track);
+  outline: none;
 }
 
 .long-note-bar {

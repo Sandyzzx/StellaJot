@@ -138,10 +138,11 @@ describe("P3 个人 Agent 接入（MCP v2）：两档极简权限开关与客户
       .spyOn(navigator.clipboard, "writeText")
       .mockResolvedValue(undefined);
     render(<SettingsDrawer open onClose={() => undefined} />);
-    await user.click(screen.getByRole("tab", { name: "接入" }));
-    const section = await screen.findByRole("region", { name: "外部 Agent 接入（MCP）" });
+    await user.click(screen.getByRole("tab", { name: "高级" }));
+    const section = await screen.findByRole("region", { name: "连接 AI 助手（MCP）" });
     await waitFor(() => expect(mocks.getMcpStatus).toHaveBeenCalled());
-    await waitFor(() => expect(section).toHaveTextContent("已关闭"));
+    await waitFor(() => expect(section).toHaveTextContent("未开启"));
+    await user.click(within(section).getByRole("button", { name: "管理连接 AI 助手" }));
 
     // 极简约束：无首次云端说明勾选框、无待审批卡片、无最近调用记录与撤销写入按钮
     expect(

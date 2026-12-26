@@ -6,86 +6,106 @@
   --font-sans: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", "SFMono-Regular", monospace;
 
+  /* 间距步进（4/8px 节奏）与层级 z-index 单一真源 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --z-sticky: 10;
+  --z-dropdown: 30;
+  --z-drawer: 50;
+  --z-modal: 70;
+  --z-toast: 90;
+
   /* 布局与形状 */
   --radius-float: 16px;
-  --radius-card: 10px;
-  --radius-btn: 6px;
+  --radius-card: 13px;
+  --radius-btn: 8px;
   --radius-pill: 999px;
-  --motion-fast: 180ms;
-  --motion-ease: ease;
+  --motion-fast: 160ms;
+  --motion-ease: cubic-bezier(0.2, 0, 0, 1);
 
-  /* 底座与文字 */
-  --bg-app: #f3f1ea;
-  --bg-panel: #fbfaf5;
-  --bg-elevated: #fffefa;
-  --surface: #fffefa;
-  --surface-muted: #f4f2ec;
-  --track: #f1f1f5;
-  --shade: rgba(45, 43, 80, 0.09);
-  --ink: #1c1e24;
-  --ink-sub: #626977;
-  --ink-faint: #8e94a3;
-  --line: #d9d9df;
-  --line-soft: #e9e8ee;
+  /* 底座与文字（默认星夜浅色，WCAG AA >= 4.5:1） */
+  --bg-app: #edf1f8;
+  --bg-panel: #f2f4fa;
+  --bg-elevated: #ffffff;
+  --surface: rgba(255, 255, 255, 0.9);
+  --surface-muted: #f1f5f9;
+  --track: rgba(255, 255, 255, 0.72);
+  --shade: rgba(15, 23, 42, 0.08);
+  --ink: #0f172a;
+  --ink-sub: #475569;
+  --ink-faint: #6b7280;
+  --line: rgba(15, 23, 42, 0.095);
+  --line-soft: rgba(15, 23, 42, 0.055);
 
   /* 便签纸色 4 套 */
-  --paper-ivory: #fcf9f0;
+  --paper-ivory: #ffffff;
   --paper-mist: #f1f3f6;
   --paper-sage: #edf5ea;
   --paper-apricot: #fdf0e1;
-  --paper-ink: #1c1e24;
+  --paper-ink: #0f172a;
 
-  /* 语义色 */
-  --violet: #5954cf;
-  --violet-soft: rgba(102, 92, 241, 0.1);
-  --ok: #2f7a4e;
-  --ok-soft: rgba(47, 122, 78, 0.12);
-  --warn: #a8691a;
-  --warn-soft: rgba(168, 105, 26, 0.13);
-  --danger: #b5384a;
-  --danger-soft: rgba(181, 56, 74, 0.1);
-  --amber-dot: #d18a2e;
-  --focus: #665cf1;
-  --shadow-float: 0 5px 19px var(--shade), 0 1px 4px var(--shade);
-  --shadow-card: 0 1px 3px rgba(23, 23, 36, 0.08);
-  --overlay: rgba(24, 25, 34, 0.32);
+  /* 语义色（成功态保持独立翡翠绿，不与品牌紫混用） */
+  --violet: #6366f1;
+  --violet-soft: rgba(99, 102, 241, 0.11);
+  --link: #4f46e5;
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.12);
+  --warn: #b45309;
+  --warn-soft: rgba(245, 158, 11, 0.14);
+  --danger: #d9485f;
+  --danger-soft: rgba(217, 72, 95, 0.1);
+  --amber-dot: #d98a1c;
+  --focus: #4f46e5;
+  --shadow-float: 0 10px 28px rgba(30, 41, 59, 0.12), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --shadow-card: 0 3px 12px rgba(15, 23, 42, 0.048), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --overlay: rgba(15, 23, 42, 0.34);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-app: #18191f;
-  --bg-panel: #1e2027;
-  --bg-elevated: #25252e;
-  --surface: #25252e;
-  --surface-muted: #2b2c36;
-  --track: #33333f;
-  --shade: rgba(0, 0, 0, 0.24);
-  --ink: #eceef2;
-  --ink-sub: #b5b5c4;
-  --ink-faint: #8b8b9b;
-  --line: #484853;
-  --line-soft: #353642;
+  --bg-app: #101218;
+  --bg-panel: #14161e;
+  --bg-elevated: #202433;
+  --surface: rgba(28, 31, 44, 0.94);
+  --surface-muted: #262a3a;
+  --track: rgba(255, 255, 255, 0.07);
+  --shade: rgba(0, 0, 0, 0.45);
+  --ink: #f1f5f9;
+  --ink-sub: #cbd5e1;
+  --ink-faint: #94a0b8;
+  --line: rgba(255, 255, 255, 0.12);
+  --line-soft: rgba(255, 255, 255, 0.07);
 
-  --paper-ivory: #23262e;
-  --paper-mist: #262b33;
-  --paper-sage: #232b25;
+  --paper-ivory: #1e212e;
+  --paper-mist: #242a38;
+  --paper-sage: #1f2c27;
   --paper-apricot: #2f2821;
-  --paper-ink: #eceef2;
+  --paper-ink: #f1f5f9;
 
-  --violet: #b0aaff;
-  --violet-soft: rgba(170, 164, 255, 0.14);
-  --ok: #7bd3a1;
-  --ok-soft: rgba(123, 211, 161, 0.14);
-  --warn: #e2b06a;
-  --warn-soft: rgba(226, 176, 106, 0.14);
-  --danger: #f08a98;
-  --danger-soft: rgba(240, 138, 152, 0.14);
-  --amber-dot: #e7a34d;
-  --focus: #aaa4ff;
-  --shadow-float: 0 6px 22px rgba(0, 0, 0, 0.38), 0 1px 4px rgba(0, 0, 0, 0.28);
-  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.24);
-  --overlay: rgba(0, 0, 0, 0.52);
+  --violet: #a5b4fc;
+  --violet-soft: rgba(165, 180, 252, 0.16);
+  --link: #a5b4fc;
+  --ok: #34d399;
+  --ok-soft: rgba(52, 211, 153, 0.16);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.15);
+  --danger: #fb7185;
+  --danger-soft: rgba(251, 113, 133, 0.14);
+  --amber-dot: #f59e0b;
+  --focus: #818cf8;
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.5), 0 1px 4px rgba(0, 0, 0, 0.35);
+  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --overlay: rgba(0, 0, 0, 0.55);
+}
+
+/* 统一键盘焦点外观（WCAG 2.2：2px 清晰外环 + 2px 间距） */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 /* 应用级减少动效开关（设置 → 外观与快捷键 → 减少动效） */

@@ -113,7 +113,7 @@ describe("SettingsDrawer 设置抽屉", () => {
     expect(screen.queryByRole("button", { name: "清理旧凭据" })).toBeNull();
 
     // 其他设置仍正常可操作（切到「记忆」标签切换自动离线 OCR）
-    await user.click(screen.getByRole("tab", { name: "记忆" }));
+    await user.click(screen.getByRole("tab", { name: "高级" }));
     await user.click(screen.getByLabelText("自动离线 OCR"));
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "ocr.auto_enabled", "false"),
@@ -169,7 +169,7 @@ describe("SettingsDrawer 设置抽屉", () => {
     render(<SettingsDrawer open onClose={() => undefined} />);
     await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
 
-    await user.click(screen.getByRole("tab", { name: "记忆" }));
+    await user.click(screen.getByRole("tab", { name: "高级" }));
     await user.click(screen.getByRole("button", { name: "OCR 健康检查" }));
     await waitFor(() => expect(mocks.ocrHealth).toHaveBeenCalled());
     const health = await screen.findByLabelText("OCR 健康诊断结果");
@@ -245,7 +245,7 @@ describe("SettingsDrawer 设置抽屉", () => {
         "\"true\"",
       ),
     );
-    await user.click(screen.getByRole("tab", { name: "记忆" }));
+    await user.click(screen.getByRole("tab", { name: "高级" }));
     await user.click(screen.getByLabelText("自动离线 OCR"));
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(
@@ -371,6 +371,23 @@ describe("TrashModal 回收站", () => {
   function setupTrashMocks(overrides: Record<string, unknown> = {}) {
     const mocks = {
       listTrash: vi.fn().mockResolvedValue(trashEntries),
+      listTrashPage: vi.fn().mockResolvedValue({
+        entries: trashEntries,
+        total: trashEntries.length,
+        nextCursor: null,
+        listVersion: "ver-1",
+      }),
+      previewPurgeTrash: vi.fn().mockImplementation(async (purgeAll = false) => ({
+        purgeAll,
+        notes: 1,
+        items: 1,
+        attachments: 1,
+        total: 3,
+        protectedNotes: 0,
+        protectedItems: 0,
+        protectedAttachments: 0,
+        confirmationDigest: purgeAll ? "digest-all" : "digest-expired",
+      })),
       restoreFromTrash: vi.fn().mockResolvedValue(undefined),
       purgeTrash: vi.fn().mockResolvedValue({
         notes: 1,
@@ -384,16 +401,16 @@ describe("TrashModal 回收站", () => {
     return mocks;
   }
 
-  it("列出来源/到期时间，支持单条恢复与清理过期项", async () => {
+  it("列出来源/到期倒计时，支持单条恢复与预览确认清理过期项", async () => {
     const mocks = setupTrashMocks();
     const onChanged = vi.fn();
     const user = userEvent.setup();
     render(<TrashModal open onClose={() => undefined} onChanged={onChanged} />);
-    await waitFor(() => expect(mocks.listTrash).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.listTrashPage).toHaveBeenCalled());
 
     expect(await screen.findByText("被删除的报价便签")).toBeInTheDocument();
     expect(screen.getByText("被删除的待办")).toBeInTheDocument();
-    expect(screen.getAllByText(/剩余 \d+ 天/).length).toBeGreaterThanOrEqual(3);
+    expect(screen.getAllByText(/\d+ 天后自动清除/).length).toBeGreaterThanOrEqual(3);
     expect(screen.getAllByText("便签").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("待办").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("附件").length).toBeGreaterThanOrEqual(1);
@@ -407,37 +424,53 @@ describe("TrashModal 回收站", () => {
     expect(onChanged).toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "清理过期项" }));
+    await waitFor(() => expect(mocks.previewPurgeTrash).toHaveBeenCalledWith(false));
+    const confirmExpired = await screen.findByRole("alertdialog", { name: "确认清理过期项" });
+    expect(within(confirmExpired).getByRole("button", { name: "取消" })).toHaveFocus();
+    await user.click(within(confirmExpired).getByRole("button", { name: "确认清理" }));
     await waitFor(() => expect(mocks.purgeTrash).toHaveBeenCalledTimes(1));
     expect(mocks.purgeTrash.mock.calls[0]?.[1]).toBe(false);
+    expect(mocks.purgeTrash.mock.calls[0]?.[2]).toBe("digest-expired");
     expect(await screen.findByText(/已清理过期项/)).toBeInTheDocument();
   });
 
-  it("清空回收站带明确数量提示与二次确认，确认后才调用 purgeTrash(op, true)", async () => {
+  it("清空回收站带全页预览数量提示、默认聚焦取消与摘要校验，确认后才调用 purgeTrash(op, true, digest)", async () => {
     const mocks = setupTrashMocks();
     const user = userEvent.setup();
     render(<TrashModal open onClose={() => undefined} />);
     await screen.findByText("被删除的报价便签");
 
     await user.click(screen.getByRole("button", { name: "清空回收站" }));
+    await waitFor(() => expect(mocks.previewPurgeTrash).toHaveBeenCalledWith(true));
     expect(mocks.purgeTrash).not.toHaveBeenCalled();
-    const confirmDialog = screen.getByRole("alertdialog", { name: "确认清空回收站" });
+    const confirmDialog = await screen.findByRole("alertdialog", { name: "确认清空回收站" });
     expect(confirmDialog).toHaveTextContent("3");
-    expect(confirmDialog).toHaveTextContent("不可撤销");
+    expect(confirmDialog).toHaveTextContent("无法撤销");
+    expect(within(confirmDialog).getByRole("button", { name: "取消" })).toHaveFocus();
 
     await user.click(within(confirmDialog).getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("alertdialog", { name: "确认清空回收站" })).toBeNull();
     expect(mocks.purgeTrash).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "清空回收站" }));
-    const secondConfirm = screen.getByRole("alertdialog", { name: "确认清空回收站" });
+    const secondConfirm = await screen.findByRole("alertdialog", { name: "确认清空回收站" });
     await user.click(within(secondConfirm).getByRole("button", { name: "确认清空" }));
     await waitFor(() => expect(mocks.purgeTrash).toHaveBeenCalledTimes(1));
     expect(mocks.purgeTrash.mock.calls[0]?.[1]).toBe(true);
+    expect(mocks.purgeTrash.mock.calls[0]?.[2]).toBe("digest-all");
     expect(await screen.findByText(/已清空回收站 3 项/)).toBeInTheDocument();
   });
 
   it("空回收站显示空态且禁用清空按钮", async () => {
-    setupTrashMocks({ listTrash: vi.fn().mockResolvedValue([]) });
+    setupTrashMocks({
+      listTrash: vi.fn().mockResolvedValue([]),
+      listTrashPage: vi.fn().mockResolvedValue({
+        entries: [],
+        total: 0,
+        nextCursor: null,
+        listVersion: "empty",
+      }),
+    });
     render(<TrashModal open onClose={() => undefined} />);
     expect(await screen.findByText(/回收站是空的/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "清空回收站" })).toBeDisabled();

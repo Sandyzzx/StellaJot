@@ -4,13 +4,18 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::error::{ApiError, Result};
+use crate::schedule::repeat::{
+    derive_occurrence_dates, next_occurrence_after, occurrence_key_for,
+    scheduled_ms_from_occurrence_key, RepeatRule,
+};
 use crate::storage::models::*;
 use crate::storage::policy;
 use crate::storage::{
-    next_version, read_setting_bool, record_history, Database,
+    next_version, read_setting_bool, record_history, record_history_with_meta, Database,
 };
 use crate::util::{
-    add_days, bool_int, local_date, local_ms, normalize_text, now_ms, parse_date, parse_tz,
+    add_days, bool_int, days_between, local_date, local_ms, normalize_text, now_ms, parse_date,
+    parse_tz, sha256_hex,
 };
 
 fn new_id() -> String {
@@ -45,8 +50,152 @@ fn validate_item_shape(item: &Item) -> Result<()> {
             return Err(ApiError::validation("提醒相对偏移必须在 -10080..=0 分钟之间"));
         }
     }
+    if let Some(rule) = &item.repeat_rule {
+        rule.validate_and_normalize()?;
+        if item.kind != ItemKind::Todo {
+            return Err(ApiError::validation("固定事件暂不支持重复提醒"));
+        }
+        if item.status == ItemStatus::Open && item.deleted_at.is_none() && item.remind_at.is_none() {
+            return Err(ApiError::validation("重复待办必须设置提醒时间"));
+        }
+    }
     parse_tz(&item.tz)?;
     Ok(())
+}
+
+fn has_other_active_open_in_series(
+    tx: &Transaction<'_>,
+    series_id: &str,
+    exclude_item_id: &str,
+) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM items WHERE series_id=?1 AND status='open' AND deleted_at IS NULL AND id!=?2)",
+        params![series_id, exclude_item_id],
+        |r| r.get(0),
+    )?)
+}
+
+fn serialize_repeat_rule(rule: &Option<RepeatRule>) -> Result<Option<String>> {
+    match rule {
+        Some(r) => Ok(Some(serde_json::to_string(r)?)),
+        None => Ok(None),
+    }
+}
+
+/// 在同一事务内为刚完成或「只删本次」的重复待办生成下一期未完成实例。
+/// - 严格晚于 `max(本期原定发生时刻, now_ms)`；
+/// - 若该 occurrence_key 已被同系列历史/回收站占用则继续推到下一个空闲期次；
+/// - 写入 `history` 时附带 `"autoRecurringSuccessor": true`，供 `undo_batch` 精确校验并物理撤回。
+fn spawn_recurring_successor_tx(
+    tx: &Transaction<'_>,
+    op: &str,
+    batch: &str,
+    source: &Item,
+    now_ms: i64,
+) -> Result<Option<(Item, DomainEvent)>> {
+    let (Some(rule), Some(series_id)) = (source.repeat_rule.as_ref(), source.series_id.as_deref())
+    else {
+        return Ok(None);
+    };
+    if source.kind != ItemKind::Todo {
+        return Ok(None);
+    }
+    if has_other_active_open_in_series(tx, series_id, &source.id)? {
+        return Ok(None);
+    }
+    let norm = rule.validate_and_normalize()?;
+    let current_occ_ms = source
+        .occurrence_key
+        .as_deref()
+        .and_then(|k| scheduled_ms_from_occurrence_key(k, &norm.tz))
+        .or(source.remind_at)
+        .unwrap_or(now_ms);
+    let mut anchor = current_occ_ms.max(now_ms);
+    let mut next_occ = next_occurrence_after(&norm, anchor)?;
+    for _ in 0..16 {
+        let occupied: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM items WHERE series_id=?1 AND occurrence_key=?2)",
+            params![series_id, next_occ.occurrence_key],
+            |r| r.get(0),
+        )?;
+        if !occupied {
+            break;
+        }
+        anchor = next_occ.remind_at;
+        next_occ = next_occurrence_after(&norm, anchor)?;
+    }
+    let (plan_day, due_day, due_at) = derive_occurrence_dates(&norm, &next_occ)?;
+    let successor = Item {
+        id: new_id(),
+        note_id: source.note_id.clone(),
+        kind: ItemKind::Todo,
+        title: source.title.clone(),
+        original_day: plan_day.clone(),
+        plan_day,
+        starts_at: None,
+        ends_at: None,
+        due_day,
+        due_at,
+        remind_at: Some(next_occ.remind_at),
+        remind_offset_min: None,
+        tz: norm.tz.clone(),
+        status: ItemStatus::Open,
+        completed_at: None,
+        manual_defers: 0,
+        series_id: Some(series_id.to_string()),
+        occurrence_key: Some(next_occ.occurrence_key),
+        repeat_rule: Some(norm),
+        previous_missed: false,
+        local_only: source.local_only,
+        searchable: source.searchable,
+        version: 1,
+        created_at: now_ms,
+        updated_at: now_ms,
+        deleted_at: None,
+    };
+    validate_item_shape(&successor)?;
+    let repeat_rule_json = serialize_repeat_rule(&successor.repeat_rule)?;
+    tx.execute(
+        "INSERT INTO items(id,note_id,kind,title,original_day,plan_day,starts_at,ends_at,due_day,due_at,remind_at,remind_offset_min,tz,status,completed_at,manual_defers,series_id,occurrence_key,repeat_rule,previous_missed,local_only,searchable,version,created_at,updated_at,deleted_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'open',NULL,0,?14,?15,?16,0,?17,?18,1,?19,?19,NULL)",
+        params![
+            successor.id,
+            successor.note_id,
+            successor.kind,
+            successor.title,
+            successor.original_day,
+            successor.plan_day,
+            successor.starts_at,
+            successor.ends_at,
+            successor.due_day,
+            successor.due_at,
+            successor.remind_at,
+            successor.remind_offset_min,
+            successor.tz,
+            successor.series_id,
+            successor.occurrence_key,
+            repeat_rule_json,
+            bool_int(successor.local_only),
+            bool_int(successor.searchable),
+            successor.created_at
+        ],
+    )?;
+    sync_item_doc(tx, &successor)?;
+    record_history_with_meta(
+        tx,
+        op,
+        batch,
+        "user",
+        "item",
+        &successor.id,
+        None,
+        Some(1),
+        None,
+        Some(item_value(&successor)),
+        Some(("autoRecurringSuccessor", Value::Bool(true))),
+    )?;
+    let event = DomainEvent::new(DomainEventName::Item, &successor.id, 1);
+    Ok(Some((successor, event)))
 }
 
 pub(crate) fn fetch_note(conn: &Connection, id: &str) -> Result<Option<Note>> {
@@ -602,18 +751,52 @@ impl Database {
             } else {
                 input.tz.clone()
             };
-            let plan_day = input.plan_day.clone().or_else(|| {
+            let mut plan_day = input.plan_day.clone().or_else(|| {
                 input
                     .starts_at
                     .map(|value| local_date(value, parse_tz(&tz).unwrap_or(chrono_tz::Asia::Shanghai)))
             });
-            let original_day = input.original_day.clone().or_else(|| plan_day.clone());
             // 相对提醒随截止时间计算（offset 为相对 dueAt 的分钟数，0 表示准时）。
             let remind_offset_min = input.remind_offset_min;
             let remind_at = match (input.due_at, remind_offset_min) {
                 (Some(due_at), Some(offset)) => Some(due_at.saturating_add(offset.saturating_mul(60_000))),
                 _ => input.remind_at,
             };
+            let (series_id, occurrence_key, repeat_rule) = match input.repeat_rule {
+                Some(raw_rule) => {
+                    if input.kind != ItemKind::Todo {
+                        return Err(ApiError::validation("固定事件暂不支持重复提醒"));
+                    }
+                    let r_ms = remind_at.ok_or_else(|| {
+                        ApiError::validation("设置重复提醒前必须先指定提醒时间")
+                    })?;
+                    let mut rule = raw_rule.validate_and_normalize()?;
+                    let zone = parse_tz(&rule.tz)?;
+                    let remind_day = local_date(r_ms, zone);
+                    if plan_day.is_none() {
+                        plan_day = Some(add_days(&remind_day, rule.plan_day_offset)?);
+                    } else if rule.plan_day_offset == 0 {
+                        if let Some(pd) = plan_day.as_deref() {
+                            if let Ok(diff) = days_between(&remind_day, pd) {
+                                rule.plan_day_offset = diff;
+                            }
+                        }
+                    }
+                    if rule.due_offset_min.is_none() && rule.due_day_offset.is_none() {
+                        if let Some(due_at) = input.due_at {
+                            rule.due_offset_min = Some((due_at - r_ms) / 60_000);
+                        } else if let Some(due_day) = input.due_day.as_deref() {
+                            if let Ok(diff) = days_between(&remind_day, due_day) {
+                                rule.due_day_offset = Some(diff);
+                            }
+                        }
+                    }
+                    let occ_key = occurrence_key_for(&remind_day, &rule.local_time);
+                    (Some(new_id()), Some(occ_key), Some(rule))
+                }
+                None => (None, None, None),
+            };
+            let original_day = input.original_day.clone().or_else(|| plan_day.clone());
             let item = Item {
                 id: new_id(),
                 note_id: input.note_id,
@@ -631,8 +814,10 @@ impl Database {
                 status: ItemStatus::Open,
                 completed_at: None,
                 manual_defers: 0,
-                series_id: None,
-                occurrence_key: None,
+                series_id,
+                occurrence_key,
+                repeat_rule,
+                previous_missed: false,
                 local_only,
                 searchable: input.searchable,
                 version: 1,
@@ -641,9 +826,10 @@ impl Database {
                 deleted_at: None,
             };
             validate_item_shape(&item)?;
+            let repeat_rule_json = serialize_repeat_rule(&item.repeat_rule)?;
             tx.execute(
-                "INSERT INTO items(id,note_id,kind,title,original_day,plan_day,starts_at,ends_at,due_day,due_at,remind_at,remind_offset_min,tz,status,completed_at,manual_defers,series_id,occurrence_key,local_only,searchable,version,created_at,updated_at,deleted_at)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'open',NULL,0,NULL,NULL,?14,?15,1,?16,?16,NULL)",
+                "INSERT INTO items(id,note_id,kind,title,original_day,plan_day,starts_at,ends_at,due_day,due_at,remind_at,remind_offset_min,tz,status,completed_at,manual_defers,series_id,occurrence_key,repeat_rule,previous_missed,local_only,searchable,version,created_at,updated_at,deleted_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'open',NULL,0,?14,?15,?16,0,?17,?18,1,?19,?19,NULL)",
                 params![
                     item.id,
                     item.note_id,
@@ -658,6 +844,9 @@ impl Database {
                     item.remind_at,
                     item.remind_offset_min,
                     item.tz,
+                    item.series_id,
+                    item.occurrence_key,
+                    repeat_rule_json,
                     bool_int(item.local_only),
                     bool_int(item.searchable),
                     item.created_at
@@ -770,6 +959,18 @@ impl Database {
             if let Some(due_at) = patch.due_at {
                 next.due_at = Some(due_at);
             }
+            if patch.clear_repeat && patch.repeat_rule.is_some() {
+                return Err(ApiError::validation("clearRepeat 与 repeatRule 不能同时指定"));
+            }
+            if patch.clear_remind_at
+                && before.repeat_rule.is_some()
+                && !patch.clear_repeat
+                && patch.repeat_rule.is_none()
+            {
+                return Err(ApiError::validation(
+                    "清除重复待办的提醒会同时停止重复，请显式传入 clearRepeat: true",
+                ));
+            }
             if patch.clear_remind_at {
                 next.remind_at = None;
                 next.remind_offset_min = None;
@@ -793,11 +994,76 @@ impl Database {
                     next.remind_offset_min = None;
                 }
             }
+            if patch.clear_repeat {
+                next.repeat_rule = None;
+                next.series_id = None;
+                next.occurrence_key = None;
+                next.previous_missed = false;
+            } else if let Some(raw_rule) = patch.repeat_rule {
+                if next.kind != ItemKind::Todo {
+                    return Err(ApiError::validation("固定事件暂不支持重复提醒"));
+                }
+                let r_ms = next.remind_at.ok_or_else(|| {
+                    ApiError::validation("设置重复提醒前必须先指定提醒时间")
+                })?;
+                let mut rule = raw_rule.validate_and_normalize()?;
+                let zone = parse_tz(&rule.tz)?;
+                let remind_day = local_date(r_ms, zone);
+                if rule.plan_day_offset == 0 {
+                    if let Some(pd) = next.plan_day.as_deref() {
+                        if let Ok(diff) = days_between(&remind_day, pd) {
+                            rule.plan_day_offset = diff;
+                        }
+                    }
+                }
+                if rule.due_offset_min.is_none() && rule.due_day_offset.is_none() {
+                    if let Some(due_at) = next.due_at {
+                        rule.due_offset_min = Some((due_at - r_ms) / 60_000);
+                    } else if let Some(due_day) = next.due_day.as_deref() {
+                        if let Ok(diff) = days_between(&remind_day, due_day) {
+                            rule.due_day_offset = Some(diff);
+                        }
+                    }
+                }
+                if next.series_id.is_none() {
+                    next.series_id = Some(new_id());
+                }
+                let new_occ_key = occurrence_key_for(&remind_day, &rule.local_time);
+                if let Some(sid) = next.series_id.as_deref() {
+                    let occupied: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM items WHERE series_id=?1 AND occurrence_key=?2 AND id!=?3)",
+                        params![sid, new_occ_key, next.id],
+                        |r| r.get(0),
+                    )?;
+                    if occupied {
+                        return Err(ApiError::validation(
+                            "目标时间与该系列已有期次冲突，请调整时间或先停止原系列",
+                        ));
+                    }
+                }
+                next.occurrence_key = Some(new_occ_key);
+                next.repeat_rule = Some(rule);
+                next.previous_missed = false;
+            }
             if let Some(status) = patch.status {
                 next.status = status;
                 match status {
                     ItemStatus::Open => {
                         next.completed_at = None;
+                        if before.status != ItemStatus::Open {
+                            if let Some(sid) = next.series_id.as_deref() {
+                                if has_other_active_open_in_series(tx, sid, &next.id)? {
+                                    return Err(ApiError::validation(
+                                        "该重复系列已有进行中的下一期，无法重开历史期次",
+                                    ));
+                                }
+                                // 没有活跃后继时，历史项重开不静默恢复重复规则（需用户显式重新开启）
+                                next.repeat_rule = None;
+                                next.series_id = None;
+                                next.occurrence_key = None;
+                                next.previous_missed = false;
+                            }
+                        }
                     }
                     ItemStatus::Done => {
                         if next.completed_at.is_none() {
@@ -816,9 +1082,11 @@ impl Database {
             validate_item_shape(&next)?;
             next.version = next_version(before.version);
             next.updated_at = now_ms();
+            let repeat_rule_json = serialize_repeat_rule(&next.repeat_rule)?;
             tx.execute(
                 "UPDATE items SET title=?1,plan_day=?2,starts_at=?3,ends_at=?4,due_day=?5,due_at=?6,
-                   remind_at=?7,remind_offset_min=?15,status=?8,local_only=?9,searchable=?10,version=?11,updated_at=?12,completed_at=?14 WHERE id=?13",
+                   remind_at=?7,remind_offset_min=?15,status=?8,local_only=?9,searchable=?10,version=?11,updated_at=?12,completed_at=?14,
+                   series_id=?16,occurrence_key=?17,repeat_rule=?18,previous_missed=?19 WHERE id=?13",
                 params![
                     next.title,
                     next.plan_day,
@@ -834,10 +1102,15 @@ impl Database {
                     next.updated_at,
                     next.id,
                     next.completed_at,
-                    next.remind_offset_min
+                    next.remind_offset_min,
+                    next.series_id,
+                    next.occurrence_key,
+                    repeat_rule_json,
+                    bool_int(next.previous_missed)
                 ],
             )?;
             sync_item_doc(tx, &next)?;
+            let mut events = vec![DomainEvent::new(DomainEventName::Item, &next.id, next.version)];
             if next.status == ItemStatus::Done && before.status != ItemStatus::Done {
                 crate::scheduler::resolve_events_for_item_tx(tx, &next.id, "completed")?;
             } else if next.status == ItemStatus::Archived {
@@ -858,7 +1131,13 @@ impl Database {
                 Some(item_value(&before)),
                 Some(item_value(&next)),
             )?;
-            let events = vec![DomainEvent::new(DomainEventName::Item, &next.id, next.version)];
+            if next.status == ItemStatus::Done && before.status != ItemStatus::Done {
+                if let Some((_, succ_ev)) =
+                    spawn_recurring_successor_tx(tx, op, batch, &next, next.updated_at)?
+                {
+                    events.push(succ_ev);
+                }
+            }
             Ok((next, events))
         })
     }
@@ -899,8 +1178,324 @@ impl Database {
                 Some(item_value(&before)),
                 Some(item_value(&after)),
             )?;
-            let events = vec![DomainEvent::new(DomainEventName::Item, &id, version)];
+            let mut events = vec![DomainEvent::new(DomainEventName::Item, &id, version)];
+            if let Some((_, succ_ev)) = spawn_recurring_successor_tx(tx, op, batch, &after, ts)? {
+                events.push(succ_ev);
+            }
             Ok((after, events))
+        })
+    }
+
+    /// v0.3.0 §4.5.2：跳过本次重复期次，不计完成、不标记遗漏，直接推进到下一未来期次。
+    pub fn skip_recurring_occurrence(
+        &self,
+        operation_id: &str,
+        id: &str,
+        base_version: i64,
+        expected_occurrence_key: Option<&str>,
+    ) -> Result<Item> {
+        let id = id.to_string();
+        let expected_key = expected_occurrence_key.map(str::to_string);
+        self.execute_idempotent(operation_id, "user", move |tx, op, batch| {
+            let before = fetch_item(tx, &id)?
+                .ok_or_else(|| ApiError::not_found(format!("待办 {id} 不存在")))?;
+            if before.deleted_at.is_some() {
+                return Err(ApiError::not_found(format!("待办 {id} 已在回收站")));
+            }
+            if before.version != base_version {
+                return Err(ApiError::conflict(before.version));
+            }
+            if before.status != ItemStatus::Open {
+                return Err(ApiError::validation("只有未完成的重复待办才能跳过本次"));
+            }
+            if let Some(exp) = expected_key.as_deref() {
+                if before.occurrence_key.as_deref() != Some(exp) {
+                    return Err(ApiError::conflict(before.version));
+                }
+            }
+            let rule = before
+                .repeat_rule
+                .as_ref()
+                .ok_or_else(|| ApiError::validation("该待办未开启重复提醒"))?;
+            let norm = rule.validate_and_normalize()?;
+            let ts = now_ms();
+            let current_occ_ms = before
+                .occurrence_key
+                .as_deref()
+                .and_then(|k| scheduled_ms_from_occurrence_key(k, &norm.tz))
+                .or(before.remind_at)
+                .unwrap_or(ts);
+            let mut anchor = current_occ_ms.max(ts);
+            let mut next_occ = next_occurrence_after(&norm, anchor)?;
+            if let Some(sid) = before.series_id.as_deref() {
+                for _ in 0..16 {
+                    let occupied: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM items WHERE series_id=?1 AND occurrence_key=?2 AND id!=?3)",
+                        params![sid, next_occ.occurrence_key, before.id],
+                        |r| r.get(0),
+                    )?;
+                    if !occupied {
+                        break;
+                    }
+                    anchor = next_occ.remind_at;
+                    next_occ = next_occurrence_after(&norm, anchor)?;
+                }
+            }
+            let (plan_day, due_day, due_at) = derive_occurrence_dates(&norm, &next_occ)?;
+            let version = next_version(before.version);
+            tx.execute(
+                "UPDATE items
+                 SET occurrence_key=?1, remind_at=?2, remind_offset_min=NULL,
+                     plan_day=?3, due_day=?4, due_at=?5, previous_missed=0,
+                     version=?6, updated_at=?7
+                 WHERE id=?8",
+                params![
+                    next_occ.occurrence_key,
+                    next_occ.remind_at,
+                    plan_day,
+                    due_day,
+                    due_at,
+                    version,
+                    ts,
+                    id
+                ],
+            )?;
+            let after = fetch_item(tx, &id)?.expect("待办必须存在");
+            sync_item_doc(tx, &after)?;
+            crate::scheduler::resolve_events_for_item_tx(tx, &id, "invalidated")?;
+            policy::invalidate_pending_proposals_for_target(tx, "item", &id)?;
+            record_history(
+                tx,
+                op,
+                batch,
+                "user",
+                "item",
+                &id,
+                Some(before.version),
+                Some(after.version),
+                Some(item_value(&before)),
+                Some(item_value(&after)),
+            )?;
+            let events = vec![DomainEvent::new(DomainEventName::Item, &id, after.version)];
+            Ok((after, events))
+        })
+    }
+
+    /// v0.3.0 §4.5.2：停止重复。当前待办保留为一次性待办，清除规则与系列关联，保留历史完成记录。
+    pub fn stop_recurring_series(
+        &self,
+        operation_id: &str,
+        id: &str,
+        base_version: i64,
+        expected_occurrence_key: Option<&str>,
+    ) -> Result<Item> {
+        let id = id.to_string();
+        let expected_key = expected_occurrence_key.map(str::to_string);
+        self.execute_idempotent(operation_id, "user", move |tx, op, batch| {
+            let before = fetch_item(tx, &id)?
+                .ok_or_else(|| ApiError::not_found(format!("待办 {id} 不存在")))?;
+            if before.deleted_at.is_some() {
+                return Err(ApiError::not_found(format!("待办 {id} 已在回收站")));
+            }
+            if before.version != base_version {
+                return Err(ApiError::conflict(before.version));
+            }
+            if let Some(exp) = expected_key.as_deref() {
+                if before.occurrence_key.as_deref() != Some(exp) {
+                    return Err(ApiError::conflict(before.version));
+                }
+            }
+            let ts = now_ms();
+            let version = next_version(before.version);
+            tx.execute(
+                "UPDATE items
+                 SET repeat_rule=NULL, series_id=NULL, occurrence_key=NULL, previous_missed=0,
+                     version=?1, updated_at=?2
+                 WHERE id=?3",
+                params![version, ts, id],
+            )?;
+            let after = fetch_item(tx, &id)?.expect("待办必须存在");
+            sync_item_doc(tx, &after)?;
+            policy::invalidate_pending_proposals_for_target(tx, "item", &id)?;
+            record_history(
+                tx,
+                op,
+                batch,
+                "user",
+                "item",
+                &id,
+                Some(before.version),
+                Some(after.version),
+                Some(item_value(&before)),
+                Some(item_value(&after)),
+            )?;
+            let events = vec![DomainEvent::new(DomainEventName::Item, &id, after.version)];
+            Ok((after, events))
+        })
+    }
+
+    /// v0.3.0 §4.5.2：预览某个重复系列当前的未完成项与历史完成项数量（供“删除整个系列”二次确认）。
+    pub fn preview_recurring_series(&self, item_id: &str) -> Result<RecurringSeriesPreview> {
+        self.with_conn(|conn| {
+            let item = fetch_item(conn, item_id)?
+                .ok_or_else(|| ApiError::not_found(format!("待办 {item_id} 不存在")))?;
+            let series_id = item
+                .series_id
+                .ok_or_else(|| ApiError::validation("该待办不属于任何重复系列"))?;
+            let active_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM items WHERE series_id=?1 AND deleted_at IS NULL AND status='open'",
+                params![series_id],
+                |r| r.get(0),
+            )?;
+            let history_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM items WHERE series_id=?1 AND deleted_at IS NULL AND status!='open'",
+                params![series_id],
+                |r| r.get(0),
+            )?;
+            Ok(RecurringSeriesPreview {
+                series_id,
+                active_count,
+                history_count,
+            })
+        })
+    }
+
+    /// v0.3.0 §4.5.2：显式按范围删除重复待办（`scope = "occurrence" | "series"`）。
+    /// - `"occurrence"`：当前期移入回收站，若为进行中的重复待办则生成下一期；
+    /// - `"series"`：将该系列所有未删除的当前项与历史项一并移入回收站，不再生成后继。
+    pub fn delete_recurring_item(
+        &self,
+        operation_id: &str,
+        id: &str,
+        base_version: i64,
+        scope: &str,
+        expected_occurrence_key: Option<&str>,
+    ) -> Result<RecurringDeleteResult> {
+        if !matches!(scope, "occurrence" | "series") {
+            return Err(ApiError::validation(format!(
+                "无效的删除范围：{scope}（仅支持 occurrence 或 series）"
+            )));
+        }
+        let id = id.to_string();
+        let scope = scope.to_string();
+        let expected_key = expected_occurrence_key.map(str::to_string);
+        self.execute_idempotent(operation_id, "user", move |tx, op, batch| {
+            let before = fetch_item(tx, &id)?
+                .ok_or_else(|| ApiError::not_found(format!("待办 {id} 不存在")))?;
+            if before.deleted_at.is_some() {
+                return Ok((
+                    RecurringDeleteResult {
+                        deleted_count: 0,
+                        next_item: None,
+                    },
+                    Vec::new(),
+                ));
+            }
+            if before.version != base_version {
+                return Err(ApiError::conflict(before.version));
+            }
+            if let Some(exp) = expected_key.as_deref() {
+                if before.occurrence_key.as_deref() != Some(exp) {
+                    return Err(ApiError::conflict(before.version));
+                }
+            }
+            let ts = now_ms();
+            let mut events = Vec::new();
+            if scope == "occurrence" {
+                tx.execute(
+                    "UPDATE items SET deleted_at=?1, version=version+1, updated_at=?1 WHERE id=?2",
+                    params![ts, id],
+                )?;
+                let after = fetch_item(tx, &id)?.expect("待办必须存在");
+                delete_search_doc(tx, "item", &id)?;
+                crate::scheduler::resolve_events_for_item_tx(tx, &id, "invalidated")?;
+                policy::bump_policy_version_for_targets(
+                    tx,
+                    "重复待办仅删本次",
+                    ts,
+                    &[("item".to_string(), id.clone())],
+                )?;
+                record_history(
+                    tx,
+                    op,
+                    batch,
+                    "user",
+                    "item",
+                    &id,
+                    Some(before.version),
+                    Some(after.version),
+                    Some(item_value(&before)),
+                    Some(item_value(&after)),
+                )?;
+                events.push(DomainEvent::new(DomainEventName::Item, &id, after.version));
+                let next_item = if before.status == ItemStatus::Open {
+                    match spawn_recurring_successor_tx(tx, op, batch, &before, ts)? {
+                        Some((succ, ev)) => {
+                            events.push(ev);
+                            Some(succ)
+                        }
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                return Ok((
+                    RecurringDeleteResult {
+                        deleted_count: 1,
+                        next_item,
+                    },
+                    events,
+                ));
+            }
+
+            // scope == "series"
+            let series_ids: Vec<String> = match before.series_id.as_deref() {
+                Some(sid) => {
+                    let mut stmt = tx.prepare(
+                        "SELECT id FROM items WHERE series_id=?1 AND deleted_at IS NULL ORDER BY id",
+                    )?;
+                    let rows = stmt.query_map(params![sid], |r| r.get(0))?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                }
+                None => vec![id.clone()],
+            };
+            let mut targets = Vec::new();
+            for item_id in &series_ids {
+                let row_before = fetch_item(tx, item_id)?.expect("待办必须存在");
+                tx.execute(
+                    "UPDATE items SET deleted_at=?1, version=version+1, updated_at=?1 WHERE id=?2",
+                    params![ts, item_id],
+                )?;
+                let row_after = fetch_item(tx, item_id)?.expect("待办必须存在");
+                delete_search_doc(tx, "item", item_id)?;
+                crate::scheduler::resolve_events_for_item_tx(tx, item_id, "invalidated")?;
+                record_history(
+                    tx,
+                    op,
+                    batch,
+                    "user",
+                    "item",
+                    item_id,
+                    Some(row_before.version),
+                    Some(row_after.version),
+                    Some(item_value(&row_before)),
+                    Some(item_value(&row_after)),
+                )?;
+                events.push(DomainEvent::new(
+                    DomainEventName::Item,
+                    item_id,
+                    row_after.version,
+                ));
+                targets.push(("item".to_string(), item_id.clone()));
+            }
+            policy::bump_policy_version_for_targets(tx, "删除重复系列", ts, &targets)?;
+            Ok((
+                RecurringDeleteResult {
+                    deleted_count: series_ids.len() as i64,
+                    next_item: None,
+                },
+                events,
+            ))
         })
     }
 
@@ -2355,70 +2950,134 @@ impl Database {
     // ---------------------------------------------------------------- 回收站
 
     pub fn list_trash(&self, limit: i64) -> Result<Vec<TrashEntry>> {
+        Ok(self.list_trash_page(limit, None)?.entries)
+    }
+
+    /// 稳定分页读取普通回收站：按 `deleted_at DESC, target_kind ASC, id ASC` 排序，
+    /// 返回当前页、真实总数 `total`、下一页游标与轻量列表版本指纹（只读，不触发清理）。
+    pub fn list_trash_page(&self, limit: i64, cursor: Option<&str>) -> Result<TrashPage> {
         let retention_days = self
             .get_setting_json("data.trash_retention_days")?
             .and_then(|v| v.as_i64())
             .unwrap_or(30);
         let ttl = retention_days * 24 * 60 * 60 * 1000;
+        let page_size = limit.clamp(1, 500);
+        let parsed_cursor = match cursor.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(raw) => {
+                let mut parts = raw.splitn(3, ':');
+                let ts = parts
+                    .next()
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .ok_or_else(|| ApiError::validation("无效的回收站分页游标"))?;
+                let kind = parts
+                    .next()
+                    .filter(|k| matches!(*k, "note" | "item" | "attachment"))
+                    .ok_or_else(|| ApiError::validation("无效的回收站分页游标类型"))?;
+                let id = parts
+                    .next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| ApiError::validation("无效的回收站分页游标 ID"))?;
+                Some((ts, kind.to_string(), id.to_string()))
+            }
+            None => None,
+        };
+
         self.with_conn(|conn| {
-            let mut out = Vec::new();
-            {
-                let mut stmt = conn.prepare(
-                    "SELECT id,title,body,deleted_at FROM notes WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?1",
+            let note_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM notes WHERE deleted_at IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            let item_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM items WHERE deleted_at IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            let att_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM attachments WHERE deleted_at IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            let total = note_count + item_count + att_count;
+
+            let fingerprint_seed: String = {
+                let n_sig: String = conn.query_row(
+                    "SELECT COALESCE(MAX(deleted_at),0) || ':' || COALESCE(SUM(version),0) FROM notes WHERE deleted_at IS NOT NULL",
+                    [],
+                    |r| r.get(0),
                 )?;
-                let rows = stmt.query_map(params![limit.clamp(1, 1000)], |row| {
-                    let title: String = row.get(1)?;
-                    let body: String = row.get(2)?;
-                    let deleted_at: i64 = row.get(3)?;
-                    Ok(TrashEntry {
-                        target_kind: "note".to_string(),
-                        id: row.get(0)?,
-                        title: if title.is_empty() {
-                            body.lines().next().unwrap_or("").to_string()
-                        } else {
-                            title
-                        },
-                        deleted_at,
-                        expires_at: deleted_at + ttl,
-                    })
-                })?;
-                out.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
-            }
-            {
-                let mut stmt = conn.prepare(
-                    "SELECT id,title,deleted_at FROM items WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?1",
+                let i_sig: String = conn.query_row(
+                    "SELECT COALESCE(MAX(deleted_at),0) || ':' || COALESCE(SUM(version),0) FROM items WHERE deleted_at IS NOT NULL",
+                    [],
+                    |r| r.get(0),
                 )?;
-                let rows = stmt.query_map(params![limit.clamp(1, 1000)], |row| {
-                    let deleted_at: i64 = row.get(2)?;
-                    Ok(TrashEntry {
-                        target_kind: "item".to_string(),
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        deleted_at,
-                        expires_at: deleted_at + ttl,
-                    })
-                })?;
-                out.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
-            }
-            {
-                let mut stmt = conn.prepare(
-                    "SELECT id,rel_path,deleted_at FROM attachments WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT ?1",
+                let a_sig: String = conn.query_row(
+                    "SELECT COALESCE(MAX(deleted_at),0) || ':' || COALESCE(SUM(version),0) FROM attachments WHERE deleted_at IS NOT NULL",
+                    [],
+                    |r| r.get(0),
                 )?;
-                let rows = stmt.query_map(params![limit.clamp(1, 1000)], |row| {
-                    let deleted_at: i64 = row.get(2)?;
-                    Ok(TrashEntry {
-                        target_kind: "attachment".to_string(),
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        deleted_at,
-                        expires_at: deleted_at + ttl,
-                    })
-                })?;
-                out.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+                format!("{note_count}:{n_sig}|{item_count}:{i_sig}|{att_count}:{a_sig}")
+            };
+            let list_version = sha256_hex(fingerprint_seed.as_bytes());
+
+            let fetch_limit = page_size + 1;
+            let sql = "
+                SELECT target_kind, id, title, body, deleted_at FROM (
+                    SELECT 'note' AS target_kind, id, title, body, deleted_at
+                    FROM notes WHERE deleted_at IS NOT NULL
+                    UNION ALL
+                    SELECT 'item' AS target_kind, id, title, '' AS body, deleted_at
+                    FROM items WHERE deleted_at IS NOT NULL
+                    UNION ALL
+                    SELECT 'attachment' AS target_kind, id, rel_path AS title, '' AS body, deleted_at
+                    FROM attachments WHERE deleted_at IS NOT NULL
+                )
+                WHERE (?1 IS NULL OR deleted_at < ?1 OR (deleted_at = ?1 AND (target_kind > ?2 OR (target_kind = ?2 AND id > ?3))))
+                ORDER BY deleted_at DESC, target_kind ASC, id ASC
+                LIMIT ?4
+            ";
+            let mut stmt = conn.prepare(sql)?;
+            let (c_ts, c_kind, c_id) = match &parsed_cursor {
+                Some((ts, kind, id)) => (Some(*ts), kind.as_str(), id.as_str()),
+                None => (None, "", ""),
+            };
+            let rows = stmt.query_map(params![c_ts, c_kind, c_id, fetch_limit], |row| {
+                let target_kind: String = row.get(0)?;
+                let id: String = row.get(1)?;
+                let title: String = row.get(2)?;
+                let body: String = row.get(3)?;
+                let deleted_at: i64 = row.get(4)?;
+                let display_title = if target_kind == "note" && title.is_empty() {
+                    body.lines().next().unwrap_or("").to_string()
+                } else {
+                    title
+                };
+                Ok(TrashEntry {
+                    target_kind,
+                    id,
+                    title: display_title,
+                    deleted_at,
+                    expires_at: deleted_at + ttl,
+                })
+            })?;
+            let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            let has_more = entries.len() as i64 > page_size;
+            if has_more {
+                entries.truncate(page_size as usize);
             }
-            out.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
-            out.truncate(limit.clamp(1, 1000) as usize);
-            Ok(out)
+            let next_cursor = if has_more {
+                entries
+                    .last()
+                    .map(|last| format!("{}:{}:{}", last.deleted_at, last.target_kind, last.id))
+            } else {
+                None
+            };
+            Ok(TrashPage {
+                entries,
+                total,
+                next_cursor,
+                list_version,
+            })
         })
     }
 
@@ -2454,11 +3113,34 @@ impl Database {
                         let rows = stmt.query_map(params![target_id, deleted_at], |row| row.get(0))?;
                         rows.collect::<rusqlite::Result<Vec<_>>>()?
                     };
+                    // 系列约束校验：挂接的未完成重复待办若所属系列已有进行中实例，拒绝冲突恢复。
                     for item_id in &item_ids {
-                        tx.execute(
-                            "UPDATE items SET deleted_at=NULL, version=version+1, updated_at=?1 WHERE id=?2",
-                            params![ts, item_id],
-                        )?;
+                        if let Some(child) = fetch_item(tx, item_id)? {
+                            if child.status == ItemStatus::Open {
+                                if let Some(sid) = child.series_id.as_deref() {
+                                    if has_other_active_open_in_series(tx, sid, &child.id)? {
+                                        return Err(ApiError::validation(
+                                            "该便签挂接的重复待办已有进行中的下一期，无法直接恢复",
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for item_id in &item_ids {
+                        let clear_repeat_on_child = fetch_item(tx, item_id)?
+                            .is_some_and(|c| c.status == ItemStatus::Open && c.series_id.is_some());
+                        if clear_repeat_on_child {
+                            tx.execute(
+                                "UPDATE items SET deleted_at=NULL, repeat_rule=NULL, series_id=NULL, occurrence_key=NULL, previous_missed=0, version=version+1, updated_at=?1 WHERE id=?2",
+                                params![ts, item_id],
+                            )?;
+                        } else {
+                            tx.execute(
+                                "UPDATE items SET deleted_at=NULL, version=version+1, updated_at=?1 WHERE id=?2",
+                                params![ts, item_id],
+                            )?;
+                        }
                         if let Some(item) = fetch_item(tx, item_id)? {
                             sync_item_doc(tx, &item)?;
                             events.push(DomainEvent::new(
@@ -2513,10 +3195,53 @@ impl Database {
                     if before.deleted_at.is_none() {
                         return Ok(((), Vec::new()));
                     }
-                    tx.execute(
-                        "UPDATE items SET deleted_at=NULL, version=version+1, updated_at=?1 WHERE id=?2",
-                        params![ts, target_id],
-                    )?;
+                    // 系列约束：如果该待办是重复系列的未完成项且系列已有进行中的另一期，拒绝冲突恢复。
+                    let mut clear_repeat_on_restore = false;
+                    if before.status == ItemStatus::Open {
+                        if let Some(sid) = before.series_id.as_deref() {
+                            if has_other_active_open_in_series(tx, sid, &before.id)? {
+                                return Err(ApiError::validation(
+                                    "该重复系列已有进行中的下一期，无法恢复该待办",
+                                ));
+                            }
+                            clear_repeat_on_restore = true;
+                        }
+                    }
+                    // 若父便签仍在回收站或已不存在，解除失效的 note_id 引用，避免清理父便签时波及已恢复待办，
+                    // 同时保持待办 ID、状态、提醒及原有 local_only / searchable 限制不变。
+                    let detach_parent = match before.note_id.as_deref() {
+                        Some(parent_id) => match fetch_note(tx, parent_id)? {
+                            Some(parent) => parent.deleted_at.is_some(),
+                            None => true,
+                        },
+                        None => false,
+                    };
+                    match (detach_parent, clear_repeat_on_restore) {
+                        (true, true) => {
+                            tx.execute(
+                                "UPDATE items SET deleted_at=NULL, note_id=NULL, repeat_rule=NULL, series_id=NULL, occurrence_key=NULL, previous_missed=0, version=version+1, updated_at=?1 WHERE id=?2",
+                                params![ts, target_id],
+                            )?;
+                        }
+                        (true, false) => {
+                            tx.execute(
+                                "UPDATE items SET deleted_at=NULL, note_id=NULL, version=version+1, updated_at=?1 WHERE id=?2",
+                                params![ts, target_id],
+                            )?;
+                        }
+                        (false, true) => {
+                            tx.execute(
+                                "UPDATE items SET deleted_at=NULL, repeat_rule=NULL, series_id=NULL, occurrence_key=NULL, previous_missed=0, version=version+1, updated_at=?1 WHERE id=?2",
+                                params![ts, target_id],
+                            )?;
+                        }
+                        (false, false) => {
+                            tx.execute(
+                                "UPDATE items SET deleted_at=NULL, version=version+1, updated_at=?1 WHERE id=?2",
+                                params![ts, target_id],
+                            )?;
+                        }
+                    }
                     let after = fetch_item(tx, &target_id)?.expect("待办必须存在");
                     sync_item_doc(tx, &after)?;
                     policy::bump_policy_version_for_targets(
@@ -2549,6 +3274,20 @@ impl Database {
                     if before.deleted_at.is_none() {
                         return Ok(((), Vec::new()));
                     }
+                    // 附件必须归属一条有效便签或草稿；父便签未恢复时提示先恢复所属便签。
+                    if let Some(parent_note_id) = before.note_id.as_deref() {
+                        let parent_active = fetch_note(tx, parent_note_id)?
+                            .map(|note| note.deleted_at.is_none())
+                            .unwrap_or(false);
+                        if !parent_active {
+                            return Err(ApiError::validation("请先恢复所属便签"));
+                        }
+                    } else if let Some(parent_draft_id) = before.draft_id.as_deref() {
+                        let draft_exists = fetch_draft(tx, parent_draft_id)?.is_some();
+                        if !draft_exists {
+                            return Err(ApiError::validation("所属草稿已不存在，无法单独恢复附件"));
+                        }
+                    }
                     tx.execute(
                         "UPDATE attachments SET deleted_at=NULL, version=version+1 WHERE id=?1",
                         params![target_id],
@@ -2576,97 +3315,113 @@ impl Database {
         })
     }
 
-    pub fn purge_trash(&self, operation_id: &str, purge_all: bool) -> Result<PurgeReport> {
+    /// 预览普通回收站永久清理范围（所有页实际影响 + 受保护项 + 轻量一致性确认摘要）。
+    pub fn preview_purge_trash(&self, purge_all: bool) -> Result<TrashPurgePreview> {
         let retention_days = self
             .get_setting_json("data.trash_retention_days")?
             .and_then(|v| v.as_i64())
             .unwrap_or(30);
         let cutoff = now_ms() - retention_days * 24 * 60 * 60 * 1000;
+        self.with_conn(|conn| {
+            let plan = compute_trash_purge_plan(conn, purge_all, cutoff)?;
+            Ok(TrashPurgePreview {
+                purge_all,
+                notes: plan.deletable_notes.len() as i64,
+                items: plan.deletable_items.len() as i64,
+                attachments: plan.deletable_attachments.len() as i64,
+                total: (plan.deletable_notes.len()
+                    + plan.deletable_items.len()
+                    + plan.deletable_attachments.len()) as i64,
+                protected_notes: plan.protected_notes,
+                protected_items: plan.protected_items,
+                protected_attachments: plan.protected_attachments,
+                confirmation_digest: plan.confirmation_digest,
+            })
+        })
+    }
+
+    pub fn purge_trash(&self, operation_id: &str, purge_all: bool) -> Result<PurgeReport> {
+        self.purge_trash_with_digest(operation_id, purge_all, None)
+    }
+
+    /// 永久清理普通回收站：
+    /// - 仅清理满足条件的回收站记录，绝不删除已恢复的有效待办或未到期的其他记录；
+    /// - 若传入 `expected_digest`（手动 UI 确认），在写事务内重新计算并严格比对，集合或版本变化即整批拒绝。
+    pub fn purge_trash_with_digest(
+        &self,
+        operation_id: &str,
+        purge_all: bool,
+        expected_digest: Option<&str>,
+    ) -> Result<PurgeReport> {
+        let retention_days = self
+            .get_setting_json("data.trash_retention_days")?
+            .and_then(|v| v.as_i64())
+            .unwrap_or(30);
+        let cutoff = now_ms() - retention_days * 24 * 60 * 60 * 1000;
+        let expected_digest = expected_digest.map(str::to_string);
+        let expected_digest_ref = expected_digest.as_deref();
         let mut removed_paths: Vec<String> = Vec::new();
         let mut report = self.execute_idempotent(operation_id, "user", |tx, _op, _batch| {
-            let condition = if purge_all {
-                "deleted_at IS NOT NULL".to_string()
-            } else {
-                format!("deleted_at IS NOT NULL AND deleted_at <= {cutoff}")
-            };
-
-            let note_ids: Vec<String> = {
-                let sql = format!("SELECT id FROM notes WHERE {condition}");
-                let mut stmt = tx.prepare(&sql)?;
-                let rows = stmt.query_map([], |row| row.get(0))?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            let mut item_ids: Vec<String> = {
-                let sql = format!("SELECT id FROM items WHERE {condition}");
-                let mut stmt = tx.prepare(&sql)?;
-                let rows = stmt.query_map([], |row| row.get(0))?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            let mut attachment_rows: Vec<(String, String, Option<String>)> = {
-                let sql = format!(
-                    "SELECT id,rel_path,annotated_rel_path FROM attachments WHERE {condition}"
-                );
-                let mut stmt = tx.prepare(&sql)?;
-                let rows =
-                    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
-
-            for note_id in &note_ids {
-                let extra_items: Vec<String> = {
-                    let mut stmt = tx.prepare("SELECT id FROM items WHERE note_id=?1")?;
-                    let rows = stmt.query_map(params![note_id], |row| row.get(0))?;
-                    rows.collect::<rusqlite::Result<Vec<_>>>()?
-                };
-                for id in extra_items {
-                    if !item_ids.contains(&id) {
-                        item_ids.push(id);
-                    }
-                }
-                let extra_attachments: Vec<(String, String, Option<String>)> = {
-                    let mut stmt = tx.prepare(
-                        "SELECT id,rel_path,annotated_rel_path FROM attachments WHERE note_id=?1",
-                    )?;
-                    let rows = stmt.query_map(params![note_id], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                    })?;
-                    rows.collect::<rusqlite::Result<Vec<_>>>()?
-                };
-                for (id, rel_path, annotated_rel_path) in extra_attachments {
-                    if !attachment_rows.iter().any(|(existing, _, _)| existing == &id) {
-                        attachment_rows.push((id, rel_path, annotated_rel_path));
-                    }
+            let plan = compute_trash_purge_plan(tx, purge_all, cutoff)?;
+            if let Some(expected) = expected_digest_ref {
+                if expected != plan.confirmation_digest {
+                    return Err(ApiError::new(
+                        "TRASH_CHANGED",
+                        "回收站内容已变化，请刷新确认范围后再操作。",
+                    ));
                 }
             }
 
-            for (attachment_id, rel_path, annotated_rel_path) in &attachment_rows {
-                tx.execute("DELETE FROM attachments WHERE id=?1", params![attachment_id])?;
-                delete_search_doc(tx, "attachment", attachment_id)?;
+            let ts = now_ms();
+            let mut events: Vec<DomainEvent> = Vec::new();
+
+            // 保护旧库中已恢复但仍指向待删父便签的有效待办，以及未到期保留在回收站的关联待办：
+            // 仅解除失效的 note_id，保留待办本体与全部限制字段。
+            for item_id in &plan.detach_active_items {
                 tx.execute(
-                    "DELETE FROM jobs WHERE scope_json LIKE ?1",
-                    params![format!("%\"{attachment_id}\"%")],
+                    "UPDATE items SET note_id=NULL, version=version+1, updated_at=?1 WHERE id=?2 AND deleted_at IS NULL",
+                    params![ts, item_id],
                 )?;
-                removed_paths.push(rel_path.clone());
-                if let Some(annotated) = annotated_rel_path {
-                    removed_paths.push(annotated.clone());
+                if let Some(item) = fetch_item(tx, item_id)? {
+                    sync_item_doc(tx, &item)?;
+                    events.push(DomainEvent::new(DomainEventName::Item, item_id, item.version));
                 }
             }
-            for item_id in &item_ids {
-                tx.execute("DELETE FROM items WHERE id=?1", params![item_id])?;
-                delete_search_doc(tx, "item", item_id)?;
+            for item_id in &plan.detach_trashed_items {
                 tx.execute(
-                    "UPDATE proposals SET status='invalidated'
-                     WHERE status='pending' AND target_kind='item' AND target_id=?1",
+                    "UPDATE items SET note_id=NULL WHERE id=?1 AND deleted_at IS NOT NULL",
                     params![item_id],
                 )?;
             }
-            for note_id in &note_ids {
-                tx.execute("DELETE FROM notes WHERE id=?1", params![note_id])?;
-                delete_search_doc(tx, "note", note_id)?;
+
+            for att in &plan.deletable_attachments {
+                tx.execute("DELETE FROM attachments WHERE id=?1", params![att.id])?;
+                delete_search_doc(tx, "attachment", &att.id)?;
+                tx.execute(
+                    "DELETE FROM jobs WHERE scope_json LIKE ?1",
+                    params![format!("%\"{}\"", att.id)],
+                )?;
+                removed_paths.push(att.rel_path.clone());
+                if let Some(annotated) = &att.annotated_rel_path {
+                    removed_paths.push(annotated.clone());
+                }
+            }
+            for item in &plan.deletable_items {
+                tx.execute("DELETE FROM items WHERE id=?1", params![item.id])?;
+                delete_search_doc(tx, "item", &item.id)?;
+                tx.execute(
+                    "UPDATE proposals SET status='invalidated'
+                     WHERE status='pending' AND target_kind='item' AND target_id=?1",
+                    params![item.id],
+                )?;
+            }
+            for note in &plan.deletable_notes {
+                tx.execute("DELETE FROM notes WHERE id=?1", params![note.id])?;
+                delete_search_doc(tx, "note", &note.id)?;
                 tx.execute(
                     "UPDATE proposals SET status='invalidated'
                      WHERE status='pending' AND target_kind='note' AND target_id=?1",
-                    params![note_id],
+                    params![note.id],
                 )?;
             }
             // 清掉仍指向已删除目标的 pending 提案
@@ -2679,14 +3434,25 @@ impl Database {
                 [],
             )?;
 
+            if !plan.deletable_notes.is_empty()
+                || !plan.deletable_items.is_empty()
+                || !plan.deletable_attachments.is_empty()
+            {
+                events.push(DomainEvent::new(DomainEventName::Policy, "trash-purge", ts));
+            }
+
             Ok((
                 PurgeReport {
-                    notes: note_ids.len() as i64,
-                    items: item_ids.len() as i64,
-                    attachments: attachment_rows.len() as i64,
+                    notes: plan.deletable_notes.len() as i64,
+                    items: plan.deletable_items.len() as i64,
+                    attachments: plan.deletable_attachments.len() as i64,
                     files_removed: 0,
+                    protected_notes: plan.protected_notes,
+                    protected_items: plan.protected_items,
+                    protected_attachments: plan.protected_attachments,
+                    files_pending_cleanup: 0,
                 },
-                Vec::new(),
+                events,
             ))
         })?;
 
@@ -2694,8 +3460,184 @@ impl Database {
         for rel_path in &removed_paths {
             let absolute = root.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
             if absolute.starts_with(&root) && absolute.is_file() {
-                if std::fs::remove_file(&absolute).is_ok() {
-                    report.files_removed += 1;
+                match std::fs::remove_file(&absolute) {
+                    Ok(()) => report.files_removed += 1,
+                    Err(_) => report.files_pending_cleanup += 1,
+                }
+            }
+        }
+        report.files_removed += self.cleanup_orphan_files()?;
+        Ok(report)
+    }
+
+    /// 单条彻底删除回收站记录：校验 `deleted_at` 防旧请求误删已恢复或重新删除的条目；
+    /// 删除便签时自动保护并解绑已独立恢复的有效待办，有有效附件时拒绝删除。
+    pub fn purge_trash_entry(
+        &self,
+        operation_id: &str,
+        target_kind: &str,
+        target_id: &str,
+        expected_deleted_at: i64,
+    ) -> Result<PurgeReport> {
+        if !matches!(target_kind, "note" | "item" | "attachment") {
+            return Err(ApiError::validation(format!(
+                "不支持彻底删除的类型：{target_kind}"
+            )));
+        }
+        let target_kind = target_kind.to_string();
+        let target_id = target_id.to_string();
+        let mut removed_paths: Vec<String> = Vec::new();
+        let mut report = self.execute_idempotent(operation_id, "user", |tx, _op, _batch| {
+            let ts = now_ms();
+            let mut notes = 0i64;
+            let mut items = 0i64;
+            let mut attachments = 0i64;
+            let mut protected_items = 0i64;
+            match target_kind.as_str() {
+                "note" => {
+                    let note = fetch_note(tx, &target_id)?.ok_or_else(|| {
+                        ApiError::new("TRASH_CHANGED", "该便签已不在回收站中，请刷新后重试")
+                    })?;
+                    if note.deleted_at != Some(expected_deleted_at) {
+                        return Err(ApiError::new(
+                            "TRASH_CHANGED",
+                            "该便签状态已变化，请刷新后重试",
+                        ));
+                    }
+                    let active_atts: i64 = tx.query_row(
+                        "SELECT COUNT(*) FROM attachments WHERE note_id=?1 AND deleted_at IS NULL",
+                        params![target_id],
+                        |r| r.get(0),
+                    )?;
+                    if active_atts > 0 {
+                        return Err(ApiError::validation(
+                            "该便签仍有关联的有效附件，请先处理附件后再彻底删除",
+                        ));
+                    }
+                    // 保护并解绑已恢复的有效待办（绝不连带删除）。
+                    let active_items: Vec<String> = {
+                        let mut stmt = tx.prepare(
+                            "SELECT id FROM items WHERE note_id=?1 AND deleted_at IS NULL",
+                        )?;
+                        let rows = stmt.query_map(params![target_id], |r| r.get(0))?;
+                        rows.collect::<rusqlite::Result<Vec<_>>>()?
+                    };
+                    for item_id in &active_items {
+                        tx.execute(
+                            "UPDATE items SET note_id=NULL, version=version+1, updated_at=?1 WHERE id=?2",
+                            params![ts, item_id],
+                        )?;
+                        protected_items += 1;
+                    }
+                    // 清理随该便签在回收站中的子附件
+                    let trashed_atts: Vec<(String, String, Option<String>)> = {
+                        let mut stmt = tx.prepare(
+                            "SELECT id, rel_path, annotated_rel_path FROM attachments WHERE note_id=?1 AND deleted_at IS NOT NULL",
+                        )?;
+                        let rows = stmt.query_map(params![target_id], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                        })?;
+                        rows.collect::<rusqlite::Result<Vec<_>>>()?
+                    };
+                    for (att_id, rel_path, annotated) in trashed_atts {
+                        tx.execute("DELETE FROM attachments WHERE id=?1", params![att_id])?;
+                        delete_search_doc(tx, "attachment", &att_id)?;
+                        tx.execute(
+                            "DELETE FROM jobs WHERE scope_json LIKE ?1",
+                            params![format!("%\"{}\"", att_id)],
+                        )?;
+                        removed_paths.push(rel_path);
+                        if let Some(a) = annotated {
+                            removed_paths.push(a);
+                        }
+                        attachments += 1;
+                    }
+                    // 清理随该便签一起在回收站中的子待办
+                    let trashed_items: Vec<String> = {
+                        let mut stmt = tx.prepare(
+                            "SELECT id FROM items WHERE note_id=?1 AND deleted_at IS NOT NULL",
+                        )?;
+                        let rows = stmt.query_map(params![target_id], |r| r.get(0))?;
+                        rows.collect::<rusqlite::Result<Vec<_>>>()?
+                    };
+                    for item_id in trashed_items {
+                        tx.execute("DELETE FROM items WHERE id=?1", params![item_id])?;
+                        delete_search_doc(tx, "item", &item_id)?;
+                        items += 1;
+                    }
+                    tx.execute("DELETE FROM notes WHERE id=?1", params![target_id])?;
+                    delete_search_doc(tx, "note", &target_id)?;
+                    tx.execute(
+                        "UPDATE proposals SET status='invalidated' WHERE status='pending' AND target_kind='note' AND target_id=?1",
+                        params![target_id],
+                    )?;
+                    notes = 1;
+                }
+                "item" => {
+                    let item = fetch_item(tx, &target_id)?.ok_or_else(|| {
+                        ApiError::new("TRASH_CHANGED", "该待办已不在回收站中，请刷新后重试")
+                    })?;
+                    if item.deleted_at != Some(expected_deleted_at) {
+                        return Err(ApiError::new(
+                            "TRASH_CHANGED",
+                            "该待办状态已变化，请刷新后重试",
+                        ));
+                    }
+                    tx.execute("DELETE FROM items WHERE id=?1", params![target_id])?;
+                    delete_search_doc(tx, "item", &target_id)?;
+                    tx.execute(
+                        "UPDATE proposals SET status='invalidated' WHERE status='pending' AND target_kind='item' AND target_id=?1",
+                        params![target_id],
+                    )?;
+                    items = 1;
+                }
+                "attachment" => {
+                    let att = fetch_attachment(tx, &target_id)?.ok_or_else(|| {
+                        ApiError::new("TRASH_CHANGED", "该附件已不在回收站中，请刷新后重试")
+                    })?;
+                    if att.deleted_at != Some(expected_deleted_at) {
+                        return Err(ApiError::new(
+                            "TRASH_CHANGED",
+                            "该附件状态已变化，请刷新后重试",
+                        ));
+                    }
+                    tx.execute("DELETE FROM attachments WHERE id=?1", params![target_id])?;
+                    delete_search_doc(tx, "attachment", &target_id)?;
+                    tx.execute(
+                        "DELETE FROM jobs WHERE scope_json LIKE ?1",
+                        params![format!("%\"{}\"", target_id)],
+                    )?;
+                    removed_paths.push(att.rel_path);
+                    if let Some(a) = att.annotated_rel_path {
+                        removed_paths.push(a);
+                    }
+                    attachments = 1;
+                }
+                _ => unreachable!(),
+            }
+            let events = vec![DomainEvent::new(DomainEventName::Policy, "trash-purge-entry", ts)];
+            Ok((
+                PurgeReport {
+                    notes,
+                    items,
+                    attachments,
+                    files_removed: 0,
+                    protected_notes: 0,
+                    protected_items,
+                    protected_attachments: 0,
+                    files_pending_cleanup: 0,
+                },
+                events,
+            ))
+        })?;
+
+        let root = self.data_dir.join("attachments");
+        for rel_path in &removed_paths {
+            let absolute = root.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+            if absolute.starts_with(&root) && absolute.is_file() {
+                match std::fs::remove_file(&absolute) {
+                    Ok(()) => report.files_removed += 1,
+                    Err(_) => report.files_pending_cleanup += 1,
                 }
             }
         }
@@ -2763,7 +3705,9 @@ impl Database {
             }
             {
                 let mut stmt = conn.prepare(
-                    "SELECT delta_json FROM history WHERE target_kind = 'attachment'",
+                    "SELECT h.delta_json FROM history h
+                     INNER JOIN attachments a ON a.id = h.target_id
+                     WHERE h.target_kind = 'attachment'",
                 )?;
                 let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
                 for row in rows {
@@ -2871,4 +3815,169 @@ impl Database {
     pub fn database_path(&self) -> &Path {
         &self.path
     }
+}
+
+struct TrashRecordCandidate {
+    id: String,
+    version: i64,
+    deleted_at: i64,
+}
+
+struct TrashAttachmentCandidate {
+    id: String,
+    rel_path: String,
+    annotated_rel_path: Option<String>,
+    version: i64,
+    deleted_at: i64,
+}
+
+struct TrashPurgePlan {
+    deletable_notes: Vec<TrashRecordCandidate>,
+    deletable_items: Vec<TrashRecordCandidate>,
+    deletable_attachments: Vec<TrashAttachmentCandidate>,
+    detach_active_items: Vec<String>,
+    detach_trashed_items: Vec<String>,
+    protected_notes: i64,
+    protected_items: i64,
+    protected_attachments: i64,
+    confirmation_digest: String,
+}
+
+/// 统一计算普通回收站永久清理候选集合与一致性摘要（供预览与写事务内复核共用）。
+/// - 绝不把 `deleted_at IS NULL` 的有效待办或附件纳入删除；
+/// - 父便签下存在未到期或仍有效的附件时，保护该父便签及受影响附件（避免违反附件外键约束）；
+/// - 父便签下存在已恢复的有效待办或未到期的其他待办时，记录为待解绑保护项而非连带删除。
+fn compute_trash_purge_plan(
+    conn: &Connection,
+    purge_all: bool,
+    cutoff: i64,
+) -> Result<TrashPurgePlan> {
+    let raw_notes: Vec<TrashRecordCandidate> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, version, deleted_at FROM notes
+             WHERE deleted_at IS NOT NULL AND (?1 = 1 OR deleted_at <= ?2)
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![bool_int(purge_all), cutoff], |row| {
+            Ok(TrashRecordCandidate {
+                id: row.get(0)?,
+                version: row.get(1)?,
+                deleted_at: row.get(2)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let deletable_items: Vec<TrashRecordCandidate> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, version, deleted_at FROM items
+             WHERE deleted_at IS NOT NULL AND (?1 = 1 OR deleted_at <= ?2)
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![bool_int(purge_all), cutoff], |row| {
+            Ok(TrashRecordCandidate {
+                id: row.get(0)?,
+                version: row.get(1)?,
+                deleted_at: row.get(2)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let deletable_attachments: Vec<TrashAttachmentCandidate> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, rel_path, annotated_rel_path, version, deleted_at FROM attachments
+             WHERE deleted_at IS NOT NULL AND (?1 = 1 OR deleted_at <= ?2)
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![bool_int(purge_all), cutoff], |row| {
+            Ok(TrashAttachmentCandidate {
+                id: row.get(0)?,
+                rel_path: row.get(1)?,
+                annotated_rel_path: row.get(2)?,
+                version: row.get(3)?,
+                deleted_at: row.get(4)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let deletable_att_ids: HashSet<String> = deletable_attachments
+        .iter()
+        .map(|att| att.id.clone())
+        .collect();
+    let deletable_item_ids: HashSet<String> = deletable_items
+        .iter()
+        .map(|item| item.id.clone())
+        .collect();
+
+    let mut deletable_notes: Vec<TrashRecordCandidate> = Vec::with_capacity(raw_notes.len());
+    let mut detach_active_items: Vec<String> = Vec::new();
+    let mut detach_trashed_items: Vec<String> = Vec::new();
+    let mut protected_notes = 0i64;
+    let mut protected_items = 0i64;
+    let mut protected_attachments = 0i64;
+
+    for note in raw_notes {
+        let mut stmt = conn.prepare("SELECT id FROM attachments WHERE note_id=?1 ORDER BY id ASC")?;
+        let att_ids: Vec<String> = stmt
+            .query_map(params![note.id], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let blocking_atts = att_ids
+            .iter()
+            .filter(|id| !deletable_att_ids.contains(*id))
+            .count() as i64;
+        if blocking_atts > 0 {
+            protected_notes += 1;
+            protected_attachments += blocking_atts;
+            continue;
+        }
+
+        let mut item_stmt = conn
+            .prepare("SELECT id, deleted_at FROM items WHERE note_id=?1 ORDER BY id ASC")?;
+        let child_items: Vec<(String, Option<i64>)> = item_stmt
+            .query_map(params![note.id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (item_id, deleted_at) in child_items {
+            if !deletable_item_ids.contains(&item_id) {
+                protected_items += 1;
+                if deleted_at.is_none() {
+                    detach_active_items.push(item_id);
+                } else {
+                    detach_trashed_items.push(item_id);
+                }
+            }
+        }
+        deletable_notes.push(note);
+    }
+
+    let mut digest_input = format!("v1|purge_all={purge_all}\n");
+    for n in &deletable_notes {
+        digest_input.push_str(&format!("note:{}:{}:{}\n", n.id, n.version, n.deleted_at));
+    }
+    for i in &deletable_items {
+        digest_input.push_str(&format!("item:{}:{}:{}\n", i.id, i.version, i.deleted_at));
+    }
+    for a in &deletable_attachments {
+        digest_input.push_str(&format!(
+            "attachment:{}:{}:{}\n",
+            a.id, a.version, a.deleted_at
+        ));
+    }
+    digest_input.push_str(&format!(
+        "protected:{protected_notes}:{protected_items}:{protected_attachments}\n"
+    ));
+    let confirmation_digest = sha256_hex(digest_input.as_bytes());
+
+    Ok(TrashPurgePlan {
+        deletable_notes,
+        deletable_items,
+        deletable_attachments,
+        detach_active_items,
+        detach_trashed_items,
+        protected_notes,
+        protected_items,
+        protected_attachments,
+        confirmation_digest,
+    })
 }

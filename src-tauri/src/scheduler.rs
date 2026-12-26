@@ -268,14 +268,97 @@ fn revalidate_events_tx(tx: &rusqlite::Transaction<'_>, now_ms: i64) -> Result<V
     Ok(invalidated)
 }
 
+/// v0.3.0 §4.5.3：到期扫描与展示前，将未完成且已跨入下一原定期次的重复待办
+/// 一步推进到最近已到的一期，并标记 `previous_missed = 1`，不累积副本、不补造完成历史。
+pub(crate) fn advance_overdue_recurring_items_tx(
+    tx: &rusqlite::Transaction<'_>,
+    now_ms: i64,
+) -> Result<Vec<DomainEvent>> {
+    let items: Vec<Item> = {
+        let sql = format!(
+            "SELECT {ITEM_COLS} FROM items
+             WHERE deleted_at IS NULL AND status='open' AND repeat_rule IS NOT NULL
+             ORDER BY id"
+        );
+        let mut stmt = tx.prepare(&sql)?;
+        let rows = stmt.query_map([], item_from_row)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut events = Vec::new();
+    for item in items {
+        let Some(rule) = item.repeat_rule.as_ref() else {
+            continue;
+        };
+        let current_occ_ms = item
+            .occurrence_key
+            .as_deref()
+            .and_then(|k| crate::schedule::repeat::scheduled_ms_from_occurrence_key(k, &rule.tz))
+            .or(item.remind_at);
+        let Some(current_occ_ms) = current_occ_ms else {
+            continue;
+        };
+        let Some(target) =
+            crate::schedule::repeat::latest_due_occurrence(rule, current_occ_ms, now_ms)?
+        else {
+            continue;
+        };
+        if item.occurrence_key.as_deref() == Some(target.occurrence_key.as_str()) {
+            continue;
+        }
+        // 检查目标 occurrence_key 是否已被同系列另一行占用（例如手工删除过该期）
+        if let Some(sid) = item.series_id.as_deref() {
+            let occupied: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE series_id=?1 AND occurrence_key=?2 AND id!=?3)",
+                params![sid, target.occurrence_key, item.id],
+                |r| r.get(0),
+            )?;
+            if occupied {
+                continue;
+            }
+        }
+        let (plan_day, due_day, due_at) =
+            crate::schedule::repeat::derive_occurrence_dates(rule, &target)?;
+        let next_version = item.version.saturating_add(1);
+        tx.execute(
+            "UPDATE items
+             SET occurrence_key=?1, remind_at=?2, remind_offset_min=NULL,
+                 plan_day=?3, due_day=?4, due_at=?5, previous_missed=1,
+                 version=?6, updated_at=?7
+             WHERE id=?8",
+            params![
+                target.occurrence_key,
+                target.remind_at,
+                plan_day,
+                due_day,
+                due_at,
+                next_version,
+                now_ms,
+                item.id
+            ],
+        )?;
+        resolve_events_for_item_tx(tx, &item.id, "invalidated")?;
+        if let Some(updated) = fetch_item(tx, &item.id)? {
+            sync_item_doc(tx, &updated)?;
+            events.push(DomainEvent::new(
+                DomainEventName::Item,
+                &updated.id,
+                updated.version,
+            ));
+        }
+    }
+    Ok(events)
+}
+
 /// 扫描未删除、未完成且 `remind_at <= now_ms` 的 `items`，把到期事项写入持久化待展示队列。
 ///
+/// - 扫描前先推进已跨期的未完成重复待办；
 /// - 以「事项 ID + 本次提醒时间」去重（重启后仍生效）；
 /// - 不标记为已展示：只有提醒窗渲染并回执后才转为 displayed；
 /// - 不检查助手静默时段：用户设定的提醒在 21:00–08:30 照常触发；
 /// - 返回本次新进入待展示队列的到期提醒（兼容旧调用方）。
 pub fn check_due_reminders(db: &Database, now_ms: i64) -> Result<Vec<DueReminder>> {
-    let (reminders, invalidated, queued_keys) = db.with_tx(|tx| {
+    let (reminders, invalidated, queued_keys, advanced_events) = db.with_tx(|tx| {
+        let advanced_events = advance_overdue_recurring_items_tx(tx, now_ms)?;
         let invalidated = revalidate_events_tx(tx, now_ms)?;
         let due_items: Vec<Item> = {
             let sql = format!(
@@ -317,8 +400,11 @@ pub fn check_due_reminders(db: &Database, now_ms: i64) -> Result<Vec<DueReminder
                 missed: overdue_ms > MISSED_THRESHOLD_MS,
             });
         }
-        Ok((reminders, invalidated, queued))
+        Ok((reminders, invalidated, queued, advanced_events))
     })?;
+    if !advanced_events.is_empty() {
+        db.emit_all(advanced_events);
+    }
     for (key, due_ms) in queued_keys {
         record_reminder_diagnostic(db, "scan", &key, due_ms, "pending", None);
     }
@@ -329,7 +415,8 @@ pub fn check_due_reminders(db: &Database, now_ms: i64) -> Result<Vec<DueReminder
 }
 
 fn views_for_state(db: &Database, state: &str, now_ms: i64) -> Result<Vec<ReminderView>> {
-    db.with_tx(|tx| {
+    let (views, advanced_events) = db.with_tx(|tx| {
+        let advanced_events = advance_overdue_recurring_items_tx(tx, now_ms)?;
         revalidate_events_tx(tx, now_ms)?;
         let rows: Vec<(String, String, i64, i64, Option<i64>)> = {
             let mut stmt = tx.prepare(
@@ -359,8 +446,12 @@ fn views_for_state(db: &Database, state: &str, now_ms: i64) -> Result<Vec<Remind
                 now_ms,
             ));
         }
-        Ok(views)
-    })
+        Ok((views, advanced_events))
+    })?;
+    if !advanced_events.is_empty() {
+        db.emit_all(advanced_events);
+    }
+    Ok(views)
 }
 
 /// 当前待展示（尚未回执）的提醒，按到期时间排序。

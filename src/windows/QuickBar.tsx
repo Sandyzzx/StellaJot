@@ -30,6 +30,7 @@ import {
   type ParseResult,
   type ParsedCandidate,
   type RelatedRecord,
+  type RepeatRule,
   type SaveDraftInput,
 } from "../ipc/types";
 import {
@@ -42,6 +43,7 @@ import {
   undoOperation,
 } from "../lib/errors";
 import { formatTime, localDateTimeMs, msToIsoDate, relativeDayLabel, todayIso, weekdayLabel } from "../lib/format";
+import { formatRepeatSummary, syncRepeatRuleTime } from "../lib/repeat";
 import {
   QUICK_REMINDER_PRESETS,
   formatReminderLabel,
@@ -52,11 +54,16 @@ import {
 } from "../lib/reminders";
 import {
   BODY_KEY_HINT,
-  insertNewlineAtSelection,
   isCtrlNewlineKey,
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
 } from "../lib/editorKeys";
+import {
+  autoConvertChecklistShorthand,
+  insertSmartNewline,
+  parseChecklistLine,
+  toggleSelectionChecklist,
+} from "../lib/checklist";
 import { NONE_COLOR, defaultColorConfig, type ColorConfig } from "../lib/colors";
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { clearEmergencyDraft, loadEmergencyDraft, saveEmergencyDraft } from "../lib/emergencyDraft";
@@ -89,6 +96,9 @@ export interface QuickBarProps {
   onOpenRelated?: (record: RelatedRecord) => void;
   /** 嵌入主面板时点击锁按钮，交由外层打开独立的私密新建界面（保留普通草稿不动）。 */
   onOpenPrivateCompose?: (hasDraft: boolean) => void;
+  /** 从主面板「草稿」页点击「继续编辑」时直接传入待恢复草稿，避免跨窗/挂载竞态并自动聚焦。 */
+  restoreRequest?: { ownerKey: string; draft?: Draft; token: number } | null;
+  onRestoreHandled?: (token: number) => void;
 }
 
 interface DraftAttachmentView {
@@ -226,6 +236,8 @@ export function QuickBar({
   inputHintEnabled = false,
   onOpenRelated,
   onOpenPrivateCompose,
+  restoreRequest = null,
+  onRestoreHandled,
 }: QuickBarProps) {
   const colors = colorConfig ?? defaultColorConfig();
   const initialDay = defaultDay === null ? "" : defaultDay ?? todayIso();
@@ -239,8 +251,10 @@ export function QuickBar({
   const [todoRemind, setTodoRemind] = useState(false);
   const [todoRemindAt, setTodoRemindAt] = useState<number | null>(null);
   const [todoRemindOffsetMin, setTodoRemindOffsetMin] = useState<number | null>(null);
+  const [todoRepeatRule, setTodoRepeatRule] = useState<RepeatRule | null>(null);
   const [color, setColor] = useState(NONE_COLOR);
   const [dateOpen, setDateOpen] = useState(false);
+  const [shotMenuOpen, setShotMenuOpen] = useState(false);
   const [todoCustomOpen, setTodoCustomOpen] = useState(false);
   const [quickLateConfirm, setQuickLateConfirm] = useState<QuickLateConfirm | null>(null);
   const [timeBoundary, setTimeBoundary] = useState<TimeBoundary | null>(null);
@@ -269,6 +283,8 @@ export function QuickBar({
   const { toast, show, dismiss } = useToast(4000);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const shotCaretRef = useRef<HTMLButtonElement | null>(null);
+  const shotSplitRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<ComposerAttachmentsHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const screenRef = useRef<HTMLDivElement | null>(null);
@@ -284,6 +300,7 @@ export function QuickBar({
   const todoRemindAtRef = useRef(todoRemindAt);
   const immediateReminderRef = useRef<number | null>(null);
   const todoRemindOffsetMinRef = useRef(todoRemindOffsetMin);
+  const todoRepeatRuleRef = useRef(todoRepeatRule);
   const colorRef = useRef(color);
   const draftOwnerRef = useRef(draftOwner);
   const lastCursorRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
@@ -306,6 +323,7 @@ export function QuickBar({
   useEffect(() => {
     if (!suspended) return;
     setDateOpen(false);
+    setShotMenuOpen(false);
     setTodoCustomOpen(false);
     setQuickLateConfirm(null);
     setTimeBoundary(null);
@@ -869,6 +887,8 @@ export function QuickBar({
       todoRemindAtRef.current = null;
       setTodoRemindOffsetMin(null);
       todoRemindOffsetMinRef.current = null;
+      setTodoRepeatRule(null);
+      todoRepeatRuleRef.current = null;
       setDateOpen(false);
       setTodoCustomOpen(false);
       setQuickLateConfirm(null);
@@ -957,30 +977,69 @@ export function QuickBar({
     [applyDraft, applyEmergencySnapshot, clearTimers, resetComposerState],
   );
 
+  const handledRestoreTokenRef = useRef<number | null>(null);
+
+  const focusRestoredTextarea = useCallback(
+    (bodyLength: number) => {
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        try {
+          el.setSelectionRange(bodyLength, bodyLength);
+        } catch {
+          // ignore
+        }
+        el.style.height = "auto";
+        el.style.height = `${Math.min(embeddedRef.current ? 144 : 240, Math.max(36, el.scrollHeight || 48))}px`;
+        try {
+          el.scrollIntoView({ block: "nearest" });
+        } catch {
+          // ignore jsdom
+        }
+      });
+    },
+    [],
+  );
+
   // 启动时恢复草稿、附件与指令状态（重新检查模式）
   useEffect(() => {
     let alive = true;
     void (async () => {
       try {
         let loadOwner = draftOwnerRef.current;
-        try {
-          const requested = window.localStorage?.getItem("stellajot:loadDraftOwner");
-          if (requested) {
-            window.localStorage.removeItem("stellajot:loadDraftOwner");
-            loadOwner = requested;
+        let explicitRestore = false;
+        let fallbackDraft: Draft | null = null;
+        if (restoreRequest && handledRestoreTokenRef.current !== restoreRequest.token) {
+          handledRestoreTokenRef.current = restoreRequest.token;
+          loadOwner = restoreRequest.ownerKey;
+          fallbackDraft = restoreRequest.draft ?? null;
+          explicitRestore = true;
+          onRestoreHandled?.(restoreRequest.token);
+        } else {
+          try {
+            const requested = window.localStorage?.getItem("stellajot:loadDraftOwner");
+            if (requested) {
+              window.localStorage.removeItem("stellajot:loadDraftOwner");
+              loadOwner = requested;
+              explicitRestore = true;
+            }
+          } catch {
+            // localStorage 不可用时按默认入口键恢复
           }
-        } catch {
-          // localStorage 不可用时按默认入口键恢复
         }
-        const existing = await api.getDraft(loadOwner);
+        const existing = (await api.getDraft(loadOwner).catch(() => null)) ?? fallbackDraft;
         if (!alive) return;
         if (existing) {
-          if (!userInteractedRef.current) {
+          if (!userInteractedRef.current || explicitRestore) {
             if (loadOwner !== draftOwnerRef.current) {
               draftOwnerRef.current = loadOwner;
               setOwnerOverride(loadOwner);
             }
             applyDraft(existing);
+            if (explicitRestore) {
+              focusRestoredTextarea(existing.body.length);
+            }
           }
         } else if (!userInteractedRef.current) {
           if (applyEmergencySnapshot(loadOwner)) {
@@ -1005,6 +1064,29 @@ export function QuickBar({
     // 只在挂载时恢复一次；切日通过 switchDay 显式刷盘并加载新日期草稿。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 已挂载态收到外层新的恢复请求（例如主面板从草稿页点击「继续编辑」）
+  useEffect(() => {
+    if (!restoreRequest || handledRestoreTokenRef.current === restoreRequest.token) return;
+    handledRestoreTokenRef.current = restoreRequest.token;
+    onRestoreHandled?.(restoreRequest.token);
+    let alive = true;
+    void (async () => {
+      const ok = await loadOwnerDraft(restoreRequest.ownerKey);
+      if (!alive) return;
+      if (ok) {
+        focusRestoredTextarea(textRef.current.length);
+      } else if (restoreRequest.draft) {
+        draftOwnerRef.current = restoreRequest.ownerKey;
+        setOwnerOverride(restoreRequest.ownerKey);
+        applyDraft(restoreRequest.draft);
+        focusRestoredTextarea(restoreRequest.draft.body.length);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [applyDraft, focusRestoredTextarea, loadOwnerDraft, restoreRequest]);
 
   // 快捷浮窗已挂载但隐藏时，重新显示/聚焦后从 localStorage 取出待恢复草稿键。
   useEffect(() => {
@@ -1471,12 +1553,34 @@ export function QuickBar({
     if (item.dataUrl) void uploadDataUrl(item.dataUrl, item.name, item.key);
   }, [uploadDataUrl]);
 
+  useEffect(() => {
+    if (!shotMenuOpen) return undefined;
+    const onPointerDown = (event: MouseEvent) => {
+      if (shotSplitRef.current && !shotSplitRef.current.contains(event.target as Node)) {
+        setShotMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    return () => window.removeEventListener("mousedown", onPointerDown);
+  }, [shotMenuOpen]);
+
   const removeLocalAttachment = useCallback((item: DraftAttachmentView) => {
     setAttachments((previous) => previous.filter((entry) => entry.key !== item.key));
   }, []);
 
+  const restoreLocalAttachment = useCallback((item: DraftAttachmentView, index: number) => {
+    setAttachments((previous) => {
+      if (previous.some((entry) => entry.key === item.key)) return previous;
+      const next = [...previous];
+      const clamped = Math.max(0, Math.min(index, next.length));
+      next.splice(clamped, 0, item);
+      return next;
+    });
+  }, []);
+
   const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
-    const value = event.target.value;
+    const rawValue = event.target.value;
+    const rawCaret = event.target.selectionStart ?? rawValue.length;
     const native = event.nativeEvent as InputEvent;
     userInteractedRef.current = true;
     setRecovered(false);
@@ -1485,6 +1589,12 @@ export function QuickBar({
     // 新输入开始时让位：清除「已保存 撤销」/插入撤销反馈，避免覆盖/粘住用户正在写的字。
     dismissTransientFeedback();
     const composing = composingRef.current || Boolean(native?.isComposing);
+    const shorthand =
+      !composing && !todoRef.current
+        ? autoConvertChecklistShorthand(textRef.current, rawValue, rawCaret)
+        : null;
+    const value = shorthand ? shorthand.nextValue : rawValue;
+    const nextCaret = shorthand ? shorthand.caret : rawCaret;
     if (!composing) lastCheckedValueRef.current = value;
     if (hintsDismissedFor !== null && value.trim() !== hintsDismissedFor) {
       setHintsDismissedFor(null);
@@ -1492,12 +1602,23 @@ export function QuickBar({
     textRef.current = value;
     setText(value);
     lastCursorRef.current = {
-      start: event.target.selectionStart ?? value.length,
-      end: event.target.selectionEnd ?? value.length,
+      start: nextCaret,
+      end: shorthand ? nextCaret : (event.target.selectionEnd ?? value.length),
     };
     const element = event.target;
-    element.style.height = "auto";
-    element.style.height = `${Math.min(embedded ? 144 : 240, element.scrollHeight || 48)}px`;
+    if (shorthand) {
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.selectionStart = nextCaret;
+        el.selectionEnd = nextCaret;
+        el.style.height = "auto";
+        el.style.height = `${Math.min(embedded ? 144 : 240, el.scrollHeight || 48)}px`;
+      });
+    } else {
+      element.style.height = "auto";
+      element.style.height = `${Math.min(embedded ? 144 : 240, element.scrollHeight || 48)}px`;
+    }
   };
 
   const handleCompositionStart = () => {
@@ -1530,6 +1651,11 @@ export function QuickBar({
   // Esc 逐层退出：先收起二级弹层（日期/提醒/确认条），无弹层时刷盘正文与 OCR 修订后隐藏浮窗。
   const handleWindowEscape = useCallback((): boolean => {
     if (suspendedRef.current) return false;
+    if (shotMenuOpen) {
+      setShotMenuOpen(false);
+      shotCaretRef.current?.focus();
+      return true;
+    }
     if (
       dateOpen ||
       todoCustomOpen ||
@@ -1559,6 +1685,7 @@ export function QuickBar({
     dateOpen,
     endComposingDefer,
     quickLateConfirm,
+    shotMenuOpen,
     timeBoundary,
     todoCustomOpen,
     vaultOpen,
@@ -1581,14 +1708,42 @@ export function QuickBar({
       return;
     }
     if (isShiftNewlineKey(event)) {
-      // Shift+Enter 一律交由浏览器默认换行。
+      const target = event.currentTarget;
+      const start = target.selectionStart ?? textRef.current.length;
+      const lineStart = textRef.current.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+      const lineEndIdx = textRef.current.indexOf("\n", start);
+      const currentLine = textRef.current.slice(
+        lineStart,
+        lineEndIdx === -1 ? textRef.current.length : lineEndIdx,
+      );
+      if (parseChecklistLine(currentLine) === null) {
+        // 普通文本行的 Shift+Enter 一律交由浏览器默认换行。
+        return;
+      }
+      event.preventDefault();
+      const { nextValue, caret } = insertSmartNewline(target, textRef.current);
+      userInteractedRef.current = true;
+      setRecovered(false);
+      dismissTransientFeedback();
+      lastCheckedValueRef.current = nextValue;
+      textRef.current = nextValue;
+      setText(nextValue);
+      lastCursorRef.current = { start: caret, end: caret };
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.selectionStart = caret;
+        el.selectionEnd = caret;
+        el.style.height = "auto";
+        el.style.height = `${Math.min(embedded ? 144 : 240, el.scrollHeight || 48)}px`;
+      });
       return;
     }
     if (isCtrlNewlineKey(event)) {
       // Ctrl+Enter 在光标处插入换行（选中时替换选区），不提交。
       event.preventDefault();
       const target = event.currentTarget;
-      const { nextValue, caret } = insertNewlineAtSelection(target, textRef.current);
+      const { nextValue, caret } = insertSmartNewline(target, textRef.current);
       userInteractedRef.current = true;
       setRecovered(false);
       dismissTransientFeedback();
@@ -1864,6 +2019,7 @@ export function QuickBar({
           dueAt: plannedReminder.dueAt,
           remindAt: plannedReminder.remindAt,
           remindOffsetMin: plannedReminder.remindOffsetMin,
+          repeatRule: plannedReminder.remindAt !== null ? todoRepeatRuleRef.current : null,
           tz: "Asia/Shanghai",
           localOnly,
           searchable: true,
@@ -1962,6 +2118,10 @@ export function QuickBar({
               plannedReminder.remindOffsetMin !== null
                 ? plannedReminder.remindOffsetMin
                 : undefined,
+            repeatRule:
+              candidate.remindAt !== null && candidate.kind !== "event"
+                ? todoRepeatRuleRef.current
+                : null,
             tz: "Asia/Shanghai",
             localOnly,
             searchable: true,
@@ -2011,6 +2171,12 @@ export function QuickBar({
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (suspendedRef.current) return;
+      if (shotMenuOpen) {
+        event.preventDefault();
+        setShotMenuOpen(false);
+        shotCaretRef.current?.focus();
+        return;
+      }
       if (!(dateOpen || todoCustomOpen || quickLateConfirm !== null || timeBoundary !== null)) {
         return;
       }
@@ -2023,7 +2189,7 @@ export function QuickBar({
     };
     window.addEventListener("keydown", onWindowKeyDown);
     return () => window.removeEventListener("keydown", onWindowKeyDown);
-  }, [dateOpen, todoCustomOpen, quickLateConfirm, timeBoundary]);
+  }, [dateOpen, todoCustomOpen, quickLateConfirm, shotMenuOpen, timeBoundary]);
 
   // 浮窗态全窗口 Esc：无论焦点在正文、OCR 校对框、附件还是工具栏都逐层退出；IME 组词期交给输入法。
   useEffect(() => {
@@ -2096,6 +2262,8 @@ export function QuickBar({
       : todoRemindAt;
   const todoReminderSummary = todoEffectiveRemindAt !== null
     ? `${relativeDayLabel(msToIsoDate(todoEffectiveRemindAt), todayRef)} ${formatReminderLabel(todoEffectiveRemindAt, todayRef)} 提醒${
+        todoRepeatRule ? ` · ↻ ${formatRepeatSummary(todoRepeatRule)}` : ""
+      }${
         todoDueAt !== null
           ? ` · ${relativeDayLabel(msToIsoDate(todoDueAt), todayRef)} ${formatTime(todoDueAt)} 截止`
           : ""
@@ -2112,6 +2280,8 @@ export function QuickBar({
     todoRemindOffsetMinRef.current = null;
     setTodoQuick(null);
     todoQuickRef.current = null;
+    setTodoRepeatRule(null);
+    todoRepeatRuleRef.current = null;
   };
 
   const applyQuickReminder = (kind: QuickReminderKind, at: number) => {
@@ -2202,6 +2372,15 @@ export function QuickBar({
         ? todoQuickRef.current : null;
       setTodoQuick(quick);
       todoQuickRef.current = quick;
+      const nextRule = next.clearRepeat
+        ? null
+        : next.repeatRule !== undefined
+          ? next.repeatRule
+          : todoRepeatRuleRef.current
+            ? syncRepeatRuleTime(todoRepeatRuleRef.current, at)
+            : null;
+      setTodoRepeatRule(nextRule);
+      todoRepeatRuleRef.current = nextRule;
     }
     setTodoCustomOpen(false);
   };
@@ -2451,49 +2630,130 @@ export function QuickBar({
               {density === "wide" ? <span className="tool-label">{todo ? "待办 ✓" : "待办"}</span> : null}
             </button>
           </Tip>
-          <div className="shot-split">
+          <div className="shot-split" ref={shotSplitRef}>
             <Tip text={density === "wide" ? null : "截图"}>
               <button
                 type="button"
                 className="tool shot-main"
                 aria-label="截图"
                 disabled={entryBusy || !hydrated}
-                onClick={() => void startScreenshot()}
+                onClick={() => {
+                  setShotMenuOpen(false);
+                  void startScreenshot();
+                }}
               >
                 <Icon name="scan" />
                 {density === "wide" ? <span className="tool-label">截图</span> : null}
               </button>
             </Tip>
-            <Tip text="选择本地图片">
+            <Tip text="更多截图方式">
               <button
+                ref={shotCaretRef}
                 type="button"
                 className="tool shot-caret"
-                aria-label="选择本地图片"
+                aria-label="更多截图方式"
+                aria-haspopup="menu"
+                aria-expanded={shotMenuOpen}
                 disabled={entryBusy || !hydrated}
-                onClick={openLocalImagePicker}
+                onClick={() => {
+                  setDateOpen(false);
+                  setTodoCustomOpen(false);
+                  setShotMenuOpen((open) => !open);
+                }}
               >
                 ▾
               </button>
             </Tip>
+            {shotMenuOpen ? (
+              <div className="shot-menu" role="menu" aria-label="截图与图片选项">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShotMenuOpen(false);
+                    void startScreenshot();
+                  }}
+                >
+                  区域截图
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShotMenuOpen(false);
+                    openLocalImagePicker();
+                  }}
+                >
+                  选择本地图片
+                </button>
+              </div>
+            ) : null}
           </div>
-          <Tip text={density === "wide" ? null : "新建私密便签"}>
-            <button
-              type="button"
-              className="tool vault-lock-btn"
-              aria-label="新建私密便签"
-              onClick={() => {
-                const hasOrdinary = Boolean(text.trim() || attachments.length > 0);
-                if (onOpenPrivateCompose) {
-                  onOpenPrivateCompose(hasOrdinary);
-                } else {
-                  setVaultOpen(true);
-                }
-              }}
-            >
-              <LockGlyph />
-              {density === "wide" ? <span className="tool-label">私密</span> : null}
-            </button>
-          </Tip>
+          {!todo ? (
+            <Tip text={density === "wide" && embedded ? null : "切换清单（行首 [] + 空格也可）"}>
+              <button
+                type="button"
+                className="tool checklist-btn"
+                aria-label="切换清单"
+                disabled={entryBusy || !hydrated}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  const ta = textareaRef.current;
+                  const selStart = ta?.selectionStart ?? lastCursorRef.current.start;
+                  const selEnd = ta?.selectionEnd ?? lastCursorRef.current.end;
+                  const { nextText, nextStart, nextEnd } = toggleSelectionChecklist(
+                    textRef.current,
+                    selStart,
+                    selEnd,
+                  );
+                  userInteractedRef.current = true;
+                  setRecovered(false);
+                  dismissTransientFeedback();
+                  if (nextText !== textRef.current) {
+                    lastCheckedValueRef.current = nextText;
+                    textRef.current = nextText;
+                    setText(nextText);
+                    lastCursorRef.current = { start: nextStart, end: nextEnd };
+                  }
+                  requestAnimationFrame(() => {
+                    const el = textareaRef.current;
+                    if (!el) return;
+                    el.focus();
+                    el.setSelectionRange(nextStart, nextEnd);
+                    el.style.height = "auto";
+                    el.style.height = `${Math.min(embedded ? 144 : 240, el.scrollHeight || 48)}px`;
+                  });
+                }}
+              >
+                <Icon name="checklist" />
+                {density === "wide" && (embedded || measuredToolsWidth >= 480) ? (
+                  <span className="tool-label">清单</span>
+                ) : null}
+              </button>
+            </Tip>
+          ) : null}
+          {!embedded ? (
+            <Tip text={density === "wide" && measuredToolsWidth >= 480 ? null : "新建私密便签"}>
+              <button
+                type="button"
+                className="tool vault-lock-btn"
+                aria-label="新建私密便签"
+                onClick={() => {
+                  const hasOrdinary = Boolean(text.trim() || attachments.length > 0);
+                  if (onOpenPrivateCompose) {
+                    onOpenPrivateCompose(hasOrdinary);
+                  } else {
+                    setVaultOpen(true);
+                  }
+                }}
+              >
+                <LockGlyph />
+                {density === "wide" && measuredToolsWidth >= 480 ? (
+                  <span className="tool-label">私密</span>
+                ) : null}
+              </button>
+            </Tip>
+          ) : null}
           <ColorPicker
             color={color}
             colors={colors.colors}
@@ -2657,11 +2917,13 @@ export function QuickBar({
               key={`todo-custom-${todoPlanDay}`}
               customOnly
               allowClearDue
+              allowRepeat
               planDay={todoPlanDay}
               candidateDay={todoPlanDay}
               dueAt={todoDueAt}
               remindAt={todoEffectiveRemindAt}
               remindOffsetMin={todoRemind ? todoRemindOffsetMin : null}
+              repeatRule={todoRepeatRule}
               onChange={handleTodoReminderChange}
               onClose={() => setTodoCustomOpen(false)}
             />
@@ -2705,6 +2967,7 @@ export function QuickBar({
         <ComposerAttachments
           ref={composerRef}
           items={attachments}
+          contextKey={`${draftOwner}:${draft?.id ?? "none"}:${composeTick}`}
           ocrMaxHeight={embedded ? 260 : 380}
           onLayoutChange={() => syncQuickBarHeight()}
           onExpandedChange={(expanded) => setOcrExpanded(expanded)}
@@ -2715,6 +2978,7 @@ export function QuickBar({
           onInsertText={insertTextAtCursor}
           onRetrySave={retrySaveAttachment}
           onRemoveLocal={removeLocalAttachment}
+          onRestoreLocal={restoreLocalAttachment}
         />
 
         {latestParse && latestParse.candidates.length > 0 ? (

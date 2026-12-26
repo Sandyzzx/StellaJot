@@ -32,6 +32,75 @@ pub fn open_in_explorer(path: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// 严格校验用户主动打开的外部网页链接：仅允许 `http://` / `https://` 与合法主机名，
+/// 拒绝本地路径、UNC、其他协议、控制字符与非法地址（v0.3.0 §4.4）。
+pub fn validate_external_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 {
+        return Err(ApiError::validation("无效的网页地址"));
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(ApiError::validation("网页地址包含不允许的空白或控制字符"));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if lower.starts_with("https://") {
+        &trimmed[8..]
+    } else if lower.starts_with("http://") {
+        &trimmed[7..]
+    } else {
+        return Err(ApiError::validation("仅允许打开 http:// 或 https:// 网页地址"));
+    };
+    let authority_end = rest
+        .find(|c| matches!(c, '/' | '?' | '#'))
+        .unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('\\') || authority.contains('@') {
+        return Err(ApiError::validation("网页地址主机部分无效"));
+    }
+    let (host, port_opt) = if authority.starts_with('[') {
+        let Some(end_bracket) = authority.find(']') else {
+            return Err(ApiError::validation("IPv6 主机格式无效"));
+        };
+        let host_part = &authority[1..end_bracket];
+        let after = &authority[end_bracket + 1..];
+        let port = if after.is_empty() {
+            None
+        } else if let Some(p) = after.strip_prefix(':') {
+            Some(p)
+        } else {
+            return Err(ApiError::validation("网页地址端口格式无效"));
+        };
+        (host_part, port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return Err(ApiError::validation("网页地址主机名无效"));
+    }
+    if let Some(port) = port_opt {
+        if port.is_empty() || port.parse::<u16>().is_err() {
+            return Err(ApiError::validation("网页地址端口号无效"));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 通过系统默认浏览器打开经校验的 http/https 链接。
+pub fn open_external_url(raw: &str) -> Result<bool> {
+    let valid = validate_external_url(raw)?;
+    open_external_url_platform(&valid)?;
+    Ok(true)
+}
+
 #[cfg(windows)]
 fn copy_png_bytes_platform(png_bytes: &[u8]) -> Result<()> {
     use std::io::Cursor;
@@ -294,5 +363,39 @@ fn open_in_explorer_platform(path: &Path) -> Result<()> {
 
 #[cfg(not(windows))]
 fn open_in_explorer_platform(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(windows)]
+fn open_external_url_platform(url: &str) -> Result<()> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let target: Vec<u16> = OsStr::new(url).encode_wide().chain(Some(0)).collect();
+    // SAFETY: verb 与 target 均为 NUL 结尾 UTF-16 缓冲区，ShellExecuteW 仅同步读取。
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (rc as isize) <= 32 {
+        return Err(ApiError::internal(format!(
+            "无法调用系统默认浏览器打开链接（错误码 {}）",
+            rc as isize
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn open_external_url_platform(_url: &str) -> Result<()> {
     Ok(())
 }

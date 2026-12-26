@@ -130,6 +130,19 @@ function buildMockInitScript(scenario) {
       const completedLong = "已完成归档长记录第一行：整理季度目标\\n第二行：核对所有视觉截图与间距\\n第三行：验证离线备份恢复链路\\n第四行：确认所有门禁测试全部通过\\n第五行：更新 README 和 CHANGELOG\\n第六行：发布前最终复查清单";
 
       const notes = [
+        ...(SCENARIO.v030Samples ? [{
+          id: "n-v030-checklist",
+          title: "",
+          body: "发布前核对清单\\n- [x] 完成 v0.3.0 后端回归测试\\n- [ ] 检查月历与重复提醒截图\\n- [ ] 查看文档 https://example.com/stellajot-guide",
+          day: TODAY,
+          color: "blue",
+          localOnly: false,
+          searchable: true,
+          version: 1,
+          createdAt: NOW - 1200000,
+          updatedAt: NOW - 600000,
+          deletedAt: null,
+        }] : []),
         {
           id: "n-short",
           title: "下午茶记得带充电器",
@@ -307,7 +320,8 @@ function buildMockInitScript(scenario) {
       };
 
       const settings = [
-        { key: "app.theme", valueJson: JSON.stringify("light") },
+        { key: "window.theme", valueJson: JSON.stringify(SCENARIO.theme || "starry") },
+        { key: "app.theme", valueJson: JSON.stringify(SCENARIO.theme === "dusk" ? "dark" : "light") },
         { key: "app.tz", valueJson: JSON.stringify("Asia/Shanghai") },
         { key: "app.idle_collapse_sec", valueJson: JSON.stringify("manual") },
         { key: "schedule.day_start_hour", valueJson: JSON.stringify(4) },
@@ -422,12 +436,96 @@ function buildMockInitScript(scenario) {
             case "plugin:window|get_all_windows":
               return [{ label: "main-dock" }];
             case "get_bootstrap":
-              return { schemaVersion: 11, noteCount: notes.length, itemCount: 0, pendingProposalCount: 0, settings };
+              return { schemaVersion: 12, noteCount: notes.length, itemCount: SCENARIO.v030Samples ? 2 : 0, pendingProposalCount: 0, settings };
             case "get_settings":
               return settings;
             case "get_external_content_revision":
               return { dbGeneration: 1, revision: 0 };
-            case "query_today_view":
+            case "list_marked_days": {
+              const marks = [];
+              const base = new Date();
+              for (const offset of [-4, -2, -1, 0, 2, 5]) {
+                const dt = new Date(base.getFullYear(), base.getMonth(), base.getDate() + offset);
+                const iso = dt.getFullYear() + "-" + String(dt.getMonth() + 1).padStart(2, "0") + "-" + String(dt.getDate()).padStart(2, "0");
+                marks.push({ day: iso, hasContent: true, hasOpenTodo: offset >= 0 });
+              }
+              return marks;
+            }
+            case "set_shortcut_recording":
+              return true;
+            case "set_quick_bar_shortcut":
+              return { accelerator: args.accelerator || "Ctrl+Alt+N", registered: true, error: null, hint: null };
+            case "preview_recurring_series":
+              return { seriesId: "ser-demo-1", activeCount: 1, historyCount: 4 };
+            case "query_today_view": {
+              const v030Planned = SCENARIO.v030Samples ? [
+                {
+                  item: {
+                    id: "it-rec-daily",
+                    noteId: null,
+                    kind: "todo",
+                    title: "晨间站会与进度同步",
+                    originalDay: TODAY,
+                    planDay: TODAY,
+                    startsAt: null,
+                    endsAt: null,
+                    dueDay: null,
+                    dueAt: null,
+                    remindAt: NOW + 3600000,
+                    remindOffsetMin: null,
+                    tz: "Asia/Shanghai",
+                    status: "open",
+                    completedAt: null,
+                    manualDefers: 0,
+                    seriesId: "ser-demo-1",
+                    occurrenceKey: TODAY + "T09:00",
+                    repeatRule: { freq: "weekly", byWeekday: [1, 3, 5], localTime: "09:00", tz: "Asia/Shanghai" },
+                    previousMissed: true,
+                    localOnly: false,
+                    searchable: true,
+                    version: 3,
+                    createdAt: NOW - 86400000,
+                    updatedAt: NOW - 300000,
+                    deletedAt: null,
+                  },
+                  isCarryover: false,
+                  overdueDays: 0,
+                  originalPlanDay: TODAY,
+                },
+                {
+                  item: {
+                    id: "it-rec-monthly",
+                    noteId: null,
+                    kind: "todo",
+                    title: "核对月度账单与发票",
+                    originalDay: TODAY,
+                    planDay: TODAY,
+                    startsAt: null,
+                    endsAt: null,
+                    dueDay: null,
+                    dueAt: null,
+                    remindAt: NOW + 7200000,
+                    remindOffsetMin: null,
+                    tz: "Asia/Shanghai",
+                    status: "open",
+                    completedAt: null,
+                    manualDefers: 0,
+                    seriesId: "ser-demo-2",
+                    occurrenceKey: TODAY + "T18:00",
+                    repeatRule: { freq: "monthly", byMonthday: 31, localTime: "18:00", tz: "Asia/Shanghai" },
+                    previousMissed: false,
+                    localOnly: false,
+                    searchable: true,
+                    version: 1,
+                    createdAt: NOW - 3600000,
+                    updatedAt: NOW - 3600000,
+                    deletedAt: null,
+                  },
+                  isCarryover: false,
+                  overdueDays: 0,
+                  originalPlanDay: TODAY,
+                },
+              ] : [];
               return {
                 today: TODAY,
                 nowMs: NOW,
@@ -436,12 +534,13 @@ function buildMockInitScript(scenario) {
                 carryOverEnabled: false,
                 isAfterRollover: true,
                 events: [],
-                planned: [],
+                planned: v030Planned,
                 dueToday: [],
                 prep: [],
                 pastIncomplete: [],
                 completedToday: [],
               };
+            }
             case "list_notes":
               return demoNote ? [demoNote, ...notes] : notes;
             case "list_day_notes":
@@ -451,8 +550,127 @@ function buildMockInitScript(scenario) {
               const found = notes.find((item) => item.id === args.id);
               return found || demoNote || notes[0];
             }
-            case "list_items":
-              return [];
+            case "list_items": {
+              if (!SCENARIO.v030Samples) return [];
+              const isoOffset = (delta) => {
+                const dt = new Date(d.getFullYear(), d.getMonth(), d.getDate() + delta);
+                return dt.getFullYear() + "-" + String(dt.getMonth() + 1).padStart(2, "0") + "-" + String(dt.getDate()).padStart(2, "0");
+              };
+              return [
+                {
+                  id: "up-overdue",
+                  noteId: null,
+                  kind: "todo",
+                  title: "补交上季度差旅发票",
+                  originalDay: isoOffset(-1),
+                  planDay: isoOffset(-1),
+                  startsAt: null,
+                  endsAt: null,
+                  dueDay: isoOffset(-1),
+                  dueAt: null,
+                  remindAt: null,
+                  remindOffsetMin: null,
+                  tz: "Asia/Shanghai",
+                  status: "open",
+                  completedAt: null,
+                  manualDefers: 0,
+                  seriesId: null,
+                  occurrenceKey: null,
+                  repeatRule: null,
+                  previousMissed: false,
+                  localOnly: false,
+                  searchable: true,
+                  version: 1,
+                  createdAt: NOW - 86400000,
+                  updatedAt: NOW - 86400000,
+                  deletedAt: null,
+                },
+                {
+                  id: "up-today",
+                  noteId: null,
+                  kind: "todo",
+                  title: "晨间站会与进度同步",
+                  originalDay: TODAY,
+                  planDay: TODAY,
+                  startsAt: null,
+                  endsAt: null,
+                  dueDay: null,
+                  dueAt: null,
+                  remindAt: NOW + 3600000,
+                  remindOffsetMin: null,
+                  tz: "Asia/Shanghai",
+                  status: "open",
+                  completedAt: null,
+                  manualDefers: 0,
+                  seriesId: "ser-demo-1",
+                  occurrenceKey: TODAY + "T09:00",
+                  repeatRule: { freq: "weekly", byWeekday: [1, 3, 5], localTime: "09:00", tz: "Asia/Shanghai" },
+                  previousMissed: false,
+                  localOnly: false,
+                  searchable: true,
+                  version: 1,
+                  createdAt: NOW - 3600000,
+                  updatedAt: NOW - 3600000,
+                  deletedAt: null,
+                },
+                {
+                  id: "up-tomorrow",
+                  noteId: null,
+                  kind: "todo",
+                  title: "准备产品版本评审演示材料",
+                  originalDay: isoOffset(1),
+                  planDay: isoOffset(1),
+                  startsAt: null,
+                  endsAt: null,
+                  dueDay: isoOffset(1),
+                  dueAt: null,
+                  remindAt: NOW + 90000000,
+                  remindOffsetMin: null,
+                  tz: "Asia/Shanghai",
+                  status: "open",
+                  completedAt: null,
+                  manualDefers: 0,
+                  seriesId: null,
+                  occurrenceKey: null,
+                  repeatRule: null,
+                  previousMissed: false,
+                  localOnly: false,
+                  searchable: true,
+                  version: 1,
+                  createdAt: NOW - 1800000,
+                  updatedAt: NOW - 1800000,
+                  deletedAt: null,
+                },
+                {
+                  id: "up-day3",
+                  noteId: null,
+                  kind: "todo",
+                  title: "核对下周客户拜访行程与资料",
+                  originalDay: isoOffset(3),
+                  planDay: isoOffset(3),
+                  startsAt: null,
+                  endsAt: null,
+                  dueDay: null,
+                  dueAt: null,
+                  remindAt: null,
+                  remindOffsetMin: null,
+                  tz: "Asia/Shanghai",
+                  status: "open",
+                  completedAt: null,
+                  manualDefers: 0,
+                  seriesId: null,
+                  occurrenceKey: null,
+                  repeatRule: null,
+                  previousMissed: false,
+                  localOnly: false,
+                  searchable: true,
+                  version: 1,
+                  createdAt: NOW - 1200000,
+                  updatedAt: NOW - 1200000,
+                  deletedAt: null,
+                },
+              ];
+            }
             case "list_drafts":
               return drafts;
             case "get_draft":
@@ -484,12 +702,40 @@ function buildMockInitScript(scenario) {
             }
             case "list_trash":
               return trash;
+            case "list_trash_page":
+              return {
+                entries: trash,
+                total: SCENARIO.trashTotal ?? trash.length,
+                nextCursor: SCENARIO.trashTotal && SCENARIO.trashTotal > trash.length ? "cursor-demo" : null,
+                listVersion: "ver-demo",
+              };
+            case "preview_purge_trash": {
+              const totalCount = SCENARIO.trashTotal ?? trash.length;
+              const notesCount = totalCount > 2 ? totalCount - 1 : 1;
+              return {
+                purgeAll: Boolean(args.purgeAll),
+                notes: notesCount,
+                items: 1,
+                attachments: 0,
+                total: totalCount,
+                protectedNotes: 0,
+                protectedItems: 1,
+                protectedAttachments: 0,
+                confirmationDigest: "demo-digest",
+              };
+            }
             case "reminder_unhandled":
               return [];
             case "reminder_pending":
               return [];
             case "get_dock_collapsed":
               return false;
+            case "get_dock_edge":
+              return "right";
+            case "set_window_always_on_top":
+              return Boolean(args.onTop);
+            case "purge_trash_entry":
+              return { notes: 1, items: 0, attachments: 0, protectedItems: 0, filesPendingCleanup: 0 };
             case "dock_report_activity":
               return null;
             case "get_memory_status":
@@ -534,7 +780,9 @@ function buildMockInitScript(scenario) {
             case "get_autostart_status":
               return { supported: true, enabled: false };
             case "get_shortcut_status":
-              return { quickBar: "Alt+Shift+S", registered: true };
+              return SCENARIO.shortcutError
+                ? { accelerator: "Alt+Shift+S", registered: false, error: "快捷键已被其他程序占用，请更换组合", hint: "可点击「修改」选择推荐热键" }
+                : { accelerator: "Alt+Shift+S", registered: true, error: null, hint: null };
             case "data_location":
               return "C:\\\\Temp\\\\StellaJot-Demo\\\\data";
             case "list_backups":
@@ -575,7 +823,7 @@ function buildMockInitScript(scenario) {
               return [];
             case "vault_status":
               return {
-                initialized: true,
+                initialized: SCENARIO.vaultUninitialized ? false : true,
                 unlocked: Boolean(SCENARIO.vaultUnlocked),
                 vaultId: "vault-demo",
                 vaultVersion: 1,
@@ -751,8 +999,9 @@ async function main() {
     );
     await captureScenario(cdp, url, "01-home-schedule-440.png", 440, 780, {});
 
-    // 02 私密锁定态
+    // 02 私密锁定态 & 首次设置独立口令
     await captureScenario(cdp, url, "02-private-locked-320.png", 320, 780, { vaultUnlocked: false }, clickTab("私密"));
+    await captureScenario(cdp, url, "02b-private-init-320.png", 320, 780, { vaultUninitialized: true, vaultUnlocked: false }, clickTab("私密"));
 
     // 03 私密解锁态
     await captureScenario(cdp, url, "03-private-unlocked-320.png", 320, 780, { vaultUnlocked: true }, clickTab("私密"));
@@ -792,17 +1041,50 @@ async function main() {
     await captureScenario(cdp, url, "05-drafts-view-320.png", 320, 780, {}, clickTab("草稿"));
     await captureScenario(cdp, url, "05b-drafts-empty-320.png", 320, 780, { emptyDrafts: true }, clickTab("草稿"));
 
-    // 06 回收站
+    // 06 回收站 + 清空确认预览
     await captureScenario(cdp, url, "06-trash-view-320.png", 320, 780, {}, clickTab("回收站"));
+    await captureScenario(
+      cdp, url, "06b-trash-confirm-320.png", 320, 780, { trashTotal: 101 },
+      `(async () => {
+        const tabs = Array.from(document.querySelectorAll("button"));
+        const t = tabs.find(b => b.textContent && b.textContent.trim().startsWith("回收站"));
+        if (t) t.click();
+        for (let i = 0; i < 30; i++) {
+          const btn = Array.from(document.querySelectorAll("button")).find(b => b.textContent && b.textContent.trim() === "清空回收站");
+          if (btn && !btn.disabled) { btn.click(); break; }
+          await new Promise(r => setTimeout(r, 100));
+        }
+        await new Promise(r => setTimeout(r, 200));
+        return document.querySelector('[role="alertdialog"]') ? "trash-confirm-opened" : "trash-confirm-missing";
+      })()`,
+    );
 
-    // 07 设置 -> 接入（MCP 客户端四项管理 + 修改展开态）
+    // 07 设置 -> 高级 -> 连接 AI 助手（收起摘要 + 展开客户端四项管理与修改）
+    const openAdvancedCollapsed = `(async () => {
+      const settingsBtn = document.querySelector('button[aria-label="设置"]');
+      if (settingsBtn) settingsBtn.click();
+      for (let i = 0; i < 30; i++) {
+        const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+        const advTab = tabs.find(t => t.textContent && t.textContent.trim() === "高级");
+        if (advTab) { advTab.click(); await new Promise(r => setTimeout(r, 200)); return "advanced-collapsed"; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "advanced-missing";
+    })()`;
+    await captureScenario(cdp, url, "07d-settings-advanced-320.png", 320, 780, {}, openAdvancedCollapsed);
+
     const openMcpAndEdit = `(async () => {
       const settingsBtn = document.querySelector('button[aria-label="设置"]');
       if (settingsBtn) settingsBtn.click();
       for (let i = 0; i < 30; i++) {
         const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
-        const mcpTab = tabs.find(t => t.textContent && t.textContent.trim() === "接入");
-        if (mcpTab) { mcpTab.click(); break; }
+        const advTab = tabs.find(t => t.textContent && t.textContent.trim() === "高级");
+        if (advTab) { advTab.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 30; i++) {
+        const manageBtn = document.querySelector('button[aria-label="管理连接 AI 助手"]');
+        if (manageBtn) { manageBtn.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 30; i++) {
@@ -819,14 +1101,19 @@ async function main() {
     await captureScenario(cdp, url, "07-settings-mcp-320.png", 320, 780, {}, openMcpAndEdit);
     await captureScenario(cdp, url, "07-settings-mcp-440.png", 440, 780, {}, openMcpAndEdit);
 
-    // 07b 设置 -> 接入（全局已关闭 + 已取消授权状态）
+    // 07b 设置 -> 高级 -> 连接 AI 助手（全局已关闭 + 已取消授权状态）
     const openMcpGlobalOff = `(async () => {
       const settingsBtn = document.querySelector('button[aria-label="设置"]');
       if (settingsBtn) settingsBtn.click();
       for (let i = 0; i < 30; i++) {
         const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
-        const mcpTab = tabs.find(t => t.textContent && t.textContent.trim() === "接入");
-        if (mcpTab) { mcpTab.click(); break; }
+        const advTab = tabs.find(t => t.textContent && t.textContent.trim() === "高级");
+        if (advTab) { advTab.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 30; i++) {
+        const manageBtn = document.querySelector('button[aria-label="管理连接 AI 助手"]');
+        if (manageBtn) { manageBtn.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 30; i++) {
@@ -838,14 +1125,19 @@ async function main() {
     })()`;
     await captureScenario(cdp, url, "07b-settings-mcp-revoked-320.png", 320, 780, { mcpGlobalOff: true }, openMcpGlobalOff);
 
-    // 07c 设置 -> 接入（最后一个已授权客户端展开「⋯」更多菜单，验证「删除授权」不被裁剪遮挡）
+    // 07c 设置 -> 高级 -> 连接 AI 助手（最后一个已授权客户端展开「⋯」更多菜单）
     const openMcpLastMoreMenu = `(async () => {
       const settingsBtn = document.querySelector('button[aria-label="设置"]');
       if (settingsBtn) settingsBtn.click();
       for (let i = 0; i < 30; i++) {
         const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
-        const mcpTab = tabs.find(t => t.textContent && t.textContent.trim() === "接入");
-        if (mcpTab) { mcpTab.click(); break; }
+        const advTab = tabs.find(t => t.textContent && t.textContent.trim() === "高级");
+        if (advTab) { advTab.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 30; i++) {
+        const manageBtn = document.querySelector('button[aria-label="管理连接 AI 助手"]');
+        if (manageBtn) { manageBtn.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 30; i++) {
@@ -1175,6 +1467,253 @@ async function main() {
       { updaterStatus: updaterReadyStatus },
       openUpdaterAbout(false, "更新已就绪"),
     );
+
+    // 13 v0.3.0 主页：清单进度/勾选 + 网址高亮 + 重复待办（↻ 每周一、三、五 + 上次未完成）+ 周历菱形打点
+    await captureScenario(
+      cdp,
+      url,
+      "13-v030-schedule-320.png",
+      320,
+      780,
+      { v030Samples: true },
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "13b-v030-schedule-440.png",
+      440,
+      780,
+      { v030Samples: true },
+    );
+
+    // 14 v0.3.0 月历弹出面板（320 & 440）
+    const openMonthCal = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const btn = document.querySelector('.month-cal-trigger');
+        if (btn) { btn.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelector('.month-cal-popover')) {
+          await new Promise(r => setTimeout(r, 200));
+          return "month-cal-open";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "month-cal-missing";
+    })()`;
+    await captureScenario(cdp, url, "14-v030-month-cal-320.png", 320, 780, { v030Samples: true }, openMonthCal);
+    await captureScenario(cdp, url, "14b-v030-month-cal-440.png", 440, 780, { v030Samples: true }, openMonthCal);
+
+    // 15 v0.3.0 重复提醒选择器展开态（320 & 440）
+    const openRepeatPicker = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const bell = document.querySelector('.a3-bell-btn');
+        if (bell) { bell.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const sec = document.querySelector('.reminder-repeat-section');
+        if (sec) {
+          sec.scrollIntoView({ block: "center" });
+          await new Promise(r => setTimeout(r, 200));
+          return "repeat-picker-open";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "repeat-picker-missing";
+    })()`;
+    await captureScenario(cdp, url, "15-v030-recurring-picker-320.png", 320, 780, { v030Samples: true }, openRepeatPicker);
+    await captureScenario(cdp, url, "15b-v030-recurring-picker-440.png", 440, 780, { v030Samples: true }, openRepeatPicker);
+
+    // 16 v0.3.0 设置 → 常规：自定义快捷热键（含冲突提示与录制面板）
+    const openHotkeySettings = `(async () => {
+      const settingsBtn = document.querySelector('button[aria-label="设置"]');
+      if (settingsBtn) settingsBtn.click();
+      for (let i = 0; i < 40; i++) {
+        const kbd = document.querySelector('.sj-kbd');
+        if (kbd) {
+          const btn = kbd.parentElement && kbd.parentElement.querySelector('button');
+          if (btn) btn.click();
+          await new Promise(r => setTimeout(r, 220));
+          return document.querySelector('.shortcut-recorder') ? "hotkey-recorder-open" : "hotkey-visible";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "hotkey-missing";
+    })()`;
+    await captureScenario(cdp, url, "16-v030-settings-hotkey-320.png", 320, 780, { shortcutError: true }, openHotkeySettings);
+
+    // 17 v0.3.0 链接右键菜单（替代 WebView2 原生菜单：在浏览器中打开 / 复制链接）
+    const openLinkCtxMenu = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const link = document.querySelector('.note-inline-url');
+        if (link) {
+          const rect = link.getBoundingClientRect();
+          link.dispatchEvent(new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            clientX: Math.round(rect.left + 20),
+            clientY: Math.round(rect.bottom + 2),
+          }));
+          await new Promise(r => setTimeout(r, 200));
+          return document.querySelector('.note-url-context-menu') ? "link-ctx-menu-open" : "link-ctx-menu-missing";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "link-missing";
+    })()`;
+    await captureScenario(cdp, url, "17-v030-link-context-menu-320.png", 320, 780, { v030Samples: true }, openLinkCtxMenu);
+
+    // 18 接下来 7 天汇总视图（320 & 440）
+    const openUpcoming7 = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "近 7 天");
+        if (btn) { btn.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelector('.upcoming-group')) {
+          await new Promise(r => setTimeout(r, 200));
+          return "upcoming-ready";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "upcoming-missing";
+    })()`;
+    await captureScenario(cdp, url, "18-upcoming-7days-320.png", 320, 780, { v030Samples: true }, openUpcoming7);
+    await captureScenario(cdp, url, "18b-upcoming-7days-440.png", 440, 780, { v030Samples: true }, openUpcoming7);
+
+    // 19 原位编辑工具栏（退役「更多」「收起」，补上「删除」）
+    const openInlineEdit = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const card = document.querySelector('.note-card-main');
+        if (card) { card.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const del = document.querySelector('.inline-editor-tools .delete-btn');
+        if (del) {
+          await new Promise(r => setTimeout(r, 220));
+          const hasMore = Boolean(document.querySelector('.inline-editor-tools .more-btn'));
+          const hasCollapse = Boolean(document.querySelector('.inline-editor-tools .collapse-btn'));
+          return "inline-edit:del=true,more=" + hasMore + ",collapse=" + hasCollapse;
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "inline-edit-missing";
+    })()`;
+    await captureScenario(cdp, url, "19-inline-editor-delete-320.png", 320, 780, {}, openInlineEdit);
+
+    // 20 独立便签窗：选用颜色底色 + 已保存置顶精简模式（仅 置顶 + × 两按钮）
+    const pinAndSaveNote = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const pin = document.querySelector('button[aria-label="置顶"]');
+        if (pin) { pin.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const card = document.querySelector('.note-card.is-minimal-pinned');
+        if (card) {
+          await new Promise(r => setTimeout(r, 200));
+          const btns = card.querySelectorAll('.note-topbar-actions button').length;
+          return "minimal-pinned:btns=" + btns;
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "minimal-pinned-missing";
+    })()`;
+    await captureScenario(
+      cdp,
+      url,
+      "20-note-pinned-minimal-440.png",
+      440,
+      360,
+      {
+        hash: "note/n-standalone",
+        waitSelector: ".note-card",
+        note: standaloneNote,
+      },
+      pinAndSaveNote,
+    );
+
+    // 21 回收站单条彻底删除（免二次确认直接可见）
+    const openTrashSingleDelete = `(async () => {
+      const btn = document.querySelector('button[aria-label="回收站"]');
+      if (btn) btn.click();
+      for (let i = 0; i < 40; i++) {
+        const del = Array.from(document.querySelectorAll('.trash-entry-actions button')).find(b => b.textContent && b.textContent.trim() === "彻底删除");
+        if (del) {
+          await new Promise(r => setTimeout(r, 200));
+          return "trash-single-direct-ready";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "trash-single-missing";
+    })()`;
+    await captureScenario(cdp, url, "21-trash-single-delete-320.png", 320, 780, {}, openTrashSingleDelete);
+
+    // 22 草稿点击「继续编辑」直接恢复到输入框并聚焦
+    const restoreDraftAndVerify = `(async () => {
+      const btn = Array.from(document.querySelectorAll('.dock-foot button')).find(b => b.textContent && b.textContent.includes("草稿"));
+      if (btn) btn.click();
+      for (let i = 0; i < 40; i++) {
+        const cont = Array.from(document.querySelectorAll('.dock-panel-root button')).find(b => b.textContent && b.textContent.trim() === "继续编辑");
+        if (cont) {
+          cont.click();
+          break;
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const ta = document.querySelector('.compose-slot textarea.quickbar-input');
+        if (ta && ta.value && ta.value.includes("准备明天评审")) {
+          await new Promise(r => setTimeout(r, 200));
+          return "draft-restored:len=" + ta.value.length + ",focused=" + (document.activeElement === ta);
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "draft-restore-missing";
+    })()`;
+    await captureScenario(cdp, url, "22-draft-restored-320.png", 320, 780, {}, restoreDraftAndVerify);
+
+    // 23 私密空间点击卡片原位编辑（验证无额外右侧滑条、含截图/清单/色点/删除/保存与淡彩底色）
+    const openPrivateInlineEdit = `(async () => {
+      const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(t => t.textContent && t.textContent.trim() === "私密");
+      if (tab) tab.click();
+      for (let i = 0; i < 40; i++) {
+        const card = document.querySelector('.vault-card-list .note-card-main');
+        if (card) { card.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const ta = document.querySelector('.vault-inline-editor textarea');
+        if (ta) {
+          await new Promise(r => setTimeout(r, 220));
+          return "private-inline-edit:overflow=" + getComputedStyle(ta).overflowY;
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "private-inline-edit-missing";
+    })()`;
+    await captureScenario(cdp, url, "23-private-inline-edit-320.png", 320, 780, { vaultUnlocked: true }, openPrivateInlineEdit);
+
+    // 24 P2 暗色主题「暮紫」视觉验收门禁（主页 / 设置常规 / 私密锁定）
+    await captureScenario(cdp, url, "24-dark-home-320.png", 320, 780, { theme: "dusk", v030Samples: true });
+    const openDarkSettings = `(async () => {
+      const settingsBtn = document.querySelector('button[aria-label="设置"]');
+      if (settingsBtn) settingsBtn.click();
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelector('.sj-themes')) {
+          await new Promise(r => setTimeout(r, 220));
+          return "dark-settings-open";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "dark-settings-missing";
+    })()`;
+    await captureScenario(cdp, url, "24b-dark-settings-320.png", 320, 780, { theme: "dusk" }, openDarkSettings);
+    await captureScenario(cdp, url, "24c-dark-private-locked-320.png", 320, 780, { theme: "dusk", vaultLocked: true }, clickTab("私密"));
 
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {

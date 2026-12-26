@@ -3,147 +3,175 @@
 :root,
 :root[data-palette="starry"] {
   color-scheme: light;
-  --bg-app: #f4f0e6;
-  --bg-panel: #fffdf8;
-  --bg-elevated: #fffdf8;
-  --surface: #fffdf8;
-  --surface-muted: #f6f1e5;
-  --track: #f0e9da;
-  --shade: rgba(38, 31, 67, 0.12);
-  --ink: #261f43;
-  --ink-sub: #5c5479;
-  --ink-faint: #8b84a3;
-  --line: rgba(38, 31, 67, 0.16);
-  --line-soft: rgba(38, 31, 67, 0.09);
-  --spruce: #392e61;
-  --primary: #392e61;
-  --on-spruce: #fffdf8;
-  --on-primary: #fffdf8;
-  --mint: #f7eccb;
-  --reminder-highlight: #ffe095;
-  --focus: #392e61;
-  --ok: #392e61;
-  --ok-soft: rgba(57, 46, 97, 0.12);
-  --warn: #93621a;
-  --warn-soft: #fbefd1;
-  --danger: #b53b4c;
-  --danger-soft: rgba(181, 59, 76, 0.1);
-  --violet: #6558af;
-  --violet-soft: rgba(101, 88, 175, 0.1);
-  --ai-base: #b8b1e6;
-  --ai-glint: #6558af;
-  --ai-glow: rgba(101, 88, 175, 0.18);
-  --card-glass: #fffdf8;
-  --card-glass-top: #fffdf8;
-  --card-tint: #fffdf8;
-  --paper-ivory: #fffdf8;
-  --shadow-float: 0 8px 26px rgba(38, 31, 67, 0.16), 0 1px 4px rgba(38, 31, 67, 0.08);
-  --shadow-card: 0 3px 12px rgba(38, 31, 67, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --bg-app: #edf1f8;
+  --bg-panel: #f2f4fa;
+  --bg-mica: linear-gradient(155deg, #eef2f9 0%, #f5f3fa 52%, #f8f5f2 100%);
+  --bg-elevated: #ffffff;
+  --surface: rgba(255, 255, 255, 0.88);
+  --surface-solid: #ffffff;
+  --surface-muted: #f1f5f9;
+  --track: rgba(255, 255, 255, 0.72);
+  --ring-track: #d5dce8;
+  --bento-rim: rgba(255, 255, 255, 0.96);
+  --shade: rgba(15, 23, 42, 0.08);
+  --ink: #0f172a;
+  --ink-sub: #475569;
+  --ink-faint: #6b7280;
+  --line: rgba(15, 23, 42, 0.095);
+  --line-soft: rgba(15, 23, 42, 0.055);
+  --spruce: #4f46e5;
+  --primary: #4f46e5;
+  --link: #4f46e5;
+  --primary-grad: linear-gradient(135deg, #4f46e5, #6366f1);
+  --on-spruce: #ffffff;
+  --on-primary: #ffffff;
+  --mint: #eef2ff;
+  --reminder-highlight: #fde68a;
+  --focus: #4f46e5;
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.12);
+  --warn: #b45309;
+  --warn-soft: #fef3c7;
+  --danger: #d9485f;
+  --danger-soft: rgba(217, 72, 95, 0.1);
+  --violet: #6366f1;
+  --violet-soft: rgba(99, 102, 241, 0.11);
+  --ai-base: #c7d2fe;
+  --ai-glint: #6366f1;
+  --ai-glow: rgba(99, 102, 241, 0.18);
+  --card-glass: rgba(255, 255, 255, 0.86);
+  --card-glass-top: rgba(255, 255, 255, 0.92);
+  --card-tint: rgba(255, 255, 255, 0.88);
+  --paper-ivory: #ffffff;
+  --shadow-float: 0 10px 28px rgba(30, 41, 59, 0.12), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --shadow-card: 0 3px 12px rgba(15, 23, 42, 0.048), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-hero: 0 4px 16px rgba(30, 41, 59, 0.055), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-fab: 0 6px 20px rgba(30, 41, 59, 0.085), 0 1px 3px rgba(79, 70, 229, 0.08);
 }
 
 :root[data-palette="pine"] {
   color-scheme: light;
-  --bg-app: #eef5f1;
-  --bg-panel: #f7fbf9;
-  --bg-elevated: #f7fbf9;
-  --surface: #f7fbf9;
-  --surface-muted: #edf5f1;
-  --track: #e3efe9;
-  --shade: rgba(24, 61, 57, 0.12);
-  --ink: #183d39;
-  --ink-sub: #4c6a65;
-  --ink-faint: #7a938d;
-  --line: rgba(24, 61, 57, 0.15);
-  --line-soft: rgba(24, 61, 57, 0.08);
-  --spruce: #196555;
-  --primary: #196555;
+  --bg-app: #eaf3ef;
+  --bg-panel: #eff7f4;
+  --bg-mica: linear-gradient(155deg, #e8f3ee 0%, #f2f8f5 52%, #f7f8f3 100%);
+  --bg-elevated: #ffffff;
+  --surface: rgba(255, 255, 255, 0.88);
+  --surface-solid: #ffffff;
+  --surface-muted: #ebf3ef;
+  --track: rgba(255, 255, 255, 0.72);
+  --ring-track: #cfe2da;
+  --bento-rim: rgba(255, 255, 255, 0.96);
+  --shade: rgba(15, 45, 40, 0.08);
+  --ink: #11322d;
+  --ink-sub: #3b5953;
+  --ink-faint: #527069;
+  --line: rgba(17, 50, 45, 0.1);
+  --line-soft: rgba(17, 50, 45, 0.06);
+  --spruce: #0f766e;
+  --primary: #0f766e;
+  --link: #0f766e;
+  --primary-grad: linear-gradient(135deg, #0f766e, #14b8a6);
   --on-spruce: #ffffff;
   --on-primary: #ffffff;
   --mint: #d3efe0;
   --reminder-highlight: #d3efe0;
-  --focus: #196555;
-  --ok: #196555;
-  --ok-soft: rgba(25, 101, 85, 0.12);
-  --card-glass: #f7fbf9;
-  --card-glass-top: #f7fbf9;
-  --card-tint: #f7fbf9;
-  --paper-ivory: #f7fbf9;
+  --focus: #0f766e;
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.12);
+  --card-glass: rgba(255, 255, 255, 0.86);
+  --card-glass-top: rgba(255, 255, 255, 0.92);
+  --card-tint: rgba(255, 255, 255, 0.88);
+  --paper-ivory: #ffffff;
 }
 
 :root[data-palette="mist"] {
   color-scheme: light;
-  --bg-app: #eef3fa;
-  --bg-panel: #fafcff;
-  --bg-elevated: #fafcff;
-  --surface: #fafcff;
-  --surface-muted: #f0f5fc;
-  --track: #e5eef9;
-  --shade: rgba(41, 61, 91, 0.12);
-  --ink: #293d5b;
-  --ink-sub: #526682;
-  --ink-faint: #8494ab;
-  --line: rgba(41, 61, 91, 0.15);
-  --line-soft: rgba(41, 61, 91, 0.08);
-  --spruce: #345884;
-  --primary: #345884;
+  --bg-app: #eaf1fb;
+  --bg-panel: #eff5fc;
+  --bg-mica: linear-gradient(155deg, #e8f0fc 0%, #f2f6fc 54%, #f7f7fb 100%);
+  --bg-elevated: #ffffff;
+  --surface: rgba(255, 255, 255, 0.88);
+  --surface-solid: #ffffff;
+  --surface-muted: #ecf2fa;
+  --track: rgba(255, 255, 255, 0.72);
+  --ring-track: #d0dff2;
+  --bento-rim: rgba(255, 255, 255, 0.96);
+  --shade: rgba(30, 58, 95, 0.08);
+  --ink: #172a45;
+  --ink-sub: #405773;
+  --ink-faint: #5c718c;
+  --line: rgba(23, 42, 69, 0.1);
+  --line-soft: rgba(23, 42, 69, 0.06);
+  --spruce: #2563eb;
+  --primary: #2563eb;
+  --link: #2563eb;
+  --primary-grad: linear-gradient(135deg, #2563eb, #3b82f6);
   --on-spruce: #ffffff;
   --on-primary: #ffffff;
-  --mint: #d8e9ff;
-  --reminder-highlight: #d8e9ff;
-  --focus: #345884;
-  --ok: #345884;
-  --ok-soft: rgba(52, 88, 132, 0.12);
-  --card-glass: #fafcff;
-  --card-glass-top: #fafcff;
-  --card-tint: #fafcff;
-  --paper-ivory: #fafcff;
+  --mint: #dbeafe;
+  --reminder-highlight: #dbeafe;
+  --focus: #2563eb;
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.12);
+  --card-glass: rgba(255, 255, 255, 0.86);
+  --card-glass-top: rgba(255, 255, 255, 0.92);
+  --card-tint: rgba(255, 255, 255, 0.88);
+  --paper-ivory: #ffffff;
 }
 
 :root[data-palette="dusk"],
 :root[data-palette="dusk"][data-theme="dark"] {
   color-scheme: dark;
-  --bg-app: #1d1a2d;
-  --bg-panel: #26233a;
-  --bg-elevated: #312d4a;
-  --surface: #2c2943;
-  --surface-muted: #373254;
-  --track: #403a60;
-  --shade: rgba(0, 0, 0, 0.4);
-  --ink: #f4effc;
-  --ink-sub: #cfc6e4;
-  --ink-faint: #9f95b8;
-  --line: rgba(244, 239, 252, 0.18);
-  --line-soft: rgba(244, 239, 252, 0.1);
-  --spruce: #ffe095;
-  --primary: #ffe095;
-  --on-spruce: #261f43;
-  --on-primary: #261f43;
-  --mint: rgba(255, 224, 149, 0.18);
-  --reminder-highlight: #ffe095;
-  --focus: #ffe095;
-  --ok: #ffe095;
-  --ok-soft: rgba(255, 224, 149, 0.16);
-  --warn: #ffd28a;
-  --warn-soft: rgba(255, 210, 138, 0.14);
-  --danger: #ff9eac;
-  --danger-soft: rgba(255, 158, 172, 0.14);
-  --violet: #b8b0ff;
-  --violet-soft: rgba(184, 176, 255, 0.14);
-  --ai-base: #7a72bd;
-  --ai-glint: #b8b0ff;
-  --ai-glow: rgba(184, 176, 255, 0.2);
-  --card-glass: #2c2943;
-  --card-glass-top: #2c2943;
-  --card-tint: #2c2943;
-  --paper-ivory: #26233a;
-  --shadow-float: 0 10px 30px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.3);
-  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --bg-app: #101218;
+  --bg-panel: #14161e;
+  --bg-mica: linear-gradient(160deg, #13151e 0%, #171a26 52%, #13151c 100%);
+  --bg-elevated: #202433;
+  --surface: rgba(28, 31, 44, 0.92);
+  --surface-solid: #1e212e;
+  --surface-muted: #262a3a;
+  --track: rgba(255, 255, 255, 0.07);
+  --ring-track: rgba(255, 255, 255, 0.14);
+  --bento-rim: rgba(255, 255, 255, 0.09);
+  --shade: rgba(0, 0, 0, 0.45);
+  --ink: #f1f5f9;
+  --ink-sub: #cbd5e1;
+  --ink-faint: #94a0b8;
+  --line: rgba(255, 255, 255, 0.12);
+  --line-soft: rgba(255, 255, 255, 0.07);
+  --spruce: #6366f1;
+  --primary: #6366f1;
+  --link: #a5b4fc;
+  --primary-grad: linear-gradient(135deg, #5658e8, #6c72f7);
+  --on-spruce: #ffffff;
+  --on-primary: #ffffff;
+  --mint: rgba(129, 140, 248, 0.18);
+  --reminder-highlight: #fbbf24;
+  --focus: #818cf8;
+  --ok: #34d399;
+  --ok-soft: rgba(52, 211, 153, 0.16);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.14);
+  --danger: #fb7185;
+  --danger-soft: rgba(251, 113, 133, 0.14);
+  --violet: #a5b4fc;
+  --violet-soft: rgba(165, 180, 252, 0.14);
+  --ai-base: #6366f1;
+  --ai-glint: #a5b4fc;
+  --ai-glow: rgba(165, 180, 252, 0.22);
+  --card-glass: rgba(28, 31, 44, 0.92);
+  --card-glass-top: rgba(34, 38, 54, 0.94);
+  --card-tint: rgba(28, 31, 44, 0.92);
+  --paper-ivory: #1e212e;
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.5), 0 1px 4px rgba(0, 0, 0, 0.35);
+  --shadow-card: 0 4px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-hero: 0 6px 18px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --shadow-fab: 0 8px 24px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
-/* 不透明底色，防止背后窗口文字透出；玻璃感只保留在边缘高光与阴影。收边拉手态保持全透明，避免背后出现不透明底条。 */
+/* 不透明云母渐变底色，防止背后窗口文字透出；收边拉手态保持全透明。 */
 .main-dock:not(.is-collapsed),
 .main-dock[class]:not(.is-collapsed) {
-  background: var(--bg-panel) !important;
+  background: var(--bg-mica, var(--bg-panel)) !important;
   color: var(--ink);
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
@@ -228,6 +256,51 @@
 .note-shell .note-card {
   background: var(--surface) !important;
   color: var(--ink);
+}
+
+.main-dock .note-card.has-color-tint,
+.note-shell .note-card.has-color-tint {
+  background: color-mix(in srgb, var(--note-paper-tint) 18%, var(--surface)) !important;
+  border-color: color-mix(in srgb, var(--note-paper-tint) 38%, var(--line-soft)) !important;
+}
+
+.note-card.is-minimal-pinned {
+  gap: 4px;
+  padding: 8px 12px 12px;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-card);
+}
+
+.note-card.is-minimal-pinned .note-topbar {
+  min-height: 24px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.note-card.is-minimal-pinned .note-topbar-left {
+  flex: 1 1 auto;
+  min-height: 22px;
+}
+
+.note-card.is-minimal-pinned .note-topbar-actions {
+  gap: 2px;
+  opacity: 0.72;
+  transition: opacity var(--motion-fast) ease;
+}
+
+.note-card.is-minimal-pinned:hover .note-topbar-actions,
+.note-card.is-minimal-pinned:focus-within .note-topbar-actions {
+  opacity: 1;
+}
+
+.note-card.is-minimal-pinned .note-reading {
+  padding-top: 2px;
+}
+
+.note-opacity-btn {
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px !important;
+  padding: 2px 6px !important;
 }
 
 .note-shell,
@@ -594,7 +667,7 @@
 
 .color-dot.none {
   background: transparent;
-  border: 1.5px dashed var(--ink-faint);
+  border: 1.5px solid var(--ink-faint);
 }
 
 /* 待办单行：今天 截止时间 ＋提醒 */
@@ -1017,6 +1090,11 @@
 /* ---------------- 设置抽屉：固定顶栏与内部滚动 ---------------- */
 .drawer-backdrop {
   background: var(--overlay);
+}
+
+:root[data-palette="dusk"] .link-btn:not(.danger):not(.vault-danger-link):not(.dock-bottom-btn),
+:root[data-theme="dark"] .link-btn:not(.danger):not(.vault-danger-link):not(.dock-bottom-btn) {
+  color: var(--link, #a5b4fc);
 }
 
 .settings-drawer {
@@ -1460,14 +1538,16 @@
 }
 
 /* 主面板内嵌时紧凑标题等 */
-.main-dock .dock-body {
-  scrollbar-width: thin;
-}
 
 @media (forced-colors: active) {
   .reminder-card,
   .quickbar-screen.is-floating .quickbar-card,
-  .settings-drawer {
+  :root[data-palette="dusk"] .link-btn:not(.danger):not(.vault-danger-link):not(.dock-bottom-btn),
+:root[data-theme="dark"] .link-btn:not(.danger):not(.vault-danger-link):not(.dock-bottom-btn) {
+  color: var(--link, #a5b4fc);
+}
+
+.settings-drawer {
     border: 1px solid CanvasText;
   }
 }
@@ -1479,7 +1559,7 @@
   display: none !important;
 }
 
-/* 右侧拉手：跟随当前主题色，悬停只略微加深，位置、尺寸与页面内容不变；外部背景保持全透明。 */
+/* 三边拉手（右 / 左 / 上）：跟随当前主题色，悬停只略微加深，外部背景保持全透明。 */
 .dock-edge-handle > span {
   width: 6px !important;
   min-width: 6px;
@@ -1496,10 +1576,52 @@
   transition: opacity var(--motion-fast) ease, background var(--motion-fast) ease;
 }
 
+.dock-edge-handle.edge-left {
+  justify-content: flex-start;
+}
+
+.dock-edge-handle.edge-left > span {
+  border: 1px solid color-mix(in srgb, var(--bg-panel) 45%, transparent);
+  border-left: 0;
+  border-radius: 0 6px 6px 0;
+  box-shadow: 2px 0 8px color-mix(in srgb, var(--primary) 26%, transparent);
+}
+
+.dock-edge-handle.edge-top {
+  width: 100%;
+  height: 100%;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 0;
+}
+
+.dock-edge-handle.edge-top > span {
+  width: 72px !important;
+  min-width: 72px;
+  max-width: 72px;
+  height: 6px !important;
+  min-height: 6px;
+  max-height: 6px;
+  border: 1px solid color-mix(in srgb, var(--bg-panel) 45%, transparent);
+  border-top: 0;
+  border-radius: 0 0 6px 6px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--primary) 82%, var(--bg-panel)),
+    var(--primary)
+  );
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--primary) 26%, transparent);
+}
+
 .dock-edge-handle:is(:hover, :focus-visible, :active) > span {
   width: 6px !important;
   opacity: 0.92;
   background: var(--primary);
+}
+
+.dock-edge-handle.edge-top:is(:hover, :focus-visible, :active) > span {
+  width: 72px !important;
+  height: 6px !important;
 }
 
 .dock-edge-handle:focus-visible {
@@ -1531,6 +1653,11 @@
 }
 
 /* 设置抽屉：以分组内容宽度排版，控件可收缩，只有正文纵向滚动。 */
+:root[data-palette="dusk"] .link-btn:not(.danger):not(.vault-danger-link):not(.dock-bottom-btn),
+:root[data-theme="dark"] .link-btn:not(.danger):not(.vault-danger-link):not(.dock-bottom-btn) {
+  color: var(--link, #a5b4fc);
+}
+
 .settings-drawer {
   box-sizing: border-box;
   width: min(94vw, 460px) !important;
@@ -1842,6 +1969,21 @@
   gap: 5px;
   align-items: center;
 }
+.reminder-panel .reminder-quick-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  align-items: stretch;
+}
+.reminder-panel .reminder-quick-row .chip {
+  min-width: 0;
+  padding: 4px 4px;
+  font-size: 11px;
+  justify-content: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .reminder-panel .chip {
   display: inline-flex;
   align-items: center;
@@ -1912,15 +2054,19 @@
   padding-top: 5px;
   border-top: 1px dashed var(--line);
 }
-.reminder-presets {
-  display: flex;
-  flex-wrap: wrap;
+.reminder-panel .reminder-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 5px;
 }
 .reminder-panel .reminder-presets .chip {
-  min-height: 25px;
+  min-height: 26px;
   font-size: 11px;
-  padding: 2px 8px;
+  padding: 2px 4px;
+  justify-content: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .reminder-custom-actions {
   display: flex;
@@ -2469,4 +2615,1368 @@
   .count-confetti {
     display: none !important;
   }
+}
+
+/* ======================== v0.2.4 体验打磨样式 ======================== */
+
+/* 截图拆分按钮弹出菜单 */
+.shot-split {
+  position: relative;
+}
+
+.shot-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  min-width: 128px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated, var(--surface));
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(15, 18, 34, 0.16));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shot-menu [role="menuitem"] {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.shot-menu [role="menuitem"]:hover,
+.shot-menu [role="menuitem"]:focus-visible {
+  background: var(--track);
+  outline: none;
+}
+
+/* 卡片未保存修改白话提示 */
+.card-draft-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--line-soft);
+  font-size: 11.5px;
+  color: var(--ink-sub);
+}
+
+.card-draft-hint .link-btn {
+  padding: 0 2px;
+  min-height: 20px;
+  font-size: 11.5px;
+  color: var(--link, var(--primary));
+}
+
+/* 主面板热键注册失败可关闭提示条 */
+.shortcut-warn-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 12px 6px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--warn, #b45309) 35%, var(--line));
+  background: color-mix(in srgb, var(--warn, #b45309) 10%, var(--surface));
+  color: var(--ink);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.shortcut-warn-banner .link-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--primary);
+}
+
+/* 列表头更多菜单（收纳当天导出） */
+.notes-head-more {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.notes-head-more-btn {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  border-radius: 7px;
+}
+
+.notes-head-more-menu {
+  right: 0;
+  top: calc(100% + 4px);
+  min-width: 156px;
+}
+
+/* 列表头便签条数减噪：不再用强对比黄色胶囊 */
+.main-dock .notes-head .count:not(.todo-progress) {
+  background: transparent;
+  color: var(--ink-sub);
+  font-weight: 500;
+  padding: 0 2px;
+}
+
+/* 底部导航统一图标 + 文字 */
+.dock-foot .dock-bottom-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dock-foot .dock-bottom-btn svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+/* 私密空间复用 ColorPicker */
+.vault-color-picker {
+  gap: 4px;
+}
+
+/* 设置 → 高级可折叠分组头与技术详情 */
+.advanced-fold-head {
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.advanced-fold-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.advanced-fold-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.mcp-tech-details {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--ink-sub);
+}
+
+.mcp-tech-details summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--ink-faint);
+}
+
+.mcp-tech-body {
+  padding-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+/* 超细 4px 轻滚动条：静止极淡不抢眼、悬停加深，高对比度模式回退系统样式 */
+@media not (forced-colors: active) {
+  .main-dock .dock-body::-webkit-scrollbar,
+  .main-dock .vault-scroll-body::-webkit-scrollbar,
+  .main-dock .schedule-view::-webkit-scrollbar,
+  .main-dock .topics-view::-webkit-scrollbar,
+  .main-dock .upcoming-view::-webkit-scrollbar,
+  .settings-drawer .settings-body::-webkit-scrollbar,
+  .quickbar-screen.is-floating .quickbar-card::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+
+  .main-dock .dock-body::-webkit-scrollbar-track,
+  .main-dock .vault-scroll-body::-webkit-scrollbar-track,
+  .main-dock .schedule-view::-webkit-scrollbar-track,
+  .main-dock .topics-view::-webkit-scrollbar-track,
+  .main-dock .upcoming-view::-webkit-scrollbar-track,
+  .settings-drawer .settings-body::-webkit-scrollbar-track,
+  .quickbar-screen.is-floating .quickbar-card::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .main-dock .dock-body::-webkit-scrollbar-thumb,
+  .main-dock .vault-scroll-body::-webkit-scrollbar-thumb,
+  .main-dock .schedule-view::-webkit-scrollbar-thumb,
+  .main-dock .topics-view::-webkit-scrollbar-thumb,
+  .main-dock .upcoming-view::-webkit-scrollbar-thumb,
+  .settings-drawer .settings-body::-webkit-scrollbar-thumb,
+  .quickbar-screen.is-floating .quickbar-card::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--ink-faint) 24%, transparent);
+    border-radius: 999px;
+  }
+
+  .main-dock .dock-body:hover::-webkit-scrollbar-thumb,
+  .main-dock .vault-scroll-body:hover::-webkit-scrollbar-thumb,
+  .main-dock .schedule-view:hover::-webkit-scrollbar-thumb,
+  .main-dock .topics-view:hover::-webkit-scrollbar-thumb,
+  .main-dock .upcoming-view:hover::-webkit-scrollbar-thumb,
+  .settings-drawer .settings-body:hover::-webkit-scrollbar-thumb,
+  .quickbar-screen.is-floating .quickbar-card:hover::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--ink-sub) 52%, transparent);
+  }
+
+  .main-dock .dock-body::-webkit-scrollbar-button,
+  .main-dock .vault-scroll-body::-webkit-scrollbar-button,
+  .main-dock .schedule-view::-webkit-scrollbar-button,
+  .main-dock .topics-view::-webkit-scrollbar-button,
+  .main-dock .upcoming-view::-webkit-scrollbar-button,
+  .settings-drawer .settings-body::-webkit-scrollbar-button,
+  .quickbar-screen.is-floating .quickbar-card::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
+/* ======================== v0.3.0 阶段 1 样式 ======================== */
+
+.shortcut-warn-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.shortcut-recorder {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px dashed var(--primary);
+  background: color-mix(in srgb, var(--primary) 6%, var(--surface));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcut-recorder-prompt {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.shortcut-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+/* 顶栏月历触发按钮与月历弹层 */
+.month-cal-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.month-cal-trigger {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  color: var(--ink);
+  font: inherit;
+}
+
+.month-cal-trigger:hover {
+  background: var(--track);
+}
+
+.month-cal-trigger:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.month-cal-caret {
+  font-size: 10px;
+  color: var(--ink-sub);
+}
+
+.month-cal-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: -14px;
+  z-index: 60;
+  width: min(296px, calc(100vw - 20px));
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated, var(--surface));
+  box-shadow: var(--shadow-lg, 0 12px 32px rgba(15, 18, 34, 0.2));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.month-cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.month-cal-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.month-cal-nav {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+
+.month-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  text-align: center;
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+.month-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.month-cal-cell {
+  position: relative;
+  border: 0;
+  background: transparent;
+  border-radius: 8px;
+  padding: 5px 0 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.1;
+}
+
+.month-cal-cell:hover {
+  background: var(--track);
+}
+
+.month-cal-cell:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.month-cal-cell.is-outside {
+  color: var(--ink-faint);
+  opacity: 0.55;
+}
+
+.month-cal-cell.is-selected {
+  background: var(--primary);
+  color: var(--on-primary, #fff);
+  font-weight: 600;
+}
+
+.month-cal-cell.is-selected .today-underline,
+.month-cal-cell.is-selected .cal-mark-dot {
+  background: color-mix(in srgb, var(--on-primary, #fff) 82%, transparent);
+}
+
+.today-underline {
+  width: 12px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--primary);
+  display: block;
+}
+
+.week-day.selected .today-underline {
+  background: var(--on-primary, #fff);
+}
+
+.cal-mark-dot,
+.week-day .day-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink-sub) 58%, transparent);
+  display: inline-block;
+  transform: none;
+}
+
+.week-day.selected .day-dot {
+  background: color-mix(in srgb, var(--on-primary, #fff) 72%, transparent);
+}
+
+/* 未完成待办：温润星光琥珀金圆点 + 柔光环，取代刺眼报错红点，浅/深色与选中态均清晰和谐 */
+.cal-mark-dot.is-open-todo,
+.week-day .day-dot.is-open-todo {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  transform: none;
+  background: #e08a1e;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #e08a1e 20%, transparent);
+}
+
+.month-cal-cell.is-selected .cal-mark-dot.is-open-todo,
+.week-day.selected .day-dot.is-open-todo {
+  background: #fbbf24;
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.28);
+}
+
+/* 当天 / 近 7 天切换与汇总视图 */
+.schedule-scope-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.scope-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--track);
+  border: 1px solid var(--line-soft);
+  gap: 2px;
+}
+
+.scope-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-sub);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.3;
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+
+.scope-btn:hover {
+  color: var(--ink);
+}
+
+.scope-btn.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.upcoming-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.upcoming-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.upcoming-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--ink-sub);
+  padding: 2px 2px 0;
+}
+
+.upcoming-group-head.is-overdue {
+  color: #b85d19;
+  font-weight: 600;
+}
+
+.upcoming-day-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--ink);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.upcoming-day-link:hover strong {
+  color: var(--primary);
+}
+
+.upcoming-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.main-dock .a3-card.upcoming-item-row,
+.upcoming-item-row {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  transition:
+    border-color var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease,
+    transform var(--motion-fast) ease;
+}
+
+.upcoming-item-row .item-check {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+.upcoming-item-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.upcoming-item-title {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.upcoming-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.upcoming-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--ink-sub);
+  background: var(--surface-muted);
+  padding: 1px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.upcoming-badge.is-remind {
+  color: var(--ok);
+  background: var(--ok-soft);
+  font-weight: 500;
+}
+
+.upcoming-badge.is-repeat {
+  color: var(--ink-faint);
+  background: transparent;
+  padding: 1px 2px;
+}
+
+.upcoming-badge.is-overdue {
+  color: var(--warn);
+  background: var(--warn-soft);
+  font-weight: 500;
+}
+
+.upcoming-jump-btn {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-faint);
+  text-decoration: none !important;
+  transition: color var(--motion-fast) ease, background var(--motion-fast) ease;
+}
+
+.upcoming-item-row:hover .upcoming-jump-btn,
+.upcoming-jump-btn:hover {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+.upcoming-chev {
+  font-size: 16px;
+  line-height: 1;
+}
+
+/* 回收站单条操作按钮组：元信息一行、按钮组同行右对齐，窄窗不交错折行 */
+.dock-entry-foot.trash-entry-foot {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.trash-entry-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+
+/* 原位编辑删除按钮（置于工具栏最左，与最右侧保存按钮物理隔离防误触） */
+.inline-editor-tools .tool.delete-btn {
+  color: var(--ink-faint);
+}
+
+.inline-editor-tools .tool.delete-btn:hover,
+.inline-editor-tools .tool.delete-btn:focus-visible {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.inline-editor-tools .inline-tools-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--line);
+  margin: 0 3px;
+  flex: 0 0 auto;
+}
+
+.month-cal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 4px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.month-cal-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.month-cal-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--danger);
+}
+
+.checklist-progress-tag {
+  font-size: 11px;
+  color: var(--ink-sub);
+  background: var(--track);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+/* ======================== v0.3.0 §4.5 重复提醒样式 ======================== */
+
+.a3-repeat-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.a3-missed-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.reminder-repeat-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  margin-top: 4px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.reminder-repeat-label {
+  font-size: 11px;
+  color: var(--ink-sub);
+  font-weight: 500;
+}
+
+.reminder-repeat-chips {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+}
+
+.reminder-repeat-chips .chip {
+  min-width: 0;
+  padding: 4px 2px;
+  font-size: 11px;
+  border-color: transparent;
+  background: transparent;
+  border-radius: 7px;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.reminder-repeat-chips .chip.active {
+  background: var(--primary-grad, var(--primary));
+  color: var(--on-primary, #fff);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--primary) 26%, transparent);
+}
+
+.reminder-repeat-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+
+.repeat-wd-chip {
+  min-width: 0;
+  padding: 3px 0;
+  font-size: 11.5px;
+  justify-content: center;
+}
+
+.reminder-repeat-monthday {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.reminder-repeat-monthday select {
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated, var(--surface));
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.compact-confirm-modal {
+  max-width: 300px;
+  padding: 14px;
+}
+
+/* ======================== 柔雾云母 Bento（方案 C 全局视觉层） ======================== */
+
+/* 顶栏：单一云母胶囊导航 + 极轻右侧图标，去掉厚重分割线 */
+.main-dock .dock-top.bento-top {
+  background: transparent !important;
+  border-bottom: 0 !important;
+  padding: 11px 12px 6px !important;
+  min-height: 44px;
+  gap: 6px;
+}
+
+.main-dock .bento-pill-nav {
+  display: inline-flex !important;
+  align-items: center;
+  width: auto !important;
+  max-width: calc(100% - 64px);
+  padding: 3px !important;
+  border-radius: 999px !important;
+  background: var(--track) !important;
+  border: 1px solid var(--bento-rim) !important;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05) !important;
+  gap: 2px !important;
+}
+
+.main-dock .bento-pill-nav .dock-nav-tab {
+  flex: 0 0 auto !important;
+  min-width: 0;
+  padding: 4px 10px !important;
+  border-radius: 999px !important;
+  font-size: 11.5px !important;
+  font-weight: 500;
+  color: var(--ink-sub) !important;
+  background: transparent !important;
+  border: 0 !important;
+  white-space: nowrap;
+  line-height: 1.3;
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
+}
+
+.main-dock .bento-pill-nav .dock-nav-tab:hover {
+  color: var(--ink) !important;
+}
+
+.main-dock .bento-pill-nav .dock-nav-tab.active {
+  background: var(--surface-solid) !important;
+  color: var(--ink) !important;
+  font-weight: 650;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.09) !important;
+}
+
+.main-dock .dock-toolbar {
+  gap: 2px;
+}
+
+.main-dock .dock-toolbar .icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  color: var(--ink-sub);
+}
+
+.main-dock .dock-toolbar .icon-btn:hover {
+  background: var(--track);
+  color: var(--ink);
+}
+
+/* Bento 今日概览卡：日期 + 副标题统计 + 进度环 + 七天周历一体成型 */
+.bento-hero {
+  position: relative;
+  background: var(--card-glass) !important;
+  border: 1px solid var(--bento-rim) !important;
+  border-radius: 15px;
+  box-shadow: var(--shadow-hero);
+  padding: 11px 12px 9px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bento-hero .month-cal-anchor {
+  position: static !important;
+}
+
+.bento-hero .month-cal-popover {
+  left: 0 !important;
+  right: 0 !important;
+  top: 42px !important;
+  width: auto !important;
+  max-width: 312px !important;
+  z-index: 60;
+}
+
+.main-dock .bento-hero .notes-head.bento-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.bento-hero-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.bento-date-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.main-dock .bento-hero-date {
+  font-size: 16px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.02em;
+  color: var(--ink) !important;
+  padding: 1px 4px 1px 0 !important;
+  border-radius: 7px;
+  gap: 3px;
+}
+
+.main-dock .bento-hero-date:hover {
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+}
+
+.bento-today-btn {
+  font-size: 11px !important;
+  font-weight: 600;
+  padding: 2px 7px !important;
+  border-radius: 999px !important;
+  background: color-mix(in srgb, var(--primary) 11%, transparent) !important;
+  color: var(--primary) !important;
+  white-space: nowrap;
+}
+
+.bento-hero-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--ink-sub);
+  line-height: 1.3;
+}
+
+.bento-hero-sub-title {
+  color: var(--ink-sub);
+  font-weight: 500;
+}
+
+.bento-hero-sub .count-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 0 !important;
+}
+
+.bento-hero-sub .count {
+  font-size: 10.5px !important;
+  font-weight: 500 !important;
+  color: var(--ink-sub) !important;
+  background: var(--surface-muted) !important;
+  padding: 1px 6px !important;
+  border-radius: 999px !important;
+}
+
+.bento-hero-sub .count.task-count.is-all-done {
+  color: var(--ok) !important;
+  background: var(--ok-soft) !important;
+}
+
+.bento-hero-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+/* 环形待办进度胶囊 */
+.bento-ring-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px 3px 5px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.bento-ring-pill.is-all-done {
+  background: var(--ok-soft);
+  color: var(--primary);
+}
+
+.bento-ring {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: conic-gradient(var(--primary) 0 var(--ring-pct, 0%), var(--ring-track) var(--ring-pct, 0%) 100%);
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+
+.bento-ring::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--surface-muted);
+}
+
+.bento-ring-pill.is-all-done .bento-ring::after {
+  background: color-mix(in srgb, var(--primary) 10%, var(--surface-solid));
+}
+
+/* Hero 内部七天周历：去掉外部独立边框，选中态柔和渐变圆角 */
+.main-dock .week-strip.bento-week {
+  margin: 0 !important;
+  padding: 2px 0 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  gap: 2px !important;
+}
+
+.main-dock .bento-week .week-nav {
+  width: 16px;
+  min-width: 16px;
+  padding: 0;
+  opacity: 0.48;
+  font-size: 13px;
+  border-radius: 6px;
+}
+
+.main-dock .bento-week .week-nav:hover {
+  opacity: 1;
+  background: var(--surface-muted);
+}
+
+.main-dock .bento-week .week-days {
+  gap: 2px;
+}
+
+.main-dock .bento-week .week-day {
+  padding: 4px 0 5px;
+  border-radius: 10px;
+  gap: 2px;
+}
+
+.main-dock .bento-week .week-day:hover:not(.selected) {
+  background: color-mix(in srgb, var(--primary) 7%, transparent);
+}
+
+.main-dock .bento-week .week-day.selected,
+.main-dock .bento-week .week-day.selected:hover {
+  background: var(--primary-grad, var(--primary)) !important;
+  color: var(--on-primary) !important;
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--primary) 28%, transparent);
+}
+
+/* 选中当日胶囊内若已有记录圆点，隐藏重叠横线，保持视觉利落 */
+.main-dock .bento-week .week-day.selected:has(.day-dot) .today-underline {
+  display: none;
+}
+
+.main-dock .bento-week .week-day .day-dot:not(.is-open-todo) {
+  background: color-mix(in srgb, var(--ink-sub) 46%, transparent) !important;
+}
+
+.main-dock .bento-week .week-day.selected .day-dot:not(.is-open-todo) {
+  background: color-mix(in srgb, var(--on-primary, #fff) 72%, transparent) !important;
+}
+
+/* 滚动主体区留白优化 */
+.main-dock .dock-body {
+  padding: 4px 12px 8px !important;
+}
+
+.main-dock .note-list,
+.main-dock .item-list {
+  gap: 8px !important;
+}
+
+/* Bento 卡片质感：柔雾白底 + 白色高光细边 + 柔和投影 + 淡彩渐变洗底 */
+.main-dock .a3-card {
+  border: 1px solid var(--bento-rim) !important;
+  border-radius: 13px !important;
+  background: var(--surface) !important;
+  box-shadow: var(--shadow-card) !important;
+  padding: 11px 12px 10px !important;
+}
+
+.main-dock .a3-card:hover {
+  border-color: color-mix(in srgb, var(--primary) 24%, var(--bento-rim)) !important;
+  box-shadow: 0 5px 16px rgba(15, 23, 42, 0.068), 0 1px 2px rgba(15, 23, 42, 0.03) !important;
+}
+
+.main-dock .a3-card[data-paper]:not([data-paper="none"]):not(.is-completed) {
+  position: relative;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--note-tint, transparent) 14%, var(--surface-solid)) 0%,
+    color-mix(in srgb, var(--note-tint, transparent) 5%, var(--surface)) 100%
+  ) !important;
+}
+
+.main-dock .a3-card[data-paper]:not([data-paper="none"]):not(.is-editing)::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--note-tint, transparent);
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+/* 彩色卡片已有左侧 3px 色条与淡彩洗底，底部色点缩小为精致 7px 辅助标记 */
+.main-dock .a3-card[data-paper]:not([data-paper="none"]) .a3-card-foot-left .color-dot {
+  width: 7px;
+  height: 7px;
+}
+
+.quickbar-screen .quickbar-foot .link-btn.danger {
+  text-decoration: none;
+  padding: 2px 7px;
+  border-radius: 6px;
+  color: var(--ink-faint);
+  transition: color var(--motion-fast) ease, background var(--motion-fast) ease;
+}
+
+.quickbar-screen .quickbar-foot .link-btn.danger:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.main-dock .a3-card.is-editing {
+  background: var(--surface-solid) !important;
+  border-color: color-mix(in srgb, var(--primary) 48%, var(--bento-rim)) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent), var(--shadow-card) !important;
+  padding: 10px 10px 9px !important;
+}
+
+.main-dock .a3-card.is-editing[data-paper]:not([data-paper="none"]) {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--note-tint, transparent) 10%, var(--surface-solid)) 0%,
+    var(--surface-solid) 100%
+  ) !important;
+}
+
+/* 编辑态隐藏置灰的完成复选框，释放 24px 宽度，让窄窗工具栏所有按钮（含删除与保存）单行完整展示不裁切 */
+.main-dock .a3-card.is-editing > .a3-card-head > .a3-check {
+  display: none;
+}
+
+.main-dock .a3-card.is-editing .inline-editor-tools {
+  gap: 1px !important;
+  padding: 2px 0 0 !important;
+  flex-wrap: nowrap;
+  width: 100%;
+  min-width: 0;
+}
+
+.main-dock .a3-card.is-editing .inline-editor-tools .color-picker {
+  gap: 1px !important;
+  padding: 0 !important;
+}
+
+.main-dock .a3-card.is-editing .inline-editor-tools .color-dot-btn {
+  width: 17px !important;
+  height: 17px !important;
+  min-width: 17px !important;
+  min-height: 17px !important;
+  padding: 0 !important;
+}
+
+.main-dock .a3-card.is-editing .inline-editor-tools .color-dot-btn .color-dot {
+  width: 11px !important;
+  height: 11px !important;
+}
+
+.main-dock .a3-card.is-editing .inline-editor-tools .tool:not(.save-btn):not(.shot-caret) {
+  width: 22px !important;
+  min-width: 22px !important;
+  height: 25px;
+  padding: 0 !important;
+}
+
+.main-dock .a3-card.is-editing .inline-editor-tools .shot-caret {
+  min-width: 10px !important;
+  width: 10px !important;
+  padding: 0 !important;
+}
+
+.main-dock .a3-card.is-editing .inline-editor-tools .save-btn {
+  min-width: 26px !important;
+  width: 26px !important;
+  max-width: 26px !important;
+  height: 25px;
+  padding: 0 !important;
+  border-radius: 8px;
+  background: var(--primary-grad, var(--primary)) !important;
+  color: var(--on-primary) !important;
+}
+
+.main-dock .a3-card.is-completed {
+  background: color-mix(in srgb, var(--surface-muted) 80%, transparent) !important;
+  border-color: var(--line-soft) !important;
+  box-shadow: none !important;
+}
+
+/* 已完成彩色便签仍保留柔和的淡彩底色，避免丢失颜色辨识 */
+.main-dock .a3-card.is-completed[data-paper]:not([data-paper="none"]) {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--note-tint, transparent) 13%, var(--surface-solid)) 0%,
+    color-mix(in srgb, var(--note-tint, transparent) 5%, var(--surface)) 100%
+  ) !important;
+}
+
+/* 底部悬浮快捷输入胶囊（完全还原方案 C 的轻盈落点与层次） */
+.main-dock .compose-slot.bento-compose-bottom {
+  flex: 0 0 auto;
+  padding: 4px 12px 4px !important;
+  margin: 0 !important;
+  position: relative;
+  z-index: 15;
+}
+
+.main-dock .compose-slot.bento-compose-bottom .quickbar-card {
+  background: var(--surface-solid) !important;
+  border: 1px solid color-mix(in srgb, var(--primary) 16%, var(--line)) !important;
+  border-radius: 14px !important;
+  box-shadow: var(--shadow-fab) !important;
+  padding: 0 !important;
+}
+
+.main-dock .compose-slot.bento-compose-bottom:focus-within .quickbar-card {
+  border-color: color-mix(in srgb, var(--primary) 46%, var(--line)) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 10%, transparent), var(--shadow-fab) !important;
+}
+
+.main-dock .compose-slot.bento-compose-bottom .quickbar-input {
+  min-height: 36px !important;
+  padding: 9px 12px 4px !important;
+  font-size: 12.5px !important;
+  line-height: 1.45 !important;
+}
+
+.main-dock .compose-slot.bento-compose-bottom .composer-tools {
+  padding: 2px 8px 7px 9px !important;
+  opacity: 0.78;
+  transition: opacity var(--motion-fast) ease;
+}
+
+.main-dock .compose-slot.bento-compose-bottom:hover .composer-tools,
+.main-dock .compose-slot.bento-compose-bottom:focus-within .composer-tools {
+  opacity: 1;
+}
+
+.main-dock .compose-slot.bento-compose-bottom .quickbar-submit {
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+  min-height: 28px !important;
+  border-radius: 9px !important;
+  background: var(--primary-grad, var(--primary)) !important;
+  color: var(--on-primary) !important;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--primary) 30%, transparent);
+}
+
+/* 底部页脚：透明融入云母画布，去掉厚重分割条 */
+.main-dock .dock-foot {
+  background: transparent !important;
+  border-top: 0 !important;
+  padding: 4px 16px 9px !important;
+  min-height: 34px;
+}
+
+.main-dock .dock-foot .dock-bottom-btn {
+  font-size: 11.5px;
+  color: var(--ink-sub);
+  padding: 3px 8px;
+  border-radius: 8px;
+}
+
+.main-dock .dock-foot .dock-bottom-btn:hover {
+  background: var(--track);
+  color: var(--ink);
+}
+
+.main-dock .dock-foot .dock-bottom-btn.is-active {
+  background: var(--surface-solid);
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+/* 近 7 天轻量顶部汇总条 */
+.bento-upcoming-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 2px 4px 8px;
+}
+
+.bento-upcoming-head strong {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+/* 月历弹出层对齐 Bento 云母风 */
+.month-cal-popover {
+  background: var(--surface-solid) !important;
+  border: 1px solid var(--bento-rim) !important;
+  border-radius: 14px !important;
+  box-shadow: var(--shadow-float) !important;
+}
+
+.month-cal-cell.is-selected {
+  background: var(--primary-grad, var(--primary)) !important;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--primary) 28%, transparent);
+}
+
+/* 独立便签窗与设置抽屉同步柔雾云母质感 */
+.note-shell,
+.note-shell[class] {
+  background: var(--bg-mica, var(--bg-panel)) !important;
+}
+
+.note-shell .note-card.has-color-tint,
+.main-dock .note-card.has-color-tint {
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--note-paper-tint) 16%, var(--surface-solid)) 0%,
+    color-mix(in srgb, var(--note-paper-tint) 8%, var(--surface-solid)) 100%
+  ) !important;
+  border-color: color-mix(in srgb, var(--note-paper-tint) 28%, var(--bento-rim)) !important;
+}
+
+:root[data-palette="dusk"] .link-btn:not(.danger):not(.vault-danger-link):not(.dock-bottom-btn),
+:root[data-theme="dark"] .link-btn:not(.danger):not(.vault-danger-link):not(.dock-bottom-btn) {
+  color: var(--link, #a5b4fc);
+}
+
+.settings-drawer {
+  background: var(--bg-mica, var(--bg-panel)) !important;
+}
+
+.settings-drawer .drawer-head {
+  background: color-mix(in srgb, var(--surface-solid) 86%, transparent) !important;
+}
+
+.settings-drawer .card,
+.settings-drawer .settings-group {
+  background: var(--surface) !important;
+  border-color: var(--bento-rim) !important;
+  border-radius: 13px;
+  box-shadow: var(--shadow-card);
 }

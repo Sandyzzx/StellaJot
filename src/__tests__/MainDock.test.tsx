@@ -332,14 +332,16 @@ describe("MainDock v1.3 阶段 A", () => {
     expect(screen.getByText("#生活")).toBeInTheDocument();
     expect(screen.queryByText("#珊瑚红")).toBeNull();
 
-    const sortButton = screen.getByRole("button", { name: "切换排序方式" });
-    expect(sortButton).toHaveTextContent("按时间");
-    await user.click(sortButton);
+    await user.click(screen.getByRole("button", { name: "列表更多操作" }));
+    const sortMenuItem = screen.getByRole("menuitem", { name: "切换排序方式" });
+    expect(sortMenuItem).toHaveTextContent("按时间");
+    await user.click(sortMenuItem);
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "notes.sort", "\"color\""),
     );
-    await waitFor(() => expect(sortButton).toHaveTextContent("按颜色"));
     await waitFor(() => expect(noteCardBodies()).toEqual(["薄荷新", "薄荷旧", "珊瑚", "无色最早"]));
+    await user.click(screen.getByRole("button", { name: "列表更多操作" }));
+    expect(screen.getByRole("menuitem", { name: "切换排序方式" })).toHaveTextContent("按颜色");
   });
 
   it("默认仅显示色点但保留颜色名称的无障碍标签；旧色保持原映射", async () => {
@@ -442,22 +444,17 @@ describe("MainDock v1.3 阶段 A", () => {
     // 本地输入仍保留
     expect((screen.getByLabelText("编辑便签正文") as HTMLTextAreaElement).value).toBe("我的本地草稿");
 
-    // 放弃修改路径：在编辑更多菜单中点击「放弃修改」
-    await user.click(screen.getByRole("button", { name: "更多编辑操作" }));
-    await user.click(screen.getByRole("menuitem", { name: "放弃修改" }));
+    // 采用最新版本：清除冲突编辑草稿并退出编辑
+    await user.click(screen.getByRole("button", { name: "采用最新版本" }));
     await waitFor(() => expect(screen.queryByLabelText("编辑便签正文")).toBeNull());
     expect(mocks.deleteDraft).toHaveBeenCalled();
 
+    // 工具栏直接删除按钮可一步将正在编辑的便签移入回收站
     await user.click(screen.getByRole("button", { name: "编辑便签 原正文" }));
-    const editor2 = await screen.findByLabelText("编辑便签正文");
-    fireEvent.change(editor2, { target: { value: "待放弃" } });
-    fireEvent.blur(editor2);
-    await waitFor(() => expect(mocks.saveDraft.mock.calls.length).toBeGreaterThan(1));
-    await user.click(screen.getByRole("button", { name: "更多编辑操作" }));
-    await user.click(screen.getByRole("menuitem", { name: "放弃修改" }));
+    expect(await screen.findByLabelText("编辑便签正文")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "删除便签" }));
+    await waitFor(() => expect(mocks.deleteNote).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByLabelText("编辑便签正文")).toBeNull());
-    const deleteCalls = mocks.deleteDraft.mock.calls.length;
-    expect(deleteCalls).toBeGreaterThanOrEqual(2);
   });
 
   it("卡片更多菜单支持在独立窗口打开与删除到回收站；删除同步关闭当前编辑", async () => {
@@ -545,11 +542,13 @@ describe("MainDock v1.3 阶段 A", () => {
     const user = userEvent.setup();
     render(<MainDock />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
-    await user.click(screen.getByRole("button", { name: "导出当前选中日" }));
+    await user.click(screen.getByRole("button", { name: "列表更多操作" }));
+    await user.click(screen.getByRole("menuitem", { name: "导出当前选中日" }));
     await waitFor(() => expect(mocks.exportToday).toHaveBeenCalledTimes(1));
 
     await user.click(screen.getByRole("button", { name: new RegExp(`^${otherDay}`) }));
-    await user.click(screen.getByRole("button", { name: "导出当前选中日" }));
+    await user.click(screen.getByRole("button", { name: "列表更多操作" }));
+    await user.click(screen.getByRole("menuitem", { name: "导出当前选中日" }));
     await waitFor(() => expect(mocks.exportDay).toHaveBeenCalledWith(otherDay));
 
     fireEvent.keyDown(window, { key: "e", ctrlKey: true, shiftKey: true });
@@ -590,13 +589,14 @@ describe("MainDock v1.3 阶段 A", () => {
     expect(screen.getByRole("button", { name: "上午 12:00" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "下午 18:00" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "自定义" })).toBeInTheDocument();
+    const futureDay = addDays(today, 1);
     await user.click(screen.getByRole("button", { name: "计划日期" }));
-    fireEvent.change(screen.getByLabelText("选择计划日期"), { target: { value: "2026-12-25" } });
+    fireEvent.change(screen.getByLabelText("选择计划日期"), { target: { value: futureDay } });
     await user.click(screen.getByRole("button", { name: "自定义" }));
     const reminderDialog = screen.getByRole("dialog", { name: "选择提醒" });
     await user.click(within(reminderDialog).getByRole("button", { name: "更多" }));
     fireEvent.change(within(reminderDialog).getByLabelText("可选截止时间"), {
-      target: { value: "2026-12-25T16:00" },
+      target: { value: `${futureDay}T16:00` },
     });
     await user.click(within(reminderDialog).getByRole("button", { name: "提前 10 分钟" }));
     await user.click(within(reminderDialog).getByRole("button", { name: "完成" }));
@@ -606,7 +606,7 @@ describe("MainDock v1.3 阶段 A", () => {
     expect(itemInput).toMatchObject({
       kind: "todo",
       title: "提醒交报价",
-      planDay: "2026-12-25",
+      planDay: futureDay,
       remindOffsetMin: -10,
     });
     expect(typeof itemInput.dueAt).toBe("number");
@@ -685,6 +685,7 @@ describe("MainDock v1.3 阶段 A", () => {
         "dock:collapse-cancelled",
         "dock:collapse-prepare",
         "dock:collapsed",
+        "dock:edge",
         "external:db-changed",
         "item:changed",
         "note:changed",
@@ -761,9 +762,10 @@ describe("MainDock v1.3 阶段 A", () => {
     await waitFor(() => expect(mocks.addAttachmentBytes).toHaveBeenCalledTimes(1));
     const draftId = mocks.addAttachmentBytes.mock.calls[0]?.[1]?.draftId;
     expect(draftId).toBeTruthy();
-    // 只保留一个截图入口：小三角直接打开本地图片选择器，不再弹出重复菜单
+    // v0.2.4 §2.1：截图旁小三角展开「区域截图 / 选择本地图片」菜单
     const clickSpy = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => undefined);
-    await user.click(screen.getByRole("button", { name: "选择本地图片" }));
+    await user.click(screen.getByRole("button", { name: "更多截图方式" }));
+    await user.click(screen.getByRole("menuitem", { name: "选择本地图片" }));
     expect(clickSpy).toHaveBeenCalled();
     expect(screen.queryByRole("menu")).toBeNull();
     clickSpy.mockRestore();

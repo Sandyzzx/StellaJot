@@ -64,7 +64,7 @@ fn e1_private_vault_draft_note_and_attachment_never_leak_plaintext_to_disk_or_or
     let data_dir = dir.path().join("data");
     let db_path = data_dir.join("stellajot.db");
     let db = Database::open(&db_path, &data_dir).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 11);
+    assert_eq!(db.schema_version().unwrap(), 12);
 
     let vault = VaultService::new();
     let initial = vault.status(&db).unwrap();
@@ -358,7 +358,7 @@ fn e3_zip_backup_cross_machine_restore_locked_and_unlocked_with_passphrase_and_r
     // 3) 在“新机器”空目录恢复锁定态 ZIP（完全离线、无原机会话/密钥）
     let machine_b = dir.path().join("machine_b");
     let restore_b = Database::restore_backup(&zip_locked.backup_dir, &machine_b).unwrap();
-    assert_eq!(restore_b.schema_version, 11);
+    assert_eq!(restore_b.schema_version, 12);
 
     let db_b = Database::open(machine_b.join("stellajot.db"), &machine_b).unwrap();
     // 普通记录立即可用，私密空间默认锁定

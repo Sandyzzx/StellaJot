@@ -1,12 +1,12 @@
 use rusqlite::params;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
-use crate::error::Result;
+use crate::error::{ApiError, Result};
 use crate::storage::models::{
-    item_from_row, Item, ItemKind, ItemStatus, TodayItem, TodayView, ITEM_COLS,
+    item_from_row, Item, ItemKind, ItemStatus, MarkedDay, TodayItem, TodayView, ITEM_COLS,
 };
 use crate::storage::{app_tz, read_setting_bool, read_setting_i64, Database};
-use crate::util::{add_days, days_between, local_date, local_hour, local_ms, parse_tz};
+use crate::util::{add_days, days_between, local_date, local_hour, local_ms, parse_date, parse_tz};
 
 impl Database {
     /// 今日动态视图。只读：绝不修改 original_day / plan_day / due_day / due_at。
@@ -209,6 +209,156 @@ impl Database {
             past_incomplete,
             completed_today,
         })
+    }
+
+    /// v0.3.0 §4.2：按本地自然日区间返回周历/月历打点状态（含首尾，最多 62 天）。
+    /// - 仅统计普通空间有效记录（排除私密、草稿、回收站），可见的仅本地记录仍参与；
+    /// - 归属日、计划日、截止日（含 `due_day` 与 `due_at` 对应的本地日）、事件开始日、完成日与当天列表复用同一规则；
+    /// - 仅有 `original_day` 且该日列表无记录时不打点；只有已完成项也标记 `has_content = true`。
+    pub fn list_marked_days(
+        &self,
+        from_day: &str,
+        to_day: &str,
+        now_ms: Option<i64>,
+        tz: Option<&str>,
+    ) -> Result<Vec<MarkedDay>> {
+        parse_date(from_day)?;
+        parse_date(to_day)?;
+        let span = days_between(from_day, to_day)?;
+        if span < 0 {
+            return Err(ApiError::validation("结束日期不能早于开始日期"));
+        }
+        if span + 1 > 62 {
+            return Err(ApiError::validation("日期区间最多支持 62 天"));
+        }
+
+        let now = now_ms.unwrap_or_else(crate::util::now_ms);
+        let tz_name = match tz {
+            Some(value) => value.to_string(),
+            None => self.with_conn(|conn| app_tz(conn))?,
+        };
+        let zone = parse_tz(&tz_name)?;
+        let rollover = self.with_conn(|conn| {
+            Ok(read_setting_i64(conn, "schedule.rollover_hour", 4)?.clamp(0, 23) as u32)
+        })?;
+        let carry_notes = self.with_conn(|conn| {
+            read_setting_bool(conn, "schedule.carry_over_notes_enabled", false)
+        })?;
+        let today = local_date(now, zone);
+        let after_rollover = local_hour(now, zone) >= rollover;
+        let today_in_range = today.as_str() >= from_day && today.as_str() <= to_day;
+
+        // 每日去重标记：(has_content, has_open_todo)
+        let mut marks: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+        let mark_content = |map: &mut BTreeMap<String, (bool, bool)>, day: &str| {
+            if day >= from_day && day <= to_day {
+                let entry = map.entry(day.to_string()).or_insert((false, false));
+                entry.0 = true;
+            }
+        };
+        let mark_open_todo = |map: &mut BTreeMap<String, (bool, bool)>, day: &str| {
+            if day >= from_day && day <= to_day {
+                let entry = map.entry(day.to_string()).or_insert((false, false));
+                entry.0 = true;
+                entry.1 = true;
+            }
+        };
+
+        // 1) 普通便签（不受前端 500 条缓存限制）
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT day FROM notes
+                 WHERE deleted_at IS NULL AND day IS NOT NULL AND day >= ?1 AND day <= ?2",
+            )?;
+            let rows = stmt.query_map(params![from_day, to_day], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                mark_content(&mut marks, &row?);
+            }
+            if today_in_range && carry_notes && after_rollover {
+                let today_start = local_ms(&today, None, zone)?;
+                let carried_count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM notes
+                     WHERE deleted_at IS NULL AND day IS NOT NULL AND day < ?1
+                       AND (completed_at IS NULL OR completed_at >= ?2)",
+                    params![today, today_start],
+                    |row| row.get(0),
+                )?;
+                if carried_count > 0 {
+                    mark_content(&mut marks, &today);
+                }
+            }
+            Ok(())
+        })?;
+
+        // 2) 若今天在查询区间内，今天复用 query_today_view（含顺延与今日完成）
+        if today_in_range {
+            let view = self.query_today_view(Some(now), Some(&tz_name), Some(rollover), None)?;
+            let mut seen_today: HashSet<String> = HashSet::new();
+            for entry in view
+                .events
+                .iter()
+                .chain(view.due_today.iter())
+                .chain(view.planned.iter())
+                .chain(view.completed_today.iter())
+            {
+                if !seen_today.insert(entry.item.id.clone()) {
+                    continue;
+                }
+                if entry.item.kind == ItemKind::Todo && entry.item.status == ItemStatus::Open {
+                    mark_open_todo(&mut marks, &today);
+                } else {
+                    mark_content(&mut marks, &today);
+                }
+            }
+        }
+
+        // 3) 区间内非今日的普通事项：与历史日视图同口径（plan_day / due_day / due_at / starts_at / completed_at）
+        let items: Vec<Item> = self.with_conn(|conn| {
+            let sql = format!("SELECT {ITEM_COLS} FROM items WHERE deleted_at IS NULL");
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], item_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+
+        for item in &items {
+            let is_open_todo = item.kind == ItemKind::Todo && item.status == ItemStatus::Open;
+            let mut candidate_days: HashSet<String> = HashSet::new();
+            if let Some(d) = item.plan_day.as_deref() {
+                candidate_days.insert(d.to_string());
+            }
+            if let Some(d) = item.due_day.as_deref() {
+                candidate_days.insert(d.to_string());
+            }
+            if let Some(ms) = item.due_at {
+                candidate_days.insert(local_date(ms, zone));
+            }
+            if let Some(ms) = item.starts_at {
+                candidate_days.insert(local_date(ms, zone));
+            }
+            if let Some(ms) = item.completed_at {
+                candidate_days.insert(local_date(ms, zone));
+            }
+            for day in candidate_days {
+                if day == today {
+                    continue;
+                }
+                if is_open_todo {
+                    mark_open_todo(&mut marks, &day);
+                } else {
+                    mark_content(&mut marks, &day);
+                }
+            }
+        }
+
+        Ok(marks
+            .into_iter()
+            .filter(|(_, (has_content, _))| *has_content)
+            .map(|(day, (has_content, has_open_todo))| MarkedDay {
+                day,
+                has_content,
+                has_open_todo,
+            })
+            .collect())
     }
 }
 

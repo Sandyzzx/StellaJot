@@ -18,11 +18,17 @@ import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { clearEmergencyDraft, loadEmergencyDraft, saveEmergencyDraft } from "../lib/emergencyDraft";
 import {
   BODY_KEY_HINT,
-  insertNewlineAtSelection,
   isCtrlNewlineKey,
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
 } from "../lib/editorKeys";
+import {
+  autoConvertChecklistShorthand,
+  insertSmartNewline,
+  parseChecklistLine,
+  toggleSelectionChecklist,
+} from "../lib/checklist";
+import { Icon } from "./Tools";
 import { relativeDayLabel, todayIso } from "../lib/format";
 import { toolbarDensity, useElementWidth } from "../lib/useContainerWidth";
 import { ColorPicker } from "./ColorPicker";
@@ -116,12 +122,10 @@ export function InlineNoteEditor({
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [insertUndo, setInsertUndo] = useState<InsertUndoState | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [dateOpen, setDateOpen] = useState(false);
   const toolsRef = useRef<HTMLDivElement | null>(null);
   const measuredWidth = useElementWidth(toolsRef);
   const density = toolbarDensity(measuredWidth);
-  const dateInMenu = density === "tight";
   const composingRef = useRef(false);
   const bodyRef = useRef(note.body);
   const colorRef = useRef(note.color || NONE_COLOR);
@@ -168,7 +172,11 @@ export function InlineNoteEditor({
     const maxPx = Math.max(96, Math.round((window.innerHeight || 720) * 0.45));
     const measured = element.scrollHeight;
     if (measured > 0) {
-      element.style.height = `${Math.min(maxPx, Math.max(24, measured))}px`;
+      const clamped = Math.min(maxPx, Math.max(24, measured + 2));
+      element.style.height = `${clamped}px`;
+      element.style.overflowY = measured > maxPx ? "auto" : "hidden";
+    } else {
+      element.style.overflowY = "hidden";
     }
   }, []);
 
@@ -681,7 +689,6 @@ export function InlineNoteEditor({
     if (busyImage) return;
     setBusyImage(true);
     screenshotActiveRef.current = true;
-    setMenuOpen(false);
     setDateOpen(false);
     screenshotDeferRef.current?.end();
     const screenshotDefer = beginDockDefer("screenshot");
@@ -1054,21 +1061,29 @@ export function InlineNoteEditor({
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      if (dateOpen || menuOpen) {
+      if (dateOpen) {
         setDateOpen(false);
-        setMenuOpen(false);
         return;
       }
       void collapseKeepingDraft();
       return;
     }
-    if (isShiftNewlineKey(event)) {
-      return;
-    }
-    if (isCtrlNewlineKey(event)) {
-      event.preventDefault();
+    if (isShiftNewlineKey(event) || isCtrlNewlineKey(event)) {
       const target = event.currentTarget;
-      const { nextValue, caret } = insertNewlineAtSelection(target, bodyRef.current);
+      const start = target.selectionStart ?? bodyRef.current.length;
+      const lineStart = bodyRef.current.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+      const lineEndIdx = bodyRef.current.indexOf("\n", start);
+      const currentLine = bodyRef.current.slice(
+        lineStart,
+        lineEndIdx === -1 ? bodyRef.current.length : lineEndIdx,
+      );
+      const isChecklist = parseChecklistLine(currentLine) !== null;
+      if (isShiftNewlineKey(event) && !isChecklist) {
+        // 普通文本行的 Shift+Enter 交由浏览器原生换行，保留原生撤销栈
+        return;
+      }
+      event.preventDefault();
+      const { nextValue, caret } = insertSmartNewline(target, bodyRef.current);
       editRevisionRef.current += 1;
       bodyRef.current = nextValue;
       setBody(nextValue);
@@ -1134,6 +1149,23 @@ export function InlineNoteEditor({
     setPendingItems((previous) => previous.filter((entry) => entry.key !== item.key));
   }, []);
 
+  const restoreExistingLocal = useCallback((item: ComposerAttachmentItem, index: number) => {
+    if (!item.dataUrl) return;
+    setPendingItems((previous) => {
+      if (previous.some((entry) => entry.key === item.key)) return previous;
+      const next = [...previous];
+      const clamped = Math.max(0, Math.min(index, next.length));
+      next.splice(clamped, 0, {
+        key: item.key,
+        name: item.name,
+        dataUrl: item.dataUrl!,
+        status: item.status === "error" ? "error" : "saving",
+        error: item.error,
+      });
+      return next;
+    });
+  }, []);
+
   const retryPending = useCallback(
     (item: ComposerAttachmentItem) => {
       const pending = pendingRef.current.find((entry) => entry.key === item.key);
@@ -1144,7 +1176,6 @@ export function InlineNoteEditor({
 
   useEffect(() => {
     if (!suspended) return;
-    setMenuOpen(false);
     setDateOpen(false);
     composingRef.current = false;
     compositionDeferRef.current?.end();
@@ -1153,20 +1184,19 @@ export function InlineNoteEditor({
 
   const hasAttachments = items.length > 0;
 
-  // 焦点在日期面板/更多菜单时，Esc 先收起弹层并返回正文，不退出编辑。
+  // 焦点在日期面板时，Esc 先收起弹层并返回正文，不退出编辑。
   useEffect(() => {
-    if (!dateOpen && !menuOpen) return undefined;
+    if (!dateOpen) return undefined;
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
       setDateOpen(false);
-      setMenuOpen(false);
       textareaRef.current?.focus();
     };
     window.addEventListener("keydown", onWindowKeyDown);
     return () => window.removeEventListener("keydown", onWindowKeyDown);
-  }, [dateOpen, menuOpen]);
+  }, [dateOpen]);
 
   return (
     <div
@@ -1225,16 +1255,34 @@ export function InlineNoteEditor({
         disabled={saving || !hydrated}
         placeholder="写点什么…"
         onChange={(event) => {
-          const value = event.target.value;
+          const rawValue = event.target.value;
+          const rawCaret = event.target.selectionStart ?? rawValue.length;
+          const native = event.nativeEvent as InputEvent;
+          const composing = composingRef.current || Boolean(native?.isComposing);
+          const shorthand = !composing
+            ? autoConvertChecklistShorthand(bodyRef.current, rawValue, rawCaret)
+            : null;
+          const value = shorthand ? shorthand.nextValue : rawValue;
+          const nextCaret = shorthand ? shorthand.caret : rawCaret;
           editRevisionRef.current += 1;
           bodyRef.current = value;
           setBody(value);
           setInsertUndo(null);
           lastCursorRef.current = {
-            start: event.target.selectionStart ?? value.length,
-            end: event.target.selectionEnd ?? value.length,
+            start: nextCaret,
+            end: shorthand ? nextCaret : (event.target.selectionEnd ?? value.length),
           };
-          syncTextareaHeight();
+          if (shorthand) {
+            requestAnimationFrame(() => {
+              const el = textareaRef.current;
+              if (!el) return;
+              el.selectionStart = nextCaret;
+              el.selectionEnd = nextCaret;
+              syncTextareaHeight();
+            });
+          } else {
+            syncTextareaHeight();
+          }
         }}
         onKeyDown={handleKeyDown}
         onKeyUp={(event) => rememberCursor(event.currentTarget)}
@@ -1265,6 +1313,18 @@ export function InlineNoteEditor({
         role="toolbar"
         aria-label="编辑工具"
       >
+        <button
+          type="button"
+          className="tool danger delete-btn"
+          aria-label="删除便签"
+          title="删除便签（移入回收站）"
+          disabled={saving}
+          onClick={() => void handleDeleteNote()}
+        >
+          <Icon name="bin" />
+          {density === "wide" ? <span>删除</span> : null}
+        </button>
+        <span className="inline-tools-sep" aria-hidden="true" />
         <ColorPicker
           color={color}
           colors={colors}
@@ -1285,7 +1345,7 @@ export function InlineNoteEditor({
             onClick={() => void startScreenshot()}
           >
             <IconScan />
-            {!dateInMenu && density === "wide" ? <span className="tool-label">截图</span> : null}
+            {density === "wide" ? <span className="tool-label">截图</span> : null}
           </button>
           <button
             type="button"
@@ -1294,7 +1354,6 @@ export function InlineNoteEditor({
             title="选择本地图片"
             disabled={saving || busyImage || !hydrated}
             onClick={() => {
-              setMenuOpen(false);
               setDateOpen(false);
               filePickerActiveRef.current = true;
               releaseFileDialogDefer();
@@ -1314,93 +1373,59 @@ export function InlineNoteEditor({
             ▾
           </button>
         </div>
-        {!dateInMenu ? (
-          <div className="inline-pop-wrap">
-            <button
-              type="button"
-              className="tool day-btn"
-              aria-label="归属日期"
-              title={`归属日期 ${day || "未定"}`}
-              aria-expanded={dateOpen}
-              disabled={saving}
-              onClick={() => {
-                setDateOpen((open) => !open);
-                setMenuOpen(false);
-              }}
-            >
-              {density === "wide" ? (
-                <span className="day-label">{day ? relativeDayLabel(day, todayIso()) : "未定日期"}</span>
-              ) : (
-                <IconCalendar />
-              )}
-            </button>
-          </div>
-        ) : null}
-        <span className="tools-spacer" aria-hidden="true" />
-        <div className="inline-more-wrap">
+        <button
+          type="button"
+          className="tool checklist-btn"
+          aria-label="切换清单"
+          title="切换当前行或选中行为清单（也可行首输入 [] + 空格）"
+          disabled={saving || !hydrated}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            setDateOpen(false);
+            const ta = textareaRef.current;
+            const selStart = ta?.selectionStart ?? lastCursorRef.current.start;
+            const selEnd = ta?.selectionEnd ?? lastCursorRef.current.end;
+            const { nextText, nextStart, nextEnd } = toggleSelectionChecklist(
+              bodyRef.current,
+              selStart,
+              selEnd,
+            );
+            if (nextText !== bodyRef.current) {
+              editRevisionRef.current += 1;
+              bodyRef.current = nextText;
+              setBody(nextText);
+              lastCursorRef.current = { start: nextStart, end: nextEnd };
+            }
+            requestAnimationFrame(() => {
+              const el = textareaRef.current;
+              if (!el) return;
+              el.focus();
+              el.setSelectionRange(nextStart, nextEnd);
+              syncTextareaHeight();
+            });
+          }}
+        >
+          <Icon name="checklist" />
+          {density === "wide" ? <span className="tool-label">清单</span> : null}
+        </button>
+        <div className="inline-pop-wrap">
           <button
             type="button"
-            className="tool more-btn"
-            aria-label="更多编辑操作"
-            title="更多：放弃修改 / 删除"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
+            className="tool day-btn"
+            aria-label="归属日期"
+            title={`归属日期 ${day || "未定"}`}
+            aria-expanded={dateOpen}
             disabled={saving}
-            onClick={() => {
-              setMenuOpen((open) => !open);
-              setDateOpen(false);
-            }}
+            onClick={() => setDateOpen((open) => !open)}
           >
-            ⋯
+            {density === "wide" ? (
+              <span className="day-label">{day ? relativeDayLabel(day, todayIso()) : "未定日期"}</span>
+            ) : (
+              <IconCalendar />
+            )}
           </button>
-          {menuOpen ? (
-            <div className="more-menu" role="menu" aria-label="更多编辑操作">
-              {dateInMenu ? (
-                <label className="more-menu-date">
-                  <span>归属日期</span>
-                  <input
-                    type="date"
-                    aria-label="归属日期选择"
-                    value={day}
-                    onChange={(event) => setDay(event.target.value)}
-                  />
-                </label>
-              ) : null}
-              <button
-                type="button"
-                role="menuitem"
-                disabled={saving || handingOff || !hydrated}
-                onClick={() => {
-                  setMenuOpen(false);
-                  void handoffToWindow();
-                }}
-              >
-                在大窗继续编辑
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  void discardAndClose();
-                }}
-              >
-                放弃修改
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="danger"
-                onClick={() => {
-                  setMenuOpen(false);
-                  void handleDeleteNote();
-                }}
-              >
-                删除
-              </button>
-            </div>
-          ) : null}
         </div>
+        <span className="tools-spacer" aria-hidden="true" />
         <button
           type="button"
           className="tool handoff-btn"
@@ -1410,16 +1435,6 @@ export function InlineNoteEditor({
           onClick={() => void handoffToWindow()}
         >
           {density === "wide" ? <span>大窗</span> : <span aria-hidden="true">↗</span>}
-        </button>
-        <button
-          type="button"
-          className="tool collapse-btn"
-          aria-label="收起"
-          title="收起（Esc，保留草稿）"
-          disabled={saving}
-          onClick={() => void collapseKeepingDraft()}
-        >
-          {density === "wide" ? <span>收起</span> : <span aria-hidden="true">⌃</span>}
         </button>
         <button
           type="button"
@@ -1447,7 +1462,7 @@ export function InlineNoteEditor({
         {baseNoteRef.current.localOnly ? <span className="local-only-flag">仅本地 · 未加密</span> : null}
       </div>
 
-      {dateOpen && !dateInMenu ? (
+      {dateOpen ? (
         <div className="popover-row date-panel" role="dialog" aria-label="选择归属日期">
           <input
             type="date"
@@ -1464,12 +1479,14 @@ export function InlineNoteEditor({
       <ComposerAttachments
         ref={composerRef}
         items={items}
+        contextKey={`inline:${note.id}`}
         ocrMaxHeight={320}
         label="便签图片附件"
         onChanged={refreshAfterAttachmentChange}
         onInsertText={insertTextAtCursor}
         onRetrySave={retryPending}
         onRemoveLocal={removeExistingLocal}
+        onRestoreLocal={restoreExistingLocal}
         onAttachmentDeleted={async (attachment) => {
           if (attachment.noteId === baseNoteRef.current.id) {
             setExistingAttachments((previous) => previous.filter((item) => item.id !== attachment.id));

@@ -4,7 +4,7 @@
 //! 原屏正常、副屏拔出回主屏、负坐标与超宽超界等场景。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -115,6 +115,61 @@ static MAIN_DOCK_COLLAPSED: AtomicBool = AtomicBool::new(false);
 /// 正在以程序方式调整主面板几何：期间忽略 Moved/Resized 持久化，避免把缩边几何写进 window_states。
 static MAIN_DOCK_LAYOUT_BUSY: AtomicBool = AtomicBool::new(false);
 
+/// 主面板支持吸附收起的三条屏幕边缘（上 / 左 / 右；右上角收起按钮固定吸附右侧）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DockEdge {
+    Right,
+    Left,
+    Top,
+}
+
+impl DockEdge {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DockEdge::Right => "right",
+            DockEdge::Left => "left",
+            DockEdge::Top => "top",
+        }
+    }
+
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "right" => Some(DockEdge::Right),
+            "left" => Some(DockEdge::Left),
+            "top" => Some(DockEdge::Top),
+            _ => None,
+        }
+    }
+}
+
+fn dock_edge_state() -> &'static Mutex<DockEdge> {
+    static EDGE: OnceLock<Mutex<DockEdge>> = OnceLock::new();
+    EDGE.get_or_init(|| Mutex::new(DockEdge::Right))
+}
+
+pub fn current_dock_edge() -> DockEdge {
+    *dock_edge_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn set_current_dock_edge(edge: DockEdge) {
+    let mut guard = dock_edge_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = edge;
+}
+
+/// 展开后记录的初始位置，防止刚展开就因为停在边缘触发拖拽吸附收起。
+fn dock_expanded_origin() -> &'static Mutex<Option<(f64, f64)>> {
+    static ORIGIN: OnceLock<Mutex<Option<(f64, f64)>>> = OnceLock::new();
+    ORIGIN.get_or_init(|| Mutex::new(None))
+}
+
+static DOCK_SNAP_SEQ: AtomicU64 = AtomicU64::new(0);
+const DOCK_SNAP_THRESHOLD_PX: f64 = 12.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DockRect {
@@ -127,6 +182,8 @@ pub struct DockRect {
 #[derive(Debug, Clone, Copy)]
 struct DockRemembered {
     width: f64,
+    height: f64,
+    top_x: Option<f64>,
 }
 
 fn dock_remembered() -> &'static Mutex<Option<DockRemembered>> {
@@ -136,6 +193,17 @@ fn dock_remembered() -> &'static Mutex<Option<DockRemembered>> {
 
 /// 右侧停靠矩形：紧贴工作区右边缘，高占满工作区高度。
 pub fn dock_right_rect(work: &WorkArea, width: f64) -> DockRect {
+    dock_rect_for_edge(work, DockEdge::Right, width, work.height, None)
+}
+
+/// 按目标吸附边缘计算展开矩形：左/右占满工作区高度；顶部紧贴上边缘并保留水平锚点与合理高度。
+pub fn dock_rect_for_edge(
+    work: &WorkArea,
+    edge: DockEdge,
+    width: f64,
+    height: f64,
+    anchor_x: Option<f64>,
+) -> DockRect {
     let work_w = work.width.max(1.0);
     let work_h = work.height.max(1.0);
     let w = if width.is_finite() {
@@ -143,16 +211,53 @@ pub fn dock_right_rect(work: &WorkArea, width: f64) -> DockRect {
     } else {
         MAIN_DOCK_WIDTH.min(work_w)
     };
-    DockRect {
-        x: work.x + work_w - w,
-        y: work.y,
-        width: w,
-        height: work_h,
+    match edge {
+        DockEdge::Right => DockRect {
+            x: work.x + work_w - w,
+            y: work.y,
+            width: w,
+            height: work_h,
+        },
+        DockEdge::Left => DockRect {
+            x: work.x,
+            y: work.y,
+            width: w,
+            height: work_h,
+        },
+        DockEdge::Top => {
+            let h = if height.is_finite() && height >= 360.0 {
+                height.min(work_h)
+            } else {
+                MAIN_DOCK_DEFAULT_HEIGHT.min(work_h)
+            };
+            let max_x = work.x + (work_w - w).max(0.0);
+            let default_x = work.x + ((work_w - w) * 0.5).max(0.0);
+            let x = anchor_x
+                .filter(|v| v.is_finite())
+                .unwrap_or(default_x)
+                .clamp(work.x, max_x);
+            DockRect {
+                x,
+                y: work.y,
+                width: w,
+                height: h,
+            }
+        }
     }
 }
 
-/// 展开后的右侧停靠矩形：宽恢复为记住的展开宽度（默认 320，限幅到工作区），高占满工作区。
+/// 展开后的停靠矩形：宽恢复为记住的展开宽度（默认 320，限幅到工作区），按当前边缘摆放。
 pub fn dock_expand_rect(work: &WorkArea, remembered_width: Option<f64>) -> DockRect {
+    dock_expand_rect_for_edge(work, DockEdge::Right, remembered_width, None, None)
+}
+
+pub fn dock_expand_rect_for_edge(
+    work: &WorkArea,
+    edge: DockEdge,
+    remembered_width: Option<f64>,
+    remembered_height: Option<f64>,
+    anchor_x: Option<f64>,
+) -> DockRect {
     let work_w = work.width.max(1.0);
     let work_h = work.height.max(1.0);
     let preferred = remembered_width
@@ -161,35 +266,116 @@ pub fn dock_expand_rect(work: &WorkArea, remembered_width: Option<f64>) -> DockR
     let min_width = MAIN_DOCK_MIN_WIDTH.min(work_w);
     let max_width = MAIN_DOCK_MAX_WIDTH.max(min_width).min(work_w);
     let width = preferred.clamp(min_width, max_width);
-    DockRect {
-        x: work.x + work_w - width,
-        y: work.y,
-        width,
-        height: work_h,
-    }
+    let height = remembered_height
+        .filter(|h| h.is_finite() && *h >= 360.0)
+        .unwrap_or(MAIN_DOCK_DEFAULT_HEIGHT.min(work_h));
+    dock_rect_for_edge(work, edge, width, height, anchor_x)
 }
 
-/// 缩边拉手条矩形：紧贴工作区右边缘、默认放在功能区旁（工作区顶下 84 逻辑像素），
-/// 宽 12、高 96（超小工作区自动收缩并夹紧在可见范围）。
+/// 缩边拉手条矩形（兼容右侧默认接口）。
 pub fn dock_collapsed_rect(work: &WorkArea) -> DockRect {
+    dock_collapsed_rect_for_edge(work, DockEdge::Right, None)
+}
+
+/// 按上/左/右边缘计算缩边拉手条矩形：
+/// - 左/右：12×96 竖向拉手；
+/// - 上：96×12 横向拉手，贴工作区顶边。
+pub fn dock_collapsed_rect_for_edge(
+    work: &WorkArea,
+    edge: DockEdge,
+    anchor_pos: Option<f64>,
+) -> DockRect {
     let work_w = work.width.max(1.0);
     let work_h = work.height.max(1.0);
-    let width = DOCK_COLLAPSED_WIDTH
-        .clamp(DOCK_COLLAPSED_MIN_WIDTH, DOCK_COLLAPSED_MAX_WIDTH)
-        .min(work_w);
-    let height = DOCK_COLLAPSED_HEIGHT.min(work_h);
-    let max_y = work.y + (work_h - height).max(0.0);
-    DockRect {
-        x: work.x + work_w - width,
-        y: (work.y + DOCK_HANDLE_DEFAULT_OFFSET).clamp(work.y, max_y),
-        width,
-        height,
+    let thickness = DOCK_COLLAPSED_WIDTH
+        .clamp(DOCK_COLLAPSED_MIN_WIDTH, DOCK_COLLAPSED_MAX_WIDTH);
+    match edge {
+        DockEdge::Right => {
+            let width = thickness.min(work_w);
+            let height = DOCK_COLLAPSED_HEIGHT.min(work_h);
+            let max_y = work.y + (work_h - height).max(0.0);
+            let y = anchor_pos
+                .filter(|v| v.is_finite())
+                .unwrap_or(work.y + DOCK_HANDLE_DEFAULT_OFFSET)
+                .clamp(work.y, max_y);
+            DockRect {
+                x: work.x + work_w - width,
+                y,
+                width,
+                height,
+            }
+        }
+        DockEdge::Left => {
+            let width = thickness.min(work_w);
+            let height = DOCK_COLLAPSED_HEIGHT.min(work_h);
+            let max_y = work.y + (work_h - height).max(0.0);
+            let y = anchor_pos
+                .filter(|v| v.is_finite())
+                .unwrap_or(work.y + DOCK_HANDLE_DEFAULT_OFFSET)
+                .clamp(work.y, max_y);
+            DockRect {
+                x: work.x,
+                y,
+                width,
+                height,
+            }
+        }
+        DockEdge::Top => {
+            let width = DOCK_COLLAPSED_HEIGHT.min(work_w);
+            let height = thickness.min(work_h);
+            let max_x = work.x + (work_w - width).max(0.0);
+            let default_x = work.x + ((work_w - width) * 0.5).max(0.0);
+            let x = anchor_pos
+                .filter(|v| v.is_finite())
+                .unwrap_or(default_x)
+                .clamp(work.x, max_x);
+            DockRect {
+                x,
+                y: work.y,
+                width,
+                height,
+            }
+        }
     }
 }
 
-/// 主面板宽度（逻辑像素）是否处于缩边拉手态。
+/// 根据拖动松手后的窗口矩形（及可选指针位置）判断是否贴近上/左/右边缘。
+pub fn detect_snap_edge(
+    win: &DockRect,
+    work: &WorkArea,
+    threshold: f64,
+    cursor: Option<(f64, f64)>,
+) -> Option<DockEdge> {
+    let near_left = win.x <= work.x + threshold;
+    let near_right = win.x + win.width >= work.x + work.width - threshold;
+    let near_top = win.y <= work.y + threshold;
+    if let Some((cx, cy)) = cursor {
+        if cy <= work.y + threshold && cx > work.x + threshold && cx < work.x + work.width - threshold && !near_left && !near_right {
+            return Some(DockEdge::Top);
+        }
+    }
+    if near_left {
+        return Some(DockEdge::Left);
+    }
+    if near_right {
+        return Some(DockEdge::Right);
+    }
+    if near_top {
+        return Some(DockEdge::Top);
+    }
+    None
+}
+
+/// 主面板尺寸（逻辑像素）是否处于缩边拉手态（支持左右竖条与顶部横条）。
 pub fn is_collapsed_dock_width(width_logical: f64) -> bool {
     width_logical.is_finite() && width_logical > 0.0 && width_logical <= DOCK_COLLAPSED_MAX_WIDTH + 2.0
+}
+
+pub fn is_collapsed_dock_size(width_logical: f64, height_logical: f64) -> bool {
+    is_collapsed_dock_width(width_logical)
+        || (height_logical.is_finite()
+            && height_logical > 0.0
+            && height_logical <= DOCK_COLLAPSED_MAX_WIDTH + 2.0)
 }
 
 /// 启动时主面板摆放：
@@ -237,6 +423,8 @@ pub fn dock_initial_geometry(
     }
 }
 
+pub const DEFAULT_QUICK_BAR_SHORTCUT: &str = "Alt+Space";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShortcutStatus {
@@ -249,13 +437,271 @@ pub struct ShortcutStatus {
 impl Default for ShortcutStatus {
     fn default() -> Self {
         Self {
-            accelerator: "Alt+Space".to_string(),
+            accelerator: DEFAULT_QUICK_BAR_SHORTCUT.to_string(),
             registered: false,
             error: None,
-            hint: "默认 Alt+Space 唤起快捷输入；若被其他应用占用，可改用托盘菜单「快捷输入」，或自行调整/关闭冲突快捷键以自定义。"
+            hint: "默认 Alt+Space 唤起快捷浮窗；若未能启用，可改用托盘菜单「新建便签」，或在设置中修改。"
                 .to_string(),
         }
     }
+}
+
+/// 校验并规范化全局热键组合（v0.3.0 §4.1）：
+/// - 至少包含 Ctrl 或 Alt 之一，可附加 Shift，再加一个普通主按键；
+/// - 拒绝单独修饰键、Shift+字母（无 Ctrl/Alt）、Win/Super/Meta 组合、Esc 与不支持的键。
+pub fn normalize_quick_bar_shortcut(raw: &str) -> crate::error::Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(crate::error::ApiError::validation("热键组合不能为空"));
+    }
+    let mut has_ctrl = false;
+    let mut has_alt = false;
+    let mut has_shift = false;
+    let mut main_key: Option<String> = None;
+
+    for part in trimmed.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = part.to_ascii_lowercase();
+        match lower.as_str() {
+            "ctrl" | "control" => has_ctrl = true,
+            "alt" | "option" => has_alt = true,
+            "shift" => has_shift = true,
+            "win" | "super" | "meta" | "cmd" | "command" | "commandorcontrol" => {
+                return Err(crate::error::ApiError::validation(
+                    "不支持使用 Win / Meta 系统组合键",
+                ));
+            }
+            "esc" | "escape" => {
+                return Err(crate::error::ApiError::validation(
+                    "Esc 保留用于取消录制，不能设为全局热键",
+                ));
+            }
+            _ => {
+                if main_key.is_some() {
+                    return Err(crate::error::ApiError::validation(
+                        "热键组合只能包含一个普通按键",
+                    ));
+                }
+                let canonical = canonical_main_key(part).ok_or_else(|| {
+                    crate::error::ApiError::validation(format!("不支持该按键作为全局热键：{part}"))
+                })?;
+                main_key = Some(canonical);
+            }
+        }
+    }
+
+    let Some(key) = main_key else {
+        return Err(crate::error::ApiError::validation(
+            "请同时按下一个普通按键，不能仅使用修饰键",
+        ));
+    };
+    if !has_ctrl && !has_alt {
+        return Err(crate::error::ApiError::validation(
+            "热键组合必须至少包含 Ctrl 或 Alt 之一",
+        ));
+    }
+
+    let mut parts: Vec<&str> = Vec::new();
+    if has_ctrl {
+        parts.push("Ctrl");
+    }
+    if has_alt {
+        parts.push("Alt");
+    }
+    if has_shift {
+        parts.push("Shift");
+    }
+    parts.push(&key);
+    Ok(parts.join("+"))
+}
+
+fn canonical_main_key(token: &str) -> Option<String> {
+    let trimmed = token.trim();
+    if trimmed.len() == 1 {
+        let ch = trimmed.chars().next()?;
+        if ch.is_ascii_alphabetic() {
+            return Some(ch.to_ascii_uppercase().to_string());
+        }
+        if ch.is_ascii_digit() {
+            return Some(ch.to_string());
+        }
+        return match ch {
+            '`' => Some("Backquote".to_string()),
+            '-' => Some("Minus".to_string()),
+            '=' => Some("Equal".to_string()),
+            '[' => Some("BracketLeft".to_string()),
+            ']' => Some("BracketRight".to_string()),
+            ';' => Some("Semicolon".to_string()),
+            '\'' => Some("Quote".to_string()),
+            ',' => Some("Comma".to_string()),
+            '.' => Some("Period".to_string()),
+            '/' => Some("Slash".to_string()),
+            '\\' => Some("Backslash".to_string()),
+            _ => None,
+        };
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(num_str) = lower.strip_prefix('f') {
+        if let Ok(n) = num_str.parse::<u8>() {
+            if (1..=12).contains(&n) {
+                return Some(format!("F{n}"));
+            }
+        }
+    }
+    match lower.as_str() {
+        "space" | "spacebar" => Some("Space".to_string()),
+        "tab" => Some("Tab".to_string()),
+        "enter" | "return" => Some("Enter".to_string()),
+        "backspace" => Some("Backspace".to_string()),
+        "insert" => Some("Insert".to_string()),
+        "delete" | "del" => Some("Delete".to_string()),
+        "home" => Some("Home".to_string()),
+        "end" => Some("End".to_string()),
+        "pageup" => Some("PageUp".to_string()),
+        "pagedown" => Some("PageDown".to_string()),
+        "up" | "arrowup" => Some("Up".to_string()),
+        "down" | "arrowdown" => Some("Down".to_string()),
+        "left" | "arrowleft" => Some("Left".to_string()),
+        "right" | "arrowright" => Some("Right".to_string()),
+        "backquote" => Some("Backquote".to_string()),
+        "minus" => Some("Minus".to_string()),
+        "equal" => Some("Equal".to_string()),
+        "bracketleft" => Some("BracketLeft".to_string()),
+        "bracketright" => Some("BracketRight".to_string()),
+        "semicolon" => Some("Semicolon".to_string()),
+        "quote" => Some("Quote".to_string()),
+        "comma" => Some("Comma".to_string()),
+        "period" => Some("Period".to_string()),
+        "slash" => Some("Slash".to_string()),
+        "backslash" => Some("Backslash".to_string()),
+        _ => None,
+    }
+}
+
+/// 串行原子切换全局热键（带完整失败回退，纯逻辑供桌面与单测共用，v0.3.0 §4.1）：
+/// 1. 校验并规范化新组合键；
+/// 2. 先注册新键；失败则保留旧键与旧偏好；
+/// 3. 注销旧键；失败则注销新键并回退旧状态；
+/// 4. 持久化偏好；失败则恢复旧注册并撤销新注册，若回退也失败则如实反馈失效状态。
+pub fn switch_quick_bar_shortcut_with_ops<FReg, FUnreg, FSave>(
+    current: &ShortcutStatus,
+    desired_raw: &str,
+    mut register_fn: FReg,
+    mut unregister_fn: FUnreg,
+    mut persist_fn: FSave,
+) -> (ShortcutStatus, Option<String>)
+where
+    FReg: FnMut(&str) -> std::result::Result<(), String>,
+    FUnreg: FnMut(&str) -> std::result::Result<(), String>,
+    FSave: FnMut(&str) -> std::result::Result<(), String>,
+{
+    let next_accel = match normalize_quick_bar_shortcut(desired_raw) {
+        Ok(value) => value,
+        Err(err) => {
+            let mut stayed = current.clone();
+            stayed.error = Some(err.message);
+            let active = if current.registered {
+                Some(current.accelerator.clone())
+            } else {
+                None
+            };
+            return (stayed, active);
+        }
+    };
+
+    // 规范化后与当前已生效热键相同：确保偏好落盘并直接返回成功。
+    if current.registered && current.accelerator.eq_ignore_ascii_case(&next_accel) {
+        if let Err(err) = persist_fn(&next_accel) {
+            let mut stayed = current.clone();
+            stayed.error = Some(format!("保存热键偏好失败：{err}"));
+            return (stayed, Some(current.accelerator.clone()));
+        }
+        return (
+            ShortcutStatus {
+                accelerator: next_accel.clone(),
+                registered: true,
+                error: None,
+                hint: format!("当前使用 {next_accel} 唤起快捷浮窗；可在设置中随时修改。"),
+            },
+            Some(next_accel),
+        );
+    }
+
+    // Step 1: 先注册新键
+    if let Err(err) = register_fn(&next_accel) {
+        let mut stayed = current.clone();
+        stayed.error = Some(format!(
+            "{next_accel} 注册失败（{err}）。已保留原有设置，请换一个组合键重试。"
+        ));
+        let active = if current.registered {
+            Some(current.accelerator.clone())
+        } else {
+            None
+        };
+        return (stayed, active);
+    }
+
+    // Step 2: 若之前有已注册旧键且不同于新键，则注销旧键
+    let had_old = current.registered && !current.accelerator.eq_ignore_ascii_case(&next_accel);
+    if had_old {
+        if let Err(err) = unregister_fn(&current.accelerator) {
+            // 回退：注销刚刚注册的新键，保留旧键与旧偏好
+            let rollback_ok = unregister_fn(&next_accel).is_ok();
+            let mut stayed = current.clone();
+            stayed.registered = rollback_ok && current.registered;
+            stayed.error = Some(if rollback_ok {
+                format!("注销旧热键 {} 失败（{err}），已回退保留原热键。", current.accelerator)
+            } else {
+                format!(
+                    "注销旧热键 {} 失败且回退撤销 {} 失败（{err}），请重启应用或使用托盘菜单「新建便签」。",
+                    current.accelerator, next_accel
+                )
+            });
+            let active = if stayed.registered {
+                Some(stayed.accelerator.clone())
+            } else {
+                None
+            };
+            return (stayed, active);
+        }
+    }
+
+    // Step 3: 持久化偏好
+    if let Err(err) = persist_fn(&next_accel) {
+        let _ = unregister_fn(&next_accel);
+        let restored_old = if had_old {
+            register_fn(&current.accelerator).is_ok()
+        } else {
+            false
+        };
+        let mut stayed = current.clone();
+        stayed.registered = restored_old;
+        stayed.error = Some(if restored_old {
+            format!("保存热键偏好失败（{err}），已恢复原有热键 {}。", current.accelerator)
+        } else if had_old {
+            format!(
+                "保存热键偏好失败（{err}），且恢复旧热键 {} 失败。请重试或改用托盘菜单「新建便签」。",
+                current.accelerator
+            )
+        } else {
+            format!("保存热键偏好失败（{err}），新热键未启用。请重试或改用托盘菜单「新建便签」。")
+        });
+        let active = if stayed.registered {
+            Some(stayed.accelerator.clone())
+        } else {
+            None
+        };
+        return (stayed, active);
+    }
+
+    (
+        ShortcutStatus {
+            accelerator: next_accel.clone(),
+            registered: true,
+            error: None,
+            hint: format!("当前使用 {next_accel} 唤起快捷浮窗；可在设置中随时修改。"),
+        },
+        Some(next_accel),
+    )
 }
 
 /// 把窗口几何安全限幅到显示器可用工作区。
@@ -536,9 +982,9 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     let label = window.label().to_string();
     match event {
         tauri::WindowEvent::CloseRequested { api, .. } if label == "main-dock" => {
-            // 关闭主窗口等同收边：保留草稿并缩回右侧拉手，绝不销毁窗口。
+            // 关闭主窗口等同收边：保留草稿并缩回当前吸附边缘，绝不销毁窗口。
             api.prevent_close();
-            let _ = dock_collapse_right(window.app_handle());
+            let _ = dock_collapse_to_current_edge(window.app_handle());
         }
         tauri::WindowEvent::Focused(true) => {
             // 任何星便签窗口重新获得焦点都算返回应用：取消失去计时与旧收起请求。
@@ -595,6 +1041,9 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             };
             if should_persist {
                 let _ = persist_window_geometry(window.app_handle(), &label);
+            }
+            if label == "main-dock" && matches!(event, tauri::WindowEvent::Moved(_)) {
+                schedule_main_dock_edge_snap_check(window.app_handle().clone());
             }
         }
         _ => {}
@@ -967,18 +1416,18 @@ pub fn idle_collapse_mode(db: &Database) -> IdleCollapseMode {
                     IdleCollapseMode::Delayed(seconds.clamp(1, 86_400) * 1000)
                 }
             } else {
-                IdleCollapseMode::Delayed(30_000)
+                IdleCollapseMode::Instant
             }
         }
         Some(Value::Number(number)) => {
-            let seconds = number.as_i64().unwrap_or(30);
+            let seconds = number.as_i64().unwrap_or(0);
             if seconds <= 0 {
                 IdleCollapseMode::Manual
             } else {
                 IdleCollapseMode::Delayed(seconds.clamp(1, 86_400) * 1000)
             }
         }
-        _ => IdleCollapseMode::Delayed(30_000),
+        _ => IdleCollapseMode::Instant,
     }
 }
 
@@ -1184,7 +1633,7 @@ pub fn dock_collapse_ack(app: &AppHandle, request_id: u64, ok: bool) -> Result<b
         let _ = app.emit("dock:collapse-cancelled", CollapseEventPayload { request_id });
         return Ok(false);
     }
-    match dock_collapse_right(app) {
+    match dock_collapse_to_current_edge(app) {
         Ok(()) => Ok(true),
         Err(error) => Err(error),
     }
@@ -1349,11 +1798,70 @@ fn window_is_collapsed(window: &WebviewWindow) -> bool {
     let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
     window
         .outer_size()
-        .map(|size| is_collapsed_dock_width(size.width as f64 / scale))
+        .map(|size| is_collapsed_dock_size(size.width as f64 / scale, size.height as f64 / scale))
         .unwrap_or(false)
 }
 
-/// 主面板当前是否处于右侧缩边拉手态。
+/// 拖动主面板贴近上/左/右边缘并松手后，自动吸附到该边缘并收起。
+fn schedule_main_dock_edge_snap_check(app: AppHandle) {
+    let seq = DOCK_SNAP_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(260));
+        for _ in 0..20 {
+            if DOCK_SNAP_SEQ.load(Ordering::SeqCst) != seq {
+                return;
+            }
+            if !left_mouse_button_down() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        if DOCK_SNAP_SEQ.load(Ordering::SeqCst) != seq {
+            return;
+        }
+        if MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) || MAIN_DOCK_LAYOUT_BUSY.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(window) = app.get_webview_window("main-dock") else {
+            return;
+        };
+        if !window.is_visible().unwrap_or(false) || window_is_collapsed(&window) {
+            return;
+        }
+        let Ok((_monitor_id, work)) = current_monitor_info(&window) else {
+            return;
+        };
+        let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+        let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+            return;
+        };
+        let win_rect = DockRect {
+            x: pos.x as f64 / scale,
+            y: pos.y as f64 / scale,
+            width: size.width as f64 / scale,
+            height: size.height as f64 / scale,
+        };
+        // 必须发生了实际的用户拖动位移（>= 16 逻辑像素），避免刚展开时停在边缘被立即收回。
+        let origin = *dock_expanded_origin()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some((ox, oy)) = origin {
+            let moved_dist = (win_rect.x - ox).abs().max((win_rect.y - oy).abs());
+            if moved_dist < 16.0 {
+                return;
+            }
+        }
+        let cursor = app
+            .cursor_position()
+            .ok()
+            .map(|c| (c.x as f64 / scale, c.y as f64 / scale));
+        if let Some(edge) = detect_snap_edge(&win_rect, &work, DOCK_SNAP_THRESHOLD_PX, cursor) {
+            let _ = dock_collapse_to_edge(&app, edge);
+        }
+    });
+}
+
+/// 主面板当前是否处于缩边拉手态。
 pub fn dock_is_collapsed(app: &AppHandle) -> bool {
     match app.get_webview_window("main-dock") {
         Some(window) => window_is_collapsed(&window),
@@ -1361,34 +1869,78 @@ pub fn dock_is_collapsed(app: &AppHandle) -> bool {
     }
 }
 
-/// 把 `main-dock` 缩到当前屏幕最右侧边缘为 12×96 拉手条，并广播 `dock:collapsed`（true）。
+pub fn dock_get_edge(app: &AppHandle) -> String {
+    let view = read_view_object(app, "main-dock");
+    if let Some(saved) = view
+        .get("dockEdge")
+        .and_then(Value::as_str)
+        .and_then(DockEdge::from_str_opt)
+    {
+        set_current_dock_edge(saved);
+    }
+    current_dock_edge().as_str().to_string()
+}
+
+/// 右上角吸附按钮入口：始终吸附到右侧边缘并收起。
 pub fn dock_collapse_right(app: &AppHandle) -> Result<()> {
+    dock_collapse_to_edge(app, DockEdge::Right)
+}
+
+/// 自动收起或关闭请求：沿当前吸附边缘（上/左/右）收起。
+pub fn dock_collapse_to_current_edge(app: &AppHandle) -> Result<()> {
+    let edge = current_dock_edge();
+    dock_collapse_to_edge(app, edge)
+}
+
+/// 把 `main-dock` 缩到指定边缘（上/左/右）的拉手条，并广播 `dock:edge` 与 `dock:collapsed`（true）。
+pub fn dock_collapse_to_edge(app: &AppHandle, edge: DockEdge) -> Result<()> {
     let window = app
         .get_webview_window("main-dock")
         .ok_or_else(|| ApiError::not_found("主面板窗口尚未创建"))?;
     let (monitor_id, work) = current_monitor_info(&window)?;
+    set_current_dock_edge(edge);
+    let _ = update_window_view(app, "main-dock", |view| {
+        view.insert("dockEdge".to_string(), serde_json::json!(edge.as_str()));
+    });
     if MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) && window_is_collapsed(&window) {
+        let _ = app.emit("dock:edge", edge.as_str());
         return Ok(());
     }
     let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
     let current = window
         .outer_size()
         .unwrap_or_else(|_| PhysicalSize::new((MAIN_DOCK_WIDTH * scale) as u32, (MAIN_DOCK_DEFAULT_HEIGHT * scale) as u32));
+    let current_pos = window.outer_position().ok();
     let current_width = (current.width as f64 / scale).clamp(MAIN_DOCK_MIN_WIDTH, MAIN_DOCK_MAX_WIDTH);
+    let current_height = (current.height as f64 / scale).clamp(360.0, work.height.max(360.0));
+    let top_x = current_pos.map(|p| p.x as f64 / scale);
     {
         let mut guard = dock_remembered()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = Some(DockRemembered { width: current_width });
+        *guard = Some(DockRemembered {
+            width: current_width,
+            height: current_height,
+            top_x,
+        });
     }
-    // 先把展开宽度/位置记录到 window_states，再切换到拉手几何。
     if !MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) && !window_is_collapsed(&window) {
         let _ = persist_window_geometry(app, "main-dock");
     }
-    let mut rect = dock_collapsed_rect(&work);
-    rect.y = dock_handle_y_for(app, &monitor_id, &work, &rect);
+    let anchor = match edge {
+        DockEdge::Top => top_x.map(|tx| tx + (current_width - DOCK_COLLAPSED_HEIGHT) * 0.5),
+        DockEdge::Left | DockEdge::Right => None,
+    };
+    let mut rect = dock_collapsed_rect_for_edge(&work, edge, anchor);
+    if matches!(edge, DockEdge::Left | DockEdge::Right) {
+        rect.y = dock_handle_y_for(app, &monitor_id, &work, &rect);
+    }
     let _ = window.set_resizable(false);
-    let _ = window.set_min_size(Some(LogicalSize::new(DOCK_COLLAPSED_MIN_WIDTH, 96.0)));
+    let (min_w, min_h) = match edge {
+        DockEdge::Top => (DOCK_COLLAPSED_HEIGHT.min(work.width), DOCK_COLLAPSED_MIN_WIDTH),
+        DockEdge::Left | DockEdge::Right => (DOCK_COLLAPSED_MIN_WIDTH, 96.0),
+    };
+    let _ = window.set_min_size(Some(LogicalSize::new(min_w, min_h)));
     let _ = window.set_max_size(None::<LogicalSize<f64>>);
     if let Err(err) = apply_dock_rect(&window, rect, true) {
         let _ = window.set_resizable(true);
@@ -1404,6 +1956,7 @@ pub fn dock_collapse_right(app: &AppHandle) -> Result<()> {
         }
     }
     dock_guard_on_collapse();
+    let _ = app.emit("dock:edge", edge.as_str());
     let _ = app.emit("dock:collapsed", true);
     Ok(())
 }
@@ -1411,6 +1964,7 @@ pub fn dock_collapse_right(app: &AppHandle) -> Result<()> {
 #[derive(Debug, Clone)]
 struct HandleGestureState {
     id: String,
+    start_x: f64,
     start_y: f64,
     /// 已收尾/已取消的手势保留为墓碑，丢弃同一手势迟到的移动/收尾 IPC，直到下一个新手势出现。
     finished: bool,
@@ -1454,16 +2008,37 @@ pub fn dock_move_handle(
         .ok_or_else(|| ApiError::not_found("主面板窗口尚未创建"))?;
     let (monitor_id, area) = current_monitor_info(&window)?;
     let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
-    let pointer_logical_y = match pointer_y.filter(|value| value.is_finite()) {
-        Some(value) => value,
-        None => {
-            let cursor = app.cursor_position().map_err(|e| ApiError::internal(e.to_string()))?;
-            cursor.y as f64 / scale
+    let edge = current_dock_edge();
+    let rect = dock_collapsed_rect_for_edge(&area, edge, None);
+    let (target_x, target_y, travel, fraction) = match edge {
+        DockEdge::Top => {
+            let cursor_x = app
+                .cursor_position()
+                .ok()
+                .map(|c| c.x as f64 / scale)
+                .unwrap_or(rect.x + rect.width * 0.5);
+            let h_travel = (area.width - rect.width).max(0.0);
+            let local = (cursor_x - area.x - offset.clamp(0.0, rect.width)).clamp(0.0, h_travel);
+            let frac = if h_travel > 0.0 {
+                (local / h_travel).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            (area.x + local, rect.y, h_travel, frac)
+        }
+        DockEdge::Left | DockEdge::Right => {
+            let pointer_logical_y = match pointer_y.filter(|value| value.is_finite()) {
+                Some(value) => value,
+                None => {
+                    let cursor = app.cursor_position().map_err(|e| ApiError::internal(e.to_string()))?;
+                    cursor.y as f64 / scale
+                }
+            };
+            let (ty, frac) = handle_y_from_pointer(&area, &rect, pointer_logical_y, offset);
+            let v_travel = (area.height - rect.height).max(0.0);
+            (rect.x, ty, v_travel, frac)
         }
     };
-    let rect = dock_collapsed_rect(&area);
-    let (target_y, fraction) = handle_y_from_pointer(&area, &rect, pointer_logical_y, offset);
-    let travel = (area.height - rect.height).max(0.0);
     // 只有仍按下的主面板拉手能发起移动。松手后的收尾另按已记录的手势核对。
     if let (false, Some(id)) = (finish, gesture_id) {
         let runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1479,25 +2054,27 @@ pub fn dock_move_handle(
             (Some(state), true) if state.id != id => return Ok(()),
             (Some(state), false) if state.id != id => {
                 // 本次按压开始，替换上一轮记录。
-                let current_y = window
+                let (current_x, current_y) = window
                     .outer_position()
                     .ok()
-                    .map(|position| position.y as f64 / scale)
-                    .unwrap_or(target_y);
+                    .map(|position| (position.x as f64 / scale, position.y as f64 / scale))
+                    .unwrap_or((target_x, target_y));
                 *guard = Some(HandleGestureState {
                     id: id.to_string(),
+                    start_x: current_x,
                     start_y: current_y,
                     finished: false,
                 });
             }
             (None, false) => {
-                let current_y = window
+                let (current_x, current_y) = window
                     .outer_position()
                     .ok()
-                    .map(|position| position.y as f64 / scale)
-                    .unwrap_or(target_y);
+                    .map(|position| (position.x as f64 / scale, position.y as f64 / scale))
+                    .unwrap_or((target_x, target_y));
                 *guard = Some(HandleGestureState {
                     id: id.to_string(),
+                    start_x: current_x,
                     start_y: current_y,
                     finished: false,
                 });
@@ -1507,7 +2084,7 @@ pub fn dock_move_handle(
             _ => {}
         }
     }
-    window.set_position(LogicalPosition::new(rect.x, target_y))
+    window.set_position(LogicalPosition::new(target_x, target_y))
         .map_err(|e| ApiError::internal(e.to_string()))?;
     if finish {
         if let Some(state) = guard.as_mut() {
@@ -1518,7 +2095,7 @@ pub fn dock_move_handle(
         if gesture_id.is_none() {
             *guard = None;
         }
-        if travel > 0.0 {
+        if travel > 0.0 && matches!(edge, DockEdge::Left | DockEdge::Right) {
             update_window_view(app, "main-dock", |view| {
                 let positions = view
                     .entry("handlePositions".to_string())
@@ -1559,11 +2136,20 @@ pub fn dock_cancel_handle_move(app: &AppHandle, gesture_id: Option<&str>) -> Res
         .get_webview_window("main-dock")
         .ok_or_else(|| ApiError::not_found("主面板窗口尚未创建"))?;
     let (_, area) = current_monitor_info(&window)?;
-    let rect = dock_collapsed_rect(&area);
-    let max_y = area.y + (area.height - rect.height).max(0.0);
-    let restored_y = state.start_y.clamp(area.y, max_y);
+    let edge = current_dock_edge();
+    let rect = dock_collapsed_rect_for_edge(&area, edge, None);
+    let (restored_x, restored_y) = match edge {
+        DockEdge::Top => {
+            let max_x = area.x + (area.width - rect.width).max(0.0);
+            (state.start_x.clamp(area.x, max_x), rect.y)
+        }
+        DockEdge::Left | DockEdge::Right => {
+            let max_y = area.y + (area.height - rect.height).max(0.0);
+            (rect.x, state.start_y.clamp(area.y, max_y))
+        }
+    };
     window
-        .set_position(LogicalPosition::new(rect.x, restored_y))
+        .set_position(LogicalPosition::new(restored_x, restored_y))
         .map_err(|e| ApiError::internal(e.to_string()))?;
     Ok(())
 }
@@ -1584,7 +2170,7 @@ pub fn reset_dock_handle_position(app: &AppHandle) -> Result<()> {
         if let Some(state) = guard.as_mut() {
             state.finished = true;
         }
-        let rect = dock_collapsed_rect(&work);
+        let rect = dock_collapsed_rect_for_edge(&work, current_dock_edge(), None);
         window
             .set_position(LogicalPosition::new(rect.x, rect.y))
             .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -1627,23 +2213,37 @@ fn dock_expand_right_with_width(app: &AppHandle, preferred_width: Option<f64>) -
         .get_webview_window("main-dock")
         .ok_or_else(|| ApiError::not_found("主面板窗口尚未创建"))?;
     let (_, work) = current_monitor_info(&window)?;
+    let edge = current_dock_edge();
     let remembered = dock_remembered()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take();
+    let stored_geo = app
+        .try_state::<Arc<AppState>>()
+        .and_then(|state| state.db.get_window_state("main-dock").ok().flatten())
+        .and_then(|row| serde_json::from_str::<WindowGeometry>(&row.geometry_json).ok());
     let remembered_width = preferred_width.or_else(|| {
-        remembered.map(|value| value.width).or_else(|| {
-            app.try_state::<Arc<AppState>>()
-                .and_then(|state| state.db.get_window_state("main-dock").ok().flatten())
-                .and_then(|row| serde_json::from_str::<WindowGeometry>(&row.geometry_json).ok())
-                .map(|geometry| geometry.width)
-        })
+        remembered
+            .map(|value| value.width)
+            .or_else(|| stored_geo.as_ref().map(|g| g.width))
     });
-    let rect = dock_expand_rect(&work, remembered_width);
+    let remembered_height = remembered
+        .map(|value| value.height)
+        .or_else(|| stored_geo.as_ref().map(|g| g.height));
+    let anchor_x = remembered
+        .and_then(|value| value.top_x)
+        .or_else(|| stored_geo.as_ref().map(|g| g.x));
+    let rect = dock_expand_rect_for_edge(&work, edge, remembered_width, remembered_height, anchor_x);
     // 先放宽最小尺寸，再设置为展开尺寸并锁定 320–520 宽度区间。
     let _ = window.set_min_size(Some(LogicalSize::new(MAIN_DOCK_MIN_WIDTH, 360.0)));
     let _ = window.set_max_size(Some(LogicalSize::new(MAIN_DOCK_MAX_WIDTH, 20_000.0)));
     apply_dock_rect(&window, rect, false)?;
+    {
+        let mut origin = dock_expanded_origin()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *origin = Some((rect.x, rect.y));
+    }
     let _ = window.set_resizable(true);
     let _ = window.set_always_on_top(true);
     let _ = window.show();
@@ -1651,6 +2251,7 @@ fn dock_expand_right_with_width(app: &AppHandle, preferred_width: Option<f64>) -
     let _ = window.set_focus();
     MAIN_DOCK_COLLAPSED.store(false, Ordering::SeqCst);
     dock_on_manual_expand();
+    let _ = app.emit("dock:edge", edge.as_str());
     let _ = app.emit("dock:collapsed", false);
     let _ = persist_window_geometry(app, "main-dock");
     reposition_reminder_if_visible(app);
@@ -1674,6 +2275,7 @@ pub fn setup_main_dock(app: &AppHandle, autostart: bool) -> Result<()> {
     let Some(window) = app.get_webview_window("main-dock") else {
         return Ok(());
     };
+    let _ = dock_get_edge(app);
     let stored = app
         .try_state::<Arc<AppState>>()
         .and_then(|state| state.db.get_window_state("main-dock").ok().flatten())
@@ -1726,10 +2328,16 @@ pub fn setup_main_dock(app: &AppHandle, autostart: bool) -> Result<()> {
         dock_guard_on_show(false);
         // 登录启动：静默显示拉手，不抢输入焦点。
         let _ = window.set_focusable(false);
-        dock_collapse_right(app)?;
+        dock_collapse_to_current_edge(app)?;
         let _ = window.show();
         let _ = window.set_focusable(true);
     } else {
+        {
+            let mut origin = dock_expanded_origin()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            *origin = Some((placement.x, placement.y));
+        }
         let _ = window.show();
         let _ = window.set_focus();
         dock_on_manual_expand();
@@ -3029,19 +3637,74 @@ pub fn ensure_windows_visible(app: &AppHandle) -> Result<()> {
 }
 
 pub fn register_quick_bar_shortcut(app: &AppHandle) -> ShortcutStatus {
+    register_quick_bar_shortcut_for(app, DEFAULT_QUICK_BAR_SHORTCUT)
+}
+
+pub fn register_quick_bar_shortcut_for(app: &AppHandle, accelerator: &str) -> ShortcutStatus {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
-    let mut status = ShortcutStatus::default();
-    match app.global_shortcut().register("Alt+Space") {
+    let normalized = normalize_quick_bar_shortcut(accelerator)
+        .unwrap_or_else(|_| DEFAULT_QUICK_BAR_SHORTCUT.to_string());
+    let mut status = ShortcutStatus {
+        accelerator: normalized.clone(),
+        registered: false,
+        error: None,
+        hint: format!("当前使用 {normalized} 唤起快捷浮窗；若未能启用，可改用托盘菜单「新建便签」，或在设置中修改。"),
+    };
+    match app.global_shortcut().register(normalized.as_str()) {
         Ok(()) => {
             status.registered = true;
         }
         Err(error) => {
             status.error = Some(format!(
-                "Alt+Space 注册失败（可能被其他应用占用）：{error}。可继续使用托盘菜单「快捷输入」，或自行调整/关闭冲突快捷键后重启自定义。"
+                "{normalized} 未能启用（{error}）。可从托盘菜单选择「新建便签」，或在设置中修改。"
             ));
         }
     }
     status
+}
+
+pub fn switch_quick_bar_shortcut(
+    app: &AppHandle,
+    state: &crate::AppState,
+    operation_id: &str,
+    desired_raw: &str,
+) -> ShortcutStatus {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let mut status_guard = state
+        .shortcut
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut active_guard = state
+        .shortcut_active_accel
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let (next_status, next_active) = switch_quick_bar_shortcut_with_ops(
+        &status_guard,
+        desired_raw,
+        |accel| {
+            app.global_shortcut()
+                .register(accel)
+                .map_err(|e| e.to_string())
+        },
+        |accel| {
+            app.global_shortcut()
+                .unregister(accel)
+                .map_err(|e| e.to_string())
+        },
+        |accel| {
+            let value_json =
+                serde_json::to_string(accel).map_err(|e| e.to_string())?;
+            state
+                .db
+                .set_setting(operation_id, "app.quick_bar_shortcut", &value_json)
+                .map(|_| ())
+                .map_err(|e| e.message)
+        },
+    );
+    *status_guard = next_status.clone();
+    *active_guard = next_active;
+    next_status
 }
 
 // ---------------------------------------------------------------- 系统托盘
@@ -3595,10 +4258,11 @@ mod tests {
             evaluate_auto_collapse(&mut manual, IdleCollapseMode::Manual, 999_999, false, false),
             AutoCollapseOutcome::Idle
         );
-        // 读取设置：默认 30 秒，10/30/60 与旧 0 兼容。
+        // 读取设置：默认立即（0 秒，不走延迟计时），10/30/60 与旧 0 兼容。
         let dir = tempdir().unwrap();
         let db = Database::open(dir.path().join("t.db"), dir.path()).unwrap();
-        assert_eq!(idle_collapse_timeout_ms(&db), 30_000);
+        assert_eq!(idle_collapse_mode(&db), IdleCollapseMode::Instant);
+        assert_eq!(idle_collapse_timeout_ms(&db), 0);
         db.set_setting("s1", "app.idle_collapse_sec", "10").unwrap();
         assert_eq!(idle_collapse_timeout_ms(&db), 10_000);
         db.set_setting("s2", "app.idle_collapse_sec", "\"manual\"").unwrap();
@@ -3881,7 +4545,7 @@ mod tests {
     fn idle_collapse_mode_supports_instant_and_keeps_old_manual_compatible() {
         let dir = tempdir().unwrap();
         let db = Database::open(dir.path().join("idle.db"), dir.path()).unwrap();
-        assert_eq!(idle_collapse_mode(&db), IdleCollapseMode::Delayed(30_000));
+        assert_eq!(idle_collapse_mode(&db), IdleCollapseMode::Instant);
         db.set_setting("i1", "app.idle_collapse_sec", "\"instant\"").unwrap();
         assert_eq!(idle_collapse_mode(&db), IdleCollapseMode::Instant);
         assert_eq!(idle_collapse_timeout_ms(&db), 0);
@@ -4008,5 +4672,54 @@ mod tests {
         assert!(state.shutdown.load(Ordering::SeqCst));
         assert!(!state.vault.is_unlocked());
         assert!(!shutdown_for_tray_quit(&state));
+    }
+
+    #[test]
+    fn three_edge_snap_and_collapsed_rects_work_for_top_left_right() {
+        let work = WorkArea {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1040.0,
+        };
+        // 贴近左边
+        let left_win = DockRect { x: 6.0, y: 120.0, width: 320.0, height: 780.0 };
+        assert_eq!(detect_snap_edge(&left_win, &work, 18.0, None), Some(DockEdge::Left));
+        // 贴近右边
+        let right_win = DockRect { x: 1592.0, y: 120.0, width: 320.0, height: 780.0 };
+        assert_eq!(detect_snap_edge(&right_win, &work, 18.0, None), Some(DockEdge::Right));
+        // 贴近顶边
+        let top_win = DockRect { x: 600.0, y: 8.0, width: 320.0, height: 780.0 };
+        assert_eq!(detect_snap_edge(&top_win, &work, 18.0, None), Some(DockEdge::Top));
+        // 屏幕中央不吸附
+        let mid_win = DockRect { x: 600.0, y: 120.0, width: 320.0, height: 780.0 };
+        assert_eq!(detect_snap_edge(&mid_win, &work, 18.0, None), None);
+
+        // 收边尺寸：左右为竖条 12x96，顶部为横条 96x12
+        let left_handle = dock_collapsed_rect_for_edge(&work, DockEdge::Left, None);
+        assert_eq!(left_handle.x, 0.0);
+        assert_eq!(left_handle.width, DOCK_COLLAPSED_WIDTH);
+        assert_eq!(left_handle.height, DOCK_COLLAPSED_HEIGHT);
+        assert!(is_collapsed_dock_size(left_handle.width, left_handle.height));
+
+        let right_handle = dock_collapsed_rect_for_edge(&work, DockEdge::Right, None);
+        assert_eq!(right_handle.x, 1920.0 - DOCK_COLLAPSED_WIDTH);
+        assert!(is_collapsed_dock_size(right_handle.width, right_handle.height));
+
+        let top_handle = dock_collapsed_rect_for_edge(&work, DockEdge::Top, Some(800.0));
+        assert_eq!(top_handle.y, 0.0);
+        assert_eq!(top_handle.width, DOCK_COLLAPSED_HEIGHT);
+        assert_eq!(top_handle.height, DOCK_COLLAPSED_WIDTH);
+        assert!(is_collapsed_dock_size(top_handle.width, top_handle.height));
+
+        // 展开尺寸：左右分别贴左右边，顶部贴顶边
+        let exp_left = dock_expand_rect_for_edge(&work, DockEdge::Left, Some(340.0), None, None);
+        assert_eq!(exp_left.x, 0.0);
+        assert_eq!(exp_left.width, 340.0);
+
+        let exp_top = dock_expand_rect_for_edge(&work, DockEdge::Top, Some(340.0), Some(760.0), Some(500.0));
+        assert_eq!(exp_top.y, 0.0);
+        assert_eq!(exp_top.x, 500.0);
+        assert_eq!(exp_top.width, 340.0);
     }
 }

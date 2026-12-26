@@ -1056,6 +1056,8 @@ fn task_entry(item: &Item, is_carryover: bool, overdue_days: i64) -> Value {
         "version": item.version,
         "isCarryover": is_carryover,
         "overdueDays": overdue_days,
+        "repeat": item.repeat_rule.as_ref().map(|r| r.summary()),
+        "previousMissed": item.previous_missed,
         "createdAt": item.created_at,
         "updatedAt": item.updated_at,
     })
@@ -2325,6 +2327,7 @@ fn write_create_task(
             remind_at,
             remind_offset_min: None,
             tz: tz_name,
+            repeat_rule: None,
             local_only: false,
             searchable: true,
         },
@@ -2351,7 +2354,7 @@ fn write_update_task(
     if base_version < 1 {
         return Err(ApiError::validation("baseVersion 必须为正整数"));
     }
-    let _existing = public_item(db, &item_id)?.ok_or_else(|| ApiError::not_found("待办不存在"))?;
+    let existing = public_item(db, &item_id)?.ok_or_else(|| ApiError::not_found("待办不存在"))?;
     let title = match opt_string(args, "title")? {
         Some(v) => {
             let t = v.trim().to_string();
@@ -2369,6 +2372,11 @@ fn write_update_task(
     let ends_at = opt_i64(args, "endsAt")?;
     let remind_at = opt_i64(args, "remindAt")?;
     let clear_remind_at = opt_bool(args, "clearRemindAt")?.unwrap_or(false);
+    if clear_remind_at && existing.repeat_rule.is_some() {
+        return Err(ApiError::validation(
+            "重复待办不支持通过外部写入清除提醒，请在应用内停止重复",
+        ));
+    }
     if due_day.is_some() && due_at.is_some() {
         return Err(ApiError::validation("dueDay 与 dueAt 只能二选一"));
     }
@@ -2407,6 +2415,8 @@ fn write_update_task(
             remind_offset_min: None,
             clear_remind_offset: false,
             status: None,
+            repeat_rule: None,
+            clear_repeat: false,
             local_only: None,
             searchable: None,
         },

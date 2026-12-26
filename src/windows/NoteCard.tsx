@@ -37,11 +37,16 @@ import { ColorPicker } from "../components/ColorPicker";
 import { sortByTimeline, sourceKindLabel } from "../lib/memory";
 import {
   BODY_KEY_HINT,
-  insertNewlineAtSelection,
   isCtrlNewlineKey,
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
 } from "../lib/editorKeys";
+import {
+  autoConvertChecklistShorthand,
+  insertSmartNewline,
+  parseChecklistLine,
+  toggleSelectionChecklist,
+} from "../lib/checklist";
 
 export interface NoteCardProps {
   noteId: string;
@@ -71,12 +76,17 @@ interface ConflictLatestRef {
   version: number;
 }
 
-const PAPER_COLORS: Array<{ value: string; label: string }> = [
-  { value: "ivory", label: "暖象牙" },
-  { value: "mist", label: "雾灰" },
-  { value: "sage", label: "浅绿" },
-  { value: "apricot", label: "淡杏" },
-];
+const STICKER_OPACITIES = [1, 0.88, 0.75] as const;
+
+function loadStickerOpacity(): number {
+  try {
+    const raw = Number(window.localStorage?.getItem("stellajot:sticker-opacity"));
+    if (raw === 1 || raw === 0.88 || raw === 0.75) return raw;
+  } catch {
+    // 忽略存储不可用
+  }
+  return 1;
+}
 
 export function NoteCard({
   noteId,
@@ -101,6 +111,7 @@ export function NoteCard({
   const [conflict, setConflict] = useState<ConflictData | null>(null);
   const [conflictBusy, setConflictBusy] = useState(false);
   const [pinned, setPinned] = useState(false);
+  const [stickerOpacity, setStickerOpacity] = useState<number>(() => loadStickerOpacity());
   const [composeTick, setComposeTick] = useState(0);
   const [busyAction, setBusyAction] = useState(false);
   const [reading, setReading] = useState(false);
@@ -770,11 +781,27 @@ export function NoteCard({
   }, [clearTimers, runSaveTask]);
 
   const handleBodyChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
-    const value = event.target.value;
+    const rawValue = event.target.value;
+    const rawCaret = event.target.selectionStart ?? rawValue.length;
+    const native = event.nativeEvent as InputEvent;
+    const composing = composingRef.current || Boolean(native?.isComposing);
+    const shorthand = !composing
+      ? autoConvertChecklistShorthand(bodyRef.current, rawValue, rawCaret)
+      : null;
+    const value = shorthand ? shorthand.nextValue : rawValue;
     bodyRef.current = value;
     setBody(value);
     dirtyRef.current = true;
     setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
+    if (shorthand) {
+      const nextCaret = shorthand.caret;
+      requestAnimationFrame(() => {
+        const el = bodyTextareaRef.current;
+        if (!el) return;
+        el.selectionStart = nextCaret;
+        el.selectionEnd = nextCaret;
+      });
+    }
   };
 
   const closeCard=useCallback(async()=>{
@@ -811,12 +838,33 @@ export function NoteCard({
       return;
     }
     if (isShiftNewlineKey(event)) {
+      const target = event.currentTarget;
+      const start = target.selectionStart ?? bodyRef.current.length;
+      const lineStart = bodyRef.current.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+      const lineEndIdx = bodyRef.current.indexOf("\n", start);
+      const currentLine = bodyRef.current.slice(
+        lineStart,
+        lineEndIdx === -1 ? bodyRef.current.length : lineEndIdx,
+      );
+      if (parseChecklistLine(currentLine) === null) {
+        return;
+      }
+      event.preventDefault();
+      const { nextValue, caret } = insertSmartNewline(target, bodyRef.current);
+      bodyRef.current = nextValue;
+      setBody(nextValue);
+      dirtyRef.current = true;
+      setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
+      requestAnimationFrame(() => {
+        target.selectionStart = caret;
+        target.selectionEnd = caret;
+      });
       return;
     }
     if (isCtrlNewlineKey(event)) {
       event.preventDefault();
       const target = event.currentTarget;
-      const { nextValue, caret } = insertNewlineAtSelection(target, bodyRef.current);
+      const { nextValue, caret } = insertSmartNewline(target, bodyRef.current);
       bodyRef.current = nextValue;
       setBody(nextValue);
       dirtyRef.current = true;
@@ -1127,8 +1175,22 @@ export function NoteCard({
       const label = windowLabel ?? `note-win-${activeIdRef.current}`;
       const result = await api.setWindowAlwaysOnTop(label, next);
       setPinned(result);
+      if (standalone && result && !dirtyRef.current && !conflictRef.current && saveState === "saved") {
+        setReading(true);
+      }
     } catch (err) {
       show("置顶切换失败", { tone: "error", detail: errorText(err) });
+    }
+  };
+
+  const handleCycleOpacity = () => {
+    const idx = STICKER_OPACITIES.indexOf(stickerOpacity as (typeof STICKER_OPACITIES)[number]);
+    const next = STICKER_OPACITIES[(idx + 1) % STICKER_OPACITIES.length] ?? 1;
+    setStickerOpacity(next);
+    try {
+      window.localStorage?.setItem("stellajot:sticker-opacity", String(next));
+    } catch {
+      // 忽略
     }
   };
 
@@ -1265,13 +1327,31 @@ export function NoteCard({
     );
   }
 
-  const paper = PAPER_COLORS.some((item) => item.value === note.color) ? note.color : "ivory";
+  const colorDef = resolveColorDef(note.color, palette.colors);
+  const hasColorTint = Boolean(note.color && note.color !== "none" && colorDef?.hex);
+  const isMinimalPinned =
+    standalone &&
+    pinned &&
+    reading &&
+    !conflict &&
+    saveState === "saved";
+
+  const cardStyle: React.CSSProperties = {
+    ...(hasColorTint && colorDef?.hex
+      ? ({ "--note-paper-tint": colorDef.hex } as React.CSSProperties)
+      : {}),
+    ...(standalone && stickerOpacity < 1 ? { opacity: stickerOpacity } : {}),
+  };
 
   return (
     <article
-      className={`note-card paper-${paper} ${standalone ? "is-standalone" : "is-docked"}`}
-      data-paper={paper}
+      className={`note-card ${hasColorTint ? "has-color-tint" : "paper-ivory"} ${
+        standalone ? "is-standalone" : "is-docked"
+      } ${isMinimalPinned ? "is-minimal-pinned" : ""}`}
+      data-paper={note.color || "none"}
       data-note-id={activeId}
+      data-minimal-pinned={isMinimalPinned ? "true" : "false"}
+      style={cardStyle}
       aria-label="便签编辑"
       onPaste={handlePaste}
       onDrop={handleDrop}
@@ -1279,34 +1359,38 @@ export function NoteCard({
     >
       <header className="note-topbar" data-tauri-drag-region="">
         <div className="note-topbar-left" data-tauri-drag-region="">
-          <span className={`note-day-tag ${note.day ? "" : "is-resident"}`}>
-            {note.day ? `归属 ${note.day}` : "未定日期"}
-          </span>
-          <span className={`save-indicator save-${saveState}`} role="status" aria-live="polite">
-            {statusText}
-          </span>
-          {hasDraft ? <span className="draft-tag">草稿</span> : null}
-          {reading && lastSavedOpId ? (
-            <button
-              type="button"
-              className="link-btn note-undo-save"
-              onClick={async () => {
-                const op = lastSavedOpId;
-                try {
-                  await undoOperation(op);
-                  setLastSavedOpId(null);
-                  await loadNote(activeIdRef.current);
-                } catch (err) {
-                  show("撤销失败", { tone: "error", detail: errorText(err) });
-                }
-              }}
-            >
-              撤销
-            </button>
+          {!isMinimalPinned ? (
+            <>
+              <span className={`note-day-tag ${note.day ? "" : "is-resident"}`}>
+                {note.day ? `归属 ${note.day}` : "未定日期"}
+              </span>
+              <span className={`save-indicator save-${saveState}`} role="status" aria-live="polite">
+                {statusText}
+              </span>
+              {hasDraft ? <span className="draft-tag">草稿</span> : null}
+              {reading && lastSavedOpId ? (
+                <button
+                  type="button"
+                  className="link-btn note-undo-save"
+                  onClick={async () => {
+                    const op = lastSavedOpId;
+                    try {
+                      await undoOperation(op);
+                      setLastSavedOpId(null);
+                      await loadNote(activeIdRef.current);
+                    } catch (err) {
+                      show("撤销失败", { tone: "error", detail: errorText(err) });
+                    }
+                  }}
+                >
+                  撤销
+                </button>
+              ) : null}
+            </>
           ) : null}
         </div>
         <div className="note-topbar-actions">
-          {!reading ? (
+          {!isMinimalPinned && !reading ? (
             <button
               type="button"
               className="btn tiny"
@@ -1318,11 +1402,23 @@ export function NoteCard({
               保存
             </button>
           ) : null}
+          {!isMinimalPinned && standalone ? (
+            <button
+              type="button"
+              className="btn tiny note-opacity-btn"
+              aria-label={`贴纸透明度 ${Math.round(stickerOpacity * 100)}%`}
+              title="切换贴纸透明度（100% / 88% / 75%）"
+              onClick={handleCycleOpacity}
+            >
+              {Math.round(stickerOpacity * 100)}%
+            </button>
+          ) : null}
           {standalone ? (
             <button
               type="button"
               className={`btn tiny ${pinned ? "active" : ""}`}
               aria-label="置顶"
+              title={pinned ? "取消置顶" : "置顶为桌面贴纸"}
               aria-pressed={pinned}
               onClick={() => void handleTogglePin()}
             >
@@ -1342,27 +1438,30 @@ export function NoteCard({
               <Icon name="close"/>
             </button>
           ) : null}
-          <button
-            type="button"
-            className="btn tiny danger"
-            disabled={busyAction}
-            aria-label="删除到回收站" title="删除到回收站" onClick={() => void handleDelete()}
-          >
-            <Icon name="bin"/>
-          </button>
+          {!isMinimalPinned ? (
+            <button
+              type="button"
+              className="btn tiny danger"
+              disabled={busyAction}
+              aria-label="删除到回收站" title="删除到回收站" onClick={() => void handleDelete()}
+            >
+              <Icon name="bin"/>
+            </button>
+          ) : null}
         </div>
       </header>
 
+      {!isMinimalPinned ? (
       <div className="note-attributes">
-        {resolveColorDef(note.color, palette.colors)?.legacy ? (
+        {colorDef?.legacy ? (
           <span
             className="legacy-color-mark"
-            title={resolveColorDef(note.color, palette.colors)?.name}
-            aria-label={`旧色 ${resolveColorDef(note.color, palette.colors)?.name}`}
+            title={colorDef.name}
+            aria-label={`旧色 ${colorDef.name}`}
           >
             <span
               className="color-dot"
-              style={{ background: resolveColorDef(note.color, palette.colors)?.hex }}
+              style={{ background: colorDef.hex }}
               aria-hidden="true"
             />
           </span>
@@ -1395,6 +1494,7 @@ export function NoteCard({
           </span>
         ) : null}
       </div>
+      ) : null}
 
       {conflict ? (
         <ConflictBanner
@@ -1461,6 +1561,7 @@ export function NoteCard({
         />
       )}
 
+      {!isMinimalPinned ? (
       <div className="note-attach-toolbar composer-tools">
         <div className="shot-split">
           <button
@@ -1496,6 +1597,40 @@ export function NoteCard({
             ▾
           </button>
         </div>
+        <button
+          type="button"
+          className="tool checklist-btn"
+          aria-label="切换清单"
+          title="切换当前行或选中行为清单（行首输入 [] + 空格也可）"
+          disabled={reading}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            const ta = bodyTextareaRef.current;
+            if (!ta) return;
+            const selStart = ta.selectionStart ?? bodyRef.current.length;
+            const selEnd = ta.selectionEnd ?? selStart;
+            const { nextText, nextStart, nextEnd } = toggleSelectionChecklist(
+              bodyRef.current,
+              selStart,
+              selEnd,
+            );
+            if (nextText !== bodyRef.current) {
+              bodyRef.current = nextText;
+              setBody(nextText);
+              dirtyRef.current = true;
+              setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
+            }
+            requestAnimationFrame(() => {
+              const el = bodyTextareaRef.current;
+              if (!el) return;
+              el.focus();
+              el.setSelectionRange(nextStart, nextEnd);
+            });
+          }}
+        >
+          <Icon name="checklist" />
+          <span className="tool-label">清单</span>
+        </button>
         <input
           ref={noteFileInputRef}
           type="file"
@@ -1513,6 +1648,7 @@ export function NoteCard({
           }}
         />
       </div>
+      ) : null}
 
       {pendingUploads.length > 0 ? (
         <div className="pending-uploads" aria-label="正在保存的截图">

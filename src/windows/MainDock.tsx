@@ -11,6 +11,7 @@ import {
 } from "react";
 import { InlineNoteEditor } from "../components/InlineNoteEditor";
 import { LongNoteBody } from "../components/LongNoteBody";
+import { MonthCalendarPopover } from "../components/MonthCalendarPopover";
 import { PrivateVaultPanel } from "../components/PrivateVaultModal";
 import { SearchPanel } from "../components/SearchPanel";
 import { ToastBanner } from "../components/ToastBanner";
@@ -21,24 +22,31 @@ import { api, events, IpcError } from "../ipc/client";
 import {
   newOperationId,
   type AttachmentPreview,
+  type DockEdge,
   type Draft,
   type DueReminder,
   type Item,
   type ItemPatch,
+  type MarkedDay,
   type MemoryCluster,
   type MemoryStatus,
   type MemoryTimelineEntry,
   type Note,
+  type RecurringSeriesPreview,
   type ReminderView,
   type SearchHit,
   type SettingEntry,
+  type ShortcutStatus,
   type TodayItem,
   type TodayView,
 } from "../ipc/types";
 import { errorText, isIpcCode, undoOperation } from "../lib/errors";
 import {
   addDays,
+  formatCalendarDay,
+  formatDateRange,
   formatDateTime,
+  formatStamp,
   formatTime,
   monthLabel,
   msToIsoDate,
@@ -49,7 +57,6 @@ import {
 } from "../lib/format";
 import {
   NONE_COLOR,
-  colorName,
   firstLine,
   parseColorConfig,
   resolveColorDef,
@@ -57,6 +64,12 @@ import {
   type ColorConfig,
   type ColorDef,
 } from "../lib/colors";
+import {
+  checklistStats,
+  convertAllNonEmptyToChecklist,
+  toggleChecklistLine,
+} from "../lib/checklist";
+import { formatRepeatSummary } from "../lib/repeat";
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import {
   COMPLETION_SOUND_COALESCE_MS,
@@ -318,6 +331,21 @@ function CaretOffsetFromPoint(container: HTMLElement, x: number, y: number): num
       }
     }
     if (!range || !container.contains(range.startContainer)) return null;
+    // v0.3.0 §4.3：富文本/清单行通过 data-raw-start 精准映射回 Markdown 原文偏移（处理隐藏前缀与块间换行）
+    const startEl =
+      range.startContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.startContainer as HTMLElement)
+        : range.startContainer.parentElement;
+    const anchored = startEl?.closest?.("[data-raw-start]") as HTMLElement | null;
+    if (anchored && container.contains(anchored)) {
+      const baseRaw = Number(anchored.getAttribute("data-raw-start"));
+      if (Number.isFinite(baseRaw)) {
+        const inner = document.createRange();
+        inner.selectNodeContents(anchored);
+        inner.setEnd(range.startContainer, range.startOffset);
+        return baseRaw + inner.toString().length;
+      }
+    }
     const prefix = document.createRange();
     prefix.selectNodeContents(container);
     prefix.setEnd(range.startContainer, range.startOffset);
@@ -462,6 +490,10 @@ export function MainDock({
     setSettingsOpen(true);
   }, [dockView]);
   const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [dockEdge, setDockEdge] = useState<DockEdge>("right");
+  const [scheduleRange, setScheduleRange] = useState<"day" | "week7">("day");
+  const [upcomingItems, setUpcomingItems] = useState<Item[]>([]);
+  const [upcomingLoading, setUpcomingLoading] = useState(false);
   const [settingsEntries, setSettingsEntries] = useState<SettingEntry[]>([]);
   const [colorConfig, setColorConfig] = useState<ColorConfig>(() => parseColorConfig([]));
   const [showLegacyResident, setShowLegacyResident] = useState(false);
@@ -470,6 +502,12 @@ export function MainDock({
   const [editingSnapshot, setEditingSnapshot] = useState<Note | null>(null);
   const [editingCursor, setEditingCursor] = useState<number | null>(null);
   const [composerKey, setComposerKey] = useState(0);
+  const [draftRestoreRequest, setDraftRestoreRequest] = useState<{
+    ownerKey: string;
+    draft: Draft;
+    token: number;
+  } | null>(null);
+  const pendingRestoreEditRef = useRef<Note | null>(null);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
 
   const drag = useRef<{
@@ -524,6 +562,21 @@ export function MainDock({
   const [reminders, setReminders] = useState<ReminderView[]>([]);
   const [unhandledOpen, setUnhandledOpen] = useState(false);
   const [reminderEditId, setReminderEditId] = useState<string | null>(null);
+  const [deleteSeriesConfirm, setDeleteSeriesConfirm] = useState<{
+    item: Item;
+    preview: RecurringSeriesPreview;
+  } | null>(null);
+  const [shortcutAlert, setShortcutAlert] = useState<ShortcutStatus | null>(null);
+  const [shortcutAlertDismissed, setShortcutAlertDismissed] = useState(false);
+  const [focusHotkeyRequest, setFocusHotkeyRequest] = useState(0);
+  const [monthCalOpen, setMonthCalOpen] = useState(false);
+  const monthCalTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const monthCalWrapRef = useRef<HTMLDivElement | null>(null);
+  const [markedDaysMap, setMarkedDaysMap] = useState<Map<string, MarkedDay> | null>(null);
+  const [markedDaysTick, setMarkedDaysTick] = useState(0);
+  const markedDaysSeqRef = useRef(0);
+  const [listMoreOpen, setListMoreOpen] = useState(false);
+  const listMoreRef = useRef<HTMLDivElement | null>(null);
   const [inlineSaved, setInlineSaved] = useState<{
     noteId: string;
     message: string;
@@ -717,10 +770,14 @@ export function MainDock({
         window.clearTimeout(celebrationTimerRef.current);
         celebrationTimerRef.current = null;
       }
+      if (inlineSavedTimerRef.current !== null) {
+        window.clearTimeout(inlineSavedTimerRef.current);
+        inlineSavedTimerRef.current = null;
+      }
     };
   }, [clearDepartingTimers]);
 
-  // 同步原生右侧缩边状态与 `dock:collapsed` 事件；缩边时页面背景透明露出拉手。
+  // 同步原生缩边状态、当前吸附边缘（上/左/右）与事件；缩边时页面背景透明露出拉手。
   useEffect(() => {
     let alive = true;
     void api
@@ -729,7 +786,16 @@ export function MainDock({
         if (alive && typeof collapsed === "boolean") setDockCollapsed(collapsed);
       })
       .catch(() => undefined);
+    void api
+      .getDockEdge?.()
+      .then((edge) => {
+        if (alive && (edge === "right" || edge === "left" || edge === "top")) {
+          setDockEdge(edge);
+        }
+      })
+      .catch(() => undefined);
     let unlisten: (() => void) | null = null;
+    let unlistenEdge: (() => void) | null = null;
     void events
       .onDockCollapsed((collapsed) => {
         if (!alive) return;
@@ -745,11 +811,42 @@ export function MainDock({
         else fn();
       })
       .catch(() => undefined);
+    void events
+      .onDockEdge?.((edge) => {
+        if (!alive) return;
+        if (edge === "right" || edge === "left" || edge === "top") {
+          setDockEdge(edge);
+        }
+      })
+      .then((fn) => {
+        if (alive) unlistenEdge = fn;
+        else fn();
+      })
+      .catch(() => undefined);
     return () => {
       alive = false;
       unlisten?.();
+      unlistenEdge?.();
     };
   }, [rememberFocus]);
+
+  const refreshUpcoming = useCallback(async () => {
+    setUpcomingLoading(true);
+    try {
+      const list = await api.listItems({ status: "open", limit: 500 });
+      if (aliveRef.current) setUpcomingItems(list);
+    } catch {
+      // 保留已有列表
+    } finally {
+      if (aliveRef.current) setUpcomingLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (dockView === "schedule" && scheduleRange === "week7") {
+      void refreshUpcoming();
+    }
+  }, [dockView, scheduleRange, markedDaysTick, refreshUpcoming]);
 
   useEffect(() => {
     if (dockCollapsed) {
@@ -763,13 +860,32 @@ export function MainDock({
   }, [dockCollapsed]);
 
   useEffect(() => {
-    setCompletedOpen(false);
+    const pendingEdit = pendingRestoreEditRef.current;
     setMoreMenuId(null);
+    setReminderEditId(null);
+    clearAllCompletionEffects();
+    if (pendingEdit && (!pendingEdit.day || pendingEdit.day === selectedDay)) {
+      pendingRestoreEditRef.current = null;
+      if (pendingEdit.completedAt != null) {
+        setCompletedOpen(true);
+      } else {
+        setCompletedOpen(false);
+      }
+      setEditingNoteId(pendingEdit.id);
+      setEditingSnapshot(pendingEdit);
+      setEditingCursor(null);
+      requestAnimationFrame(() => {
+        const el = document.querySelector(`[data-note-id="${pendingEdit.id}"]`);
+        if (el && typeof el.scrollIntoView === "function") {
+          el.scrollIntoView({ block: "center" });
+        }
+      });
+      return;
+    }
+    setCompletedOpen(false);
     setEditingNoteId(null);
     setEditingSnapshot(null);
     setEditingCursor(null);
-    setReminderEditId(null);
-    clearAllCompletionEffects();
   }, [selectedDay, clearAllCompletionEffects]);
 
   /** 收集输入框与卡片原位编辑的草稿刷盘结果；任一失败都不得收边。 */
@@ -943,12 +1059,13 @@ export function MainDock({
     if (drag.current) cancelHandleDrag(true);
     suppressClick.current = false;
     const defer = beginDockDefer("dragging");
+    const isTop = dockEdge === "top";
     drag.current = {
       pointerId: event.pointerId,
       gestureId: defer.token,
-      startScreenY: event.screenY,
-      lastScreenY: event.screenY,
-      offset: event.clientY,
+      startScreenY: isTop ? event.screenX : event.screenY,
+      lastScreenY: isTop ? event.screenX : event.screenY,
+      offset: isTop ? event.clientX : event.clientY,
       moved: false,
       defer,
       element: event.currentTarget,
@@ -968,15 +1085,16 @@ export function MainDock({
       cancelHandleDrag(true);
       return;
     }
-    state.lastScreenY = event.screenY;
+    const axis = dockEdge === "top" ? event.screenX : event.screenY;
+    state.lastScreenY = axis;
     if (!state.moved) {
-      if (Math.abs(event.screenY - state.startScreenY) < 5) return;
+      if (Math.abs(axis - state.startScreenY) < 5) return;
       state.moved = true;
       suppressClick.current = true;
     }
     try {
       void Promise.resolve(
-        api.dockMoveHandle(state.offset, false, event.screenY, state.gestureId),
+        api.dockMoveHandle(state.offset, false, dockEdge === "top" ? undefined : event.screenY, state.gestureId),
       ).catch(() => undefined);
     } catch {
       // 忽略
@@ -1000,7 +1118,7 @@ export function MainDock({
     const finalY = Number.isFinite(event.screenY) ? event.screenY : state.lastScreenY;
     try {
       void Promise.resolve(
-        api.dockMoveHandle(state.offset, true, finalY, state.gestureId),
+        api.dockMoveHandle(state.offset, true, dockEdge === "top" ? undefined : finalY, state.gestureId),
       ).catch((err) => show("位置保存失败", { tone: "error", detail: errorText(err) }));
     } catch (err) {
       show("位置保存失败", { tone: "error", detail: errorText(err) });
@@ -1244,6 +1362,7 @@ export function MainDock({
         setItems(itemList);
         setTodayView(view);
         setToday(todayNow);
+        setMarkedDaysTick((t) => t + 1);
         setError(null);
         return { ...summary, selectedDay: dayAtFetch };
       } catch (err) {
@@ -1256,6 +1375,42 @@ export function MainDock({
     },
     [refreshDrafts, refreshMemoryStatus, refreshSettings, selectedDay],
   );
+
+  useEffect(() => {
+    let alive = true;
+    void api
+      .getShortcutStatus?.()
+      .then((status) => {
+        if (!alive || !status) return;
+        if (!status.registered && status.error) {
+          setShortcutAlert(status);
+        } else {
+          setShortcutAlert(null);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!listMoreOpen) return undefined;
+    const onPointerDown = (event: MouseEvent) => {
+      if (listMoreRef.current && !listMoreRef.current.contains(event.target as Node)) {
+        setListMoreOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setListMoreOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [listMoreOpen]);
 
   useEffect(() => {
     void refresh();
@@ -1398,19 +1553,70 @@ export function MainDock({
   }, [refresh, refreshUnhandled]);
 
   const week = useMemo(() => weekDays(selectedDay), [selectedDay]);
-  const markedDays = useMemo(() => {
-    const set = new Set<string>();
+  const weekFrom = week[0] ?? selectedDay;
+  const weekTo = week[week.length - 1] ?? selectedDay;
+
+  useEffect(() => {
+    if (!api.listMarkedDays) return undefined;
+    const seq = ++markedDaysSeqRef.current;
+    let alive = true;
+    void api
+      .listMarkedDays(weekFrom, weekTo)
+      .then((list) => {
+        if (!alive || seq !== markedDaysSeqRef.current || !Array.isArray(list)) return;
+        const map = new Map<string, MarkedDay>();
+        for (const item of list) {
+          map.set(item.day, item);
+        }
+        setMarkedDaysMap(map);
+      })
+      .catch(() => {
+        // 查询失败保留上次已知标记或回退本地推算，不画假空周
+      });
+    return () => {
+      alive = false;
+    };
+  }, [weekFrom, weekTo, markedDaysTick]);
+
+  useEffect(() => {
+    if (!monthCalOpen) return undefined;
+    const onPointerDown = (event: MouseEvent) => {
+      if (monthCalWrapRef.current && !monthCalWrapRef.current.contains(event.target as Node)) {
+        setMonthCalOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    return () => window.removeEventListener("mousedown", onPointerDown);
+  }, [monthCalOpen]);
+
+  const fallbackMarkedDays = useMemo(() => {
+    const map = new Map<string, MarkedDay>();
     for (const note of notes) {
-      if (note.day) set.add(note.day);
+      if (note.deletedAt != null || !note.day) continue;
+      const cur = map.get(note.day) ?? { day: note.day, hasContent: false, hasOpenTodo: false };
+      cur.hasContent = true;
+      map.set(note.day, cur);
     }
     for (const item of items) {
-      if (item.planDay) set.add(item.planDay);
-      if (item.dueDay) set.add(item.dueDay);
-      if (item.originalDay) set.add(item.originalDay);
-      if (item.startsAt !== null) set.add(msToIsoDate(item.startsAt));
+      if (item.deletedAt != null) continue;
+      const days = new Set<string>();
+      if (item.planDay) days.add(item.planDay);
+      if (item.dueDay) days.add(item.dueDay);
+      if (item.dueAt !== null) days.add(msToIsoDate(item.dueAt));
+      if (item.startsAt !== null) days.add(msToIsoDate(item.startsAt));
+      if (item.completedAt !== null) days.add(msToIsoDate(item.completedAt));
+      const isOpenTodo = item.kind === "todo" && item.status === "open";
+      for (const day of days) {
+        const cur = map.get(day) ?? { day, hasContent: false, hasOpenTodo: false };
+        cur.hasContent = true;
+        if (isOpenTodo) cur.hasOpenTodo = true;
+        map.set(day, cur);
+      }
     }
-    return set;
+    return map;
   }, [items, notes]);
+
+  const effectiveMarkedDays = markedDaysMap ?? fallbackMarkedDays;
 
   const carryOverNotesEnabled = useMemo(() => {
     const entry = settingsEntries.find((item) => item.key === "schedule.carry_over_notes_enabled");
@@ -1469,6 +1675,7 @@ export function MainDock({
           item.deletedAt == null &&
           (item.planDay === selectedDay ||
             item.dueDay === selectedDay ||
+            (item.dueAt !== null && msToIsoDate(item.dueAt) === selectedDay) ||
             (item.startsAt !== null && msToIsoDate(item.startsAt) === selectedDay) ||
             (item.completedAt !== null && msToIsoDate(item.completedAt) === selectedDay)),
       ),
@@ -1805,6 +2012,97 @@ export function MainDock({
     }
   };
 
+  const handleSkipOccurrence = async (item: Item) => {
+    const key = `item:${item.id}`;
+    if (busyKeysRef.current.has(key)) return;
+    markBusy(key, true);
+    try {
+      const opId = newOperationId();
+      await api.skipRecurringOccurrence(opId, item.id, item.version, item.occurrenceKey);
+      await refresh(true);
+      show("已跳过本次，推进到下一期", { tone: "success", action: undoAction(opId) });
+    } catch (err) {
+      show("跳过失败", { tone: "error", detail: errorText(err) });
+      if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
+    } finally {
+      markBusy(key, false);
+    }
+  };
+
+  const handleStopRepeat = async (item: Item) => {
+    const key = `item:${item.id}`;
+    if (busyKeysRef.current.has(key)) return;
+    markBusy(key, true);
+    try {
+      const opId = newOperationId();
+      await api.stopRecurringSeries(opId, item.id, item.version, item.occurrenceKey);
+      await refresh(true);
+      show("已停止重复，保留为一次性待办", { tone: "success", action: undoAction(opId) });
+    } catch (err) {
+      show("停止重复失败", { tone: "error", detail: errorText(err) });
+      if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
+    } finally {
+      markBusy(key, false);
+    }
+  };
+
+  const handleDeleteOccurrence = async (item: Item) => {
+    const key = `item:${item.id}`;
+    if (busyKeysRef.current.has(key)) return;
+    markBusy(key, true);
+    cancelDepartingForItem("item", item.id);
+    try {
+      const opId = newOperationId();
+      await api.deleteRecurringItem(opId, item.id, item.version, "occurrence", item.occurrenceKey);
+      await refresh(true);
+      show("已删除本次并生成下一期", { tone: "success", action: undoAction(opId) });
+    } catch (err) {
+      show("删除失败", { tone: "error", detail: errorText(err) });
+      if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
+    } finally {
+      markBusy(key, false);
+    }
+  };
+
+  const handlePromptDeleteSeries = async (item: Item) => {
+    try {
+      const preview = await api.previewRecurringSeries(item.id);
+      setDeleteSeriesConfirm({ item, preview });
+    } catch (err) {
+      show("读取重复系列信息失败", { tone: "error", detail: errorText(err) });
+    }
+  };
+
+  const handleConfirmDeleteSeries = async () => {
+    if (!deleteSeriesConfirm) return;
+    const { item } = deleteSeriesConfirm;
+    const key = `item:${item.id}`;
+    if (busyKeysRef.current.has(key)) return;
+    markBusy(key, true);
+    setDeleteSeriesConfirm(null);
+    cancelDepartingForItem("item", item.id);
+    try {
+      const opId = newOperationId();
+      const res = await api.deleteRecurringItem(
+        opId,
+        item.id,
+        item.version,
+        "series",
+        item.occurrenceKey,
+      );
+      await refresh(true);
+      show(`已将整个重复系列（共 ${res.deletedCount} 条）移入回收站`, {
+        tone: "success",
+        action: undoAction(opId),
+      });
+    } catch (err) {
+      show("删除系列失败", { tone: "error", detail: errorText(err) });
+      if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
+    } finally {
+      markBusy(key, false);
+    }
+  };
+
   // ---------------------------------------------------------------- 未处理提醒（A.1 独立提醒窗入口）
 
   const dismissReminderView = useCallback(async (reminder: ReminderView) => {
@@ -1873,12 +2171,22 @@ export function MainDock({
     if (next.remindAt === null) {
       patch.clearRemindAt = true;
       patch.clearRemindOffset = true;
+      if (item.repeatRule || next.clearRepeat) {
+        patch.clearRepeat = true;
+      }
     } else if (next.remindOffsetMin !== null && (next.dueAt ?? item.dueAt) !== null) {
       patch.remindAt = next.remindAt;
       patch.remindOffsetMin = next.remindOffsetMin;
     } else {
       patch.remindAt = next.remindAt;
       patch.clearRemindOffset = true;
+    }
+    if (next.remindAt !== null) {
+      if (next.clearRepeat) {
+        patch.clearRepeat = true;
+      } else if (next.repeatRule) {
+        patch.repeatRule = next.repeatRule;
+      }
     }
     markBusy(key, true);
     try {
@@ -2002,7 +2310,6 @@ export function MainDock({
   };
 
   const restoreDraft = async (draft: Draft) => {
-    setDockView("schedule");
     const owner = draft.ownerKey;
     const ctx = (() => {
       try {
@@ -2015,47 +2322,51 @@ export function MainDock({
       const noteId = owner.slice("edit:".length);
       try {
         const note = await api.getNote(noteId);
-        if (note.day && note.day !== selectedDay) setSelectedDay(note.day);
+        if (note.deletedAt !== null) {
+          show("原便签已在回收站，请先在回收站恢复后再继续编辑", { tone: "error" });
+          return;
+        }
+        setScheduleRange("day");
         setViewMode("main");
-        openEditor(note);
+        setDockView("schedule");
+        if (note.day && note.day !== selectedDay) {
+          // 跨日切换：交给 selectedDay effect 在切换完成后直接展开编辑，避免被清掉。
+          pendingRestoreEditRef.current = note;
+          setSelectedDay(note.day);
+        } else {
+          pendingRestoreEditRef.current = null;
+          if (note.completedAt != null) setCompletedOpen(true);
+          openEditor(note);
+          requestAnimationFrame(() => {
+            const el = document.querySelector(`[data-note-id="${note.id}"]`);
+            if (el && typeof el.scrollIntoView === "function") {
+              el.scrollIntoView({ block: "center" });
+            }
+          });
+        }
       } catch (err) {
         show("打开编辑草稿失败", { tone: "error", detail: errorText(err) });
       }
       return;
     }
-    if (owner.startsWith("new:quick:") || owner === "quick-bar") {
-      try {
-        window.localStorage?.setItem("stellajot:loadDraftOwner", owner);
-      } catch {
-        // ignore
-      }
-      try {
-        await api.hideQuickBar().catch(() => undefined);
-        await api.toggleQuickBar();
-      } catch (err) {
-        setError(errorText(err));
-      }
-      return;
-    }
-    if (owner.startsWith("new:dock:")) {
-      const day = ctx.day || owner.split(":").slice(2).join(":") || selectedDay;
-      setSelectedDay(day);
-      setViewMode("main");
-      try {
-        window.localStorage?.setItem("stellajot:loadDraftOwner", owner);
-      } catch {
-        // ignore
-      }
-      setComposerKey((key) => key + 1);
-      return;
-    }
-    // 旧版草稿（dock-composer / quick-bar / recovered:*）：在主面板输入框恢复
-    try {
-      window.localStorage?.setItem("stellajot:loadDraftOwner", owner);
-    } catch {
-      // ignore
-    }
+    // 新建类草稿（主页新建 / 快捷窗新建 / 意外找回 / 旧版草稿）：统一直接在主面板底部输入框恢复并自动聚焦，
+    // 避免跨窗 localStorage 竞态或失焦触发 0s 收起导致“跳回主界面没恢复”。
+    const keyDayRaw =
+      owner.startsWith("new:dock:") || owner.startsWith("new:quick:")
+        ? owner.split(":").slice(2).join(":")
+        : "";
+    const keyDay = /^\d{4}-\d{2}-\d{2}$/.test(keyDayRaw) ? keyDayRaw : "";
+    const ctxDay = typeof ctx.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(ctx.day) ? ctx.day : "";
+    const targetDay = ctxDay || keyDay || selectedDay;
+    setScheduleRange("day");
     setViewMode("main");
+    setDockView("schedule");
+    setSelectedDay(targetDay);
+    setDraftRestoreRequest({
+      ownerKey: owner,
+      draft,
+      token: Date.now() + Math.random(),
+    });
     setComposerKey((key) => key + 1);
   };
 
@@ -2079,6 +2390,50 @@ export function MainDock({
     }, 5000);
   };
 
+  const handleOpenExternalUrl = useCallback(
+    (url: string) => {
+      void api.openExternalUrl(url).catch((err) => {
+        show("打开链接失败", { tone: "error", detail: errorText(err) });
+      });
+    },
+    [show],
+  );
+
+  const handleToggleNoteChecklist = useCallback(
+    async (note: Note, noteDraft: Draft | null, lineIndex: number) => {
+      if (noteDraft) {
+        show("该便签有未保存的修改，请先继续编辑", { tone: "info" });
+        openEditor(note, null);
+        return;
+      }
+      const { changed, nextText } = toggleChecklistLine(note.body, lineIndex);
+      if (!changed) return;
+      const busyKey = `note:${note.id}`;
+      if (busyKeysRef.current.has(busyKey)) return;
+      markBusy(busyKey, true);
+      const opId = newOperationId();
+      try {
+        await api.updateNote(opId, note.id, note.version, { body: nextText });
+        await refresh(true);
+        show("已更新清单项", {
+          tone: "success",
+          durationMs: 5000,
+          action: undoAction(opId),
+        });
+      } catch (err) {
+        if (isIpcCode(err, "VERSION_CONFLICT")) {
+          await refresh(true);
+          show("便签已在别处更新，已刷新最新内容，请核对后再勾选", { tone: "error" });
+        } else {
+          show("更新清单项失败", { tone: "error", detail: errorText(err) });
+        }
+      } finally {
+        markBusy(busyKey, false);
+      }
+    },
+    [markBusy, openEditor, refresh, show, undoAction],
+  );
+
   const renderNoteCard = (
     note: Note,
     index = 0,
@@ -2089,7 +2444,8 @@ export function MainDock({
     const isCompleted = note.completedAt != null || Boolean(ghost);
     const busy = busyKeys.has(`note:${note.id}`);
     const pressing = pressingKeys.has(`note:${note.id}`);
-    const hasDraft = draftList.some((draft) => draft.ownerKey === `edit:${note.id}`);
+    const noteDraft = draftList.find((draft) => draft.ownerKey === `edit:${note.id}`) ?? null;
+    const clStats = checklistStats(note.body);
     const savedFeedback = !ghost && inlineSaved?.noteId === note.id ? inlineSaved : null;
     const displayBody = note.body.trim()
       ? note.body
@@ -2195,6 +2551,12 @@ export function MainDock({
               <LongNoteBody
                 text={displayBody}
                 ghost={Boolean(ghost)}
+                interactiveChecklist={!ghost && !editing && !busy}
+                onToggleChecklistLine={(lineIndex) =>
+                  void handleToggleNoteChecklist(note, noteDraft, lineIndex)
+                }
+                allowUrls={!ghost && !editing}
+                onOpenUrl={handleOpenExternalUrl}
                 onOpenWindow={(large) => void openStandalone(note.id, large)}
               />
               {note.coverId && !ghost ? (
@@ -2238,6 +2600,55 @@ export function MainDock({
                   >
                     在独立窗口打开
                   </button>
+                  {!isCompleted && !noteDraft && note.body.trim().length > 0 && checklistStats(note.body).total === 0 ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={async () => {
+                        setMoreMenuId(null);
+                        const { nextText, changed } = convertAllNonEmptyToChecklist(note.body);
+                        if (!changed) return;
+                        const opId = newOperationId();
+                        try {
+                          await api.updateNote(opId, note.id, note.version, { body: nextText });
+                          await refresh(true);
+                          show("已转为清单", {
+                            tone: "success",
+                            durationMs: 5000,
+                            action: undoAction(opId),
+                          });
+                        } catch (err) {
+                          show("转为清单失败", { tone: "error", detail: errorText(err) });
+                          if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
+                        }
+                      }}
+                    >
+                      全部转为清单
+                    </button>
+                  ) : null}
+                  {noteDraft ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={async () => {
+                        setMoreMenuId(null);
+                        const opId = newOperationId();
+                        try {
+                          await api.deleteDraft(opId, noteDraft.id, noteDraft.version);
+                          await refreshDrafts();
+                          show("已丢弃未保存的修改", {
+                            tone: "success",
+                            durationMs: 5000,
+                            action: undoAction(opId),
+                          });
+                        } catch (err) {
+                          show("丢弃修改失败", { tone: "error", detail: errorText(err) });
+                        }
+                      }}
+                    >
+                      丢弃修改
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     role="menuitem"
@@ -2279,7 +2690,17 @@ export function MainDock({
               ) : (
                 <>
                   <ColorMark color={note.color} colors={colorConfig.colors} display={colorConfig.display} />
-                  <span className="note-time a3-time">{formatTime(note.createdAt)}</span>
+                  <span className="note-time a3-time" title={formatDateTime(note.createdAt)}>
+                    {formatStamp(note.createdAt, { context: "day-card", cardDay: selectedDay })}
+                  </span>
+                  {clStats.total > 0 ? (
+                    <span
+                      className="checklist-progress-tag"
+                      aria-label={`清单进度 已完成 ${clStats.done}/${clStats.total}`}
+                    >
+                      已完成 {clStats.done}/{clStats.total}
+                    </span>
+                  ) : null}
                   {selectedDay === today && note.day && note.day < today ? (
                     <span
                       className="carryover-tag"
@@ -2288,12 +2709,24 @@ export function MainDock({
                       原 {relativeDayLabel(note.day, today)}
                     </span>
                   ) : null}
-                  {hasDraft ? <span className="draft-tag">草稿</span> : null}
                   {note.localOnly ? <span className="local-only-tag">仅本地</span> : null}
                   {note.legacyResident ? <span className="legacy-tag">原常驻</span> : null}
                 </>
               )}
             </div>
+          </div>
+        ) : null}
+        {!editing && noteDraft && !ghost ? (
+          <div className="card-draft-hint" onClick={(event) => event.stopPropagation()}>
+            <span>有未保存的修改</span>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => openEditor(note, null)}
+            >
+              继续
+            </button>
           </div>
         ) : null}
       </li>
@@ -2393,17 +2826,64 @@ export function MainDock({
                     改期
                   </button>
                 ) : null}
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="danger"
-                  onClick={() => {
-                    setMoreMenuId(null);
-                    void handleDeleteItem(item);
-                  }}
-                >
-                  删除
-                </button>
+                {showPendingOperations && item.repeatRule ? (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuId(null);
+                        void handleSkipOccurrence(item);
+                      }}
+                    >
+                      跳过本次
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuId(null);
+                        void handleStopRepeat(item);
+                      }}
+                    >
+                      停止重复
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="danger"
+                      onClick={() => {
+                        setMoreMenuId(null);
+                        void handleDeleteOccurrence(item);
+                      }}
+                    >
+                      只删本次
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="danger"
+                      onClick={() => {
+                        setMoreMenuId(null);
+                        void handlePromptDeleteSeries(item);
+                      }}
+                    >
+                      删除整个系列…
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="danger"
+                    onClick={() => {
+                      setMoreMenuId(null);
+                      void handleDeleteItem(item);
+                    }}
+                  >
+                    删除
+                  </button>
+                )}
               </div>
             ) : null}
           </div>
@@ -2444,6 +2924,19 @@ export function MainDock({
               </span>
             ) : null}
             {isOverdue ? <span className="overdue-tag">逾期</span> : null}
+            {item.repeatRule ? (
+              <span
+                className="a3-repeat-tag"
+                title={`重复规则：${formatRepeatSummary(item.repeatRule)}`}
+              >
+                ↻ {formatRepeatSummary(item.repeatRule)}
+              </span>
+            ) : null}
+            {!isDone && item.previousMissed ? (
+              <span className="a3-missed-tag" title="上一期未在规定周期内完成，已自动推进到本期">
+                上次未完成
+              </span>
+            ) : null}
             {isDone ? (
               <span className="a3-done-meta">
                 完成于 {formatTime(item.completedAt ?? item.updatedAt)}
@@ -2538,6 +3031,9 @@ export function MainDock({
         dueDay={item.dueDay}
         remindAt={item.remindAt}
         remindOffsetMin={item.remindOffsetMin ?? null}
+        repeatRule={item.repeatRule ?? null}
+        allowRepeat={item.kind === "todo"}
+        tz={item.tz}
         allowDueEdit={item.dueDay === null}
         onChange={(next) => void applyItemReminder(item, next)}
         onClose={() => setReminderEditId(null)}
@@ -2708,18 +3204,10 @@ export function MainDock({
       <ul className="topic-list">
         {clusters.map((cluster) => {
           const expanded = expandedClusterKeys.has(cluster.clusterKey);
-          const formatTopicDate = (value: string | null | undefined) => {
-            if (!value) return "未定日期";
-            const matched = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-            if (!matched) return value;
-            return `${Number(matched[2])}月${Number(matched[3])}日`;
-          };
           const span =
-            cluster.firstDate && cluster.latestDate
-              ? cluster.firstDate === cluster.latestDate
-                ? formatTopicDate(cluster.firstDate)
-                : `${formatTopicDate(cluster.firstDate)} — ${formatTopicDate(cluster.latestDate)}`
-              : formatTopicDate(cluster.firstDate ?? cluster.latestDate);
+            cluster.firstDate || cluster.latestDate
+              ? formatDateRange(cluster.firstDate, cluster.latestDate)
+              : "未定日期";
           const renaming = renamingClusterKey === cluster.clusterKey;
           const menuOpen = openClusterMenuKey === cluster.clusterKey;
           return (
@@ -2834,24 +3322,30 @@ export function MainDock({
                         className="topic-timeline-main"
                         onClick={() => void openTimelineEntry(entry)}
                       >
-                        <span className="topic-date">{entry.date ?? "未定日期"}</span>
+                        <span className="topic-date" title={entry.date ?? undefined}>
+                          {entry.date ? formatCalendarDay(entry.date) : "未定日期"}
+                        </span>
                         <span className="topic-entry-body">
                           <span className="topic-entry-title">{entry.title}</span>
                           {entry.snippet && entry.snippet !== entry.title ? (
                             <span className="topic-entry-snippet">{entry.snippet}</span>
                           ) : null}
-                          <span className="related-meta">
-                            <span className={`related-kind kind-${entry.sourceKind}`}>
-                              {sourceKindLabel(entry.sourceKind)}
+                          {entry.sourceKind !== "note" || entry.status ? (
+                            <span className="related-meta">
+                              {entry.sourceKind !== "note" ? (
+                                <span className={`related-kind kind-${entry.sourceKind}`}>
+                                  {sourceKindLabel(entry.sourceKind)}
+                                </span>
+                              ) : null}
+                              {entry.status === "done" ? (
+                                <span className="topic-status is-done">已完成</span>
+                              ) : entry.status === "open" ? (
+                                <span className="topic-status">未完成</span>
+                              ) : entry.status === "archived" ? (
+                                <span className="topic-status">已归档</span>
+                              ) : null}
                             </span>
-                            {entry.status === "done" ? (
-                              <span className="topic-status is-done">已完成</span>
-                            ) : entry.status === "open" ? (
-                              <span className="topic-status">未完成</span>
-                            ) : entry.status === "archived" ? (
-                              <span className="topic-status">已归档</span>
-                            ) : null}
-                          </span>
+                          ) : null}
                         </span>
                       </button>
                     </li>
@@ -2895,7 +3389,170 @@ export function MainDock({
     </div>
   );
 
+  const renderUpcomingView = () => {
+    const endDay = addDays(today, 6);
+    const overdue: Item[] = [];
+    const byDay = new Map<string, Item[]>();
+    for (const item of upcomingItems) {
+      if (item.status !== "open" || item.deletedAt !== null) continue;
+      const effectiveDay =
+        item.planDay ||
+        item.dueDay ||
+        (item.remindAt !== null ? msToIsoDate(item.remindAt) : null);
+      if (!effectiveDay) continue;
+      if (effectiveDay < today) {
+        overdue.push(item);
+      } else if (effectiveDay <= endDay) {
+        const list = byDay.get(effectiveDay) ?? [];
+        list.push(item);
+        byDay.set(effectiveDay, list);
+      }
+    }
+    const sortBucket = (list: Item[]) =>
+      list.sort(
+        (a, b) =>
+          (a.remindAt ?? a.dueAt ?? Number.MAX_SAFE_INTEGER) -
+          (b.remindAt ?? b.dueAt ?? Number.MAX_SAFE_INTEGER),
+      );
+    sortBucket(overdue);
+    const daySlots = Array.from({ length: 7 }, (_, i) => addDays(today, i))
+      .map((day) => ({ day, items: sortBucket(byDay.get(day) ?? []) }))
+      .filter((slot) => slot.items.length > 0);
+    const totalUpcoming =
+      overdue.length + daySlots.reduce((sum, slot) => sum + slot.items.length, 0);
+
+    const renderUpcomingItemRow = (item: Item, bucketDay: string, isOverdue = false) => {
+      const busy = busyKeys.has(`item:${item.id}`);
+      const repeatLabel = item.repeatRule ? formatRepeatSummary(item.repeatRule) : null;
+      return (
+        <li key={item.id} className="a3-card upcoming-item-row">
+          <button
+            type="button"
+            className="item-check"
+            aria-label={`完成 ${item.title}`}
+            disabled={busy}
+            onClick={() => {
+              void handleComplete(
+                {
+                  item,
+                  isCarryover: isOverdue,
+                  originalPlanDay: item.planDay,
+                  overdueDays: isOverdue ? 1 : 0,
+                },
+                "upcoming",
+                0,
+              ).then(() => void refreshUpcoming());
+            }}
+          >
+            <span className="check-circle" aria-hidden="true" />
+          </button>
+          <div
+            className="upcoming-item-main"
+            onClick={() => {
+              setSelectedDay(bucketDay);
+              setScheduleRange("day");
+            }}
+          >
+            <span className="upcoming-item-title">{item.title}</span>
+            <div className="upcoming-item-meta">
+              {item.remindAt !== null ? (
+                <span className="upcoming-badge is-remind">
+                  提醒 {formatTime(item.remindAt)}
+                </span>
+              ) : null}
+              {repeatLabel ? (
+                <span className="upcoming-badge is-repeat">↻ {repeatLabel}</span>
+              ) : null}
+              {isOverdue && item.planDay ? (
+                <span className="upcoming-badge is-overdue">
+                  原定 {formatCalendarDay(item.planDay)}
+                </span>
+              ) : null}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="link-btn upcoming-jump-btn"
+            aria-label={`跳转到 ${bucketDay}`}
+            title="跳转到当日"
+            onClick={() => {
+              setSelectedDay(bucketDay);
+              setScheduleRange("day");
+            }}
+          >
+            <span className="upcoming-chev" aria-hidden="true">
+              ›
+            </span>
+          </button>
+        </li>
+      );
+    };
+
+    return (
+      <section className="upcoming-view" aria-label="接下来 7 天日程汇总">
+        <header className="bento-upcoming-head">
+          <strong>接下来 7 天</strong>
+          <span className="muted small">共 {totalUpcoming} 项未完成</span>
+        </header>
+
+        {upcomingLoading && totalUpcoming === 0 ? (
+          <p className="empty-hint">正在汇总接下来 7 天待办…</p>
+        ) : totalUpcoming === 0 ? (
+          <p className="empty-hint">接下来 7 天没有未完成待办</p>
+        ) : (
+          <div className="upcoming-groups">
+            {overdue.length > 0 ? (
+              <div className="upcoming-group">
+                <header className="upcoming-group-head is-overdue">
+                  <span>已过期</span>
+                  <span className="count">{overdue.length}</span>
+                </header>
+                <ul className="upcoming-list">
+                  {overdue.map((item) =>
+                    renderUpcomingItemRow(item, item.planDay ?? today, true),
+                  )}
+                </ul>
+              </div>
+            ) : null}
+            {daySlots.map((slot) => {
+              const rel = relativeDayLabel(slot.day, today);
+              const md = `${Number(slot.day.slice(5, 7))}月${Number(slot.day.slice(8, 10))}日`;
+              const subText =
+                rel.replace(/\s+/g, "") === md
+                  ? weekdayLabel(slot.day)
+                  : `${md} ${weekdayLabel(slot.day)}`;
+              return (
+              <div key={slot.day} className="upcoming-group">
+                <header className="upcoming-group-head">
+                  <button
+                    type="button"
+                    className="upcoming-day-link"
+                    onClick={() => {
+                      setSelectedDay(slot.day);
+                      setScheduleRange("day");
+                    }}
+                  >
+                    <strong>{rel}</strong>
+                    <span className="muted small">{subText}</span>
+                  </button>
+                  <span className="count">{slot.items.length}</span>
+                </header>
+                <ul className="upcoming-list">
+                  {slot.items.map((item) => renderUpcomingItemRow(item, slot.day, false))}
+                </ul>
+              </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    );
+  };
+
   const renderMainList = () => {
+    if (scheduleRange === "week7") {
+      return renderUpcomingView();
+    }
     const title = selectedDay === today ? "今日便签" : "当日便签";
     const allDone = allTasksDone;
     const showCelebration = Boolean(celebration) && allDone && !reduceMotion;
@@ -2925,68 +3582,204 @@ export function MainDock({
         overdueDays: 0,
       })),
     );
+    const ringPct =
+      taskTotalCount > 0 ? Math.round((taskCompletedCount / taskTotalCount) * 100) : 0;
     return (
       <div className="schedule-view">
-        <header className="notes-head" data-celebrating={showCelebration ? "true" : "false"}>
-          <h3>
-            {title}
-            <span className="count-wrap">
-              <span
-                className="count note-count"
-                data-note-count={noteCount}
-              >
-                便签 {noteCount} 条
-              </span>
+        <section className="bento-hero" aria-label="当日概览与周历">
+          <header className="notes-head bento-hero-top" data-celebrating={showCelebration ? "true" : "false"}>
+            <div className="bento-hero-left">
+              <div className="bento-date-row">
+                <div className="month-cal-anchor" ref={monthCalWrapRef}>
+                  <button
+                    ref={monthCalTriggerRef}
+                    type="button"
+                    className="month-label month-cal-trigger bento-hero-date"
+                    aria-haspopup="dialog"
+                    aria-expanded={monthCalOpen}
+                    title="打开月历快速跳转"
+                    onClick={() => setMonthCalOpen((open) => !open)}
+                  >
+                    <span>{monthDayLabel(selectedDay)}</span>
+                    <span className="month-cal-caret" aria-hidden="true">
+                      ▾
+                    </span>
+                  </button>
+                  <MonthCalendarPopover
+                    open={monthCalOpen}
+                    selectedDay={selectedDay}
+                    today={today}
+                    refreshToken={markedDaysTick}
+                    onSelectDay={(day) => {
+                      setSelectedDay(day);
+                      setScheduleRange("day");
+                      setDockView("schedule");
+                      setHomeView("schedule");
+                    }}
+                    onClose={() => {
+                      setMonthCalOpen(false);
+                      monthCalTriggerRef.current?.focus();
+                    }}
+                  />
+                </div>
+                {selectedDay !== today ? (
+                  <button type="button" className="today-link bento-today-btn" aria-label="回今天" onClick={goToday}>
+                    回今天
+                  </button>
+                ) : null}
+              </div>
+              <div className="bento-hero-sub">
+                <span className="bento-hero-sub-title">{title}</span>
+                <span className="count-wrap">
+                  <span
+                    className="count note-count"
+                    data-note-count={noteCount}
+                  >
+                    便签 {noteCount} 条
+                  </span>
+                  {taskTotalCount > 0 ? (
+                    <span
+                      className={`count task-count ${allDone ? "is-all-done" : ""} ${
+                        showCelebration ? "is-celebrating" : ""
+                      }`}
+                      data-all-done={allDone ? "true" : "false"}
+                      data-task-progress={`${taskCompletedCount}/${taskTotalCount}`}
+                    >
+                      待办 {taskCompletedCount}/{taskTotalCount}
+                    </span>
+                  ) : null}
+                  {showCelebration ? (
+                    <span
+                      className="count-confetti"
+                      aria-hidden="true"
+                      data-testid="completion-confetti"
+                    >
+                      {[0, 1, 2, 3, 4, 5, 6, 7].map((index) => (
+                        <i
+                          key={index}
+                          style={{ "--i": index } as React.CSSProperties}
+                        />
+                      ))}
+                    </span>
+                  ) : null}
+                </span>
+              </div>
+            </div>
+            <div className="notes-head-actions bento-hero-right">
               {taskTotalCount > 0 ? (
-                <span
-                  className={`count task-count ${allDone ? "is-all-done" : ""} ${
-                    showCelebration ? "is-celebrating" : ""
-                  }`}
-                  data-all-done={allDone ? "true" : "false"}
-                  data-task-progress={`${taskCompletedCount}/${taskTotalCount}`}
-                >
-                  待办 {taskCompletedCount}/{taskTotalCount}
-                </span>
-              ) : null}
-              {showCelebration ? (
-                <span
-                  className="count-confetti"
+                <div
+                  className={`bento-ring-pill ${allDone ? "is-all-done" : ""}`}
+                  title={`待办完成进度 ${taskCompletedCount}/${taskTotalCount}`}
                   aria-hidden="true"
-                  data-testid="completion-confetti"
                 >
-                  {[0, 1, 2, 3, 4, 5, 6, 7].map((index) => (
-                    <i
-                      key={index}
-                      style={{ "--i": index } as React.CSSProperties}
-                    />
-                  ))}
-                </span>
+                  <span
+                    className="bento-ring"
+                    style={{ "--ring-pct": `${ringPct}%` } as React.CSSProperties}
+                  />
+                  <span>
+                    {taskCompletedCount}/{taskTotalCount}
+                  </span>
+                </div>
               ) : null}
-            </span>
-          </h3>
-          <div className="notes-head-actions">
+              <div className="notes-head-more" ref={listMoreRef}>
+                <button
+                  type="button"
+                  className="icon-btn notes-head-more-btn"
+                  aria-label="列表更多操作"
+                  aria-haspopup="menu"
+                  aria-expanded={listMoreOpen}
+                  title="排序与导出"
+                  onClick={() => setListMoreOpen((open) => !open)}
+                >
+                  ⋯
+                </button>
+                {listMoreOpen ? (
+                  <div className="a3-more-menu notes-head-more-menu" role="menu" aria-label="列表操作">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label="切换排序方式"
+                      onClick={() => {
+                        setListMoreOpen(false);
+                        void toggleSort();
+                      }}
+                    >
+                      排序：{colorConfig.sort === "time" ? "按时间（切为按颜色）" : "按颜色（切为按时间）"}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label="导出当前选中日"
+                      aria-keyshortcuts="Control+Shift+E"
+                      onClick={() => {
+                        setListMoreOpen(false);
+                        void exportDay();
+                      }}
+                    >
+                      导出 {formatCalendarDay(selectedDay)} Markdown
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </header>
+
+          <nav className="week-strip bento-week" aria-label="七天周日历">
             <button
               type="button"
-              className="sort-btn"
-              aria-label="切换排序方式"
-              title="切换排序：按记录时间 / 按颜色设置顺序"
-              onClick={() => void toggleSort()}
+              className="week-nav"
+              aria-label="上一周"
+              onClick={() => setSelectedDay((day) => addDays(day, -7))}
             >
-              {colorConfig.sort === "time" ? "按时间" : "按颜色"}
+              ‹
             </button>
+            <div className="week-days" role="group" aria-label="七天日期">
+              {week.map((day) => {
+                const selected = day === selectedDay;
+                const isToday = day === today;
+                const mark = effectiveMarkedDays.get(day);
+                const hasContent = Boolean(mark?.hasContent);
+                const hasOpenTodo = Boolean(mark?.hasOpenTodo);
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    className={`week-day ${selected ? "selected" : ""} ${isToday ? "today" : ""}`}
+                    aria-label={`${day} ${weekdayLabel(day)}${isToday ? " 今天" : ""}${
+                      hasOpenTodo ? " 有未完成待办" : hasContent ? " 有事项" : ""
+                    }`}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setSelectedDay(day);
+                      setScheduleRange("day");
+                    }}
+                  >
+                    <span className="week-weekday">{weekdayLabel(day).slice(-1)}</span>
+                    <span className="week-date">{Number(day.slice(-2))}</span>
+                    {isToday ? (
+                      <span className="today-underline" data-testid={`today-dot-${day}`} aria-label="今天" />
+                    ) : null}
+                    {hasContent ? (
+                      <span
+                        className={`day-dot ${hasOpenTodo ? "is-open-todo" : ""}`}
+                        data-testid={`day-dot-${day}`}
+                        aria-label={hasOpenTodo ? "有未完成待办" : "有事项"}
+                      />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
             <button
               type="button"
-              className="btn tiny export-btn"
-              aria-label="导出当前选中日"
-              title="导出选中日 Markdown · Ctrl+Shift+E"
-              aria-keyshortcuts="Control+Shift+E"
-              onClick={() => void exportDay()}
+              className="week-nav"
+              aria-label="下一周"
+              onClick={() => setSelectedDay((day) => addDays(day, 7))}
             >
-              <Icon name="export" />
-              导出
+              ›
             </button>
-          </div>
-        </header>
+          </nav>
+        </section>
         {legacyNotes.length > 0 ? (
           <button
             type="button"
@@ -3134,12 +3927,13 @@ export function MainDock({
       <div
         className="main-dock is-collapsed"
         data-collapsed="true"
+        data-edge={dockEdge}
         role="region"
         aria-label="主面板已收起"
       >
         <button
           type="button"
-          className="dock-edge-handle"
+          className={`dock-edge-handle edge-${dockEdge}`}
           aria-label="展开主面板"
           aria-describedby="dock-handle-help"
           onContextMenu={(event) => {
@@ -3162,9 +3956,39 @@ export function MainDock({
         >
           <span aria-hidden="true" />
           <span id="dock-handle-help" className="visually-hidden">
-            单击展开，按住上下拖动调整位置；右键可恢复默认位置。
+            {dockEdge === "top"
+              ? "单击展开，按住左右拖动调整位置；右键可恢复默认位置。"
+              : "单击展开，按住上下拖动调整位置；右键可恢复默认位置。"}
           </span>
-          {reminders.length > 0 ? (
+          {shortcutAlert && !shortcutAlertDismissed ? (
+        <div className="shortcut-warn-banner" role="status">
+          <span>
+            {shortcutAlert.accelerator} 未能启用，可从托盘菜单选择「新建便签」
+          </span>
+          <div className="shortcut-warn-actions">
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => {
+                setFocusHotkeyRequest((n) => n + 1);
+                void openSettingsSafe();
+              }}
+            >
+              去修改
+            </button>
+            <button
+              type="button"
+              className="link-btn"
+              aria-label="关闭热键提示"
+              onClick={() => setShortcutAlertDismissed(true)}
+            >
+              知道了
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {reminders.length > 0 ? (
             <span
               className="dock-unhandled-dot"
               data-testid="dock-unhandled-dot"
@@ -3185,9 +4009,10 @@ export function MainDock({
     <>
       {collapsedView}
       <div
-        className="main-dock"
+        className={`main-dock ${dockView === "private" ? "is-private-view" : ""}`}
         data-reduce-motion={reduceMotion ? "true" : "false"}
         data-collapsed={dockCollapsed ? "true" : "false"}
+        data-edge={dockEdge}
         hidden={dockCollapsed}
         aria-hidden={dockCollapsed ? true : undefined}
       >
@@ -3203,24 +4028,64 @@ export function MainDock({
           </button>
         </div>
       ) : null}
-      <header className="dock-top" data-tauri-drag-region>
-        <div className="dock-top-left" data-tauri-drag-region>
-          <span className="brand-star" aria-hidden="true" data-tauri-drag-region>
-            <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
-              <path
-                d="M10 2.2c.7 3.9 1.5 4.9 6.8 5.8-5.3.9-6.1 1.9-6.8 5.8-.7-3.9-1.5-4.9-6.8-5.8 5.3-.9 6.1-1.9 6.8-5.8Z"
-                fill="currentColor"
-              />
-            </svg>
-          </span>
-          <span className="month-label" data-tauri-drag-region>
-            {monthDayLabel(selectedDay)}
-          </span>
-          {selectedDay !== today ? (
-            <button type="button" className="today-link" aria-label="回今天" onClick={goToday}>
-              回今天
+      <header className="dock-top bento-top" data-tauri-drag-region>
+        <div className="home-view-switch bento-pill-nav" role="tablist" aria-label="主视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={dockView === "schedule" && scheduleRange === "day"}
+            className={`view-tab dock-nav-tab ${
+              dockView === "schedule" && scheduleRange === "day" ? "active" : ""
+            }`}
+            onClick={() => {
+              setScheduleRange("day");
+              setViewMode("main");
+              void navigateDockView("schedule");
+            }}
+          >
+            日程
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={dockView === "schedule" && scheduleRange === "week7"}
+            className={`view-tab dock-nav-tab ${
+              dockView === "schedule" && scheduleRange === "week7" ? "active" : ""
+            }`}
+            onClick={() => {
+              setScheduleRange("week7");
+              setViewMode("main");
+              void navigateDockView("schedule");
+            }}
+          >
+            近 7 天
+          </button>
+          {topicsAvailable ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dockView === "topics"}
+              className={`view-tab dock-nav-tab ${dockView === "topics" ? "active" : ""}`}
+              onClick={() => {
+                setViewMode("main");
+                void navigateDockView("topics");
+              }}
+            >
+              脉络
             </button>
           ) : null}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={dockView === "private"}
+            className={`view-tab dock-nav-tab ${dockView === "private" ? "active" : ""}`}
+            onClick={() => {
+              setViewMode("main");
+              void navigateDockView("private");
+            }}
+          >
+            私密
+          </button>
         </div>
         <div className="dock-toolbar" role="toolbar" aria-label="主面板工具栏">
           <button
@@ -3245,39 +4110,33 @@ export function MainDock({
         </div>
       </header>
 
-      <div className="dock-nav-bar">
-        <div className="home-view-switch" role="tablist" aria-label="主视图">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={dockView === "schedule"}
-            className={`view-tab dock-nav-tab ${dockView === "schedule" ? "active" : ""}`}
-            onClick={() => void navigateDockView("schedule")}
-          >
-            日程
-          </button>
-          {topicsAvailable ? (
+      {shortcutAlert && !shortcutAlertDismissed ? (
+        <div className="shortcut-warn-banner" role="status">
+          <span>
+            {shortcutAlert.accelerator} 未能启用，可从托盘菜单选择「新建便签」
+          </span>
+          <div className="shortcut-warn-actions">
             <button
               type="button"
-              role="tab"
-              aria-selected={dockView === "topics"}
-              className={`view-tab dock-nav-tab ${dockView === "topics" ? "active" : ""}`}
-              onClick={() => void navigateDockView("topics")}
+              className="link-btn"
+              onClick={() => {
+                setFocusHotkeyRequest((n) => n + 1);
+                void openSettingsSafe();
+              }}
             >
-              脉络
+              去修改
             </button>
-          ) : null}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={dockView === "private"}
-            className={`view-tab dock-nav-tab ${dockView === "private" ? "active" : ""}`}
-            onClick={() => void navigateDockView("private")}
-          >
-            私密
-          </button>
+            <button
+              type="button"
+              className="link-btn"
+              aria-label="关闭热键提示"
+              onClick={() => setShortcutAlertDismissed(true)}
+            >
+              知道了
+            </button>
+          </div>
         </div>
-      </div>
+      ) : null}
 
       {reminders.length > 0 ? (
         <section className="unhandled-reminders" role="region" aria-label="未处理提醒">
@@ -3301,8 +4160,10 @@ export function MainDock({
                   <li key={reminder.key} className="reminder-row" data-testid={`reminder-${item.id}`}>
                     <div className="reminder-main">
                       <span className="reminder-title">{item.title}</span>
-                      <span className="reminder-meta">
-                        {item.remindAt !== null ? `提醒 ${formatDateTime(item.remindAt)}` : "已到期"}
+                      <span className="reminder-meta" title={item.remindAt !== null ? formatDateTime(item.remindAt) : undefined}>
+                        {item.remindAt !== null
+                          ? `${formatStamp(item.remindAt, { context: "decision" })} 提醒`
+                          : "已到期"}
                         {reminder.missed ? " · 错过的提醒" : ""}
                       </span>
                     </div>
@@ -3345,51 +4206,6 @@ export function MainDock({
         </section>
       ) : null}
 
-      {dockView === "schedule" ? (
-      <nav className="week-strip" aria-label="七天周日历">
-        <button
-          type="button"
-          className="week-nav"
-          aria-label="上一周"
-          onClick={() => setSelectedDay((day) => addDays(day, -7))}
-        >
-          ‹
-        </button>
-        <div className="week-days" role="group" aria-label="七天日期">
-          {week.map((day) => {
-            const selected = day === selectedDay;
-            const isToday = day === today;
-            return (
-              <button
-                key={day}
-                type="button"
-                className={`week-day ${selected ? "selected" : ""} ${isToday ? "today" : ""}`}
-                aria-label={`${day} ${weekdayLabel(day)}`}
-                aria-pressed={selected}
-                onClick={() => setSelectedDay(day)}
-              >
-                <span className="week-weekday">{weekdayLabel(day).slice(-1)}</span>
-                <span className="week-date">{Number(day.slice(-2))}</span>
-                {markedDays.has(day) ? (
-                  <span className="day-dot" data-testid={`day-dot-${day}`} aria-label="有事项" />
-                ) : isToday ? (
-                  <span className="day-dot today-dot" data-testid={`today-dot-${day}`} aria-label="今天" />
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-        <button
-          type="button"
-          className="week-nav"
-          aria-label="下一周"
-          onClick={() => setSelectedDay((day) => addDays(day, 7))}
-        >
-          ›
-        </button>
-      </nav>
-      ) : null}
-
       {error ? (
         <div className="inline-error" role="alert">
           {error}
@@ -3411,39 +4227,9 @@ export function MainDock({
         </section>
       ) : (
         <>
-          {dockView === "schedule" ? (
-          <section className="compose-slot" aria-label="随手记">
-            <QuickBar
-              key={`${selectedDay}-${composerKey}`}
-              embedded
-              suspended={dockCollapsed}
-              reduceMotion={reduceMotion}
-              defaultDay={selectedDay}
-              colorConfig={colorConfig}
-              onTaskSaved={() => void refresh(true)}
-              onSaved={() => void refresh(true)}
-              cardFeedback={cardFeedback}
-              onDraftChanged={() => void refreshDrafts()}
-              onTextPresenceChange={handleComposerPresence}
-              onDraftStatusChange={handleDraftStatusChange}
-              inputHintEnabled={effectiveInputHintEnabled}
-              onOpenPrivateCompose={(hasDraft) => openPrivateVault("compose", hasDraft)}
-              onOpenRelated={(record) => {
-                const targetNoteId =
-                  record.sourceKind === "note" ? record.sourceId : record.noteId;
-                if (targetNoteId) {
-                  void openNoteById(targetNoteId);
-                } else {
-                  show(`原文：${record.snippet || record.title}`, { tone: "info" });
-                }
-              }}
-              onHidden={() => void handleCollapseRight()}
-            />
-          </section>
-          ) : null}
           <main
             ref={bodyRef}
-            className="dock-body"
+            className={dockView === "private" ? "dock-body is-private-body" : "dock-body"}
             onScroll={(event) => {
               scrollPosRef.current = event.currentTarget.scrollTop;
             }}
@@ -3454,6 +4240,8 @@ export function MainDock({
                 initialView={vaultInitialView}
                 hasOrdinaryDraft={vaultHasOrdinaryDraft}
                 flushRef={privateFlushRef}
+                colors={colorConfig.colors}
+                colorDisplay={colorConfig.display}
               />
             ) : dockView === "drafts" ? (
               <section className="dock-panel-root" aria-label="草稿">
@@ -3479,32 +4267,51 @@ export function MainDock({
                           return {};
                         }
                       })();
-                      const ownerLabel = draft.ownerKey.startsWith("edit:")
-                        ? "编辑草稿"
-                        : draft.ownerKey.startsWith("new:quick:")
-                          ? "快捷浮窗"
-                          : draft.ownerKey.startsWith("new:dock:")
-                            ? `首页 ${stored.day ?? ""}`
-                            : draft.ownerKey.startsWith("recovered:")
-                              ? "找回草稿"
-                              : draft.ownerKey === "quick-bar"
-                                ? "旧版浮窗草稿"
-                                : "旧版首页草稿";
+                      const ownerLabel = (() => {
+                        if (draft.ownerKey.startsWith("edit:")) {
+                          const targetNoteId = draft.ownerKey.slice("edit:".length);
+                          const target = notes.find((n) => n.id === targetNoteId);
+                          const raw = (target?.body.trim() || target?.title.trim() || "").replace(/\s+/g, " ");
+                          if (raw) {
+                            const chars = Array.from(raw);
+                            const snippet = chars.length > 12 ? `${chars.slice(0, 12).join("")}…` : raw;
+                            return `修改「${snippet}」`;
+                          }
+                          return "修改已有便签";
+                        }
+                        if (draft.ownerKey.startsWith("new:quick:")) return "快捷窗新建";
+                        if (draft.ownerKey.startsWith("new:dock:")) return "主页新建";
+                        if (draft.ownerKey.startsWith("recovered:")) return "意外关闭时找回";
+                        return "旧版本留下的草稿";
+                      })();
+                      const modifiedDay = msToIsoDate(draft.updatedAt);
+                      const modifiedStamp = formatStamp(draft.updatedAt, { context: "list" });
+                      const targetDayDiffers = Boolean(stored.day && stored.day !== modifiedDay);
+                      const timeDisplay = targetDayDiffers
+                        ? `${formatCalendarDay(stored.day!)}的便签 · ${modifiedStamp} 修改`
+                        : modifiedStamp;
                       return (
                         <li
                           key={draft.id}
                           className={`a3-card vault-a3-card color-${stored.color || "none"}`}
                         >
-                          <div className="dock-entry-meta">
-                            <span>{ownerLabel}</span>
-                            {stored.color && stored.color !== NONE_COLOR ? (
-                              <>
-                                <span>·</span>
-                                <span>{colorName(stored.color, colorConfig.colors)}</span>
-                              </>
-                            ) : null}
-                            <span>·</span>
-                            <span>{formatDateTime(draft.updatedAt)}</span>
+                          <div
+                            className="dock-entry-meta draft-entry-meta"
+                            title={formatDateTime(draft.updatedAt)}
+                          >
+                            <span className="draft-source-label" title={ownerLabel}>
+                              {ownerLabel}
+                            </span>
+                            <span className="draft-time-group">
+                              {stored.color && stored.color !== NONE_COLOR ? (
+                                <ColorMark
+                                  color={stored.color}
+                                  colors={colorConfig.colors}
+                                  display={colorConfig.display}
+                                />
+                              ) : null}
+                              <span>{timeDisplay}</span>
+                            </span>
                           </div>
                           <LongNoteBody
                             text={draft.body.trim() || "（图片或空白草稿）"}
@@ -3517,9 +4324,15 @@ export function MainDock({
                                 type="button"
                                 className="btn tiny"
                                 onClick={async () => {
+                                  const opId = newOperationId();
                                   try {
-                                    await api.deleteDraft(newOperationId(), draft.id, draft.version);
+                                    await api.deleteDraft(opId, draft.id, draft.version);
                                     await refreshDrafts();
+                                    show("已丢弃草稿", {
+                                      tone: "success",
+                                      durationMs: 5000,
+                                      action: undoAction(opId),
+                                    });
                                   } catch (err) {
                                     show("丢弃草稿失败", { tone: "error", detail: errorText(err) });
                                   }
@@ -3554,6 +4367,46 @@ export function MainDock({
               renderMainList()
             )}
           </main>
+          {dockView === "schedule" ? (
+          <section className="compose-slot bento-compose-bottom" aria-label="随手记">
+            <QuickBar
+              key={`${selectedDay}-${composerKey}`}
+              embedded
+              suspended={dockCollapsed}
+              reduceMotion={reduceMotion}
+              defaultDay={selectedDay}
+              colorConfig={colorConfig}
+              restoreRequest={draftRestoreRequest}
+              onRestoreHandled={(token) => {
+                setDraftRestoreRequest((current) => (current?.token === token ? null : current));
+              }}
+              onTaskSaved={() => {
+                setDraftRestoreRequest(null);
+                void refresh(true);
+              }}
+              onSaved={() => {
+                setDraftRestoreRequest(null);
+                void refresh(true);
+              }}
+              cardFeedback={cardFeedback}
+              onDraftChanged={() => void refreshDrafts()}
+              onTextPresenceChange={handleComposerPresence}
+              onDraftStatusChange={handleDraftStatusChange}
+              inputHintEnabled={effectiveInputHintEnabled}
+              onOpenPrivateCompose={(hasDraft) => openPrivateVault("compose", hasDraft)}
+              onOpenRelated={(record) => {
+                const targetNoteId =
+                  record.sourceKind === "note" ? record.sourceId : record.noteId;
+                if (targetNoteId) {
+                  void openNoteById(targetNoteId);
+                } else {
+                  show(`原文：${record.snippet || record.title}`, { tone: "info" });
+                }
+              }}
+              onHidden={() => void handleCollapseRight()}
+            />
+          </section>
+          ) : null}
         </>
       )}
 
@@ -3576,6 +4429,7 @@ export function MainDock({
             void navigateDockView(dockView === "trash" ? "schedule" : "trash")
           }
         >
+          <Icon name="bin" />
           回收站
         </button>
         <button
@@ -3584,6 +4438,7 @@ export function MainDock({
           aria-label="设置"
           onClick={() => void openSettingsSafe()}
         >
+          <Icon name="settings" />
           设置
           {updaterAvailable ? (
             <span
@@ -3686,10 +4541,60 @@ export function MainDock({
         </div>
       ) : null}
 
+      {deleteSeriesConfirm ? (
+        <div
+          className="modal-backdrop"
+          onClick={() => setDeleteSeriesConfirm(null)}
+        >
+          <section
+            className="modal-card compact-confirm-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-label="确认删除整个重复系列"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <header className="modal-head">
+              <strong>删除整个重复系列</strong>
+            </header>
+            <p className="muted">
+              将把「{deleteSeriesConfirm.item.title}」的{" "}
+              <strong>{deleteSeriesConfirm.preview.activeCount}</strong> 条进行中项与{" "}
+              <strong>{deleteSeriesConfirm.preview.historyCount}</strong>{" "}
+              条历史完成记录一并移入回收站，并停止生成后续提醒。
+            </p>
+            <div className="button-row" style={{ justifyContent: "flex-end", marginTop: 12 }}>
+              <button
+                type="button"
+                className="btn tiny"
+                onClick={() => setDeleteSeriesConfirm(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn tiny danger"
+                onClick={() => void handleConfirmDeleteSeries()}
+              >
+                确认删除系列
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
       <SettingsDrawer
         open={settingsOpen}
         suspended={dockCollapsed}
         settings={settingsEntries}
+        focusHotkeyRequest={focusHotkeyRequest}
+        onShortcutChanged={(next) => {
+          if (!next.registered && next.error) {
+            setShortcutAlert(next);
+            setShortcutAlertDismissed(false);
+          } else {
+            setShortcutAlert(null);
+          }
+        }}
         onClose={() => {
           setSettingsOpen(false);
           void refreshSettings();

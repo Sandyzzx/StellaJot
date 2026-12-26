@@ -140,3 +140,88 @@ export function localInputToMs(value: string): number | null {
   const ms = parsed.getTime();
   return Number.isFinite(ms) ? ms : null;
 }
+
+export type StampContext = "day-card" | "list" | "decision";
+
+/**
+ * v0.2.4 §1.4 统一时间表达：按本地日历日解释，避免 UTC 零点换算误差。
+ * - day-card：归属日与时间戳同日只显示时刻（15:21）；顺延或跨日补相对日（昨天 15:21）。
+ * - list：草稿、私密卡片、脉络等，相邻日用今天/昨天/明天，同年写 M月D日 HH:mm，跨年补年份。
+ * - decision：提醒、截止、删除确认等需要决策的场景，始终保留实际时刻与跨年年份。
+ */
+export function formatStamp(
+  ms: number | null | undefined,
+  options: {
+    now?: Date;
+    context?: StampContext;
+    cardDay?: string | null;
+    includeTime?: boolean;
+  } = {},
+): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return "";
+  const now = options.now ?? new Date();
+  const context = options.context ?? "list";
+  const includeTime = options.includeTime ?? true;
+  const date = new Date(ms);
+  const itemDay = toIsoDate(date);
+  const today = toIsoDate(now);
+  const timeStr = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+
+  if (context === "day-card" && options.cardDay && options.cardDay === itemDay) {
+    return timeStr;
+  }
+
+  let dayPart: string;
+  if (itemDay === today) {
+    dayPart = "今天";
+  } else if (itemDay === addDays(today, -1)) {
+    dayPart = "昨天";
+  } else if (itemDay === addDays(today, 1)) {
+    dayPart = "明天";
+  } else if (date.getFullYear() === now.getFullYear()) {
+    dayPart = `${date.getMonth() + 1}月${date.getDate()}日`;
+  } else {
+    dayPart = `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+  }
+
+  if (!includeTime) return dayPart;
+  return `${dayPart} ${timeStr}`;
+}
+
+/** 格式化日历日区间（YYYY-MM-DD）：同月省去重复月份，跨年标明两端年份。 */
+export function formatDateRange(
+  fromDay: string | null | undefined,
+  toDay: string | null | undefined,
+  now: Date = new Date(),
+): string {
+  if (!fromDay && !toDay) return "";
+  if (!fromDay) return formatCalendarDay(toDay!, now);
+  if (!toDay || fromDay === toDay) return formatCalendarDay(fromDay, now);
+  const a = parseIsoDate(fromDay);
+  const b = parseIsoDate(toDay);
+  const curYear = now.getFullYear();
+  const sameYear = a.getFullYear() === b.getFullYear();
+  if (sameYear && a.getMonth() === b.getMonth()) {
+    const prefix = a.getFullYear() === curYear ? "" : `${a.getFullYear()}年`;
+    return `${prefix}${a.getMonth() + 1}月${a.getDate()}日–${b.getDate()}日`;
+  }
+  if (sameYear) {
+    const prefix = a.getFullYear() === curYear ? "" : `${a.getFullYear()}年`;
+    return `${prefix}${a.getMonth() + 1}月${a.getDate()}日–${b.getMonth() + 1}月${b.getDate()}日`;
+  }
+  return `${a.getFullYear()}年${a.getMonth() + 1}月${a.getDate()}日–${b.getFullYear()}年${b.getMonth() + 1}月${b.getDate()}日`;
+}
+
+/** 仅日历日（无时刻）展示：相邻日或月日，跨年补年份。不虚构时刻。 */
+export function formatCalendarDay(day: string, now: Date = new Date()): string {
+  if (!day) return "";
+  const today = toIsoDate(now);
+  if (day === today) return "今天";
+  if (day === addDays(today, -1)) return "昨天";
+  if (day === addDays(today, 1)) return "明天";
+  const date = parseIsoDate(day);
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1}月${date.getDate()}日`;
+  }
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+}

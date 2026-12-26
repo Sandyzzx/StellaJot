@@ -51,9 +51,34 @@ impl Database {
                 let after = delta.get("after").cloned().unwrap_or(Value::Null);
                 match row.target_kind.as_str() {
                     "note" | "item" | "attachment" | "draft" => {
+                        let is_auto_successor = row.target_kind == "item"
+                            && delta
+                                .get("autoRecurringSuccessor")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
                         let current = current_version(tx, &row.target_kind, &row.target_id)?;
                         let expected = row.after_version;
-                        if current != expected {
+                        if is_auto_successor {
+                            let item = fetch_item(tx, &row.target_id)?;
+                            let untouched = item.as_ref().is_some_and(|it| {
+                                Some(it.version) == expected
+                                    && it.version == 1
+                                    && it.deleted_at.is_none()
+                                    && it.status == crate::storage::models::ItemStatus::Open
+                                    && !it.previous_missed
+                            });
+                            let had_user_or_display_event: bool = tx.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM reminder_events WHERE item_id=?1 AND state IN ('displayed','dismissed','viewed','snoozed','completed'))",
+                                params![row.target_id],
+                                |r| r.get(0),
+                            )?;
+                            if !untouched || had_user_or_display_event {
+                                return Err(ApiError::undo_conflict(
+                                    "下一次事项已变化，无法撤销",
+                                    current.unwrap_or(0),
+                                ));
+                            }
+                        } else if current != expected {
                             return Err(ApiError::undo_conflict(
                                 format!(
                                     "{} {} 在批次之后被修改，无法安全撤销",
@@ -120,19 +145,27 @@ impl Database {
                 }
             }
 
-            // 第二遍：写入逆向状态。先恢复“转存时被删除的草稿”，保证后续附件回挂满足外键。
+            // 第二遍：写入逆向状态。
+            // 优先级 0：先物理移除未改动的自动后继（释放 items_one_open_per_series 与发生键，不污染回收站），
+            //           以及恢复“转存时被删除的草稿”（满足附件外键）。
             let mut targets = Vec::new();
             let mut ordered: Vec<&HistoryEntry> = rows.iter().collect();
             ordered.sort_by_key(|row| {
                 let delta: Value = serde_json::from_str(&row.delta_json).unwrap_or(Value::Null);
                 let before = delta.get("before").cloned().unwrap_or(Value::Null);
                 let after = delta.get("after").cloned().unwrap_or(Value::Null);
-                let priority = if row.target_kind == "draft" && !before.is_null() && after.is_null() {
+                let is_auto_successor = row.target_kind == "item"
+                    && delta
+                        .get("autoRecurringSuccessor")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                if is_auto_successor
+                    || (row.target_kind == "draft" && !before.is_null() && after.is_null())
+                {
                     0
                 } else {
                     1
-                };
-                priority
+                }
             });
             for row in ordered {
                 let delta: Value = serde_json::from_str(&row.delta_json)?;
@@ -201,7 +234,29 @@ impl Database {
                         }
                     }
                     "item" => {
-                        if before.is_null() {
+                        let is_auto_successor = delta
+                            .get("autoRecurringSuccessor")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if before.is_null() && is_auto_successor {
+                            // 未改动的自动重复后继：直接物理删除并清理其索引和未展示事件，不污染回收站与发生键。
+                            tx.execute(
+                                "DELETE FROM reminder_events WHERE item_id=?1",
+                                params![row.target_id],
+                            )?;
+                            delete_search_doc(tx, "item", &row.target_id)?;
+                            tx.execute("DELETE FROM items WHERE id=?1", params![row.target_id])?;
+                            targets.push(UndoTarget {
+                                target_kind: row.target_kind.clone(),
+                                target_id: row.target_id.clone(),
+                                version: 0,
+                            });
+                            events.push(DomainEvent::new(
+                                DomainEventName::Item,
+                                &row.target_id,
+                                0,
+                            ));
+                        } else if before.is_null() {
                             tx.execute(
                                 "UPDATE items SET deleted_at=?1, version=version+1, updated_at=?1 WHERE id=?2",
                                 params![ts, row.target_id],
@@ -227,8 +282,13 @@ impl Database {
                             let current = fetch_item(tx, &row.target_id)?
                                 .ok_or_else(|| ApiError::not_found("待办已不存在"))?;
                             let version = current.version + 1;
+                            let repeat_rule_json = before_item
+                                .repeat_rule
+                                .as_ref()
+                                .map(serde_json::to_string)
+                                .transpose()?;
                             tx.execute(
-                                "UPDATE items SET note_id=?1,kind=?2,title=?3,original_day=?4,plan_day=?5,starts_at=?6,ends_at=?7,due_day=?8,due_at=?9,remind_at=?10,tz=?11,status=?12,completed_at=?13,manual_defers=?14,series_id=?15,occurrence_key=?16,local_only=?17,searchable=?18,version=?19,updated_at=?20,deleted_at=?21 WHERE id=?22",
+                                "UPDATE items SET note_id=?1,kind=?2,title=?3,original_day=?4,plan_day=?5,starts_at=?6,ends_at=?7,due_day=?8,due_at=?9,remind_at=?10,tz=?11,status=?12,completed_at=?13,manual_defers=?14,series_id=?15,occurrence_key=?16,local_only=?17,searchable=?18,version=?19,updated_at=?20,deleted_at=?21,repeat_rule=?23,previous_missed=?24 WHERE id=?22",
                                 params![
                                     before_item.note_id,
                                     before_item.kind,
@@ -251,7 +311,9 @@ impl Database {
                                     version,
                                     ts,
                                     before_item.deleted_at,
-                                    row.target_id
+                                    row.target_id,
+                                    repeat_rule_json,
+                                    before_item.previous_missed as i64
                                 ],
                             )?;
                             let restored_item = fetch_item(tx, &row.target_id)?.expect("待办必须存在");

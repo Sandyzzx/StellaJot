@@ -295,7 +295,7 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
       const fullDate = `保存到 2026-12-21（${weekdayLabel("2026-12-21")}）`;
       const todo = screen.getByRole("button", { name: "加待办" });
       const shot = screen.getByRole("button", { name: "截图" });
-      const caret = screen.getByRole("button", { name: "选择本地图片" });
+      const caret = screen.getByRole("button", { name: "更多截图方式" });
       const date = screen.getByRole("button", { name: "保存日期" });
       const save = screen.getByRole("button", { name: "保存便签" });
       for (const button of [todo, shot, caret, date, save]) {
@@ -343,8 +343,8 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
       expect(screen.getByRole("tooltip")).toHaveTextContent("加待办");
       fireEvent.focus(screen.getByRole("button", { name: "截图" }));
       expect(screen.getByRole("tooltip")).toHaveTextContent("截图");
-      fireEvent.focus(screen.getByRole("button", { name: "选择本地图片" }));
-      expect(screen.getByRole("tooltip")).toHaveTextContent("选择本地图片");
+      fireEvent.focus(screen.getByRole("button", { name: "更多截图方式" }));
+      expect(screen.getByRole("tooltip")).toHaveTextContent("更多截图方式");
       fireEvent.focus(screen.getByRole("button", { name: "保存便签" }));
       expect(screen.getByRole("tooltip")).toHaveTextContent("保存便签 · Enter 保存 · Ctrl+Enter / Shift+Enter 换行");
       fireEvent.focus(screen.getByRole("button", { name: "保存日期" }));

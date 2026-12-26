@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ChangeEvent,
@@ -23,8 +24,19 @@ import {
   isShiftNewlineKey,
 } from "../lib/editorKeys";
 import { errorText } from "../lib/errors";
-import { formatDateTime } from "../lib/format";
+import { formatDateTime, formatStamp } from "../lib/format";
+import { DEFAULT_COLORS, resolveColorDef, type ColorDef, type ColorDisplayMode } from "../lib/colors";
+import {
+  autoConvertChecklistShorthand,
+  insertSmartNewline,
+  parseChecklistLine,
+  toggleChecklistLine,
+  toggleSelectionChecklist,
+} from "../lib/checklist";
+import { beginDockDefer } from "../lib/dock";
+import { ColorPicker } from "./ColorPicker";
 import { LongNoteBody } from "./LongNoteBody";
+import { Icon } from "./Tools";
 
 export interface PrivateVaultPanelProps {
   /** 是否可见 / 挂载生效。切离私密区时直接卸载或置 false。 */
@@ -39,6 +51,9 @@ export interface PrivateVaultPanelProps {
   onLockStateChange?: (unlocked: boolean) => void;
   /** 是否隐藏内建头部「锁定」按钮（弹窗 wrapper 自带头部时使用）。 */
   hideHeaderLock?: boolean;
+  /** 复用主页用户色板（相同稳定 ID、顺序与标签名，不跨区共享数据）。 */
+  colors?: ColorDef[];
+  colorDisplay?: ColorDisplayMode;
 }
 
 export interface PrivateVaultModalProps {
@@ -64,14 +79,13 @@ function VaultLockIcon({ size = 15 }: { size?: number }) {
   );
 }
 
-function VaultImageIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="3" y="4" width="18" height="16" rx="2.5" />
-      <circle cx="8.5" cy="9.5" r="1.5" />
-      <path d="m21 15-4.5-4.5a1.5 1.5 0 0 0-2.1 0L6 19" />
-    </svg>
-  );
+function syncAutoHeight(el: HTMLTextAreaElement | null, minH = 36, maxH = 240) {
+  if (!el) return;
+  el.style.height = "auto";
+  const measured = el.scrollHeight || minH;
+  const next = Math.min(maxH, Math.max(minH, measured + 2));
+  el.style.height = `${next}px`;
+  el.style.overflowY = measured > maxH ? "auto" : "hidden";
 }
 
 function VaultTrashIcon() {
@@ -92,14 +106,6 @@ function VaultGearIcon() {
     </svg>
   );
 }
-const PRIVATE_COLORS = [
-  { id: "none", label: "无色", dot: "transparent" },
-  { id: "coral", label: "珊瑚红", dot: "#f28b82" },
-  { id: "amber", label: "杏黄", dot: "#fbbc04" },
-  { id: "mint", label: "薄荷绿", dot: "#34a853" },
-  { id: "blue", label: "雾蓝", dot: "#4285f4" },
-] as const;
-
 function editDraftKey(noteId: string): string {
   return `${PRIVATE_EDIT_PREFIX}${noteId}`;
 }
@@ -123,6 +129,8 @@ export function PrivateVaultPanel({
   flushRef,
   onLockStateChange,
   hideHeaderLock = false,
+  colors = DEFAULT_COLORS,
+  colorDisplay = "dot",
 }: PrivateVaultPanelProps) {
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [innerView, setInnerView] = useState<InnerView>("main");
@@ -143,13 +151,21 @@ export function PrivateVaultPanel({
   const [editingNote, setEditingNote] = useState<PrivateNote | null>(null);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
 
-  // 私密新建/编辑草稿状态（只走后端加密草稿，绝不写普通草稿或 localStorage）
+  // 私密新建草稿状态（底部/顶部独立新建区，绝不写普通草稿或 localStorage）
   const [composeBody, setComposeBody] = useState("");
   const [composeColor, setComposeColor] = useState("none");
   const [composeAttachments, setComposeAttachments] = useState<PrivateAttachmentInfo[]>([]);
+
+  // 私密卡片原位编辑状态（复用普通便签原位编辑交互，独立于新建区）
+  const [editBody, setEditBody] = useState("");
+  const [editColor, setEditColor] = useState("none");
+  const [editAttachments, setEditAttachments] = useState<PrivateAttachmentInfo[]>([]);
+  const [editDirty, setEditDirty] = useState(false);
+
   const [previews, setPreviews] = useState<Record<string, PrivateAttachmentPreview>>({});
   const [submitting, setSubmitting] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
+  const [busyScreenshot, setBusyScreenshot] = useState(false);
 
   // 更换口令
   const [changeCurrent, setChangeCurrent] = useState("");
@@ -167,13 +183,19 @@ export function PrivateVaultPanel({
   const sessionTokenRef = useRef(0);
   const requestGenRef = useRef(0);
   const draftTimerRef = useRef<number | null>(null);
+  const editDraftTimerRef = useRef<number | null>(null);
   const composeInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const editInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const editFileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const latestDraftRef = useRef({
     body: "",
     color: "none",
     dirty: false,
+    editBody: "",
+    editColor: "none",
+    editDirty: false,
     editingNote: null as PrivateNote | null,
     unlocked: false,
   });
@@ -182,6 +204,9 @@ export function PrivateVaultPanel({
     body: composeBody,
     color: composeColor,
     dirty: draftDirty,
+    editBody,
+    editColor,
+    editDirty,
     editingNote,
     unlocked: Boolean(status?.unlocked && sessionTokenRef.current > 0),
   };
@@ -195,6 +220,10 @@ export function PrivateVaultPanel({
       if (draftTimerRef.current !== null) {
         window.clearTimeout(draftTimerRef.current);
         draftTimerRef.current = null;
+      }
+      if (editDraftTimerRef.current !== null) {
+        window.clearTimeout(editDraftTimerRef.current);
+        editDraftTimerRef.current = null;
       }
     };
   }, []);
@@ -210,6 +239,10 @@ export function PrivateVaultPanel({
       window.clearTimeout(draftTimerRef.current);
       draftTimerRef.current = null;
     }
+    if (editDraftTimerRef.current !== null) {
+      window.clearTimeout(editDraftTimerRef.current);
+      editDraftTimerRef.current = null;
+    }
     setRecoveryToConfirm(null);
     setNotes([]);
     setTrashNotes([]);
@@ -219,6 +252,10 @@ export function PrivateVaultPanel({
     setComposeBody("");
     setComposeColor("none");
     setComposeAttachments([]);
+    setEditBody("");
+    setEditColor("none");
+    setEditAttachments([]);
+    setEditDirty(false);
     setPreviews({});
     setDraftDirty(false);
     setPassphrase("");
@@ -231,23 +268,31 @@ export function PrivateVaultPanel({
     setInnerView("main");
   }, []);
 
-  const currentDraftOwnerKey = useCallback(
-    (editing: PrivateNote | null) => (editing ? editDraftKey(editing.id) : PRIVATE_DRAFT_KEY),
-    [],
-  );
-
   const flushPendingDraft = useCallback(async (): Promise<boolean> => {
     if (draftTimerRef.current !== null) {
       window.clearTimeout(draftTimerRef.current);
       draftTimerRef.current = null;
     }
+    if (editDraftTimerRef.current !== null) {
+      window.clearTimeout(editDraftTimerRef.current);
+      editDraftTimerRef.current = null;
+    }
     const snap = latestDraftRef.current;
-    if (!snap.unlocked || !snap.dirty) return true;
-    const ownerKey = currentDraftOwnerKey(snap.editingNote);
-    const baseVersion = snap.editingNote ? snap.editingNote.version : undefined;
+    if (!snap.unlocked) return true;
     try {
-      await api.vaultSaveDraft(ownerKey, snap.body, snap.color, baseVersion);
-      if (mountedRef.current) setDraftDirty(false);
+      if (snap.dirty) {
+        await api.vaultSaveDraft(PRIVATE_DRAFT_KEY, snap.body, snap.color, undefined);
+        if (mountedRef.current) setDraftDirty(false);
+      }
+      if (snap.editingNote && snap.editDirty) {
+        await api.vaultSaveDraft(
+          editDraftKey(snap.editingNote.id),
+          snap.editBody,
+          snap.editColor,
+          snap.editingNote.version,
+        );
+        if (mountedRef.current) setEditDirty(false);
+      }
       return true;
     } catch (err) {
       if (mountedRef.current) {
@@ -255,7 +300,7 @@ export function PrivateVaultPanel({
       }
       return false;
     }
-  }, [currentDraftOwnerKey]);
+  }, []);
 
   useEffect(() => {
     if (!flushRef) return;
@@ -384,6 +429,17 @@ export function PrivateVaultPanel({
     });
   }, [active, initialView, refreshStatus, loadComposeDraft, loadNotes, clearUnlockedMemoryState]);
 
+  // 与普通便签 InlineNoteEditor 一致：在 DOM 提交正文后同步自增高度，未超出上限时隐藏滚动条
+  useLayoutEffect(() => {
+    if (!editingNote) return;
+    syncAutoHeight(editInputRef.current, 24, 240);
+  }, [editingNote, editBody]);
+
+  useLayoutEffect(() => {
+    if (!status?.unlocked || innerView !== "main") return;
+    syncAutoHeight(composeInputRef.current, 36, 160);
+  }, [status?.unlocked, innerView, composeBody]);
+
   // 内存搜索实时覆盖全部活动私密记录（永不进入普通搜索）
   useEffect(() => {
     if (!active || !status?.unlocked || sessionTokenRef.current <= 0 || innerView !== "main") {
@@ -425,9 +481,9 @@ export function PrivateVaultPanel({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, resetStep, moreMenuId]);
 
-  // 加密草稿防抖落盘（新建 private:compose 与编辑 private:edit:<id> 各自独立加密保存）
-  const schedulePrivateDraftSave = useCallback(
-    (nextBody: string, nextColor: string, nextEditing: PrivateNote | null = editingNote) => {
+  // 加密草稿防抖落盘（新建 private:compose 与卡片原位编辑 private:edit:<id> 各自独立加密保存）
+  const scheduleComposeDraftSave = useCallback(
+    (nextBody: string, nextColor: string) => {
       if (!status?.unlocked || sessionTokenRef.current <= 0) return;
       setDraftDirty(true);
       if (draftTimerRef.current !== null) {
@@ -435,12 +491,10 @@ export function PrivateVaultPanel({
       }
       const token = sessionTokenRef.current;
       const gen = requestGenRef.current;
-      const ownerKey = currentDraftOwnerKey(nextEditing);
-      const baseVersion = nextEditing ? nextEditing.version : undefined;
       draftTimerRef.current = window.setTimeout(() => {
         if (gen !== requestGenRef.current || token !== sessionTokenRef.current) return;
         void api
-          .vaultSaveDraft(ownerKey, nextBody, nextColor, baseVersion)
+          .vaultSaveDraft(PRIVATE_DRAFT_KEY, nextBody, nextColor, undefined)
           .then(() => {
             if (mountedRef.current && gen === requestGenRef.current && token === sessionTokenRef.current) {
               setDraftDirty(false);
@@ -453,7 +507,35 @@ export function PrivateVaultPanel({
           });
       }, 300);
     },
-    [currentDraftOwnerKey, editingNote, status?.unlocked],
+    [status?.unlocked],
+  );
+
+  const scheduleEditDraftSave = useCallback(
+    (note: PrivateNote, nextBody: string, nextColor: string) => {
+      if (!status?.unlocked || sessionTokenRef.current <= 0) return;
+      setEditDirty(true);
+      if (editDraftTimerRef.current !== null) {
+        window.clearTimeout(editDraftTimerRef.current);
+      }
+      const token = sessionTokenRef.current;
+      const gen = requestGenRef.current;
+      editDraftTimerRef.current = window.setTimeout(() => {
+        if (gen !== requestGenRef.current || token !== sessionTokenRef.current) return;
+        void api
+          .vaultSaveDraft(editDraftKey(note.id), nextBody, nextColor, note.version)
+          .then(() => {
+            if (mountedRef.current && gen === requestGenRef.current && token === sessionTokenRef.current) {
+              setEditDirty(false);
+            }
+          })
+          .catch(() => {
+            if (mountedRef.current && gen === requestGenRef.current && token === sessionTokenRef.current) {
+              setError("加密编辑草稿暂存失败，请重试保存");
+            }
+          });
+      }, 300);
+    },
+    [status?.unlocked],
   );
 
   const loadAttachmentPreview = useCallback(async (attId: string) => {
@@ -560,25 +642,28 @@ export function PrivateVaultPanel({
     }
   };
 
-  const handleAttachFile = async (file: File) => {
+  const attachEncryptedDataUrl = async (
+    dataUrl: string,
+    fileName: string,
+    target: "compose" | "edit",
+  ) => {
     if (!status?.unlocked || sessionTokenRef.current <= 0) return;
+    if (target === "edit" && !editingNote) return;
     const token = sessionTokenRef.current;
     const gen = requestGenRef.current;
+    const ownerKey = target === "edit" && editingNote ? editDraftKey(editingNote.id) : PRIVATE_DRAFT_KEY;
     setError(null);
     setBusy(true);
     try {
-      const dataUrl = await fileToBase64(file);
-      const ownerKey = currentDraftOwnerKey(editingNote);
-      const info = await api.vaultAddAttachmentBytes(
-        null,
-        ownerKey,
-        file.name || "private.png",
-        dataUrl,
-      );
+      const info = await api.vaultAddAttachmentBytes(null, ownerKey, fileName, dataUrl);
       if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
         return;
       }
-      setComposeAttachments((prev) => [...prev, info]);
+      if (target === "edit") {
+        setEditAttachments((prev) => [...prev, info]);
+      } else {
+        setComposeAttachments((prev) => [...prev, info]);
+      }
       void loadAttachmentPreview(info.id);
     } catch (err) {
       if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
@@ -587,6 +672,34 @@ export function PrivateVaultPanel({
       setError(`添加加密图片失败：${errorText(err)}`);
     } finally {
       if (mountedRef.current && gen === requestGenRef.current) setBusy(false);
+    }
+  };
+
+  const handleAttachFile = async (file: File, target: "compose" | "edit" = "compose") => {
+    try {
+      const dataUrl = await fileToBase64(file);
+      await attachEncryptedDataUrl(dataUrl, file.name || "private.png", target);
+    } catch (err) {
+      setError(`读取图片失败：${errorText(err)}`);
+    }
+  };
+
+  const handleCapturePrivateScreenshot = async (target: "compose" | "edit") => {
+    if (!status?.unlocked || sessionTokenRef.current <= 0 || busyScreenshot || busy) return;
+    setBusyScreenshot(true);
+    setError(null);
+    const defer = beginDockDefer("screenshot");
+    try {
+      const dataUrl = await api.captureRegion();
+      if (dataUrl && mountedRef.current && sessionTokenRef.current > 0) {
+        const stamp = new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 14);
+        await attachEncryptedDataUrl(dataUrl, `private-shot-${stamp}.png`, target);
+      }
+    } catch (err) {
+      if (mountedRef.current) setError(`私密截图失败：${errorText(err)}`);
+    } finally {
+      defer.end();
+      if (mountedRef.current) setBusyScreenshot(false);
     }
   };
 
@@ -599,7 +712,23 @@ export function PrivateVaultPanel({
         const file = item.getAsFile();
         if (file) {
           event.preventDefault();
-          void handleAttachFile(file);
+          void handleAttachFile(file, "compose");
+          return;
+        }
+      }
+    }
+  };
+
+  const handlePasteInEdit = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          event.preventDefault();
+          void handleAttachFile(file, "edit");
           return;
         }
       }
@@ -618,37 +747,17 @@ export function PrivateVaultPanel({
     setError(null);
     setNotice(null);
     try {
-      if (editingNote) {
-        const ownerKey = editDraftKey(editingNote.id);
-        await api.vaultUpdateNote(
-          editingNote.id,
-          editingNote.version,
-          composeBody,
-          composeColor,
-          ownerKey,
-        );
-        if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
-          return;
-        }
-        setEditingNote(null);
-        setComposeBody("");
-        setComposeColor("none");
-        setComposeAttachments([]);
-        setDraftDirty(false);
-        setNotice("已加密保存");
-        await loadNotes(searchQuery, token, gen);
-      } else {
-        await api.vaultCreateNote(composeBody, composeColor, PRIVATE_DRAFT_KEY);
-        if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
-          return;
-        }
-        setComposeBody("");
-        setComposeColor("none");
-        setComposeAttachments([]);
-        setDraftDirty(false);
-        setNotice("已加密保存");
-        await loadNotes(searchQuery, token, gen);
+      await api.vaultCreateNote(composeBody, composeColor, PRIVATE_DRAFT_KEY);
+      if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
+        return;
       }
+      setComposeBody("");
+      setComposeColor("none");
+      setComposeAttachments([]);
+      setDraftDirty(false);
+      setNotice("已加密保存");
+      requestAnimationFrame(() => syncAutoHeight(composeInputRef.current, 36, 160));
+      await loadNotes(searchQuery, token, gen);
     } catch (err) {
       if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
         return;
@@ -657,7 +766,46 @@ export function PrivateVaultPanel({
     } finally {
       if (mountedRef.current && gen === requestGenRef.current) setSubmitting(false);
     }
-  }, [composeBody, composeColor, editingNote, loadNotes, searchQuery, status?.unlocked, submitting]);
+  }, [composeBody, composeColor, loadNotes, searchQuery, status?.unlocked, submitting]);
+
+  const handleSaveEditNote = useCallback(async () => {
+    if (!editingNote || !status?.unlocked || sessionTokenRef.current <= 0 || submitting) return;
+    if (editDraftTimerRef.current !== null) {
+      window.clearTimeout(editDraftTimerRef.current);
+      editDraftTimerRef.current = null;
+    }
+    const token = sessionTokenRef.current;
+    const gen = requestGenRef.current;
+    setSubmitting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.vaultUpdateNote(
+        editingNote.id,
+        editingNote.version,
+        editBody,
+        editColor,
+        editDraftKey(editingNote.id),
+      );
+      if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
+        return;
+      }
+      setEditingNote(null);
+      setEditBody("");
+      setEditColor("none");
+      setEditAttachments([]);
+      setEditDirty(false);
+      setNotice("已加密保存");
+      await loadNotes(searchQuery, token, gen);
+    } catch (err) {
+      if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
+        return;
+      }
+      setError(`保存私密便签失败：${errorText(err)}`);
+    } finally {
+      if (mountedRef.current && gen === requestGenRef.current) setSubmitting(false);
+    }
+  }, [editBody, editColor, editingNote, loadNotes, searchQuery, status?.unlocked, submitting]);
 
   const handleStartEditNote = async (note: PrivateNote) => {
     const flushed = await flushPendingDraft();
@@ -667,38 +815,55 @@ export function PrivateVaultPanel({
     setError(null);
     const token = sessionTokenRef.current;
     const gen = requestGenRef.current;
+    let nextBody = note.body;
+    let nextColor = note.color || "none";
+    let nextAtts = note.attachments;
     try {
       const existingDraft = await api.vaultGetDraft(editDraftKey(note.id));
       if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
         return;
       }
       if (existingDraft && (existingDraft.body.trim() || existingDraft.attachments.length > 0)) {
-        setComposeBody(existingDraft.body);
-        setComposeColor(existingDraft.color || note.color || "none");
-        setComposeAttachments(
-          existingDraft.attachments.length > 0 ? existingDraft.attachments : note.attachments,
-        );
-      } else {
-        setComposeBody(note.body);
-        setComposeColor(note.color || "none");
-        setComposeAttachments(note.attachments);
+        nextBody = existingDraft.body;
+        nextColor = existingDraft.color || note.color || "none";
+        nextAtts = [
+          ...note.attachments,
+          ...existingDraft.attachments.filter((a) => !note.attachments.some((b) => b.id === a.id)),
+        ];
       }
     } catch {
-      setComposeBody(note.body);
-      setComposeColor(note.color || "none");
-      setComposeAttachments(note.attachments);
+      // 使用便签当前版本
     }
-    setDraftDirty(false);
-    window.setTimeout(() => composeInputRef.current?.focus(), 0);
+    setEditBody(nextBody);
+    setEditColor(nextColor);
+    setEditAttachments(nextAtts);
+    setEditDirty(false);
+    requestAnimationFrame(() => {
+      const el = editInputRef.current;
+      if (!el) return;
+      syncAutoHeight(el, 44, 240);
+      el.focus();
+      try {
+        el.setSelectionRange(nextBody.length, nextBody.length);
+      } catch {
+        // ignore
+      }
+    });
   };
 
-  const handleCancelEdit = async () => {
-    const editing = editingNote;
+  const handleCollapseEditKeepingDraft = async () => {
+    await flushPendingDraft();
     setEditingNote(null);
-    if (editing) {
-      await api.vaultDeleteDraft(editDraftKey(editing.id)).catch(() => undefined);
-    }
-    await loadComposeDraft(sessionTokenRef.current, requestGenRef.current);
+  };
+
+  const handleDeleteEditingNote = async () => {
+    if (!editingNote) return;
+    const target = editingNote;
+    setEditingNote(null);
+    setEditDirty(false);
+    await api.vaultDeleteDraft(editDraftKey(target.id)).catch(() => undefined);
+    await api.vaultDeleteNote(target.id, target.version);
+    await loadNotes(searchQuery, sessionTokenRef.current, requestGenRef.current);
   };
 
   const handleComposeKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -709,15 +874,52 @@ export function PrivateVaultPanel({
     } else if (isCtrlNewlineKey(event) || isShiftNewlineKey(event)) {
       event.preventDefault();
       const target = event.currentTarget;
-      const { nextValue, caret } = insertNewlineAtSelection(target, composeBody);
+      const start = target.selectionStart ?? composeBody.length;
+      const lineStart = composeBody.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+      const lineEnd = composeBody.indexOf("\n", start);
+      const currentLine = composeBody.slice(lineStart, lineEnd === -1 ? composeBody.length : lineEnd);
+      const { nextValue, caret } =
+        parseChecklistLine(currentLine) !== null
+          ? insertSmartNewline(target, composeBody)
+          : insertNewlineAtSelection(target, composeBody);
       setComposeBody(nextValue);
-      schedulePrivateDraftSave(nextValue, composeColor);
+      scheduleComposeDraftSave(nextValue, composeColor);
       window.setTimeout(() => {
         target.setSelectionRange(caret, caret);
+        syncAutoHeight(target, 36, 160);
       }, 0);
     } else if (event.key === "Escape") {
       event.preventDefault();
       void flushPendingDraft();
+    }
+  };
+
+  const handleEditKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isPlainEnterSubmitKey(event)) {
+      event.preventDefault();
+      if (!submitting) void handleSaveEditNote();
+    } else if (isCtrlNewlineKey(event) || isShiftNewlineKey(event)) {
+      event.preventDefault();
+      const target = event.currentTarget;
+      const start = target.selectionStart ?? editBody.length;
+      const lineStart = editBody.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+      const lineEnd = editBody.indexOf("\n", start);
+      const currentLine = editBody.slice(lineStart, lineEnd === -1 ? editBody.length : lineEnd);
+      const { nextValue, caret } =
+        parseChecklistLine(currentLine) !== null
+          ? insertSmartNewline(target, editBody)
+          : insertNewlineAtSelection(target, editBody);
+      setEditBody(nextValue);
+      if (editingNote) scheduleEditDraftSave(editingNote, nextValue, editColor);
+      window.setTimeout(() => {
+        target.setSelectionRange(caret, caret);
+        syncAutoHeight(target, 44, 240);
+      }, 0);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      void handleCollapseEditKeepingDraft();
     }
   };
 
@@ -813,46 +1015,51 @@ export function PrivateVaultPanel({
 
   return (
     <section className="vault-inline-root" aria-label="私密空间">
-      {!hideHeaderLock && isUnlockedNow ? (
-        <div className="vault-inline-topbar">
-          {innerView !== "main" ? (
-            <button
-              type="button"
-              className="btn tiny"
-              onClick={() => setInnerView("main")}
-            >
-              返回私密
-            </button>
-          ) : (
-            <span className="vault-space-label">
-              <VaultLockIcon size={14} /> 私密空间
-            </span>
-          )}
-          <button
-            type="button"
-            className="btn tiny"
-            disabled={busy}
-            onClick={() => void handleLock()}
-          >
-            锁定
-          </button>
+      {(!hideHeaderLock && isUnlockedNow) || error || notice ? (
+        <div className="vault-inline-head">
+          {!hideHeaderLock && isUnlockedNow ? (
+            <div className="vault-inline-topbar">
+              {innerView !== "main" ? (
+                <button
+                  type="button"
+                  className="btn tiny"
+                  onClick={() => setInnerView("main")}
+                >
+                  返回私密
+                </button>
+              ) : (
+                <span className="vault-space-label">
+                  <VaultLockIcon size={14} /> 私密空间
+                </span>
+              )}
+              <button
+                type="button"
+                className="btn tiny"
+                disabled={busy}
+                onClick={() => void handleLock()}
+              >
+                锁定
+              </button>
+            </div>
+          ) : null}
+
+          {error ? (
+            <p className="inline-error vault-msg" role="alert">
+              {error}
+            </p>
+          ) : null}
+          {notice ? (
+            <p className="inline-status vault-msg" role="status">
+              {notice}
+            </p>
+          ) : null}
         </div>
       ) : null}
 
-      {error ? (
-        <p className="inline-error vault-msg" role="alert">
-          {error}
-        </p>
-      ) : null}
-      {notice ? (
-        <p className="inline-status vault-msg" role="status">
-          {notice}
-        </p>
-      ) : null}
-
+      <div className="vault-scroll-body">
       {/* 1. 仅当已解锁且会话有效时展示一次性恢复密钥 */}
       {canShowRecoveryKey ? (
-        <div className="vault-panel" aria-label="保存恢复密钥">
+        <div className="vault-panel vault-lock-card" aria-label="保存恢复密钥">
           <h3>请立即妥善保存恢复密钥</h3>
           <p className="field-hint">
             此恢复密钥仅展示这一次，请离线妥善保存。锁定或离开私密空间后将不再显示。
@@ -888,23 +1095,28 @@ export function PrivateVaultPanel({
         </div>
       ) : !status?.initialized ? (
         /* 2. 首次初始化设置独立口令 */
-        <div className="vault-panel" aria-label="设置私密空间口令">
+        <div className="vault-panel vault-lock-card" aria-label="设置私密空间口令">
+          <div className="vault-lock-icon-box" aria-hidden="true">
+            <VaultLockIcon size={22} />
+          </div>
           <h3>设置独立口令</h3>
-          <label className="field-row field-row-stack">
+          <label className="vault-stack-field">
             <span>独立口令（至少 6 位）</span>
             <input
               type="password"
               aria-label="设置独立口令"
+              placeholder="输入至少 6 位口令"
               value={passphrase}
               disabled={busy}
               onChange={(event) => setPassphrase(event.target.value)}
             />
           </label>
-          <label className="field-row field-row-stack">
+          <label className="vault-stack-field">
             <span>确认口令</span>
             <input
               type="password"
               aria-label="确认独立口令"
+              placeholder="再次输入独立口令"
               value={confirmPass}
               disabled={busy}
               onChange={(event) => setConfirmPass(event.target.value)}
@@ -916,16 +1128,14 @@ export function PrivateVaultPanel({
               }}
             />
           </label>
-          <div className="button-row">
-            <button
-              type="button"
-              className="btn tiny primary"
-              disabled={busy}
-              onClick={() => void handleInitVault()}
-            >
-              启用私密空间
-            </button>
-          </div>
+          <button
+            type="button"
+            className="btn primary vault-unlock-submit"
+            disabled={busy}
+            onClick={() => void handleInitVault()}
+          >
+            启用私密空间
+          </button>
         </div>
       ) : !isUnlockedNow ? (
         /* 3. 锁定态解锁卡片（不展示任何数量、标题、缩略图或历史查询） */
@@ -933,8 +1143,11 @@ export function PrivateVaultPanel({
           <div className="vault-lock-icon-box" aria-hidden="true">
             <VaultLockIcon size={22} />
           </div>
-          <h3>{useRecovery ? "使用恢复密钥解锁" : "私密空间已锁定"}</h3>
-          <label className="field-row field-row-stack vault-stack-field">
+          <div className="vault-lock-heading">
+            <h3>{useRecovery ? "使用恢复密钥解锁" : "私密空间已锁定"}</h3>
+            <p className="vault-lock-sub">本地独立口令加密 · 切离即清屏</p>
+          </div>
+          <label className="vault-stack-field">
             <span>{useRecovery ? "恢复密钥" : "独立口令"}</span>
             <input
               type={useRecovery ? "text" : "password"}
@@ -963,7 +1176,7 @@ export function PrivateVaultPanel({
           <div className="vault-lock-foot">
             <button
               type="button"
-              className="link-btn"
+              className="link-btn vault-recovery-toggle"
               onClick={() => {
                 setUseRecovery((prev) => !prev);
                 setPassphrase("");
@@ -972,118 +1185,20 @@ export function PrivateVaultPanel({
             >
               {useRecovery ? "改用口令解锁" : "用恢复密钥解锁"}
             </button>
-            <button
-              type="button"
-              className="link-btn vault-danger-link"
-              onClick={() => setResetStep(1)}
-            >
-              忘记口令 / 重置密钥并清空
-            </button>
-          </div>
-        </div>
-      ) : innerView === "main" ? (
-        /* 4. 已解锁主视图：上方圆角私密输入框 + 中间单行搜索条与图标 + 下方主页同款卡片流 */
-        <div className="vault-unlocked">
-          <div className="vault-composer-card" aria-label="私密便签输入区">
-            {editingNote ? (
-              <div className="vault-editing-bar">
-                <span>正在编辑私密便签</span>
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => void handleCancelEdit()}
-                >
-                  取消编辑
-                </button>
-              </div>
-            ) : hasOrdinaryDraft ? (
-              <p className="vault-ordinary-hint">原草稿仍在普通区</p>
-            ) : null}
-            <textarea
-              ref={composeInputRef}
-              rows={3}
-              aria-label="私密便签正文"
-              placeholder="记一条私密便签…"
-              value={composeBody}
-              disabled={submitting}
-              onPaste={handlePasteInCompose}
-              onKeyDown={handleComposeKeyDown}
-              onChange={(event) => {
-                const next = event.target.value;
-                setComposeBody(next);
-                schedulePrivateDraftSave(next, composeColor);
-              }}
-            />
-            {composeAttachments.length > 0 ? (
-              <ul className="vault-att-list" aria-label="私密草稿加密附件">
-                {composeAttachments.map((att) => (
-                  <li key={att.id}>
-                    <span>{att.originalName}</span>
-                    <button
-                      type="button"
-                      className="link-btn"
-                      onClick={async () => {
-                        await api.vaultDeleteAttachment(att.id);
-                        setComposeAttachments((prev) => prev.filter((a) => a.id !== att.id));
-                      }}
-                    >
-                      移除
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            <div className="vault-compose-bar">
-              <div className="vault-compose-tools">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  hidden
-                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                    const file = event.target.files?.[0];
-                    event.target.value = "";
-                    if (file) void handleAttachFile(file);
-                  }}
-                />
-                <button
-                  type="button"
-                  className="vault-icon-btn"
-                  title="添加加密图片"
-                  aria-label="添加加密图片"
-                  disabled={busy}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <VaultImageIcon />
-                </button>
-                <div className="vault-colors" role="group" aria-label="私密便签颜色">
-                  {PRIVATE_COLORS.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      aria-label={`私密颜色 ${c.label}`}
-                      aria-pressed={composeColor === c.id}
-                      className={`vault-color-dot ${composeColor === c.id ? "is-active" : ""}`}
-                      style={{ backgroundColor: c.dot }}
-                      onClick={() => {
-                        setComposeColor(c.id);
-                        schedulePrivateDraftSave(composeBody, c.id);
-                      }}
-                    />
-                  ))}
-                </div>
-              </div>
+            <div className="vault-lock-danger-wrap">
               <button
                 type="button"
-                className="btn tiny primary"
-                disabled={submitting}
-                onClick={() => void handleSaveCompose()}
+                className="link-btn vault-danger-link"
+                onClick={() => setResetStep(1)}
               >
-                保存
+                忘记口令 / 重置密钥并清空
               </button>
             </div>
           </div>
-
+        </div>
+      ) : innerView === "main" ? (
+        /* 4. 已解锁主视图：复用普通便签的柔雾云母卡片与原位编辑体验，底部输入框与普通便签保持一致 */
+        <div className="vault-unlocked">
           <div className="vault-search-toolbar">
             <input
               type="search"
@@ -1118,16 +1233,213 @@ export function PrivateVaultPanel({
             </p>
           ) : (
             <ul className="notes-list vault-card-list" aria-label="私密便签列表">
-              {notes.map((note) => (
+              {notes.map((note) => {
+                const isEditing = editingNote?.id === note.id;
+                const tintHex = resolveColorDef(note.color || "none", colors)?.hex ?? "transparent";
+                return (
                 <li
                   key={note.id}
-                  className={`a3-card vault-a3-card color-${note.color || "none"}`}
+                  className={`a3-card vault-a3-card paper-${note.color || "none"} ${
+                    isEditing ? "is-editing" : ""
+                  }`}
+                  data-paper={note.color || "none"}
+                  style={{ "--note-tint": tintHex } as React.CSSProperties}
                 >
+                  {isEditing ? (
+                    <div className="inline-editor vault-inline-editor">
+                      <textarea
+                        ref={editInputRef}
+                        className="inline-editor-body"
+                        aria-label="编辑私密便签正文"
+                        rows={1}
+                        placeholder="写点什么…"
+                        value={editBody}
+                        disabled={submitting}
+                        onPaste={handlePasteInEdit}
+                        onKeyDown={handleEditKeyDown}
+                        onBlur={() => void flushPendingDraft()}
+                        onChange={(event) => {
+                          const raw = event.target.value;
+                          const caret = event.target.selectionStart ?? raw.length;
+                          const native = event.nativeEvent as InputEvent;
+                          const shorthand = !native?.isComposing
+                            ? autoConvertChecklistShorthand(editBody, raw, caret)
+                            : null;
+                          const next = shorthand ? shorthand.nextValue : raw;
+                          setEditBody(next);
+                          scheduleEditDraftSave(note, next, editColor);
+                          requestAnimationFrame(() => {
+                            const el = editInputRef.current;
+                            if (!el) return;
+                            if (shorthand) el.setSelectionRange(shorthand.caret, shorthand.caret);
+                            syncAutoHeight(el, 44, 240);
+                          });
+                        }}
+                      />
+                      {editAttachments.length > 0 ? (
+                        <ul className="vault-att-list" aria-label="编辑中加密附件">
+                          {editAttachments.map((att) => (
+                            <li key={att.id}>
+                              <span>{att.originalName}</span>
+                              <button
+                                type="button"
+                                className="link-btn"
+                                onClick={async () => {
+                                  await api.vaultDeleteAttachment(att.id);
+                                  setEditAttachments((prev) => prev.filter((a) => a.id !== att.id));
+                                }}
+                              >
+                                移除
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      <div className="inline-editor-tools" role="toolbar" aria-label="编辑私密工具">
+                        <ColorPicker
+                          color={editColor}
+                          colors={colors}
+                          display={colorDisplay}
+                          onChange={(next) => {
+                            setEditColor(next);
+                            scheduleEditDraftSave(note, editBody, next);
+                            requestAnimationFrame(() => editInputRef.current?.focus());
+                          }}
+                        />
+                        <div className="shot-split">
+                          <button
+                            type="button"
+                            className="tool shot-main"
+                            aria-label="截图"
+                            title="截图并加密保存"
+                            disabled={busy || busyScreenshot || submitting}
+                            onClick={() => void handleCapturePrivateScreenshot("edit")}
+                          >
+                            <Icon name="scan" />
+                          </button>
+                          <button
+                            type="button"
+                            className="tool shot-caret"
+                            aria-label="选择本地图片"
+                            title="选择本地图片并加密保存"
+                            disabled={busy || busyScreenshot || submitting}
+                            onClick={() => editFileInputRef.current?.click()}
+                          >
+                            ▾
+                          </button>
+                          <input
+                            ref={editFileInputRef}
+                            type="file"
+                            accept="image/*"
+                            hidden
+                            onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                              const file = event.target.files?.[0];
+                              event.target.value = "";
+                              if (file) void handleAttachFile(file, "edit");
+                            }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="tool checklist-btn"
+                          aria-label="切换清单"
+                          title="切换当前行或选中行为清单"
+                          disabled={submitting}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => {
+                            const ta = editInputRef.current;
+                            const s = ta?.selectionStart ?? editBody.length;
+                            const e = ta?.selectionEnd ?? s;
+                            const { nextText, nextStart, nextEnd } = toggleSelectionChecklist(
+                              editBody,
+                              s,
+                              e,
+                            );
+                            if (nextText !== editBody) {
+                              setEditBody(nextText);
+                              scheduleEditDraftSave(note, nextText, editColor);
+                            }
+                            requestAnimationFrame(() => {
+                              const el = editInputRef.current;
+                              if (!el) return;
+                              el.focus();
+                              el.setSelectionRange(nextStart, nextEnd);
+                              syncAutoHeight(el, 44, 240);
+                            });
+                          }}
+                        >
+                          <Icon name="checklist" />
+                        </button>
+                        <span className="tools-spacer" aria-hidden="true" />
+                        <button
+                          type="button"
+                          className="tool danger delete-btn"
+                          aria-label="删除便签"
+                          title="删除到私密回收站"
+                          disabled={submitting}
+                          onClick={() => void handleDeleteEditingNote()}
+                        >
+                          <Icon name="bin" />
+                        </button>
+                        <button
+                          type="button"
+                          className="tool primary save-btn"
+                          aria-label="保存"
+                          title="Enter 保存，Shift+Enter 换行，Esc 收起保留草稿"
+                          disabled={submitting}
+                          onClick={() => void handleSaveEditNote()}
+                        >
+                          <span aria-hidden="true">↵</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
                   <div className="a3-card-head">
-                    <div className="a3-card-main">
+                    <div
+                      className="a3-card-main note-card-main"
+                      role="button"
+                      tabIndex={0}
+                      aria-label="编辑私密便签"
+                      onClick={(event) => {
+                        const target = event.target as HTMLElement | null;
+                        if (target?.closest("button,input,a,.vault-note-atts,.long-note-actions")) {
+                          return;
+                        }
+                        void handleStartEditNote(note);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && event.target === event.currentTarget) {
+                          event.preventDefault();
+                          void handleStartEditNote(note);
+                        }
+                      }}
+                    >
                       <LongNoteBody
                         text={note.body || "（加密图片）"}
                         showOpenWindow={false}
+                        allowUrls={false}
+                        interactiveChecklist
+                        onToggleChecklistLine={(lineIndex) => {
+                          const { changed, nextText } = toggleChecklistLine(note.body, lineIndex);
+                          if (!changed) return;
+                          const tokenAtCall = sessionTokenRef.current;
+                          const genAtCall = requestGenRef.current;
+                          void api
+                            .vaultUpdateNote(note.id, note.version, nextText, note.color, null)
+                            .then(async () => {
+                              if (
+                                tokenAtCall !== sessionTokenRef.current ||
+                                genAtCall !== requestGenRef.current
+                              ) {
+                                return;
+                              }
+                              await loadNotes(searchQuery, tokenAtCall, genAtCall);
+                            })
+                            .catch((err) => {
+                              if (tokenAtCall !== sessionTokenRef.current) return;
+                              setError(`更新清单失败：${errorText(err)}`);
+                            });
+                        }}
                       />
                       {note.attachments.length > 0 ? (
                         <div className="vault-note-atts">
@@ -1156,7 +1468,25 @@ export function PrivateVaultPanel({
                         </div>
                       ) : null}
                       <div className="vault-card-meta">
-                        <span>{formatDateTime(note.updatedAt)}</span>
+                        {note.color && note.color !== "none" ? (() => {
+                          const def = colors.find((c) => c.id === note.color);
+                          if (!def) return null;
+                          return colorDisplay === "tag" ? (
+                            <span className="color-tag mono" title={def.name}>
+                              #{def.name}
+                            </span>
+                          ) : (
+                            <span
+                              className="color-dot"
+                              style={{ background: def.hex }}
+                              title={def.name}
+                              aria-label={`颜色 ${def.name}`}
+                            />
+                          );
+                        })() : null}
+                        <span title={formatDateTime(note.updatedAt)}>
+                          {formatStamp(note.updatedAt, { context: "list" })}
+                        </span>
                       </div>
                     </div>
                     <div className="a3-card-more">
@@ -1200,8 +1530,10 @@ export function PrivateVaultPanel({
                       ) : null}
                     </div>
                   </div>
+                  )}
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </div>
@@ -1237,8 +1569,8 @@ export function PrivateVaultPanel({
                     showOpenWindow={false}
                   />
                   <div className="vault-note-foot">
-                    <span className="muted small">
-                      删除于 {formatDateTime(note.deletedAt ?? note.updatedAt)}
+                    <span className="muted small" title={formatDateTime(note.deletedAt ?? note.updatedAt)}>
+                      {formatStamp(note.deletedAt ?? note.updatedAt, { context: "list" })}删除
                     </span>
                     <button
                       type="button"
@@ -1261,7 +1593,7 @@ export function PrivateVaultPanel({
         /* 6. 私密管理子页 */
         <div className="vault-manage-view" aria-label="私密空间管理">
           <div className="vault-manage-card">
-            <label className="field-row">
+            <label className="vault-select-row">
               <span>空闲自动锁定</span>
               <select
                 aria-label="私密空间自动锁定时间"
@@ -1289,29 +1621,32 @@ export function PrivateVaultPanel({
               />
               <span>使用恢复密钥验证</span>
             </label>
-            <label className="field-row field-row-stack vault-stack-field">
+            <label className="vault-stack-field">
               <span>{changeUseRecovery ? "当前恢复密钥" : "当前口令"}</span>
               <input
                 type={changeUseRecovery ? "text" : "password"}
                 aria-label="当前口令或恢复密钥"
+                placeholder={changeUseRecovery ? "SJ-XXXX-..." : "输入当前口令"}
                 value={changeCurrent}
                 onChange={(event) => setChangeCurrent(event.target.value)}
               />
             </label>
-            <label className="field-row field-row-stack vault-stack-field">
+            <label className="vault-stack-field">
               <span>新口令（至少 6 位）</span>
               <input
                 type="password"
                 aria-label="新口令"
+                placeholder="输入至少 6 位新口令"
                 value={changeNewPass}
                 onChange={(event) => setChangeNewPass(event.target.value)}
               />
             </label>
-            <label className="field-row field-row-stack vault-stack-field">
+            <label className="vault-stack-field">
               <span>确认新口令</span>
               <input
                 type="password"
                 aria-label="确认新口令"
+                placeholder="再次输入新口令"
                 value={changeConfirmPass}
                 onChange={(event) => setChangeConfirmPass(event.target.value)}
               />
@@ -1333,11 +1668,12 @@ export function PrivateVaultPanel({
             <p className="field-hint">
               验证当前独立口令后仅替换恢复密钥槽，不删除内容。新密钥仅展示一次，旧密钥对当前库立即失效。
             </p>
-            <label className="field-row field-row-stack vault-stack-field">
+            <label className="vault-stack-field">
               <span>当前独立口令</span>
               <input
                 type="password"
                 aria-label="验证口令以重生成恢复密钥"
+                placeholder="输入当前独立口令"
                 value={regenPassphrase}
                 onChange={(event) => setRegenPassphrase(event.target.value)}
               />
@@ -1368,6 +1704,149 @@ export function PrivateVaultPanel({
           </div>
         </div>
       )}
+      </div>
+
+      {isUnlockedNow && !canShowRecoveryKey && innerView === "main" ? (
+        <section
+          className="compose-slot bento-compose-bottom vault-compose-bottom"
+          aria-label="私密便签输入区"
+        >
+          <div className="vault-composer-card">
+            {hasOrdinaryDraft ? (
+              <p className="vault-ordinary-hint">普通草稿仍保留，私密便签单独保存</p>
+            ) : null}
+            <textarea
+              ref={composeInputRef}
+              rows={1}
+              aria-label="私密便签正文"
+              placeholder="记一条私密便签…"
+              value={composeBody}
+              disabled={submitting}
+              onPaste={handlePasteInCompose}
+              onKeyDown={handleComposeKeyDown}
+              onChange={(event) => {
+                const raw = event.target.value;
+                const caret = event.target.selectionStart ?? raw.length;
+                const native = event.nativeEvent as InputEvent;
+                const shorthand = !native?.isComposing
+                  ? autoConvertChecklistShorthand(composeBody, raw, caret)
+                  : null;
+                const next = shorthand ? shorthand.nextValue : raw;
+                setComposeBody(next);
+                scheduleComposeDraftSave(next, composeColor);
+                requestAnimationFrame(() => {
+                  const el = composeInputRef.current;
+                  if (!el) return;
+                  if (shorthand) el.setSelectionRange(shorthand.caret, shorthand.caret);
+                  syncAutoHeight(el, 36, 160);
+                });
+              }}
+            />
+            {composeAttachments.length > 0 ? (
+              <ul className="vault-att-list" aria-label="私密草稿加密附件">
+                {composeAttachments.map((att) => (
+                  <li key={att.id}>
+                    <span>{att.originalName}</span>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={async () => {
+                        await api.vaultDeleteAttachment(att.id);
+                        setComposeAttachments((prev) => prev.filter((a) => a.id !== att.id));
+                      }}
+                    >
+                      移除
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <div className="composer-tools vault-unified-tools" role="toolbar" aria-label="私密输入工具">
+              <div className="shot-split">
+                <button
+                  type="button"
+                  className="tool shot-main"
+                  title="截图并加密保存"
+                  aria-label="私密截图"
+                  disabled={busy || busyScreenshot || submitting}
+                  onClick={() => void handleCapturePrivateScreenshot("compose")}
+                >
+                  <Icon name="scan" />
+                </button>
+                <button
+                  type="button"
+                  className="tool shot-caret"
+                  title="选择本地图片并加密保存"
+                  aria-label="添加加密图片"
+                  disabled={busy || busyScreenshot || submitting}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  ▾
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (file) void handleAttachFile(file, "compose");
+                  }}
+                />
+              </div>
+              <button
+                type="button"
+                className="tool checklist-btn"
+                title="切换清单（行首 [] + 空格也可）"
+                aria-label="切换清单"
+                disabled={submitting}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  const ta = composeInputRef.current;
+                  const s = ta?.selectionStart ?? composeBody.length;
+                  const e = ta?.selectionEnd ?? s;
+                  const { nextText, nextStart, nextEnd } = toggleSelectionChecklist(composeBody, s, e);
+                  if (nextText !== composeBody) {
+                    setComposeBody(nextText);
+                    scheduleComposeDraftSave(nextText, composeColor);
+                  }
+                  requestAnimationFrame(() => {
+                    const el = composeInputRef.current;
+                    if (!el) return;
+                    el.focus();
+                    el.setSelectionRange(nextStart, nextEnd);
+                    syncAutoHeight(el, 36, 160);
+                  });
+                }}
+              >
+                <Icon name="checklist" />
+              </button>
+              <ColorPicker
+                color={composeColor}
+                colors={colors}
+                display={colorDisplay}
+                className="vault-color-picker"
+                onChange={(next) => {
+                  setComposeColor(next);
+                  scheduleComposeDraftSave(composeBody, next);
+                }}
+              />
+              <span className="tools-spacer" aria-hidden="true" />
+              <button
+                type="button"
+                className="tool primary save-btn vault-save-btn"
+                aria-label="保存"
+                title="保存私密便签（Enter）"
+                disabled={submitting}
+                onClick={() => void handleSaveCompose()}
+              >
+                <span aria-hidden="true">↵</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      ) : null}
 
       {/* 两次独立确认：均默认聚焦「取消」，Esc 立即取消 */}
       {resetStep === 1 ? (

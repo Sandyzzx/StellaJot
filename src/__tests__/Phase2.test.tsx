@@ -92,7 +92,8 @@ describe("第二阶段验收：本地记忆增强设置", () => {
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
     await waitFor(() => expect(mocks.getMemoryStatus).toHaveBeenCalled());
-    await user.click(screen.getByRole("tab", { name: "记忆" }));
+    await user.click(screen.getByRole("tab", { name: "高级" }));
+    await user.click(screen.getByRole("button", { name: "管理本地记忆" }));
 
     const section = await screen.findByRole("region", { name: "本地记忆增强" });
     expect(section).toHaveTextContent(
@@ -125,7 +126,8 @@ describe("第二阶段验收：本地记忆增强设置", () => {
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
     await waitFor(() => expect(mocks.getMemoryStatus).toHaveBeenCalled());
-    await user.click(screen.getByRole("tab", { name: "记忆" }));
+    await user.click(screen.getByRole("tab", { name: "高级" }));
+    await user.click(screen.getByRole("button", { name: "管理本地记忆" }));
     const section = await screen.findByRole("region", { name: "本地记忆增强" });
 
     await user.selectOptions(within(section).getByLabelText("模型下载镜像"), "huggingface");
@@ -140,7 +142,8 @@ describe("第二阶段验收：本地记忆增强设置", () => {
       importMemoryPack,
     });
     render(<SettingsDrawer open onClose={() => undefined} />);
-    await user.click(screen.getByRole("tab", { name: "记忆" }));
+    await user.click(screen.getByRole("tab", { name: "高级" }));
+    await user.click(screen.getByRole("button", { name: "管理本地记忆" }));
     const importSection = await screen.findByRole("region", { name: "本地记忆增强" });
     const importButton = within(importSection).getByRole("button", { name: "导入并启用" });
     expect(importButton).toBeDisabled();
@@ -182,7 +185,8 @@ describe("第二阶段验收：本地记忆增强设置", () => {
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
     await waitFor(() => expect(mocks.getMemoryStatus).toHaveBeenCalled());
-    await user.click(screen.getByRole("tab", { name: "记忆" }));
+    await user.click(screen.getByRole("tab", { name: "高级" }));
+    await user.click(screen.getByRole("button", { name: "管理本地记忆" }));
 
     const section = await screen.findByRole("region", { name: "本地记忆增强" });
     expect(section).toHaveTextContent("BGE-small-zh-v1.5 INT8");

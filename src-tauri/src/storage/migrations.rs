@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 11;
+pub const LATEST_SCHEMA_VERSION: i64 = 12;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -45,7 +45,7 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("policy_version", "1"),
     // v1.3 阶段 A：登录启动、空闲收边、颜色设置与迁移快照指针
     ("app.autostart", "false"),
-    ("app.idle_collapse_sec", "30"),
+    ("app.idle_collapse_sec", "\"instant\""),
     ("notes.colors", "[{\"id\":\"coral\",\"name\":\"珊瑚红\"},{\"id\":\"mint\",\"name\":\"薄荷绿\"},{\"id\":\"blue\",\"name\":\"雾蓝\"},{\"id\":\"amber\",\"name\":\"杏黄\"}]"),
     ("notes.color_display", "\"dot\""),
     ("notes.sort", "\"time\""),
@@ -658,6 +658,55 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
         tx.commit()?;
     }
 
+    if current < 12 {
+        let tx = conn.transaction()?;
+        // 1) 预检既有系列数据：禁止存在同系列多条未删除 open 事项；异常立即报告并中止，不自动丢弃。
+        let dup_series: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT series_id, COUNT(*) FROM items
+                 WHERE series_id IS NOT NULL AND deleted_at IS NULL AND status = 'open'
+                 GROUP BY series_id HAVING COUNT(*) > 1
+                 LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((series_id, count)) = dup_series {
+            return Err(ApiError::storage(format!(
+                "v12 迁移预检失败：重复系列 {series_id} 存在 {count} 条未完成事项，已中止迁移并保留原库。"
+            )));
+        }
+        // 2) 复用既有 series_id / occurrence_key，幂等补齐 repeat_rule、previous_missed 与部分唯一索引。
+        let mut cols: Vec<String> = Vec::new();
+        {
+            let mut stmt = tx.prepare("PRAGMA table_info(items)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for row in rows {
+                cols.push(row?);
+            }
+        }
+        if !cols.iter().any(|c| c == "repeat_rule") {
+            tx.execute("ALTER TABLE items ADD COLUMN repeat_rule TEXT", [])?;
+        }
+        if !cols.iter().any(|c| c == "previous_missed") {
+            tx.execute(
+                "ALTER TABLE items ADD COLUMN previous_missed INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        tx.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS items_one_open_per_series ON items(series_id)
+             WHERE series_id IS NOT NULL AND deleted_at IS NULL AND status = 'open'",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(12, ?1, 'v0.3.0 §4.5：重复提醒规则、上次未完成状态与单系列单未完成唯一索引')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 12)?;
+        tx.commit()?;
+    }
+
     // 可重复执行：即使 schema 已是 v4，仍有未迁移标记的旧行时安全补做（每条只处理一次）。
     let pending: i64 = conn
         .query_row(
@@ -768,6 +817,105 @@ pub fn create_v13_snapshot(conn: &Connection, data_dir: &Path) -> Result<Option<
         "schemaVersion": old_version,
         "dbFile": "stellajot.db",
         "attachmentsIncluded": true,
+    });
+    std::fs::write(
+        snapshot_dir.join("snapshot_manifest.json"),
+        serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    Ok(Some(snapshot_dir))
+}
+
+/// 已有旧库升级到 v12 前是否需要独立迁移前快照（空库/新建库或已是 v12+ 不触发）。
+pub fn needs_v12_snapshot(conn: &Connection) -> bool {
+    let has_migrations: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    if has_migrations == 0 {
+        return false;
+    }
+    let current: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    current > 0 && current < 12
+}
+
+/// 在 v12 迁移前建立完整可回退快照：一致 SQLite 副本 + `attachments/` + `private_attachments/` + 完整性校验。
+/// 若刚刚完成原地恢复（snapshots/ 下已有 60 秒内的 `pre-restore-*` 快照），直接复用该快照路径避免重复堆叠。
+pub fn create_v12_snapshot(conn: &Connection, data_dir: &Path) -> Result<Option<PathBuf>> {
+    if !needs_v12_snapshot(conn) {
+        return Ok(None);
+    }
+    let root = data_dir.join("snapshots");
+    if root.is_dir() {
+        let now_sys = SystemTime::now();
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str.starts_with("pre-restore-") {
+                    if let Ok(meta) = entry.metadata() {
+                        if let Ok(modified) = meta.modified() {
+                            if now_sys
+                                .duration_since(modified)
+                                .map(|d| d.as_secs() <= 60)
+                                .unwrap_or(false)
+                            {
+                                return Ok(Some(entry.path()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let short = uuid::Uuid::new_v4().to_string();
+    std::fs::create_dir_all(&root)?;
+    let snapshot_dir = root.join(format!("pre-v12-{stamp}-{}", &short[..8]));
+    std::fs::create_dir_all(&snapshot_dir)?;
+    let db_file = snapshot_dir.join("stellajot.db");
+    {
+        let mut dest = Connection::open(&db_file)?;
+        let backup = rusqlite::backup::Backup::new(conn, &mut dest)?;
+        backup.run_to_completion(128, Duration::from_millis(5), None)?;
+        drop(backup);
+        dest.pragma_update(None, "journal_mode", "DELETE")?;
+        let integrity: String = dest.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        if integrity != "ok" {
+            let _ = std::fs::remove_dir_all(&snapshot_dir);
+            return Err(ApiError::storage(format!(
+                "v12 迁移前快照完整性校验失败：{integrity}"
+            )));
+        }
+    }
+    copy_dir_safe(&data_dir.join("attachments"), &snapshot_dir.join("attachments"))?;
+    copy_dir_safe(
+        &data_dir.join(crate::vault::PRIVATE_ATTACHMENTS_DIR),
+        &snapshot_dir.join(crate::vault::PRIVATE_ATTACHMENTS_DIR),
+    )?;
+    let old_version: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let manifest = serde_json::json!({
+        "kind": "pre-v12-migration",
+        "createdAt": now_ms(),
+        "schemaVersion": old_version,
+        "dbFile": "stellajot.db",
+        "attachmentsIncluded": true,
+        "privateAttachmentsIncluded": true,
     });
     std::fs::write(
         snapshot_dir.join("snapshot_manifest.json"),
@@ -958,7 +1106,7 @@ mod tests {
             Some("20")
         );
         assert_eq!(map.get("app.autostart").map(String::as_str), Some("false"));
-        assert_eq!(map.get("app.idle_collapse_sec").map(String::as_str), Some("30"));
+        assert_eq!(map.get("app.idle_collapse_sec").map(String::as_str), Some("\"instant\""));
         assert_eq!(map.get("notes.color_display").map(String::as_str), Some("\"dot\""));
         assert_eq!(map.get("notes.sort").map(String::as_str), Some("\"time\""));
         let colors: serde_json::Value =

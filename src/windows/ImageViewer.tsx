@@ -96,6 +96,15 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
   const [zoomMode, setZoomMode] = useState<ZoomMode>("fit");
   const [scale, setScale] = useState(1);
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number } | null>(null);
+  const [helpExpanded, setHelpExpanded] = useState<boolean>(() => {
+    try {
+      return window.localStorage?.getItem("stellajot.imageViewer.helpCollapsed") !== "1";
+    } catch {
+      return true;
+    }
+  });
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null,
@@ -136,6 +145,50 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     if (annotationLocked || !originalPreview) return false;
     return serializeAnnotationDoc(ops) !== savedJson || Boolean(textDraft?.value.trim());
   }, [annotationLocked, ops, originalPreview, savedJson, textDraft]);
+
+  const toggleHelpExpanded = useCallback(() => {
+    setHelpExpanded((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage?.setItem("stellajot.imageViewer.helpCollapsed", next ? "0" : "1");
+      } catch {
+        // 忽略本地存储不可用
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const width = Math.max(0, el.clientWidth - 24);
+      const height = Math.max(0, el.clientHeight - 24);
+      if (width > 0 && height > 0) {
+        setStageSize((prev) =>
+          prev && prev.width === width && prev.height === height ? prev : { width, height },
+        );
+      }
+    };
+    measure();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(measure);
+      ro.observe(el);
+    }
+    window.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+
+  const fitScale = useMemo(() => {
+    if (!natural || !stageSize || natural.width <= 0 || natural.height <= 0) return 1;
+    return Math.min(1, stageSize.width / natural.width, stageSize.height / natural.height);
+  }, [natural, stageSize]);
+
+  const displayZoomPct = Math.max(1, Math.round((zoomMode === "fit" ? fitScale : scale) * 100));
 
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
@@ -993,7 +1046,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
             −
           </button>
           <span className="img-viewer-scale" aria-live="polite">
-            {zoomMode === "fit" ? "适应" : `${Math.round(scale * 100)}%`}
+            {displayZoomPct}%
           </span>
           <button
             type="button"
@@ -1004,10 +1057,22 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
           >
             +
           </button>
-          <button type="button" className="btn tiny" title="适应窗口（0）" onClick={resetFit}>
+          <button
+            type="button"
+            className={`btn tiny ${zoomMode === "fit" ? "primary" : ""}`}
+            aria-pressed={zoomMode === "fit"}
+            title="适应窗口（0）"
+            onClick={resetFit}
+          >
             适应
           </button>
-          <button type="button" className="btn tiny" title="原始尺寸（1）" onClick={setActualSize}>
+          <button
+            type="button"
+            className={`btn tiny ${zoomMode === "custom" && Math.round(scale * 100) === 100 ? "primary" : ""}`}
+            aria-pressed={zoomMode === "custom" && Math.round(scale * 100) === 100}
+            title="原始尺寸（1）"
+            onClick={setActualSize}
+          >
             1:1
           </button>
           <button
@@ -1048,6 +1113,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       ) : null}
 
       <div
+        ref={stageRef}
         className={`img-viewer-stage ${canPanNow ? "is-pannable" : ""} ${
           dragging ? "is-dragging" : ""
         } ${editableReady && tool !== "pan" && !spacePressed && !annotationLocked ? "is-annotating" : ""}`}
@@ -1353,12 +1419,26 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         </div>
       </section>
 
-      <footer className="img-viewer-foot">
-        <span>
-          {annotationLocked
-            ? "标注数据异常，只读保护中 · 滚轮缩放 · 双击切换适应 / 1:1 · Esc 关闭"
-            : "抓手拖动平移 · 滚轮缩放 · 双击切换适应 / 1:1 · 按住空格临时平移 · Ctrl+Z 撤销 / Ctrl+Y 重做"}
-        </span>
+      <footer className={`img-viewer-foot ${helpExpanded ? "is-expanded" : "is-compact"}`}>
+        {helpExpanded ? (
+          <span className="img-viewer-foot-text">
+            {annotationLocked
+              ? "标注数据异常，只读保护中 · 滚轮缩放 · 双击切换适应 / 1:1 · Esc 关闭"
+              : "抓手拖动平移 · 滚轮缩放 · 双击切换适应 / 1:1 · 按住空格临时平移 · Ctrl+Z 撤销 / Ctrl+Y 重做"}
+          </span>
+        ) : (
+          <span className="img-viewer-foot-text muted">操作说明已收起</span>
+        )}
+        <button
+          type="button"
+          className="img-viewer-help-btn"
+          aria-expanded={helpExpanded}
+          aria-label={helpExpanded ? "收起操作说明" : "查看操作说明"}
+          title={helpExpanded ? "收起操作说明" : "查看操作说明"}
+          onClick={toggleHelpExpanded}
+        >
+          {helpExpanded ? "收起" : "?"}
+        </button>
       </footer>
 
       {pendingAction ? (

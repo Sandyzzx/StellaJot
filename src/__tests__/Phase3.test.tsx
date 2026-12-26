@@ -483,7 +483,7 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
     const card = title.closest(".topic-card") as HTMLElement;
     expect(card).not.toBeNull();
     expect(within(card).getByText("2 条")).toBeInTheDocument();
-    expect(within(card).getByText("12月3日 — 12月5日")).toBeInTheDocument();
+    expect(within(card).getByText("12月3日–5日")).toBeInTheDocument();
     expect(within(card).getByText("待办 1")).toBeInTheDocument();
     // 标题主视觉单行、副标单行浅灰，改名/忽略收纳进 ⋯ 更多菜单。
     expect(card.querySelector(".topic-title")).toHaveTextContent("年度人才工作总结");
@@ -494,11 +494,11 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
 
     // 默认折叠时间线；展开后按时间线显示日期、原文片段与待办状态。
     expect(within(card).queryByText("各部门年度数据与激励机制")).toBeNull();
-    await user.click(within(card).getByRole("button", { name: /12月3日 — 12月5日/ }));
+    await user.click(within(card).getByRole("button", { name: /12月3日–5日/ }));
     expect(within(card).getByText("各部门年度数据")).toBeInTheDocument();
     expect(within(card).getByText("各部门年度数据与激励机制")).toBeInTheDocument();
     expect(within(card).getByText("整理年度总结")).toBeInTheDocument();
-    expect(within(card).getByText("2026-12-03")).toBeInTheDocument();
+    expect(within(card).getByText("12月3日")).toHaveAttribute("title", "2026-12-03");
     expect(within(card).getByText("未完成")).toBeInTheDocument();
 
     // 点击时间线条目跳回原便签与日期。
@@ -680,7 +680,8 @@ describe("第三阶段验收：SettingsDrawer 两个独立开关", () => {
     const mocks = setupSettingsMocks();
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
-    await user.click(screen.getByRole("tab", { name: "记忆" }));
+    await user.click(screen.getByRole("tab", { name: "高级" }));
+    await user.click(screen.getByRole("button", { name: "管理本地记忆" }));
     const section = await screen.findByRole("region", { name: "本地记忆增强" });
     const recommendBox = (await within(section).findByLabelText(
       "查看便签时显示相关记录与脉络",

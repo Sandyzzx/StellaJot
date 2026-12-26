@@ -45,6 +45,10 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub ocr: Arc<OcrService>,
     pub shortcut: Mutex<ShortcutStatus>,
+    /// v0.3.0 §4.1：当前实际生效的全局热键字符串（供回调严格核对，避免切换期间双触发）。
+    pub shortcut_active_accel: Mutex<Option<String>>,
+    /// v0.3.0 §4.1：设置页正在录制新热键时置 true，暂缓响应旧全局热键以免系统拦截唤窗。
+    pub shortcut_recording: AtomicBool,
     /// 旧内置云端助手凭据的只读状态检查与显式清理（不发起任何网络请求）。
     pub credentials: Arc<LegacyCredentialService>,
     /// 第二阶段：可选本地记忆增强（增强包管理、后台增量索引与混合检索编码）。
@@ -184,6 +188,8 @@ impl AppState {
             db,
             ocr,
             shortcut: Mutex::new(ShortcutStatus::default()),
+            shortcut_active_accel: Mutex::new(None),
+            shortcut_recording: AtomicBool::new(false),
             credentials,
             memory,
             vault,
@@ -448,10 +454,33 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        let _ = window::toggle_quick_bar(app);
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        return;
                     }
+                    if let Some(state) = app.try_state::<Arc<AppState>>() {
+                        if state.shortcut_recording.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let active = state
+                            .shortcut_active_accel
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .clone();
+                        let Some(expected) = active else {
+                            return;
+                        };
+                        let expected_parsed: std::result::Result<
+                            tauri_plugin_global_shortcut::Shortcut,
+                            _,
+                        > = expected.parse();
+                        if let Ok(expected_sc) = expected_parsed {
+                            if expected_sc != *shortcut {
+                                return;
+                            }
+                        }
+                    }
+                    let _ = window::toggle_quick_bar(app);
                 })
                 .build(),
         )
@@ -521,8 +550,24 @@ pub fn run() {
             if let Err(error) = window::ensure_reminder_window(&handle) {
                 eprintln!("[StellaJot] 预创建提醒窗口失败：{error}");
             }
-            // 注册默认 Alt+Space；冲突时记录状态供设置页提示，绝不阻塞启动。
-            let shortcut_status = window::register_quick_bar_shortcut(&handle);
+            // 启动先读取用户保存的热键偏好，未设置时使用 Alt+Space；冲突时不阻塞启动。
+            let preferred_accel = state
+                .db
+                .get_setting_json("app.quick_bar_shortcut")
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| window::DEFAULT_QUICK_BAR_SHORTCUT.to_string());
+            let shortcut_status =
+                window::register_quick_bar_shortcut_for(&handle, &preferred_accel);
+            if let Ok(mut guard) = state.shortcut_active_accel.lock() {
+                *guard = if shortcut_status.registered {
+                    Some(shortcut_status.accelerator.clone())
+                } else {
+                    None
+                };
+            }
             if let Ok(mut guard) = state.shortcut.lock() {
                 *guard = shortcut_status;
             }
@@ -805,6 +850,8 @@ pub fn run() {
             commands::get_batch_for_operation,
             commands::undo_batch,
             commands::list_trash,
+            commands::list_trash_page,
+            commands::preview_purge_trash,
             commands::restore_from_trash,
             commands::purge_trash,
             commands::create_backup,
@@ -926,6 +973,17 @@ pub fn run() {
             commands::updater_download,
             commands::updater_cancel_download,
             commands::updater_apply_and_restart,
+            // v0.3.0：自定义热键、周历/月历打点、安全外部链接、重复提醒系列操作、回收站单条清理、三边吸附
+            commands::set_shortcut_recording,
+            commands::set_quick_bar_shortcut,
+            commands::list_marked_days,
+            commands::open_external_url,
+            commands::skip_recurring_occurrence,
+            commands::stop_recurring_series,
+            commands::preview_recurring_series,
+            commands::delete_recurring_item,
+            commands::purge_trash_entry,
+            commands::get_dock_edge,
         ])
         .build(tauri::generate_context!())
         .expect("构建 StellaJot 失败")

@@ -35,8 +35,12 @@ export interface ComposerAttachmentsProps {
   onRetrySave?: (item: ComposerAttachmentItem) => void | Promise<void>;
   /** 尚未入库的本地图片移除。 */
   onRemoveLocal?: (item: ComposerAttachmentItem) => void;
+  /** 尚未入库的本地图片在 5 秒内撤销移除。 */
+  onRestoreLocal?: (item: ComposerAttachmentItem, index: number) => void;
   /** 已保存附件删除后的列表刷新（默认内部调用 deleteAttachment + onChanged）。 */
   onAttachmentDeleted?: (attachment: Attachment) => void | Promise<void>;
+  /** 用于识别当前草稿/便签身份：切换草稿或提交后清空旧的删除撤销条，防止旧图恢复到新稿。 */
+  contextKey?: string;
   label?: string;
   /** OCR 校对文本框自动伸展上限（逻辑像素）：快捷浮窗 380 / 主面板内嵌 260 / 独立便签窗 320。 */
   ocrMaxHeight?: number;
@@ -79,7 +83,9 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
       onInsertText,
       onRetrySave,
       onRemoveLocal,
+      onRestoreLocal,
       onAttachmentDeleted,
+      contextKey,
       label = "草稿图片附件",
       ocrMaxHeight = 380,
       onLayoutChange,
@@ -94,6 +100,40 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
     const [busyId, setBusyId] = useState<string | null>(null);
     const [note, setNote] = useState<string | null>(null);
     const [ocrSaveFailed, setOcrSaveFailed] = useState(false);
+    const [undoDelete, setUndoDelete] = useState<
+      | { kind: "saved"; name: string; batchId: string }
+      | { kind: "local"; name: string; item: ComposerAttachmentItem; index: number }
+      | null
+    >(null);
+    const undoTimerRef = useRef<number | null>(null);
+    const clearUndoDelete = useCallback(() => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
+      }
+      setUndoDelete(null);
+    }, []);
+    const showUndoDelete = useCallback(
+      (
+        entry:
+          | { kind: "saved"; name: string; batchId: string }
+          | { kind: "local"; name: string; item: ComposerAttachmentItem; index: number },
+      ) => {
+        if (undoTimerRef.current !== null) {
+          window.clearTimeout(undoTimerRef.current);
+        }
+        setUndoDelete(entry);
+        undoTimerRef.current = window.setTimeout(() => {
+          undoTimerRef.current = null;
+          setUndoDelete(null);
+        }, 5000);
+      },
+      [],
+    );
+    useEffect(() => {
+      clearUndoDelete();
+    }, [contextKey, clearUndoDelete]);
+    useEffect(() => () => clearUndoDelete(), [clearUndoDelete]);
     const [viewer, setViewer] = useState<{
       dataUrl: string;
       name: string;
@@ -376,16 +416,21 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
     );
 
     const deleteItem = useCallback(
-      async (item: ComposerAttachmentItem) => {
+      async (item: ComposerAttachmentItem, index: number) => {
         const attachment = item.attachment;
         if (!attachment) {
           onRemoveLocal?.(item);
+          if (onRestoreLocal) {
+            showUndoDelete({ kind: "local", name: item.name, item, index });
+          }
           return;
         }
         setBusyId(attachment.id);
         setNote(null);
+        clearUndoDelete();
+        const opId = newOperationId();
         try {
-          await api.deleteAttachment(newOperationId(), attachment.id, attachment.version);
+          await api.deleteAttachment(opId, attachment.id, attachment.version);
           const timer = timersRef.current[attachment.id];
           if (timer !== undefined) {
             window.clearTimeout(timer);
@@ -397,14 +442,44 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
           setExpandedId((current) => (current === attachment.id ? null : current));
           await onAttachmentDeleted?.(attachment);
           await onChanged();
+          try {
+            const batchId = await api.getBatchForOperation(opId);
+            if (batchId) {
+              showUndoDelete({ kind: "saved", name: item.name, batchId });
+            }
+          } catch {
+            // 无历史批次时跳过撤销条
+          }
         } catch (err) {
-          setNote(`删除图片失败：${errorText(err)}`);
+          if (isIpcCode(err, "VERSION_CONFLICT")) {
+            await onChanged();
+            setNote("图片状态已更新，请重新查看后再删除。");
+          } else {
+            setNote(`删除图片失败：${errorText(err)}`);
+          }
         } finally {
           setBusyId(null);
         }
       },
-      [onAttachmentDeleted, onChanged, onRemoveLocal],
+      [clearUndoDelete, onAttachmentDeleted, onChanged, onRemoveLocal, onRestoreLocal, showUndoDelete],
     );
+
+    const handleUndoDelete = useCallback(async () => {
+      const pending = undoDelete;
+      if (!pending) return;
+      clearUndoDelete();
+      setNote(null);
+      if (pending.kind === "local") {
+        onRestoreLocal?.(pending.item, pending.index);
+        return;
+      }
+      try {
+        await api.undoBatch(pending.batchId);
+        await onChanged();
+      } catch (err) {
+        setNote(`撤销删除失败：${errorText(err)}`);
+      }
+    }, [clearUndoDelete, onChanged, onRestoreLocal, undoDelete]);
 
     const insertFrom = useCallback(
       async (attachment: Attachment, mode: "all" | "selection") => {
@@ -465,7 +540,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
       return undefined;
     }, [expandedId, editText, items, ocrMaxHeight]);
 
-    if (items.length === 0) return null;
+    if (items.length === 0 && !undoDelete && !note) return null;
 
     return (
       <section
@@ -473,7 +548,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
         aria-label={label}
         onClick={(event) => event.stopPropagation()}
       >
-        {items.map((item) => {
+        {items.map((item, itemIndex) => {
           const attachment = item.attachment;
           const previewData = item.dataUrl ?? (attachment ? previews[attachment.id] : undefined);
           const saved = item.status === "saved" && attachment;
@@ -566,7 +641,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                             aria-expanded={expanded}
                             onClick={() => void openEditor(attachment)}
                           >
-                            {expanded ? "收起" : "提取文字"}
+                            {expanded ? "收起文字" : "提取文字"}
                           </button>
                           {status === "empty" && !currentText.trim() && !expanded ? (
                             <span className="muted small">未识别到文字</span>
@@ -575,28 +650,30 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                       ) : null}
                     </>
                   ) : null}
-                  <div className="composer-attachment-actions">
-                    {saved && attachment ? (
-                      <button
-                        type="button"
-                        className="link-btn danger"
-                        disabled={busy}
-                        aria-label={`删除图片 ${item.name}`}
-                        onClick={() => void deleteItem(item)}
-                      >
-                        删除图片
-                      </button>
-                    ) : item.status === "error" ? (
-                      <button
-                        type="button"
-                        className="link-btn danger"
-                        aria-label={`移除图片 ${item.name}`}
-                        onClick={() => onRemoveLocal?.(item)}
-                      >
-                        移除
-                      </button>
-                    ) : null}
-                  </div>
+                </div>
+                <div className="composer-attachment-actions">
+                  {saved && attachment ? (
+                    <button
+                      type="button"
+                      className="composer-att-delete-btn"
+                      disabled={busy}
+                      aria-label={`删除图片 ${item.name}`}
+                      title={`删除图片 ${item.name}`}
+                      onClick={() => void deleteItem(item, itemIndex)}
+                    >
+                      ✕
+                    </button>
+                  ) : item.status === "error" ? (
+                    <button
+                      type="button"
+                      className="composer-att-delete-btn"
+                      aria-label={`移除图片 ${item.name}`}
+                      title={`移除图片 ${item.name}`}
+                      onClick={() => void deleteItem(item, itemIndex)}
+                    >
+                      ✕
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
@@ -669,22 +746,24 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                     >
                       重试
                     </button>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      onClick={() => {
-                        flushOneNow(attachment.id);
-                        setExpandedId(null);
-                      }}
-                    >
-                      收起
-                    </button>
                   </div>
                 </div>
               ) : null}
             </article>
           );
         })}
+        {undoDelete ? (
+          <p className="attachment-status-note attachment-undo-bar" role="status">
+            <span>已删除图片「{undoDelete.name}」</span>
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => void handleUndoDelete()}
+            >
+              撤销
+            </button>
+          </p>
+        ) : null}
         {note ? (
           <p
             className={`attachment-status-note ${ocrSaveFailed ? "error" : ""}`}

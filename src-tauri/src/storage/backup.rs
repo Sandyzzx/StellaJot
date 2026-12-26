@@ -764,10 +764,16 @@ impl Database {
                         .clone()
                         .or_else(|| item.plan_day.clone())
                         .unwrap_or_default();
+                    let repeat_note = item
+                        .repeat_rule
+                        .as_ref()
+                        .map(|r| format!("（{}）", r.markdown_note()))
+                        .unwrap_or_default();
                     markdown.push_str(&format!(
-                        "- [{}] {} {} {}\n",
+                        "- [{}] {}{} {} {}\n",
                         mark,
                         item.title,
+                        repeat_note,
                         if date.is_empty() {
                             String::new()
                         } else {

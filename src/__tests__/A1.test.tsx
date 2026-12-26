@@ -176,14 +176,17 @@ describe("A.1 快捷窗与首页统一输入", () => {
     expect((screen.getByLabelText("快捷输入") as HTMLTextAreaElement).placeholder).toBe(
       "随手记点什么…",
     );
-    // 工具行只保留一个截图主按钮（不重复渲染共享菜单/快捷扫描）
+    // v0.2.4 §2.1：截图主按钮直接框选，旁侧小三角打开「区域截图 / 选择本地图片」菜单，Esc 关闭并归还焦点
     expect(screen.getAllByRole("button", { name: "截图" })).toHaveLength(1);
     expect(screen.queryByText(/输入 \/\. 截图/)).toBeNull();
     const clickSpy = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => undefined);
-    await user.click(screen.getByRole("button", { name: "选择本地图片" }));
+    const caretBtn = screen.getByRole("button", { name: "更多截图方式" });
+    await user.click(caretBtn);
+    expect(screen.getByRole("menu", { name: "截图与图片选项" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "区域截图" })).toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "选择本地图片" }));
     expect(clickSpy).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(screen.queryByRole("menuitem")).toBeNull();
     clickSpy.mockRestore();
     await user.click(screen.getByRole("button", { name: "截图" }));
     await waitFor(() => expect(mocks.captureRegion).toHaveBeenCalledTimes(1));
@@ -194,10 +197,10 @@ describe("A.1 快捷窗与首页统一输入", () => {
     const shot = screen.getByRole("button", { name: "截图" });
     expect(shot).not.toHaveAttribute("title");
     expect(shot).not.toHaveAttribute("data-tip");
-    const pick = screen.getByRole("button", { name: "选择本地图片" });
+    const pick = screen.getByRole("button", { name: "更多截图方式" });
     fireEvent.focus(pick);
     expect(screen.getAllByRole("tooltip")).toHaveLength(1);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("选择本地图片");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("更多截图方式");
     fireEvent.blur(pick);
   });
 
@@ -442,7 +445,7 @@ describe("A.1 卡片原位编辑（单一正文、Enter 保存、Shift+Enter 换
     return { mocks, note, today };
   }
 
-  it("点击正文原位出现唯一可编辑正文，工具行含 5 个色点/单一截图入口，更多菜单收纳放弃与删除", async () => {
+  it("点击正文原位出现唯一可编辑正文，工具行含 5 个色点/单一截图入口与直接删除按钮，已退役更多与收起按钮", async () => {
     const { mocks } = dockMocks();
     const user = userEvent.setup();
     render(<MainDock />);
@@ -459,18 +462,19 @@ describe("A.1 卡片原位编辑（单一正文、Enter 保存、Shift+Enter 换
     expect(within(tools).getAllByRole("button", { name: "截图" })).toHaveLength(1);
     expect(within(tools).getByRole("button", { name: "选择本地图片" })).toBeInTheDocument();
     expect(within(tools).getByRole("button", { name: "归属日期" })).toBeInTheDocument();
-    expect(within(tools).getByRole("button", { name: "更多编辑操作" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "放弃修改" })).toBeNull();
-    await user.click(within(tools).getByRole("button", { name: "更多编辑操作" }));
-    expect(screen.getByRole("menuitem", { name: "放弃修改" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "删除" })).toBeInTheDocument();
+    expect(within(tools).getByRole("button", { name: "删除便签" })).toBeInTheDocument();
+    // 更多编辑操作与收起按钮已退役
+    expect(within(tools).queryByRole("button", { name: "更多编辑操作" })).toBeNull();
+    expect(within(tools).queryByRole("button", { name: "收起" })).toBeNull();
 
     // 色点直接选色并保留选中态
     await user.click(within(tools).getByRole("button", { name: "颜色 薄荷绿" }));
     expect(within(tools).getByRole("button", { name: "颜色 薄荷绿" })).toHaveAttribute("aria-pressed", "true");
-    // Esc 先关展开菜单/日期面板，再第二次退出编辑保留草稿
+    // Esc 先关展开的归属日期面板，不退出编辑
+    await user.click(within(tools).getByRole("button", { name: "归属日期" }));
+    expect(screen.getByRole("dialog", { name: "选择归属日期" })).toBeInTheDocument();
     fireEvent.keyDown(editor, { key: "Escape" });
-    expect(screen.queryByRole("menuitem", { name: "放弃修改" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "选择归属日期" })).toBeNull();
     expect(screen.getByLabelText("编辑便签正文")).toBeInTheDocument();
     void mocks;
   });
@@ -514,7 +518,8 @@ describe("A.1 卡片原位编辑（单一正文、Enter 保存、Shift+Enter 换
     await waitFor(() => expect(screen.queryByLabelText("编辑便签正文")).toBeNull());
     expect(screen.queryByText("未提交草稿")).toBeNull();
     expect(screen.getByText("修改后的正文")).toBeInTheDocument();
-    expect(await screen.findByText("草稿")).toBeInTheDocument();
+    expect(await screen.findByText("有未保存的修改")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "继续" })).toBeInTheDocument();
   });
 
   it("保存导致移出当日时在首页输入框内显示「已移到明天 撤销」", async () => {

@@ -3,6 +3,8 @@ use rusqlite::Row;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::schedule::repeat::RepeatRule;
+
 use crate::util::DEFAULT_TZ;
 
 fn default_true() -> bool {
@@ -166,6 +168,10 @@ pub struct Item {
     pub manual_defers: i64,
     pub series_id: Option<String>,
     pub occurrence_key: Option<String>,
+    #[serde(default)]
+    pub repeat_rule: Option<RepeatRule>,
+    #[serde(default)]
+    pub previous_missed: bool,
     pub local_only: bool,
     pub searchable: bool,
     pub version: i64,
@@ -174,9 +180,14 @@ pub struct Item {
     pub deleted_at: Option<i64>,
 }
 
-pub const ITEM_COLS: &str = "id,note_id,kind,title,original_day,plan_day,starts_at,ends_at,due_day,due_at,remind_at,remind_offset_min,tz,status,completed_at,manual_defers,series_id,occurrence_key,local_only,searchable,version,created_at,updated_at,deleted_at";
+pub const ITEM_COLS: &str = "id,note_id,kind,title,original_day,plan_day,starts_at,ends_at,due_day,due_at,remind_at,remind_offset_min,tz,status,completed_at,manual_defers,series_id,occurrence_key,local_only,searchable,version,created_at,updated_at,deleted_at,repeat_rule,previous_missed";
 
 pub fn item_from_row(row: &Row<'_>) -> rusqlite::Result<Item> {
+    let raw_repeat: Option<String> = row.get(24)?;
+    let repeat_rule = match raw_repeat {
+        Some(text) if !text.trim().is_empty() => serde_json::from_str(&text).ok(),
+        _ => None,
+    };
     Ok(Item {
         id: row.get(0)?,
         note_id: row.get(1)?,
@@ -196,6 +207,8 @@ pub fn item_from_row(row: &Row<'_>) -> rusqlite::Result<Item> {
         manual_defers: row.get(15)?,
         series_id: row.get(16)?,
         occurrence_key: row.get(17)?,
+        repeat_rule,
+        previous_missed: row.get::<_, i64>(25).unwrap_or(0) != 0,
         local_only: row.get::<_, i64>(18)? != 0,
         searchable: row.get::<_, i64>(19)? != 0,
         version: row.get(20)?,
@@ -453,6 +466,8 @@ pub struct CreateItemInput {
     pub remind_at: Option<i64>,
     #[serde(default)]
     pub remind_offset_min: Option<i64>,
+    #[serde(default)]
+    pub repeat_rule: Option<RepeatRule>,
     #[serde(default = "default_tz")]
     pub tz: String,
     #[serde(default)]
@@ -475,6 +490,7 @@ impl Default for CreateItemInput {
             due_at: None,
             remind_at: None,
             remind_offset_min: None,
+            repeat_rule: None,
             tz: default_tz(),
             local_only: false,
             searchable: true,
@@ -506,11 +522,30 @@ pub struct ItemPatch {
     #[serde(default)]
     pub clear_remind_offset: bool,
     #[serde(default)]
+    pub repeat_rule: Option<RepeatRule>,
+    #[serde(default)]
+    pub clear_repeat: bool,
+    #[serde(default)]
     pub status: Option<ItemStatus>,
     #[serde(default)]
     pub local_only: Option<bool>,
     #[serde(default)]
     pub searchable: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecurringSeriesPreview {
+    pub series_id: String,
+    pub active_count: i64,
+    pub history_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecurringDeleteResult {
+    pub deleted_count: i64,
+    pub next_item: Option<Item>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -690,7 +725,15 @@ pub struct UndoResult {
     pub restored: Vec<UndoTarget>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkedDay {
+    pub day: String,
+    pub has_content: bool,
+    pub has_open_todo: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TrashEntry {
     pub target_kind: String,
@@ -700,6 +743,29 @@ pub struct TrashEntry {
     pub expires_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashPage {
+    pub entries: Vec<TrashEntry>,
+    pub total: i64,
+    pub next_cursor: Option<String>,
+    pub list_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashPurgePreview {
+    pub purge_all: bool,
+    pub notes: i64,
+    pub items: i64,
+    pub attachments: i64,
+    pub total: i64,
+    pub protected_notes: i64,
+    pub protected_items: i64,
+    pub protected_attachments: i64,
+    pub confirmation_digest: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PurgeReport {
@@ -707,6 +773,14 @@ pub struct PurgeReport {
     pub items: i64,
     pub attachments: i64,
     pub files_removed: i64,
+    #[serde(default)]
+    pub protected_notes: i64,
+    #[serde(default)]
+    pub protected_items: i64,
+    #[serde(default)]
+    pub protected_attachments: i64,
+    #[serde(default)]
+    pub files_pending_cleanup: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

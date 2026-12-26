@@ -47,35 +47,43 @@ export interface SettingsDrawerProps {
   settings?: SettingEntry[];
   onSettingsChanged?: (entries: SettingEntry[]) => void;
   onOpenTrash?: () => void;
+  /** 从主面板热键失败提示「去修改」进入时，自动聚焦并展开热键修改。 */
+  focusHotkeyRequest?: number;
+  /** 热键变更后通知主面板刷新状态与失败提示。 */
+  onShortcutChanged?: (status: ShortcutStatus) => void;
 }
 
 type SettingMap = Record<string, unknown>;
-type SettingsTab = "general" | "memory" | "mcp" | "data";
+type SettingsTab = "general" | "data" | "advanced";
 
 const THEME_OPTIONS = [
   {
     value: "starry",
     shortLabel: "星夜",
+    modeLabel: "浅色",
     ariaLabel: "星夜奶黄（默认）",
-    swatch: ["#261F43", "#FFE095"],
+    swatch: ["#FFFFFF", "#4F46E5"],
   },
   {
     value: "pine",
     shortLabel: "松绿",
+    modeLabel: "浅色",
     ariaLabel: "松绿",
-    swatch: ["#183D39", "#D3EFE0"],
+    swatch: ["#FFFFFF", "#0F766E"],
   },
   {
     value: "mist",
     shortLabel: "雾蓝",
+    modeLabel: "浅色",
     ariaLabel: "雾蓝",
-    swatch: ["#293D5B", "#D8E9FF"],
+    swatch: ["#FFFFFF", "#2563EB"],
   },
   {
     value: "dusk",
     shortLabel: "暮紫",
+    modeLabel: "深色",
     ariaLabel: "暮紫（深色）",
-    swatch: ["#26233A", "#FFE095"],
+    swatch: ["#1E212E", "#6366F1"],
   },
 ] as const;
 
@@ -115,8 +123,16 @@ export function SettingsDrawer({
   settings,
   onSettingsChanged,
   onOpenTrash,
+  focusHotkeyRequest = 0,
+  onShortcutChanged,
 }: SettingsDrawerProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [advancedMemoryOpen, setAdvancedMemoryOpen] = useState(false);
+  const [advancedMcpOpen, setAdvancedMcpOpen] = useState(false);
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
+  const [shortcutBusy, setShortcutBusy] = useState(false);
+  const [shortcutFormError, setShortcutFormError] = useState<string | null>(null);
+  const hotkeyBtnRef = useRef<HTMLButtonElement | null>(null);
   const [map, setMap] = useState<SettingMap>(() => toMap(settings ?? []));
   const mirrorPrefixValue =
     typeof map["updater.mirror_prefix"] === "string" ? map["updater.mirror_prefix"] : "";
@@ -242,6 +258,98 @@ export function SettingsDrawer({
     }
   }, []);
 
+  const stopShortcutRecording = useCallback(() => {
+    setRecordingShortcut(false);
+    setShortcutFormError(null);
+    void api.setShortcutRecording?.(false).catch(() => undefined);
+  }, []);
+
+  const startShortcutRecording = useCallback(() => {
+    setShortcutFormError(null);
+    setRecordingShortcut(true);
+    void api.setShortcutRecording?.(true).catch(() => undefined);
+  }, []);
+
+  const applyShortcutAccelerator = useCallback(
+    async (accelerator: string) => {
+      if (shortcutBusy) return;
+      setShortcutBusy(true);
+      setShortcutFormError(null);
+      try {
+        const next = await api.setQuickBarShortcut(newOperationId(), accelerator);
+        setShortcut(next);
+        onShortcutChanged?.(next);
+        if (next.registered && !next.error) {
+          setRecordingShortcut(false);
+          setStatus(`已将快捷浮窗热键切换为 ${next.accelerator}`);
+        } else if (next.error) {
+          setShortcutFormError(next.error);
+        }
+      } catch (err) {
+        setShortcutFormError(errorText(err));
+      } finally {
+        setShortcutBusy(false);
+        void api.setShortcutRecording?.(false).catch(() => undefined);
+      }
+    },
+    [onShortcutChanged, shortcutBusy],
+  );
+
+  useEffect(() => {
+    if (!open || !focusHotkeyRequest) return;
+    setActiveTab("general");
+    startShortcutRecording();
+    window.setTimeout(() => hotkeyBtnRef.current?.focus(), 60);
+  }, [focusHotkeyRequest, open, startShortcutRecording]);
+
+  useEffect(() => {
+    if (!open && recordingShortcut) {
+      stopShortcutRecording();
+    }
+  }, [open, recordingShortcut, stopShortcutRecording]);
+
+  useEffect(() => {
+    if (!recordingShortcut) return undefined;
+    const onBlur = () => {
+      stopShortcutRecording();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        stopShortcutRecording();
+        hotkeyBtnRef.current?.focus();
+        return;
+      }
+      if (event.metaKey || event.key === "Meta" || event.key === "OS") {
+        setShortcutFormError("不支持使用 Win / Meta 系统组合键");
+        return;
+      }
+      if (["Control", "Alt", "Shift"].includes(event.key)) {
+        return;
+      }
+      if (!event.ctrlKey && !event.altKey) {
+        setShortcutFormError("热键组合必须至少包含 Ctrl 或 Alt 之一");
+        return;
+      }
+      const key = event.key === " " ? "Space" : event.key.length === 1 ? event.key.toUpperCase() : event.key;
+      const parts: string[] = [];
+      if (event.ctrlKey) parts.push("Ctrl");
+      if (event.altKey) parts.push("Alt");
+      if (event.shiftKey) parts.push("Shift");
+      parts.push(key);
+      void applyShortcutAccelerator(parts.join("+"));
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onBlur);
+      void api.setShortcutRecording?.(false).catch(() => undefined);
+    };
+  }, [applyShortcutAccelerator, recordingShortcut, stopShortcutRecording]);
+
   useEffect(() => {
     if (!open) return;
     setCreatedMcpClient(null);
@@ -253,16 +361,16 @@ export function SettingsDrawer({
     void refreshMcpData();
   }, [open, refreshMcpData]);
 
-  // 切离「接入」选项卡时立即清空一次性明文令牌与配置片段（v0.2.1 §4.2）。
+  // 切离「高级」选项卡或收起 MCP 管理区时立即清空一次性明文令牌与配置片段（v0.2.1 §4.2）。
   useEffect(() => {
-    if (activeTab !== "mcp") {
+    if (activeTab !== "advanced" || !advancedMcpOpen) {
       setCreatedMcpClient(null);
       setEditingClientId(null);
       setEditRotateToken(false);
       setClientMenuId(null);
       setConfirmDeleteClientId(null);
     }
-  }, [activeTab]);
+  }, [activeTab, advancedMcpOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -1255,11 +1363,11 @@ export function SettingsDrawer({
 
   const idleSetting = map["app.idle_collapse_sec"];
   const idleValue =
-    idleSetting === "instant"
+    idleSetting === undefined || idleSetting === null || idleSetting === "instant"
       ? "instant"
-      : idleSetting === "manual" || Number(idleSetting ?? 30) <= 0
+      : idleSetting === "manual" || Number(idleSetting) <= 0
         ? "manual"
-        : String(Number(idleSetting ?? 30));
+        : String(Number(idleSetting));
   const idleDescription =
     idleValue === "instant"
       ? "点到其他应用或桌面就收起，未写完的内容会留在草稿中。"
@@ -1347,9 +1455,8 @@ export function SettingsDrawer({
           {(
             [
               { id: "general", label: "常规" },
-              { id: "memory", label: "记忆" },
-              { id: "mcp", label: "接入" },
               { id: "data", label: "数据" },
+              { id: "advanced", label: "高级" },
             ] as const
           ).map((tab) => (
             <button
@@ -1427,6 +1534,7 @@ export function SettingsDrawer({
                     <label
                       key={item.value}
                       className={`sj-theme-btn ${currentTheme === item.value ? "active" : ""}`}
+                      data-theme-preview={item.value}
                       title={item.ariaLabel}
                     >
                       <input
@@ -1442,7 +1550,10 @@ export function SettingsDrawer({
                           <i key={hex} style={{ background: hex }} />
                         ))}
                       </span>
-                      <span>{item.shortLabel}</span>
+                      <span className="sj-theme-name">{item.shortLabel}</span>
+                      <span className="sj-theme-mode" aria-hidden="true">
+                        {item.modeLabel}
+                      </span>
                     </label>
                   ))}
                 </div>
@@ -1522,10 +1633,49 @@ export function SettingsDrawer({
                         </span>
                       </>
                     ) : (
-                      <span className="sj-row-sub">托盘「快捷输入」可用</span>
+                      <span className="sj-row-sub">托盘菜单「新建便签」可用</span>
                     )}
+                    <button
+                      ref={hotkeyBtnRef}
+                      type="button"
+                      className="btn tiny"
+                      disabled={shortcutBusy}
+                      aria-expanded={recordingShortcut}
+                      onClick={() =>
+                        recordingShortcut ? stopShortcutRecording() : startShortcutRecording()
+                      }
+                    >
+                      {recordingShortcut ? "取消" : "修改"}
+                    </button>
                   </span>
                 </div>
+                {recordingShortcut ? (
+                  <div className="shortcut-recorder" role="region" aria-label="录制新热键">
+                    <p className="shortcut-recorder-prompt">
+                      {shortcutBusy
+                        ? "正在切换热键…"
+                        : "请按下新的组合键（需含 Ctrl 或 Alt，按 Esc 取消）"}
+                    </p>
+                    <div className="shortcut-presets" role="group" aria-label="推荐热键">
+                      {(["Ctrl+Alt+N", "Ctrl+Shift+Space", "Alt+Space"] as const).map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          className="btn tiny"
+                          disabled={shortcutBusy}
+                          onClick={() => void applyShortcutAccelerator(preset)}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+                {shortcutFormError ? (
+                  <p className="inline-error" role="alert">
+                    {shortcutFormError}
+                  </p>
+                ) : null}
                 {shortcut?.error ? (
                   <div className="inline-warn" role="alert">
                     <p>{shortcut.error}</p>
@@ -1803,28 +1953,46 @@ export function SettingsDrawer({
             </div>
           ) : null}
 
-          {/* ======================== Tab 2: 记忆 ======================== */}
-          {activeTab === "memory" ? (
-            <div role="tabpanel" aria-label="记忆" className="settings-panel">
+          {/* ======================== Tab 3: 高级（本地记忆 + 连接 AI 助手） ======================== */}
+          {activeTab === "advanced" ? (
+            <div role="tabpanel" aria-label="高级" className="settings-panel">
               <section className="settings-group sj-card" aria-label="本地记忆增强">
-                <div className="sj-card-head">
-                  <h3>本地记忆增强</h3>
-                  {memoryStatus ? (
-                    <span
-                      className={`sj-pill ${
-                        !memoryStatus.installed || !memoryStatus.enabled
-                          ? "muted"
-                          : memoryStatus.indexing || memoryStatus.pending > 0
-                            ? "warn"
-                            : "ok"
-                      }`}
-                    >
-                      {memoryStatus.installed && memoryStatus.enabled
-                        ? `${memoryStateLabel(memoryStatus)} · ${memoryStatus.indexed}/${memoryStatus.total}`
-                        : memoryStateLabel(memoryStatus)}
+                <div className="sj-card-head advanced-fold-head">
+                  <div className="advanced-fold-title">
+                    <h3>本地记忆</h3>
+                    <span className="sj-row-sub">
+                      离线理解语义并串联相关旧记录，不上传任何内容
                     </span>
-                  ) : null}
+                  </div>
+                  <div className="advanced-fold-right">
+                    {memoryStatus ? (
+                      <span
+                        className={`sj-pill ${
+                          !memoryStatus.installed || !memoryStatus.enabled
+                            ? "muted"
+                            : memoryStatus.indexing || memoryStatus.pending > 0
+                              ? "warn"
+                              : "ok"
+                        }`}
+                      >
+                        {memoryStatus.installed && memoryStatus.enabled
+                          ? `${memoryStateLabel(memoryStatus)} · ${memoryStatus.indexed}/${memoryStatus.total}`
+                          : memoryStateLabel(memoryStatus)}
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      aria-expanded={advancedMemoryOpen}
+                      aria-label={advancedMemoryOpen ? "收起本地记忆" : "管理本地记忆"}
+                      onClick={() => setAdvancedMemoryOpen((open) => !open)}
+                    >
+                      {advancedMemoryOpen ? "收起" : "管理"}
+                    </button>
+                  </div>
                 </div>
+                {advancedMemoryOpen ? (
+                  <>
                 {memoryStatus?.lastError ? (
                   <p className="inline-warn" role="alert">
                     最近错误：{memoryStatus.lastError}
@@ -2020,6 +2188,8 @@ export function SettingsDrawer({
                     </details>
                   </>
                 )}
+                  </>
+                ) : null}
               </section>
 
               <section className="settings-group sj-card" aria-label="截图与检索">
@@ -2110,31 +2280,48 @@ export function SettingsDrawer({
                   ) : null}
                 </div>
               </details>
-            </div>
-          ) : null}
 
-          {/* ======================== Tab 3: 接入（MCP） ======================== */}
-          {activeTab === "mcp" ? (
-            <div role="tabpanel" aria-label="接入" className="settings-panel">
-              <section className="settings-group sj-card mcp-group" aria-label="外部 Agent 接入（MCP）">
-                <div className="sj-card-head">
-                  <h3>外部 Agent 接入（MCP）</h3>
-                  <span className={`sj-pill ${mcpReadOn ? "ok" : "muted"}`}>
-                    {!mcpStatus
-                      ? "读取中"
-                      : !mcpReadOn
-                        ? "已关闭"
-                        : mcpWriteOn
-                          ? "只读 + 写入"
-                          : "仅只读"}
-                  </span>
+              <section className="settings-group sj-card mcp-group" aria-label="连接 AI 助手（MCP）">
+                <div className="sj-card-head advanced-fold-head">
+                  <div className="advanced-fold-title">
+                    <h3>连接 AI 助手（MCP）</h3>
+                    <span className="sj-row-sub">
+                      {!mcpStatus
+                        ? "读取中…"
+                        : `${
+                            !mcpReadOn ? "未开启" : mcpWriteOn ? "可写" : "只读"
+                          } · 已授权 ${mcpStatus.clients.filter((c) => !c.revokedAt).length} 个客户端`}
+                    </span>
+                  </div>
+                  <div className="advanced-fold-right">
+                    <span className={`sj-pill ${mcpReadOn ? "ok" : "muted"}`}>
+                      {!mcpStatus
+                        ? "读取中"
+                        : !mcpReadOn
+                          ? "未开启"
+                          : mcpWriteOn
+                            ? "可写"
+                            : "只读"}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      aria-expanded={advancedMcpOpen}
+                      aria-label={advancedMcpOpen ? "收起连接 AI 助手" : "管理连接 AI 助手"}
+                      onClick={() => setAdvancedMcpOpen((open) => !open)}
+                    >
+                      {advancedMcpOpen ? "收起" : "管理"}
+                    </button>
+                  </div>
                 </div>
 
+                {advancedMcpOpen ? (
+                  <>
                 <label className="sj-row">
                   <span className="sj-row-left">
                     <span className="sj-row-title">允许读取</span>
                     <span className="sj-row-sub">
-                      按客户端授权与撤销；私密空间、仅本地、不可搜索、草稿与回收站始终不可见
+                      获授权的助手可查看允许访问的普通便签、待办及相关资料。仅本地、不可搜索、私密、草稿、回收站及其派生内容不可见。被遮挡保护的图片不提供原始识别文字。
                     </span>
                   </span>
                   <input
@@ -2151,7 +2338,7 @@ export function SettingsDrawer({
                   <span className="sj-row-left">
                     <span className="sj-row-title">允许写入</span>
                     <span className="sj-row-sub">
-                      依赖读取；开启后获写权限的客户端可直接新增、修改、完成、重开与删除普通记录
+                      获写权限的助手可直接新建、修改、删除可见便签和待办，完成或重开待办，删除附件或修改允许编辑的识别文字，无需逐次确认。需先允许读取。
                     </span>
                   </span>
                   <input
@@ -2296,14 +2483,19 @@ export function SettingsDrawer({
                                 <div className="mcp-client-meta muted small">
                                   <span>配置：{mcpScopeLabel(client.scope)}</span>
                                   <span>·</span>
-                                  <code>{client.tokenPrefix}</code>
-                                  <span>·</span>
                                   <span>
                                     {client.lastUsedAt
                                       ? formatDateTime(client.lastUsedAt)
                                       : "尚未使用"}
                                   </span>
                                 </div>
+                                <details className="mcp-tech-details">
+                                  <summary>技术详情</summary>
+                                  <div className="mcp-tech-body muted small">
+                                    <span>令牌前缀：</span>
+                                    <code>{client.tokenPrefix}</code>
+                                  </div>
+                                </details>
                                 <div className="mcp-client-actions">
                                   <button
                                     type="button"
@@ -2485,6 +2677,8 @@ export function SettingsDrawer({
                 ) : (
                   <p className="field-hint">开启「允许读取」后，可在此管理授权客户端。</p>
                 )}
+                  </>
+                ) : null}
               </section>
             </div>
           ) : null}
@@ -2775,15 +2969,14 @@ export function SettingsDrawer({
                   </div>
                   <div className="sj-row" aria-label="作者">
                     <span className="sj-row-title">作者</span>
-                    <a
-                      className="sj-author-link"
-                      href="https://github.com/Sandyzzx"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title="https://github.com/Sandyzzx"
+                    <button
+                      type="button"
+                      className="link-btn sj-author-link"
+                      title="在浏览器中打开 https://github.com/Sandyzzx"
+                      onClick={() => void api.openExternalUrl("https://github.com/Sandyzzx").catch(() => undefined)}
                     >
                       Sandyzzx
-                    </a>
+                    </button>
                   </div>
                   <div className="updater-block" aria-label="应用更新">
                     <div className="sj-row">

@@ -98,11 +98,14 @@ describe("ImageViewer 独立大尺寸原图预览窗", () => {
     const img = await screen.findByAltText("att-1.png");
     expect(img).toHaveAttribute("src", "data:image/png;base64,att-1");
     const scaleBadge = () => document.querySelector(".img-viewer-scale")?.textContent;
-    expect(scaleBadge()).toBe("适应");
+    // v0.2.4 §1.1：缩放栏始终显示实际百分比，「适应」按钮用 aria-pressed 表达适应态
+    expect(scaleBadge()).toBe("100%");
+    expect(screen.getByRole("button", { name: "适应" })).toHaveAttribute("aria-pressed", "true");
 
     // 默认抓手态：双击切换 适应 <-> 1:1
     fireEvent.doubleClick(img);
     expect(scaleBadge()).toBe("100%");
+    expect(screen.getByRole("button", { name: "适应" })).toHaveAttribute("aria-pressed", "false");
 
     // 点击放大按钮
     fireEvent.click(screen.getByRole("button", { name: "放大" }));
@@ -110,7 +113,8 @@ describe("ImageViewer 独立大尺寸原图预览窗", () => {
 
     // 点击适应恢复
     fireEvent.click(screen.getByRole("button", { name: "适应" }));
-    expect(scaleBadge()).toBe("适应");
+    expect(scaleBadge()).toBe("100%");
+    expect(screen.getByRole("button", { name: "适应" })).toHaveAttribute("aria-pressed", "true");
 
     // 复用窗口切换另一张截图
     openHandlers.forEach((fn) => fn("att-2"));

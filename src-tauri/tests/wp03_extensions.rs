@@ -256,7 +256,7 @@ fn create_backup_honors_data_backup_keep_and_list_backups_reports_entries() {
     let target = dir.path().join("restored-data");
     std::fs::create_dir_all(&target).unwrap();
     let report = Database::restore_backup(&dirs[4], &target).unwrap();
-    assert_eq!(report.schema_version, 11);
+    assert_eq!(report.schema_version, 12);
     assert!(std::path::Path::new(&report.snapshot_dir).is_dir());
 
     // 未设置备份目录时返回空数组而不是报错

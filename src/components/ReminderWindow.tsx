@@ -3,6 +3,7 @@ import { api, events } from "../ipc/client";
 import { newOperationId, type ReminderView } from "../ipc/types";
 import { formatTime, msToIsoDate, relativeDayLabel, todayIso } from "../lib/format";
 import { COMPLETION_SOUND_COALESCE_MS } from "../lib/reminders";
+import { formatRepeatSummary } from "../lib/repeat";
 
 export interface ReminderWindowProps {
   soundEnabled?: boolean;
@@ -30,11 +31,13 @@ export function reminderCardTitle(items: ReminderView[]): string {
 
 export function reminderSecondaryLine(item: ReminderView): string {
   const today = todayIso();
+  const repeatPart = item.item.repeatRule ? ` · ↻ ${formatRepeatSummary(item.item.repeatRule)}` : "";
+  const missedPrev = item.item.previousMissed ? " · 上次未完成" : "";
   if (item.item.dueAt) {
-    return `截止 ${relativeDayLabel(msToIsoDate(item.item.dueAt), today)} ${formatTime(item.item.dueAt)}`;
+    return `截止 ${relativeDayLabel(msToIsoDate(item.item.dueAt), today)} ${formatTime(item.item.dueAt)}${repeatPart}${missedPrev}`;
   }
-  if (item.missed || item.overdueMs > 60_000) return missedDurationLabel(item.overdueMs);
-  return `提醒 ${relativeDayLabel(msToIsoDate(item.remindAt), today)} ${formatTime(item.remindAt)}`;
+  if (item.missed || item.overdueMs > 60_000) return `${missedDurationLabel(item.overdueMs)}${repeatPart}${missedPrev}`;
+  return `提醒 ${relativeDayLabel(msToIsoDate(item.remindAt), today)} ${formatTime(item.remindAt)}${repeatPart}${missedPrev}`;
 }
 
 function BellGlyph() {
@@ -333,7 +336,11 @@ export function ReminderWindow({
             type="button"
             className="reminder-close"
             aria-label="关闭提醒"
-            title="关闭本次提示（待办仍未完成）"
+            title={
+              primary?.item.repeatRule
+                ? "关闭本次提示（待办仍未完成，不停止重复）"
+                : "关闭本次提示（待办仍未完成）"
+            }
             onClick={() => void dismissAll()}
           >
             ×

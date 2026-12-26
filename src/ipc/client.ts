@@ -16,6 +16,7 @@ import type {
   CreateNoteInput,
   DockActivityInput,
   DockCollapseRequest,
+  DockEdge,
   DockDeferKind,
   DockGuardSnapshot,
   DomainEventName,
@@ -56,6 +57,8 @@ import type {
   PrivateNote,
   PurgeReport,
   ReconcileReport,
+  RecurringDeleteResult,
+  RecurringSeriesPreview,
   ReminderLocatePayload,
   ReminderResolution,
   ReminderView,
@@ -69,8 +72,11 @@ import type {
   SettingEntry,
   ShortcutStatus,
   TodayView,
+  MarkedDay,
   TrashEntry,
   TrashKind,
+  TrashPage,
+  TrashPurgePreview,
   UndoResult,
   UpdaterStatus,
   WindowState,
@@ -414,10 +420,30 @@ const tauriApi = {
 
   // 回收站
   listTrash: (limit = 100) => call<TrashEntry[]>("list_trash", { limit }),
+  listTrashPage: (limit = 100, cursor: string | null = null) =>
+    call<TrashPage>("list_trash_page", { limit, cursor }),
+  previewPurgeTrash: (purgeAll = false) =>
+    call<TrashPurgePreview>("preview_purge_trash", { purgeAll }),
   restoreFromTrash: (operationId: string, targetKind: TrashKind, targetId: string) =>
     call<void>("restore_from_trash", { operationId, targetKind, targetId }),
-  purgeTrash: (operationId: string, purgeAll = false) =>
-    call<PurgeReport>("purge_trash", { operationId, purgeAll }),
+  purgeTrashEntry: (
+    operationId: string,
+    targetKind: TrashKind,
+    targetId: string,
+    expectedDeletedAt: number,
+  ) =>
+    call<PurgeReport>("purge_trash_entry", {
+      operationId,
+      targetKind,
+      targetId,
+      expectedDeletedAt,
+    }),
+  purgeTrash: (operationId: string, purgeAll = false, confirmationDigest?: string) =>
+    call<PurgeReport>("purge_trash", {
+      operationId,
+      purgeAll,
+      confirmationDigest: confirmationDigest ?? null,
+    }),
 
   // 设置与旧助手凭据
   getSettings: () => call<SettingEntry[]>("get_settings"),
@@ -500,6 +526,13 @@ const tauriApi = {
     call<boolean>("set_window_always_on_top", { label, onTop }),
   restoreWindowsToPrimary: () => call<RestoredWindow[]>("restore_windows_to_primary"),
   getShortcutStatus: () => call<ShortcutStatus>("get_shortcut_status"),
+  setShortcutRecording: (recording: boolean) =>
+    call<boolean>("set_shortcut_recording", { recording }),
+  setQuickBarShortcut: (operationId: string, accelerator: string) =>
+    call<ShortcutStatus>("set_quick_bar_shortcut", { operationId, accelerator }),
+  listMarkedDays: (fromDay: string, toDay: string) =>
+    call<MarkedDay[]>("list_marked_days", { fromDay, toDay }),
+  openExternalUrl: (url: string) => call<boolean>("open_external_url", { url }),
   dockReportActivity: (input: DockActivityInput) =>
     call<DockGuardSnapshot>("dock_report_activity", { input }),
   getAutostartStatus: () => call<AutostartStatus>("get_autostart_status"),
@@ -515,6 +548,7 @@ const tauriApi = {
   dockExpandRight: () => call<void>("dock_expand_right"),
   toggleDockCollapsed: () => call<boolean>("toggle_dock_collapsed"),
   getDockCollapsed: () => call<boolean>("get_dock_collapsed"),
+  getDockEdge: () => call<DockEdge>("get_dock_edge"),
 
   // WP-05 收尾：提醒处置/检查与快捷浮窗自适应高度
   snoozeReminder: (operationId: string, itemId: string, baseVersion: number, minutes: number) =>
@@ -641,6 +675,48 @@ const tauriApi = {
   updaterDownload: () => call<UpdaterStatus>("updater_download"),
   updaterCancelDownload: () => call<UpdaterStatus>("updater_cancel_download"),
   updaterApplyAndRestart: () => call<UpdaterStatus>("updater_apply_and_restart"),
+
+  // v0.3.0：重复提醒系列操作
+  skipRecurringOccurrence: (
+    operationId: string,
+    id: string,
+    baseVersion: number,
+    expectedOccurrenceKey?: string | null,
+  ) =>
+    call<Item>("skip_recurring_occurrence", {
+      operationId,
+      id,
+      baseVersion,
+      expectedOccurrenceKey: expectedOccurrenceKey ?? null,
+    }),
+  stopRecurringSeries: (
+    operationId: string,
+    id: string,
+    baseVersion: number,
+    expectedOccurrenceKey?: string | null,
+  ) =>
+    call<Item>("stop_recurring_series", {
+      operationId,
+      id,
+      baseVersion,
+      expectedOccurrenceKey: expectedOccurrenceKey ?? null,
+    }),
+  previewRecurringSeries: (itemId: string) =>
+    call<RecurringSeriesPreview>("preview_recurring_series", { itemId }),
+  deleteRecurringItem: (
+    operationId: string,
+    id: string,
+    baseVersion: number,
+    scope: "occurrence" | "series",
+    expectedOccurrenceKey?: string | null,
+  ) =>
+    call<RecurringDeleteResult>("delete_recurring_item", {
+      operationId,
+      id,
+      baseVersion,
+      scope,
+      expectedOccurrenceKey: expectedOccurrenceKey ?? null,
+    }),
 };
 
 export type StellaJotApi = typeof tauriApi;
@@ -709,6 +785,8 @@ export const events = {
     activeSubscriber<ReminderView[]>("reminder:show", handler),
   onReminderLocate: (handler: EventHandler<ReminderLocatePayload>) =>
     activeSubscriber<ReminderLocatePayload>("reminder:locate", handler),
+  onDockEdge: (handler: EventHandler<DockEdge>) =>
+    activeSubscriber<DockEdge>("dock:edge", handler),
   onDockCollapsed: (handler: EventHandler<boolean>) =>
     activeSubscriber<boolean>("dock:collapsed", handler),
   onDockCollapsePrepare: (handler: EventHandler<DockCollapseRequest>) =>

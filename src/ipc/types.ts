@@ -77,6 +77,30 @@ export interface Note {
   deletedAt: number | null;
 }
 
+export type RepeatFreq = "daily" | "weekdays" | "weekly" | "monthly";
+
+export interface RepeatRule {
+  freq: RepeatFreq;
+  byWeekday?: number[];
+  byMonthday?: number | null;
+  localTime: string;
+  tz: string;
+  planDayOffset?: number;
+  dueOffsetMin?: number | null;
+  dueDayOffset?: number | null;
+}
+
+export interface RecurringSeriesPreview {
+  seriesId: string;
+  activeCount: number;
+  historyCount: number;
+}
+
+export interface RecurringDeleteResult {
+  deletedCount: number;
+  nextItem: Item | null;
+}
+
 export interface Item {
   id: string;
   noteId: string | null;
@@ -97,6 +121,8 @@ export interface Item {
   manualDefers: number;
   seriesId: string | null;
   occurrenceKey: string | null;
+  repeatRule?: RepeatRule | null;
+  previousMissed?: boolean;
   localOnly: boolean;
   searchable: boolean;
   version: number;
@@ -203,6 +229,7 @@ export interface CreateItemInput {
   dueAt?: number | null;
   remindAt?: number | null;
   remindOffsetMin?: number | null;
+  repeatRule?: RepeatRule | null;
   tz?: string;
   localOnly?: boolean;
   searchable?: boolean;
@@ -219,6 +246,8 @@ export interface ItemPatch {
   clearRemindAt?: boolean;
   remindOffsetMin?: number | null;
   clearRemindOffset?: boolean;
+  repeatRule?: RepeatRule | null;
+  clearRepeat?: boolean;
   status?: ItemStatus | null;
   localOnly?: boolean | null;
   searchable?: boolean | null;
@@ -350,6 +379,12 @@ export interface UndoResult {
   restored: UndoTarget[];
 }
 
+export interface MarkedDay {
+  day: string;
+  hasContent: boolean;
+  hasOpenTodo: boolean;
+}
+
 export interface TrashEntry {
   targetKind: TrashKind;
   id: string;
@@ -358,11 +393,34 @@ export interface TrashEntry {
   expiresAt: number;
 }
 
+export interface TrashPage {
+  entries: TrashEntry[];
+  total: number;
+  nextCursor: string | null;
+  listVersion: string;
+}
+
+export interface TrashPurgePreview {
+  purgeAll: boolean;
+  notes: number;
+  items: number;
+  attachments: number;
+  total: number;
+  protectedNotes: number;
+  protectedItems: number;
+  protectedAttachments: number;
+  confirmationDigest: string;
+}
+
 export interface PurgeReport {
   notes: number;
   items: number;
   attachments: number;
   filesRemoved: number;
+  protectedNotes?: number;
+  protectedItems?: number;
+  protectedAttachments?: number;
+  filesPendingCleanup?: number;
 }
 
 export interface BackupReport {
@@ -555,6 +613,8 @@ export interface ChangeEvent {
   kind: string;
 }
 
+export type DockEdge = "right" | "left" | "top";
+
 export type DomainEventName =
   | "note:changed"
   | "item:changed"
@@ -565,6 +625,7 @@ export type DomainEventName =
   | "reminder:show"
   | "reminder:locate"
   | "dock:collapsed"
+  | "dock:edge"
   | "dock:collapse-prepare"
   | "dock:collapse-cancelled"
   | "quickbar:collapse-prepare"

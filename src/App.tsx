@@ -92,6 +92,24 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
+  // 屏蔽 WebView2 浏览器默认右键菜单（避免暴露无效的「在新窗口中打开链接」与内部地址「共享 http://tauri.localhost/...」），
+  // 仅在可编辑输入控件内保留原生文本编辑右键菜单（复制/粘贴/剪切/全选）。
+  useEffect(() => {
+    const onContextMenu = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        target.closest('input, textarea, [contenteditable="true"], [contenteditable=""]')
+      ) {
+        return;
+      }
+      event.preventDefault();
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => window.removeEventListener("contextmenu", onContextMenu);
+  }, []);
+
   useEffect(() => {
     let alive = true;
     const refreshSettings = async () => {

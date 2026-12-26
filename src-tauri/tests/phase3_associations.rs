@@ -205,7 +205,7 @@ fn v5_to_v6_migration_keeps_notes_items_attachments_drafts_and_vectors() {
     let db_path = data_dir.join("stellajot.db");
     let (note_id, item_id, attachment_id, draft_id, vector_blob) = {
         let db = Database::open(&db_path, &data_dir).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 11);
+        assert_eq!(db.schema_version().unwrap(), 12);
         let store = AttachmentStore::new(&data_dir).unwrap();
         let note = create_note(&db, "v5-note", "升级前保存的年度人才工作总结便签", "2026-12-20");
         let item = create_item(&db, "v5-item", "升级前待办：汇总各部门数据", "2026-12-20", None);
@@ -262,7 +262,7 @@ fn v5_to_v6_migration_keeps_notes_items_attachments_drafts_and_vectors() {
              DROP TABLE IF EXISTS private_drafts;
              DROP TABLE IF EXISTS private_notes;
              DROP TABLE IF EXISTS private_vault_meta;
-             DELETE FROM schema_migrations WHERE version IN (6, 7, 8, 9, 10, 11);
+             DELETE FROM schema_migrations WHERE version IN (6, 7, 8, 9, 10, 11, 12);
              DELETE FROM settings WHERE key IN ('memory.recommend_enabled','memory.input_hint_enabled','mcp.enabled','mcp.read_enabled','mcp.write_enabled','mcp.consent_acked_at');
              PRAGMA user_version = 5;",
         )
@@ -275,7 +275,7 @@ fn v5_to_v6_migration_keeps_notes_items_attachments_drafts_and_vectors() {
     };
 
     let db = Database::open(&db_path, &data_dir).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 11);
+    assert_eq!(db.schema_version().unwrap(), 12);
     let conn = Connection::open(&db_path).unwrap();
     for table in ["memory_feedback", "memory_topic_overrides"] {
         let exists: i64 = conn
@@ -298,7 +298,7 @@ fn v5_to_v6_migration_keeps_notes_items_attachments_drafts_and_vectors() {
     let user_version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(user_version, 11);
+    assert_eq!(user_version, 12);
 
     assert_eq!(
         db.get_setting_json("memory.recommend_enabled").unwrap(),
@@ -763,14 +763,14 @@ fn dismiss_and_restore_related_persist_across_rebuild_backup_and_uninstall() {
     // 备份必须保留 memory_feedback、剔除 memory_vectors。
     let backup_root = env._dir.path().join("backups");
     let backup = env.db.create_backup(Some(&backup_root)).unwrap();
-    assert_eq!(backup.schema_version, 11);
+    assert_eq!(backup.schema_version, 12);
     assert_eq!(backup_table_count(&backup.backup_dir, "memory_vectors"), 0);
     assert_eq!(backup_table_count(&backup.backup_dir, "memory_feedback"), 1);
 
     // 恢复后忽略仍生效；重新索引后可继续使用主动/被动能力。
     let restore_dir = env._dir.path().join("restored");
     let report = Database::restore_backup(&backup.backup_dir, &restore_dir).unwrap();
-    assert_eq!(report.schema_version, 11);
+    assert_eq!(report.schema_version, 12);
     let restored = Database::open(restore_dir.join("stellajot.db"), &restore_dir).unwrap();
     assert_eq!(table_count(&restored, "memory_feedback"), 1);
     assert_eq!(table_count(&restored, "memory_vectors"), 0);

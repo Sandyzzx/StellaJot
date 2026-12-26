@@ -127,6 +127,10 @@ impl Database {
                 skipped += 1;
                 continue;
             }
+            let display_title = match item.repeat_rule.as_ref() {
+                Some(rule) => format!("{}（{}）", item.title, rule.markdown_note()),
+                None => item.title,
+            };
             records.push((
                 item.created_at,
                 item.status == super::models::ItemStatus::Done,
@@ -135,7 +139,7 @@ impl Database {
                 } else {
                     "待办"
                 },
-                item.title,
+                display_title,
             ));
         }
         records.sort_by_key(|row| row.0);

@@ -53,7 +53,6 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
 
     render(
       <QuickBar
-        embedded
         defaultDay="2026-12-23"
         colorConfig={defaultColorConfig()}
         onOpenPrivateCompose={onOpenPrivateCompose}
@@ -192,7 +191,7 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "我已妥善保存恢复密钥" }));
 
-    expect(await screen.findByText("原草稿仍在普通区")).toBeInTheDocument();
+    expect(await screen.findByText("普通草稿仍保留，私密便签单独保存")).toBeInTheDocument();
     const editor = screen.getByLabelText("私密便签正文") as HTMLTextAreaElement;
     fireEvent.change(editor, { target: { value: "第一行" } });
     editor.setSelectionRange(3, 3);
@@ -222,6 +221,87 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
     });
     expect(await screen.findByRole("heading", { name: "私密空间已锁定" })).toBeInTheDocument();
     expect(screen.queryByText("第一行")).toBeNull();
+  });
+
+  it("私密便签支持截图加密上传与卡片原位编辑（复用普通便签工具栏与彩色底色）", async () => {
+    const captureRegion = vi.fn().mockResolvedValue("data:image/png;base64,iVBORw0KGgo=");
+    const vaultAddAttachmentBytes = vi.fn().mockResolvedValue({
+      id: "patt-1",
+      noteId: null,
+      draftOwnerKey: "private:compose",
+      originalName: "private-shot.png",
+      mimeType: "image/png",
+      sizeBytes: 32,
+      createdAt: Date.now(),
+    });
+    const vaultUpdateNote = vi.fn().mockResolvedValue({
+      id: "pn-1",
+      body: "修改后的私密正文",
+      color: "amber",
+      version: 2,
+      createdAt: Date.now() - 5000,
+      updatedAt: Date.now(),
+      deletedAt: null,
+      attachments: [],
+    });
+    const samplePrivateNote = {
+      id: "pn-1",
+      body: "私密卡片原正文",
+      color: "blue",
+      version: 1,
+      createdAt: Date.now() - 5000,
+      updatedAt: Date.now() - 1000,
+      deletedAt: null,
+      attachments: [],
+    };
+    setRuntimeApi({
+      vaultStatus: vi.fn().mockResolvedValue(makeVaultStatus({ sessionToken: 5 })),
+      vaultListNotes: vi.fn().mockResolvedValue([samplePrivateNote]),
+      vaultGetDraft: vi.fn().mockResolvedValue(null),
+      vaultSaveDraft: vi.fn().mockResolvedValue(null),
+      vaultReadAttachmentPreview: vi.fn().mockResolvedValue({
+        id: "patt-1",
+        originalName: "private-shot.png",
+        mimeType: "image/png",
+        dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      }),
+      vaultAddAttachmentBytes,
+      vaultUpdateNote,
+      captureRegion,
+    });
+
+    render(<PrivateVaultPanel active initialView="list" />);
+    const cardText = await screen.findByText("私密卡片原正文");
+    const cardLi = cardText.closest("li") as HTMLElement;
+    expect(cardLi).toHaveAttribute("data-paper", "blue");
+
+    // 1) 新建区支持直接截图并走 vaultAddAttachmentBytes 加密存储
+    fireEvent.click(screen.getByRole("button", { name: "私密截图" }));
+    await waitFor(() => expect(captureRegion).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(vaultAddAttachmentBytes).toHaveBeenCalledWith(
+        null,
+        "private:compose",
+        expect.stringMatching(/^private-shot-\d+\.png$/),
+        "data:image/png;base64,iVBORw0KGgo=",
+      ),
+    );
+
+    // 2) 点击卡片正文直接原位展开编辑并保存
+    fireEvent.click(cardText);
+    const editArea = (await screen.findByLabelText("编辑私密便签正文")) as HTMLTextAreaElement;
+    expect(editArea.value).toBe("私密卡片原正文");
+    fireEvent.change(editArea, { target: { value: "修改后的私密正文" } });
+    fireEvent.keyDown(editArea, { key: "Enter" });
+    await waitFor(() =>
+      expect(vaultUpdateNote).toHaveBeenCalledWith(
+        "pn-1",
+        1,
+        "修改后的私密正文",
+        "blue",
+        "private:edit:pn-1",
+      ),
+    );
   });
 
   it("管理页验证口令后重新生成恢复密钥，且同样受 vault:locked 清屏保护", async () => {
