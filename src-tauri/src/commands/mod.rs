@@ -1063,6 +1063,7 @@ pub fn stage_in_place_restore(
     }
     // §3.4：恢复切换前立即锁定私密空间。
     if state.vault.lock() {
+        crate::window::close_vault_image_preview_window(&app);
         let _ = app.emit("vault:locked", ());
     }
     let report = Database::stage_in_place_restore(trimmed, state.db.data_dir())?;
@@ -1693,6 +1694,7 @@ pub fn vault_unlock(
 #[tauri::command]
 pub fn vault_lock(state: SharedState<'_>, app: AppHandle) -> Result<crate::vault::VaultStatus> {
     if state.vault.lock() {
+        crate::window::close_vault_image_preview_window(&app);
         let _ = app.emit("vault:locked", ());
     }
     state.vault.status(&state.db)
@@ -1740,6 +1742,7 @@ pub fn vault_reset_and_wipe(
         state
             .vault
             .reset_and_wipe(&state.db, &expected_vault_id, expected_vault_version)?;
+    crate::window::close_vault_image_preview_window(&app);
     let _ = app.emit("vault:locked", ());
     Ok(status)
 }
@@ -1856,10 +1859,65 @@ pub fn vault_add_attachment_bytes(
 pub fn vault_read_attachment_preview(
     state: SharedState<'_>,
     attachment_id: String,
+    prefer_original: Option<bool>,
 ) -> Result<crate::vault::PrivateAttachmentPreview> {
-    state
+    state.vault.read_attachment_preview_with_options(
+        &state.db,
+        &attachment_id,
+        prefer_original.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub fn vault_open_image_preview(
+    app: AppHandle,
+    state: SharedState<'_>,
+    attachment_id: String,
+) -> Result<String> {
+    let _ = state
         .vault
-        .read_attachment_preview(&state.db, &attachment_id)
+        .read_attachment_preview_with_options(&state.db, &attachment_id, false)?;
+    crate::window::open_vault_image_preview_window(&app, &attachment_id)
+}
+
+#[tauri::command]
+pub fn vault_save_attachment_annotation(
+    app: AppHandle,
+    state: SharedState<'_>,
+    attachment_id: String,
+    base_version: i64,
+    png_base64: String,
+    annotations_json: String,
+) -> Result<crate::vault::PrivateAttachmentInfo> {
+    let info = state.vault.save_attachment_annotation(
+        &state.db,
+        &attachment_id,
+        base_version,
+        &png_base64,
+        &annotations_json,
+    )?;
+    let _ = app.emit(
+        "vault:attachment-changed",
+        serde_json::json!({ "id": info.id, "version": info.version }),
+    );
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn vault_clear_attachment_annotation(
+    app: AppHandle,
+    state: SharedState<'_>,
+    attachment_id: String,
+    base_version: i64,
+) -> Result<crate::vault::PrivateAttachmentInfo> {
+    let info = state
+        .vault
+        .clear_attachment_annotation(&state.db, &attachment_id, base_version)?;
+    let _ = app.emit(
+        "vault:attachment-changed",
+        serde_json::json!({ "id": info.id, "version": info.version }),
+    );
+    Ok(info)
 }
 
 #[tauri::command]
@@ -1941,6 +1999,7 @@ pub fn updater_apply_and_restart(
     // 锁定清零私密会话（并发 vault:locked）、停止 OCR/记忆子进程并置位 shutdown。
     let locked = crate::window::shutdown_for_tray_quit(state_arc.as_ref());
     if locked {
+        crate::window::close_vault_image_preview_window(&app);
         let _ = app.emit("vault:locked", ());
     }
     // 释放单实例锁文件句柄，允许替换完成后的新进程正常取得实例锁。

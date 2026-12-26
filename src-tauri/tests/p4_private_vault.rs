@@ -627,3 +627,98 @@ fn v021_regenerate_recovery_key_replaces_only_recovery_slot_and_preserves_notes(
     vault.unlock(&db, pass, false).unwrap();
     assert!(vault.is_unlocked());
 }
+
+#[test]
+fn vault_attachment_encrypted_annotations_save_read_restore_and_cleanup() {
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let db_path = data_dir.join("stellajot.db");
+    let db = Database::open(&db_path, &data_dir).unwrap();
+    let vault = VaultService::new();
+
+    let pass = "AnnotVault#2026";
+    let _init = vault.init_vault(&db, pass, Some(3)).unwrap();
+    let note = vault
+        .create_note(&db, "含私密标注截图的记录", Some("blue"), None)
+        .unwrap();
+    let orig_png = sample_png_base64();
+    let att = vault
+        .add_attachment_bytes(&db, Some(&note.id), None, "secret-shot.png", &orig_png)
+        .unwrap();
+    assert_eq!(att.version, 1);
+    assert!(!att.has_annotation);
+
+    // 1) 保存加密标注成图与操作栈
+    let ann_json = r##"{"version":1,"ops":[{"kind":"redact","color":"#111827","x":2,"y":2,"w":8,"h":8}]}"##;
+    let saved = vault
+        .save_attachment_annotation(&db, &att.id, 1, &orig_png, ann_json)
+        .unwrap();
+    assert_eq!(saved.version, 2);
+    assert!(saved.has_annotation);
+
+    // 验证磁盘上 .ann.enc 文件存在且为加密格式（以 SJPV1 开头，不含 PNG 明文魔数）
+    let att_dir = data_dir.join("private_attachments");
+    let ann_files: Vec<_> = std::fs::read_dir(&att_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".ann.enc"))
+        .collect();
+    assert_eq!(ann_files.len(), 1);
+    let ann_bytes = std::fs::read(ann_files[0].path()).unwrap();
+    assert!(ann_bytes.starts_with(b"SJPV1"));
+    assert!(!ann_bytes.windows(8).any(|w| w == b"\x89PNG\r\n\x1a\n"));
+
+    // 2) 默认读取返回已标注成图与操作栈，prefer_original=true 返回原图
+    let preview = vault
+        .read_attachment_preview_with_options(&db, &att.id, false)
+        .unwrap();
+    assert_eq!(preview.version, 2);
+    assert!(preview.has_annotation);
+    let actual_ann: serde_json::Value =
+        serde_json::from_str(preview.annotations_json.as_deref().unwrap()).unwrap();
+    let expected_ann: serde_json::Value = serde_json::from_str(ann_json).unwrap();
+    assert_eq!(actual_ann, expected_ann);
+
+    let orig_preview = vault
+        .read_attachment_preview_with_options(&db, &att.id, true)
+        .unwrap();
+    assert_eq!(orig_preview.version, 2);
+    assert!(orig_preview.has_annotation);
+    assert!(orig_preview.data_url.starts_with("data:image/png;base64,"));
+
+    // 3) 版本冲突与锁定态必须拒绝
+    let conflict = vault
+        .save_attachment_annotation(&db, &att.id, 1, &orig_png, ann_json)
+        .unwrap_err();
+    assert_eq!(conflict.code, "VERSION_CONFLICT");
+
+    vault.lock();
+    let locked_err = vault
+        .save_attachment_annotation(&db, &att.id, 2, &orig_png, ann_json)
+        .unwrap_err();
+    assert_eq!(locked_err.code, "VAULT_LOCKED");
+
+    // 4) 重新解锁后还原原图，旧 .ann.enc 文件必须清理
+    vault.unlock(&db, pass, false).unwrap();
+    let cleared = vault.clear_attachment_annotation(&db, &att.id, 2).unwrap();
+    assert_eq!(cleared.version, 3);
+    assert!(!cleared.has_annotation);
+    let remaining_ann: usize = std::fs::read_dir(&att_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".ann.enc"))
+        .count();
+    assert_eq!(remaining_ann, 0);
+
+    // 5) 再次保存标注后删除附件，原图与标注密文文件必须一并清理
+    let saved2 = vault
+        .save_attachment_annotation(&db, &att.id, 3, &orig_png, ann_json)
+        .unwrap();
+    assert_eq!(saved2.version, 4);
+    vault.delete_attachment(&db, &att.id).unwrap();
+    let remaining_all: usize = std::fs::read_dir(&att_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .count();
+    assert_eq!(remaining_all, 0);
+}

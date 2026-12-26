@@ -249,13 +249,25 @@ function buildMockInitScript(scenario) {
       const privateNotes = [
         {
           id: "p-1",
-          body: "私密合成记录示例：家庭年度预算复盘要点，仅存于加密空间。",
+          body: "私密合成记录示例：家庭年度预算复盘要点\\n- [x] 核对年度固定支出\\n- [ ] 归档凭证截图（双击下方缩略图可放大标注）",
           color: "blue",
           version: 1,
           createdAt: NOW - 86400000,
           updatedAt: NOW - 3600000,
           deletedAt: null,
-          attachments: [],
+          attachments: [
+            {
+              id: "patt-demo-1",
+              noteId: "p-1",
+              draftOwnerKey: null,
+              originalName: "private-demo-receipt.png",
+              mimeType: "image/png",
+              sizeBytes: 4096,
+              createdAt: NOW - 3600000,
+              version: 2,
+              hasAnnotation: true,
+            },
+          ],
         },
         {
           id: "p-2",
@@ -832,6 +844,18 @@ function buildMockInitScript(scenario) {
               };
             case "vault_list_notes":
               return args.includeTrash ? privateTrash : privateNotes;
+            case "vault_read_attachment_preview":
+              return {
+                id: args.attachmentId || "patt-demo-1",
+                originalName: "private-demo-receipt.png",
+                mimeType: "image/svg+xml",
+                dataUrl: TINY_IMG,
+                version: 2,
+                hasAnnotation: true,
+                annotationsJson: JSON.stringify({ version: 1, ops: [] }),
+              };
+            case "vault_open_image_preview":
+              return "img-preview-vault";
             case "vault_get_draft":
               return null;
             default:
@@ -1287,6 +1311,19 @@ async function main() {
         }
         return "lock-banner-missing";
       })()`,
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "09e-image-vault-900.png",
+      900,
+      620,
+      {
+        hash: "image/vault:patt-demo-1",
+        waitSelector: ".img-viewer-window",
+        vaultUnlocked: true,
+      },
+      `(async () => { ${waitForCanvas} return document.querySelector(".img-viewer-canvas") ? "vault-canvas-ready" : "vault-canvas-missing"; })()`,
     );
 
     // 10 v0.2.2 独立便签窗：移除过时开关 + 历史只读提示 + 加长 OCR 校对框

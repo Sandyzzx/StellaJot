@@ -1952,6 +1952,7 @@ pub fn dock_collapse_to_edge(app: &AppHandle, edge: DockEdge) -> Result<()> {
     // P4 §5.2：收边立即锁定私密空间并清零会话密钥。
     if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
         if state.vault.lock() {
+            close_vault_image_preview_window(app);
             let _ = app.emit("vault:locked", ());
         }
     }
@@ -2358,6 +2359,7 @@ pub fn hide_main_dock(app: &AppHandle) -> Result<()> {
         // P4 §5.2：隐藏至托盘立即锁定私密空间并清零会话密钥。
         if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
             if state.vault.lock() {
+                close_vault_image_preview_window(app);
                 let _ = app.emit("vault:locked", ());
             }
         }
@@ -3452,6 +3454,70 @@ pub fn open_image_preview_window(app: &AppHandle, attachment_id: &str) -> Result
     Ok(label)
 }
 
+/// 打开独立加密原图预览/标注窗口（独立窗口标签 `img-preview-vault`，与普通预览窗完全隔离，锁定时立即销毁）。
+pub fn open_vault_image_preview_window(app: &AppHandle, attachment_id: &str) -> Result<String> {
+    let attachment_id = attachment_id.trim();
+    if attachment_id.is_empty()
+        || attachment_id.len() > 80
+        || !attachment_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(ApiError::validation("私密附件 ID 非法，无法打开加密原图预览窗口"));
+    }
+    let route_id = format!("vault:{attachment_id}");
+    let label = "img-preview-vault".to_string();
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.emit("image-preview:open", &route_id);
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return Ok(label);
+    }
+    let (monitors, primary) = monitor_descriptors(app);
+    let target = cursor_monitor_descriptor(app)
+        .or(primary)
+        .or_else(|| monitors.into_iter().next());
+    let (width, height, pos) = if let Some(monitor) = target {
+        let area = monitor.work_area;
+        let w = (area.width * 0.80).clamp(560.0, 1120.0).min(area.width.max(360.0));
+        let h = (area.height * 0.80).clamp(420.0, 800.0).min(area.height.max(300.0));
+        let x = area.x + ((area.width - w) / 2.0).max(0.0);
+        let y = area.y + ((area.height - h) / 2.0).max(0.0);
+        (w, h, Some((x, y)))
+    } else {
+        (920.0, 680.0, None)
+    };
+    let mut builder = WebviewWindowBuilder::new(
+        app,
+        &label,
+        WebviewUrl::App(format!("index.html#image/{route_id}").into()),
+    )
+    .title("查看加密原图 - 星便签")
+    .decorations(false)
+    .inner_size(width, height)
+    .min_inner_size(420.0, 320.0)
+    .resizable(true)
+    .always_on_top(true)
+    .skip_taskbar(true);
+    if let Some((x, y)) = pos {
+        builder = builder.position(x, y);
+    } else {
+        builder = builder.center();
+    }
+    builder
+        .build()
+        .map_err(|error| ApiError::internal(format!("创建加密原图预览窗口失败：{error}")))?;
+    Ok(label)
+}
+
+/// 私密空间锁定/超时/收边/重置时立即销毁加密原图预览窗口，防止明文停留桌面。
+pub fn close_vault_image_preview_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("img-preview-vault") {
+        let _ = window.destroy().or_else(|_| window.close());
+    }
+}
+
 /// 删除便签时同步关闭所有独立副本窗口（label = `note-win-<id>`）。
 pub fn close_note_windows(app: &AppHandle, note_id: &str) -> usize {
     let label = format!("note-win-{note_id}");
@@ -3745,6 +3811,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 // 退出前显式锁定私密会话、停止 OCR 子进程并置位 shutdown。
                 if let Some(state) = app.try_state::<Arc<AppState>>() {
                     if shutdown_for_tray_quit(state.inner().as_ref()) {
+                        close_vault_image_preview_window(app);
                         let _ = app.emit("vault:locked", ());
                     }
                 }

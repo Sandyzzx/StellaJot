@@ -4,6 +4,7 @@ import { PrivateVaultModal, PrivateVaultPanel } from "../components/PrivateVault
 import { resetRuntime, setEventSubscriber, setRuntimeApi } from "../ipc/client";
 import type { PrivateNote, VaultStatus } from "../ipc/types";
 import { defaultColorConfig } from "../lib/colors";
+import { ImageViewer } from "../windows/ImageViewer";
 import { QuickBar } from "../windows/QuickBar";
 import { makeDraft } from "./helpers";
 
@@ -389,5 +390,101 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
       expect(vaultResetAndWipe).toHaveBeenCalledWith("vault-007", 3);
     });
     expect(await screen.findByText("设置独立口令")).toBeInTheDocument();
+  });
+
+  it("私密卡片自动展示加密缩略图、支持双击打开独立加密标注窗、清单进度、复制正文与防误触工具栏顺序", async () => {
+    const vaultOpenImagePreview = vi.fn().mockResolvedValue("img-preview-vault");
+    const vaultReadAttachmentPreview = vi.fn().mockResolvedValue({
+      id: "patt-99",
+      originalName: "secret-receipt.png",
+      mimeType: "image/png",
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      version: 2,
+      hasAnnotation: true,
+      annotationsJson: '{"version":1,"ops":[]}',
+    });
+    const noteWithAttAndChecklist = {
+      id: "p-parity",
+      body: "私密核对清单\n- [x] 已核对第一项\n- [ ] 待核对第二项",
+      color: "blue",
+      version: 1,
+      createdAt: 1700000000000,
+      updatedAt: 1700000000000,
+      deletedAt: null,
+      attachments: [
+        {
+          id: "patt-99",
+          noteId: "p-parity",
+          draftOwnerKey: null,
+          originalName: "secret-receipt.png",
+          mimeType: "image/png",
+          sizeBytes: 2048,
+          createdAt: 1700000000000,
+          version: 2,
+          hasAnnotation: true,
+        },
+      ],
+    };
+    setRuntimeApi({
+      vaultStatus: vi.fn().mockResolvedValue(
+        makeVaultStatus({ initialized: true, unlocked: true, sessionToken: 9 }),
+      ),
+      vaultListNotes: vi.fn().mockResolvedValue([noteWithAttAndChecklist]),
+      vaultGetDraft: vi.fn().mockResolvedValue(null),
+      vaultReadAttachmentPreview,
+      vaultOpenImagePreview,
+    } as never);
+
+    render(<PrivateVaultPanel active initialView="list" />);
+
+    const thumbBtn = await screen.findByRole("button", {
+      name: "查看并标注加密图片 secret-receipt.png",
+    });
+    expect(screen.getByText("已标注")).toBeInTheDocument();
+    expect(screen.getByText("已完成 1/2")).toBeInTheDocument();
+
+    fireEvent.doubleClick(thumbBtn);
+    await waitFor(() => expect(vaultOpenImagePreview).toHaveBeenCalledWith("patt-99"));
+
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    expect(await screen.findByRole("menuitem", { name: "复制正文" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+    const toolbar = await screen.findByRole("toolbar", { name: "编辑私密工具" });
+    const buttons = Array.from(toolbar.querySelectorAll("button"));
+    expect(buttons[0]).toHaveAttribute("aria-label", "删除便签");
+    expect(buttons[buttons.length - 1]).toHaveAttribute("aria-label", "保存");
+  });
+
+  it("ImageViewer 支持 vault: 加密图片读取与标注，且收到 vault:locked 立即清空明文", async () => {
+    let lockedHandler: (() => void) | null = null;
+    setEventSubscriber(async (event, handler) => {
+      if (event === "vault:locked") lockedHandler = handler as () => void;
+      return () => undefined;
+    });
+    const vaultReadAttachmentPreview = vi.fn().mockResolvedValue({
+      id: "patt-lock",
+      originalName: "vault-secret.png",
+      mimeType: "image/png",
+      dataUrl:
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
+      version: 1,
+      hasAnnotation: false,
+      annotationsJson: null,
+    });
+    setRuntimeApi({ vaultReadAttachmentPreview } as never);
+
+    render(<ImageViewer attachmentId="vault:patt-lock" />);
+    expect(await screen.findByText("vault-secret.png")).toBeInTheDocument();
+    expect(screen.getByText("加密原图")).toBeInTheDocument();
+    expect(vaultReadAttachmentPreview).toHaveBeenCalledWith("patt-lock");
+
+    expect(lockedHandler).not.toBeNull();
+    act(() => {
+      lockedHandler!();
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("vault-secret.png")).toBeNull();
+    });
   });
 });

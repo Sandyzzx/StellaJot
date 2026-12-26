@@ -638,6 +638,7 @@ export type DomainEventName =
   | "note:handoff"
   | "note:handoff-ack"
   | "vault:locked"
+  | "vault:attachment-changed"
   | "external:db-changed"
   | "updater:status";
 
@@ -935,6 +936,8 @@ export interface PrivateAttachmentInfo {
   mimeType: string;
   sizeBytes: number;
   createdAt: number;
+  version?: number;
+  hasAnnotation?: boolean;
 }
 
 export interface PrivateNote {
@@ -963,6 +966,14 @@ export interface PrivateAttachmentPreview {
   originalName: string;
   mimeType: string;
   dataUrl: string;
+  version?: number;
+  hasAnnotation?: boolean;
+  annotationsJson?: string | null;
+}
+
+export interface VaultAttachmentChangedPayload {
+  id: string;
+  version: number;
 }
 
 /** 前端统一生成 operationId。Tauri WebView 与浏览器均支持 crypto.randomUUID。 */

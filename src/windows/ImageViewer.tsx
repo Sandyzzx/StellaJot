@@ -83,8 +83,48 @@ function toolOptionKind(tool: AnnotationTool): "none" | "stroke" | "text" | "mos
   return "stroke";
 }
 
+const VAULT_PREFIX = "vault:";
+
+function isVaultAttachmentId(id: string): boolean {
+  return id.startsWith(VAULT_PREFIX);
+}
+
+function stripVaultPrefix(id: string): string {
+  return isVaultAttachmentId(id) ? id.slice(VAULT_PREFIX.length) : id;
+}
+
+async function fetchAttachmentPreview(
+  id: string,
+  preferOriginal?: boolean,
+): Promise<AttachmentPreview> {
+  if (isVaultAttachmentId(id)) {
+    const realId = stripVaultPrefix(id);
+    const res =
+      preferOriginal === undefined
+        ? await api.vaultReadAttachmentPreview(realId)
+        : await api.vaultReadAttachmentPreview(realId, preferOriginal);
+    return {
+      mimeType: res.mimeType,
+      dataUrl: res.dataUrl,
+      relPath: res.originalName,
+      version: res.version ?? 1,
+      hasAnnotation: Boolean(res.hasAnnotation),
+      annotationsJson: res.annotationsJson ?? null,
+      ocrExternalBlocked: false,
+      hasOcrText: false,
+      noteId: null,
+      ocrInsertedInNote: false,
+    };
+  }
+  return preferOriginal === undefined
+    ? api.readAttachmentPreview(id)
+    : api.readAttachmentPreview(id, preferOriginal);
+}
+
 export function ImageViewer({ attachmentId }: ImageViewerProps) {
   const [currentId, setCurrentId] = useState(attachmentId);
+  const isVault = isVaultAttachmentId(currentId);
+  const realAttachmentId = stripVaultPrefix(currentId);
   const [originalKeyTick, setOriginalKeyTick] = useState(0);
   const [preview, setPreview] = useState<AttachmentPreview | null>(null);
   const [originalPreview, setOriginalPreview] = useState<AttachmentPreview | null>(null);
@@ -230,6 +270,8 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       .onImagePreviewOpen((nextId) => {
         if (!alive || typeof nextId !== "string" || !nextId.trim()) return;
         const trimmed = nextId.trim();
+        // 严格隔离：私密预览窗只接受 vault: 附件，普通预览窗只接受普通附件。
+        if (isVaultAttachmentId(trimmed) !== isVault) return;
         if (trimmed === currentId) return;
         if (dirtyRef.current) {
           setPendingAction({ kind: "switch", nextId: trimmed });
@@ -246,7 +288,51 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       alive = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [currentId, resetForAttachment]);
+  }, [currentId, isVault, resetForAttachment]);
+
+  // 私密加密预览窗：监听 vault:locked，一旦锁定立即清空全部明文图像、画布像素与操作栈并关闭窗口。
+  useEffect(() => {
+    if (!isVault) return;
+    let alive = true;
+    const unlisteners: Array<() => void> = [];
+    void events
+      .onVaultLocked(() => {
+        if (!alive) return;
+        sessionTokenRef.current += 1;
+        loadedSnapshotRef.current = null;
+        setPreview(null);
+        setOriginalPreview(null);
+        setOriginalReady(false);
+        setOps([]);
+        setRedoStack([]);
+        setDraftOp(null);
+        setTextDraft(null);
+        setPendingAction(null);
+        setRestoreConfirmOpen(false);
+        setNotice(null);
+        baseImageRef.current = null;
+        compositeImageRef.current = null;
+        const canvas = canvasRef.current;
+        if (canvas) {
+          const ctx = canvas.getContext("2d");
+          ctx?.clearRect(0, 0, canvas.width, canvas.height);
+        }
+        try {
+          void getCurrentWindow().destroy();
+        } catch {
+          window.close();
+        }
+      })
+      .then((fn) => {
+        if (alive) unlisteners.push(fn);
+        else fn();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, [isVault]);
 
   // 首帧先展示已保存成图；仅在无标注、或严格解析成功且原图加载完成后，才切换到可编辑双层画布。
   useEffect(() => {
@@ -273,7 +359,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     void (async () => {
       let savedPreview: AttachmentPreview | null = null;
       try {
-        const saved = await api.readAttachmentPreview(currentId);
+        const saved = await fetchAttachmentPreview(currentId);
         if (!alive || token !== sessionTokenRef.current) return;
         savedPreview = saved;
         loadedSnapshotRef.current = snapshotFromPreview(saved);
@@ -287,7 +373,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
             setLoading(false);
             return;
           }
-          const orig = await api.readAttachmentPreview(currentId, true);
+          const orig = await fetchAttachmentPreview(currentId, true);
           if (!alive || token !== sessionTokenRef.current) return;
           setOriginalPreview(orig);
           setOps(strict.ops);
@@ -320,6 +406,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
   // 后台 OCR 完成或外部仅更新非标注字段（ocr_raw/ocr_edited/ocr_external_blocked 等）时，
   // 静默同步最新版本号与元数据，避免保存标注时因后台 OCR 推进版本号而误报 VERSION_CONFLICT。
   useEffect(() => {
+    if (isVault) return;
     let alive = true;
     const token = sessionTokenRef.current;
     const unlisteners: Array<() => void> = [];
@@ -364,7 +451,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       alive = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [currentId]);
+  }, [currentId, isVault]);
 
   useEffect(() => {
     if (!textDraft) return undefined;
@@ -786,21 +873,42 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     setError(null);
     try {
       const pngDataUrl = exportFlattenedPng(baseImage, effectiveOps, natural.width, natural.height);
-      let updated;
-      try {
-        updated = await api.saveAttachmentAnnotation(
+      const persistAnnotation = async (ver: number) => {
+        if (isVault) {
+          const res = await api.vaultSaveAttachmentAnnotation(
+            realAttachmentId,
+            ver,
+            pngDataUrl,
+            serialized,
+          );
+          return {
+            version: res.version ?? ver + 1,
+            ocrExternalBlocked: false,
+            noteId: null as string | null,
+          };
+        }
+        const res = await api.saveAttachmentAnnotation(
           newOperationId(),
           currentId,
-          baseVersion,
+          ver,
           pngDataUrl,
           serialized,
           hasRedaction,
         );
+        return {
+          version: res.version,
+          ocrExternalBlocked: Boolean(res.ocrExternalBlocked),
+          noteId: res.noteId ?? null,
+        };
+      };
+      let updated;
+      try {
+        updated = await persistAnnotation(baseVersion);
       } catch (saveErr) {
         if (!isIpcCode(saveErr, "VERSION_CONFLICT")) throw saveErr;
         // 常见场景：后台 OCR 刚写完或草稿/OCR 修订推进了附件版本号，但标注内容本身并未被其他窗口改动。
         // 拉取最新预览核验标注快照一致后自动用最新版本重试一次；若标注本身确已变更则保留冲突报错。
-        const latest = await api.readAttachmentPreview(currentId).catch(() => null);
+        const latest = await fetchAttachmentPreview(currentId).catch(() => null);
         if (token !== sessionTokenRef.current) return false;
         const baseline = loadedSnapshotRef.current;
         if (
@@ -815,17 +923,10 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         hadBlockedBefore = Boolean(latest.ocrExternalBlocked);
         insertedInNote = Boolean(latest.ocrInsertedInNote);
         hostNoteId = latest.noteId ?? hostNoteId;
-        updated = await api.saveAttachmentAnnotation(
-          newOperationId(),
-          currentId,
-          latest.version,
-          pngDataUrl,
-          serialized,
-          hasRedaction,
-        );
+        updated = await persistAnnotation(latest.version);
       }
       if (token !== sessionTokenRef.current) return false;
-      const refreshed = await api.readAttachmentPreview(currentId).catch(() => null);
+      const refreshed = await fetchAttachmentPreview(currentId).catch(() => null);
       if (token !== sessionTokenRef.current) return false;
       loadedSnapshotRef.current = {
         hasAnnotation: true,
@@ -865,16 +966,19 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
           : prev,
       );
       setSavedJson(serialized);
-      const firstRedaction = hasRedaction && !hadBlockedBefore;
+      const firstRedaction = !isVault && hasRedaction && !hadBlockedBefore;
       const showCheckNote = Boolean(
-        hasRedaction &&
+        !isVault &&
+          hasRedaction &&
           (refreshed?.ocrInsertedInNote ?? insertedInNote) &&
           (refreshed?.noteId ?? updated.noteId ?? hostNoteId),
       );
       setNotice({
-        text: firstRedaction
-          ? "本机保留原图和识别文字。此附件的识别内容不再提供给外部助手"
-          : "标注已保存，原图已安全保留",
+        text: isVault
+          ? "加密标注已保存，加密原图已安全保留"
+          : firstRedaction
+            ? "本机保留原图和识别文字。此附件的识别内容不再提供给外部助手"
+            : "标注已保存，原图已安全保留",
         showCheckNote,
       });
       return true;
@@ -892,9 +996,11 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     currentId,
     editableReady,
     effectiveOpsWithText,
+    isVault,
     natural,
     originalPreview,
     preview,
+    realAttachmentId,
     textDraft,
   ]);
 
@@ -904,12 +1010,20 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
     setBusy(true);
     setError(null);
     try {
+      const clearAnnotation = async (ver: number) => {
+        if (isVault) {
+          const res = await api.vaultClearAttachmentAnnotation(realAttachmentId, ver);
+          return { version: res.version ?? ver + 1, ocrExternalBlocked: false };
+        }
+        const res = await api.clearAttachmentAnnotation(newOperationId(), currentId, ver);
+        return { version: res.version, ocrExternalBlocked: Boolean(res.ocrExternalBlocked) };
+      };
       let updated;
       try {
-        updated = await api.clearAttachmentAnnotation(newOperationId(), currentId, baseVersion);
+        updated = await clearAnnotation(baseVersion);
       } catch (clearErr) {
         if (!isIpcCode(clearErr, "VERSION_CONFLICT")) throw clearErr;
-        const latest = await api.readAttachmentPreview(currentId).catch(() => null);
+        const latest = await fetchAttachmentPreview(currentId).catch(() => null);
         if (token !== sessionTokenRef.current) return;
         const baseline = loadedSnapshotRef.current;
         if (
@@ -921,14 +1035,10 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         ) {
           throw clearErr;
         }
-        updated = await api.clearAttachmentAnnotation(
-          newOperationId(),
-          currentId,
-          latest.version,
-        );
+        updated = await clearAnnotation(latest.version);
       }
       if (token !== sessionTokenRef.current) return;
-      const refreshed = await api.readAttachmentPreview(currentId);
+      const refreshed = await fetchAttachmentPreview(currentId);
       if (token !== sessionTokenRef.current) return;
       loadedSnapshotRef.current = snapshotFromPreview(refreshed);
       setPreview(refreshed);
@@ -947,9 +1057,11 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       setRestoreConfirmOpen(false);
       setOriginalKeyTick((tick) => tick + 1);
       setNotice({
-        text: updated.ocrExternalBlocked
-          ? "已还原为原图（OCR 外发限制仍独立保留）"
-          : "已还原为原图",
+        text: isVault
+          ? "已还原为加密原图"
+          : updated.ocrExternalBlocked
+            ? "已还原为原图（OCR 外发限制仍独立保留）"
+            : "已还原为原图",
       });
     } catch (err) {
       if (token !== sessionTokenRef.current) return;
@@ -959,7 +1071,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         setBusy(false);
       }
     }
-  }, [currentId, originalPreview?.version, preview?.version]);
+  }, [currentId, isVault, originalPreview?.version, preview?.version, realAttachmentId]);
 
   const resolvePendingAction = useCallback(
     async (choice: "save" | "discard" | "cancel") => {
@@ -1016,6 +1128,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       <header className="img-viewer-bar" data-tauri-drag-region>
         <div className="img-viewer-title" data-tauri-drag-region>
           <strong>{fileLabel}</strong>
+          {isVault ? <span className="img-viewer-badge">加密原图</span> : null}
           {natural ? (
             <span className="img-viewer-dim">
               {natural.width} × {natural.height}

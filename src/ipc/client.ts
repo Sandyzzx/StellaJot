@@ -65,6 +65,7 @@ import type {
   RestoreReport,
   RestoredWindow,
   SaveDraftInput,
+  VaultAttachmentChangedPayload,
   VaultInitResult,
   VaultStatus,
   SearchQuery,
@@ -664,8 +665,30 @@ const tauriApi = {
       fileName,
       base64Data,
     }),
-  vaultReadAttachmentPreview: (attachmentId: string) =>
-    call<PrivateAttachmentPreview>("vault_read_attachment_preview", { attachmentId }),
+  vaultReadAttachmentPreview: (attachmentId: string, preferOriginal?: boolean) =>
+    call<PrivateAttachmentPreview>("vault_read_attachment_preview", {
+      attachmentId,
+      ...(preferOriginal !== undefined ? { preferOriginal } : {}),
+    }),
+  vaultOpenImagePreview: (attachmentId: string) =>
+    call<string>("vault_open_image_preview", { attachmentId }),
+  vaultSaveAttachmentAnnotation: (
+    attachmentId: string,
+    baseVersion: number,
+    pngBase64: string,
+    annotationsJson: string,
+  ) =>
+    call<PrivateAttachmentInfo>("vault_save_attachment_annotation", {
+      attachmentId,
+      baseVersion,
+      pngBase64,
+      annotationsJson,
+    }),
+  vaultClearAttachmentAnnotation: (attachmentId: string, baseVersion: number) =>
+    call<PrivateAttachmentInfo>("vault_clear_attachment_annotation", {
+      attachmentId,
+      baseVersion,
+    }),
   vaultDeleteAttachment: (attachmentId: string) =>
     call<boolean>("vault_delete_attachment", { attachmentId }),
 
@@ -813,6 +836,8 @@ export const events = {
     activeSubscriber<NoteHandoffAckPayload>("note:handoff-ack", handler),
   onVaultLocked: (handler: EventHandler<unknown>) =>
     activeSubscriber<unknown>("vault:locked", handler),
+  onVaultAttachmentChanged: (handler: EventHandler<VaultAttachmentChangedPayload>) =>
+    activeSubscriber<VaultAttachmentChangedPayload>("vault:attachment-changed", handler),
   onExternalDbChanged: (handler: EventHandler<ExternalContentRevision>) =>
     activeSubscriber<ExternalContentRevision>("external:db-changed", handler),
   onUpdaterStatus: (handler: EventHandler<UpdaterStatus>) =>

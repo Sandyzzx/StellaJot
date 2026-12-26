@@ -748,6 +748,7 @@ pub fn run() {
                                 let _ = window::ensure_windows_visible(&idle_handle);
                                 if let Some(state) = idle_handle.try_state::<Arc<AppState>>() {
                                     if state.vault.check_idle_timeout() {
+                                        window::close_vault_image_preview_window(&idle_handle);
                                         let _ = idle_handle.emit("vault:locked", ());
                                     }
                                 }
@@ -966,6 +967,9 @@ pub fn run() {
             commands::vault_delete_draft,
             commands::vault_add_attachment_bytes,
             commands::vault_read_attachment_preview,
+            commands::vault_open_image_preview,
+            commands::vault_save_attachment_annotation,
+            commands::vault_clear_attachment_annotation,
             commands::vault_delete_attachment,
             // v0.2.2：GitHub Releases 便携版自动更新（检查/下载/取消/重启替换）
             commands::updater_get_status,

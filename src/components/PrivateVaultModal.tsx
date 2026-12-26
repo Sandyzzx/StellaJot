@@ -6,6 +6,7 @@ import {
   useState,
   type ChangeEvent,
   type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   type MutableRefObject,
 } from "react";
@@ -23,11 +24,12 @@ import {
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
 } from "../lib/editorKeys";
-import { errorText } from "../lib/errors";
+import { errorText, extractImageFiles } from "../lib/errors";
 import { formatDateTime, formatStamp } from "../lib/format";
 import { DEFAULT_COLORS, resolveColorDef, type ColorDef, type ColorDisplayMode } from "../lib/colors";
 import {
   autoConvertChecklistShorthand,
+  checklistStats,
   insertSmartNewline,
   parseChecklistLine,
   toggleChecklistLine,
@@ -166,6 +168,8 @@ export function PrivateVaultPanel({
   const [submitting, setSubmitting] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
   const [busyScreenshot, setBusyScreenshot] = useState(false);
+  const [dropTarget, setDropTarget] = useState<"compose" | "edit" | null>(null);
+  const loadingPreviewIdsRef = useRef<Set<string>>(new Set());
 
   // 更换口令
   const [changeCurrent, setChangeCurrent] = useState("");
@@ -257,6 +261,8 @@ export function PrivateVaultPanel({
     setEditAttachments([]);
     setEditDirty(false);
     setPreviews({});
+    loadingPreviewIdsRef.current.clear();
+    setDropTarget(null);
     setDraftDirty(false);
     setPassphrase("");
     setConfirmPass("");
@@ -407,6 +413,39 @@ export function PrivateVaultPanel({
     };
   }, [active, clearUnlockedMemoryState, onLockStateChange]);
 
+  // 监听独立加密图片预览窗保存/还原标注事件，实时刷新主面板内缩略图与标注状态
+  useEffect(() => {
+    if (!active || !status?.unlocked) return;
+    let alive = true;
+    const unlisteners: Array<() => void> = [];
+    void events
+      .onVaultAttachmentChanged((payload) => {
+        if (!alive || !payload?.id || sessionTokenRef.current <= 0) return;
+        const token = sessionTokenRef.current;
+        const gen = requestGenRef.current;
+        loadingPreviewIdsRef.current.delete(payload.id);
+        void api
+          .vaultReadAttachmentPreview(payload.id)
+          .then((preview) => {
+            if (!alive || !mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
+              return;
+            }
+            setPreviews((prev) => ({ ...prev, [payload.id]: preview }));
+          })
+          .catch(() => undefined);
+        void loadNotes(searchQuery, token, gen);
+      })
+      .then((fn) => {
+        if (alive) unlisteners.push(fn);
+        else fn();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, [active, status?.unlocked, searchQuery, loadNotes]);
+
   useEffect(() => {
     if (!active) {
       clearUnlockedMemoryState();
@@ -464,7 +503,7 @@ export function PrivateVaultPanel({
     }
   }, [resetStep]);
 
-  // Esc 优先退出重置确认弹窗 / 更多菜单
+  // Esc 优先退出重置确认弹窗 / 更多菜单；点击外部自动关闭更多菜单
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -477,8 +516,18 @@ export function PrivateVaultPanel({
         setMoreMenuId(null);
       }
     };
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (moreMenuId && !target?.closest(".a3-card-more")) {
+        setMoreMenuId(null);
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown);
+    };
   }, [active, resetStep, moreMenuId]);
 
   // 加密草稿防抖落盘（新建 private:compose 与卡片原位编辑 private:edit:<id> 各自独立加密保存）
@@ -538,10 +587,11 @@ export function PrivateVaultPanel({
     [status?.unlocked],
   );
 
-  const loadAttachmentPreview = useCallback(async (attId: string) => {
+  const loadAttachmentPreview = useCallback(async (attId: string, silent = false) => {
     const token = sessionTokenRef.current;
     const gen = requestGenRef.current;
-    if (token <= 0) return;
+    if (token <= 0 || loadingPreviewIdsRef.current.has(attId)) return;
+    loadingPreviewIdsRef.current.add(attId);
     try {
       const preview = await api.vaultReadAttachmentPreview(attId);
       if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
@@ -552,9 +602,52 @@ export function PrivateVaultPanel({
       if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
         return;
       }
-      setError(`读取加密图片失败：${errorText(err)}`);
+      if (!silent) {
+        setError(`读取加密图片失败：${errorText(err)}`);
+      }
+    } finally {
+      loadingPreviewIdsRef.current.delete(attId);
     }
   }, []);
+
+  const openVaultImageViewer = useCallback(async (attId: string) => {
+    if (sessionTokenRef.current <= 0) return;
+    setError(null);
+    try {
+      await api.vaultOpenImagePreview(attId);
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(`打开加密原图失败：${errorText(err)}`);
+      }
+    }
+  }, []);
+
+  // 已解锁后自动解密加载可见卡片、新建区、编辑区中的图片缩略图（与普通便签一致，锁定时立即清零）
+  useEffect(() => {
+    if (!active || !status?.unlocked || sessionTokenRef.current <= 0 || innerView !== "main") {
+      return;
+    }
+    const ids = new Set<string>();
+    for (const n of notes) {
+      for (const att of n.attachments) ids.add(att.id);
+    }
+    for (const att of composeAttachments) ids.add(att.id);
+    for (const att of editAttachments) ids.add(att.id);
+    for (const id of ids) {
+      if (!previews[id] && !loadingPreviewIdsRef.current.has(id)) {
+        void loadAttachmentPreview(id, true);
+      }
+    }
+  }, [
+    active,
+    status?.unlocked,
+    innerView,
+    notes,
+    composeAttachments,
+    editAttachments,
+    previews,
+    loadAttachmentPreview,
+  ]);
 
   const handleInitVault = async () => {
     setError(null);
@@ -704,34 +797,45 @@ export function PrivateVaultPanel({
   };
 
   const handlePasteInCompose = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = event.clipboardData?.items;
-    if (!items) return;
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (item && item.type.startsWith("image/")) {
-        const file = item.getAsFile();
-        if (file) {
-          event.preventDefault();
-          void handleAttachFile(file, "compose");
-          return;
-        }
-      }
+    const files = extractImageFiles(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    for (const file of files) {
+      void handleAttachFile(file, "compose");
     }
   };
 
   const handlePasteInEdit = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = event.clipboardData?.items;
-    if (!items) return;
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (item && item.type.startsWith("image/")) {
-        const file = item.getAsFile();
-        if (file) {
-          event.preventDefault();
-          void handleAttachFile(file, "edit");
-          return;
-        }
-      }
+    const files = extractImageFiles(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    for (const file of files) {
+      void handleAttachFile(file, "edit");
+    }
+  };
+
+  const handleImageDragOver = (
+    event: DragEvent<HTMLElement>,
+    target: "compose" | "edit",
+  ) => {
+    if (extractImageFiles(event.dataTransfer).length === 0 && !event.dataTransfer?.types.includes("Files")) {
+      return;
+    }
+    event.preventDefault();
+    if (dropTarget !== target) setDropTarget(target);
+  };
+
+  const handleImageDrop = (
+    event: DragEvent<HTMLElement>,
+    target: "compose" | "edit",
+  ) => {
+    setDropTarget(null);
+    const files = extractImageFiles(event.dataTransfer);
+    if (files.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    for (const file of files) {
+      void handleAttachFile(file, target);
     }
   };
 
@@ -1246,7 +1350,14 @@ export function PrivateVaultPanel({
                   style={{ "--note-tint": tintHex } as React.CSSProperties}
                 >
                   {isEditing ? (
-                    <div className="inline-editor vault-inline-editor">
+                    <div
+                      className={`inline-editor vault-inline-editor ${
+                        dropTarget === "edit" ? "is-drop-target" : ""
+                      }`}
+                      onDragOver={(event) => handleImageDragOver(event, "edit")}
+                      onDragLeave={() => setDropTarget((cur) => (cur === "edit" ? null : cur))}
+                      onDrop={(event) => handleImageDrop(event, "edit")}
+                    >
                       <textarea
                         ref={editInputRef}
                         className="inline-editor-body"
@@ -1277,25 +1388,62 @@ export function PrivateVaultPanel({
                         }}
                       />
                       {editAttachments.length > 0 ? (
-                        <ul className="vault-att-list" aria-label="编辑中加密附件">
-                          {editAttachments.map((att) => (
-                            <li key={att.id}>
-                              <span>{att.originalName}</span>
-                              <button
-                                type="button"
-                                className="link-btn"
-                                onClick={async () => {
-                                  await api.vaultDeleteAttachment(att.id);
-                                  setEditAttachments((prev) => prev.filter((a) => a.id !== att.id));
-                                }}
-                              >
-                                移除
-                              </button>
-                            </li>
-                          ))}
+                        <ul className="vault-draft-atts" aria-label="编辑中加密附件">
+                          {editAttachments.map((att) => {
+                            const prev = previews[att.id];
+                            return (
+                              <li key={att.id} className="vault-draft-att-item">
+                                {prev ? (
+                                  <img
+                                    src={prev.dataUrl}
+                                    alt={att.originalName}
+                                    title="双击放大查看与标注"
+                                    className="vault-draft-att-thumb"
+                                    onDoubleClick={() => void openVaultImageViewer(att.id)}
+                                  />
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="btn tiny"
+                                    onClick={() => void loadAttachmentPreview(att.id)}
+                                  >
+                                    {att.originalName}
+                                  </button>
+                                )}
+                                {att.hasAnnotation || prev?.hasAnnotation ? (
+                                  <span className="vault-att-annotated-badge">已标注</span>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  className="vault-draft-att-remove"
+                                  aria-label={`移除 ${att.originalName}`}
+                                  title="移除加密图片"
+                                  onClick={async () => {
+                                    await api.vaultDeleteAttachment(att.id);
+                                    setEditAttachments((prevList) =>
+                                      prevList.filter((a) => a.id !== att.id),
+                                    );
+                                  }}
+                                >
+                                  ×
+                                </button>
+                              </li>
+                            );
+                          })}
                         </ul>
                       ) : null}
                       <div className="inline-editor-tools" role="toolbar" aria-label="编辑私密工具">
+                        <button
+                          type="button"
+                          className="tool danger delete-btn"
+                          aria-label="删除便签"
+                          title="删除到私密回收站"
+                          disabled={submitting}
+                          onClick={() => void handleDeleteEditingNote()}
+                        >
+                          <Icon name="bin" />
+                        </button>
+                        <span className="inline-tools-sep" aria-hidden="true" />
                         <ColorPicker
                           color={editColor}
                           colors={colors}
@@ -1373,16 +1521,6 @@ export function PrivateVaultPanel({
                         <span className="tools-spacer" aria-hidden="true" />
                         <button
                           type="button"
-                          className="tool danger delete-btn"
-                          aria-label="删除便签"
-                          title="删除到私密回收站"
-                          disabled={submitting}
-                          onClick={() => void handleDeleteEditingNote()}
-                        >
-                          <Icon name="bin" />
-                        </button>
-                        <button
-                          type="button"
                           className="tool primary save-btn"
                           aria-label="保存"
                           title="Enter 保存，Shift+Enter 换行，Esc 收起保留草稿"
@@ -1417,7 +1555,8 @@ export function PrivateVaultPanel({
                       <LongNoteBody
                         text={note.body || "（加密图片）"}
                         showOpenWindow={false}
-                        allowUrls={false}
+                        allowUrls
+                        onOpenUrl={(url) => void api.openExternalUrl(url).catch(() => undefined)}
                         interactiveChecklist
                         onToggleChecklistLine={(lineIndex) => {
                           const { changed, nextText } = toggleChecklistLine(note.body, lineIndex);
@@ -1445,14 +1584,36 @@ export function PrivateVaultPanel({
                         <div className="vault-note-atts">
                           {note.attachments.map((att) => {
                             const prev = previews[att.id];
+                            const hasAnn = Boolean(att.hasAnnotation || prev?.hasAnnotation);
                             return (
                               <div key={att.id} className="vault-att-chip">
                                 {prev ? (
-                                  <img
-                                    src={prev.dataUrl}
-                                    alt={att.originalName}
-                                    className="vault-att-thumb"
-                                  />
+                                  <button
+                                    type="button"
+                                    className="vault-att-thumb-btn"
+                                    aria-label={`查看并标注加密图片 ${att.originalName}`}
+                                    title="双击放大查看与标注"
+                                    onDoubleClick={(event) => {
+                                      event.stopPropagation();
+                                      void openVaultImageViewer(att.id);
+                                    }}
+                                    onKeyDown={(event) => {
+                                      if (event.key === "Enter") {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        void openVaultImageViewer(att.id);
+                                      }
+                                    }}
+                                  >
+                                    <img
+                                      src={prev.dataUrl}
+                                      alt={att.originalName}
+                                      className="vault-att-thumb"
+                                    />
+                                    {hasAnn ? (
+                                      <span className="vault-att-annotated-badge">已标注</span>
+                                    ) : null}
+                                  </button>
                                 ) : (
                                   <button
                                     type="button"
@@ -1487,6 +1648,19 @@ export function PrivateVaultPanel({
                         <span title={formatDateTime(note.updatedAt)}>
                           {formatStamp(note.updatedAt, { context: "list" })}
                         </span>
+                        {(() => {
+                          const prog = checklistStats(note.body);
+                          if (prog.total === 0) return null;
+                          const doneAll = prog.done === prog.total;
+                          return (
+                            <span
+                              className={`checklist-progress-tag ${doneAll ? "is-all-done" : ""}`}
+                              aria-label={`清单已完成 ${prog.done}/${prog.total}`}
+                            >
+                              已完成 {prog.done}/{prog.total}
+                            </span>
+                          );
+                        })()}
                       </div>
                     </div>
                     <div className="a3-card-more">
@@ -1509,6 +1683,18 @@ export function PrivateVaultPanel({
                             onClick={() => void handleStartEditNote(note)}
                           >
                             编辑
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuId(null);
+                              void copyText(note.body).then((ok) =>
+                                setNotice(ok ? "已复制到剪贴板，请注意隐私安全" : "请手动复制正文"),
+                              );
+                            }}
+                          >
+                            复制正文
                           </button>
                           <button
                             type="button"
@@ -1544,7 +1730,7 @@ export function PrivateVaultPanel({
             <strong>私密回收站 · {trashNotes.length} 条</strong>
             <button
               type="button"
-              className="btn tiny danger"
+              className="btn tiny trash-delete-ghost"
               disabled={trashNotes.length === 0 || busy}
               onClick={async () => {
                 await api.vaultPurgeTrash();
@@ -1559,10 +1745,14 @@ export function PrivateVaultPanel({
             <p className="empty-hint vault-empty">私密回收站是空的。</p>
           ) : (
             <ul className="notes-list vault-card-list">
-              {trashNotes.map((note) => (
+              {trashNotes.map((note) => {
+                const tintHex = resolveColorDef(note.color || "none", colors)?.hex ?? "transparent";
+                return (
                 <li
                   key={note.id}
-                  className={`a3-card vault-a3-card color-${note.color || "none"}`}
+                  className={`a3-card vault-a3-card paper-${note.color || "none"}`}
+                  data-paper={note.color || "none"}
+                  style={{ "--note-tint": tintHex } as React.CSSProperties}
                 >
                   <LongNoteBody
                     text={note.body || "（加密图片）"}
@@ -1574,7 +1764,7 @@ export function PrivateVaultPanel({
                     </span>
                     <button
                       type="button"
-                      className="btn tiny"
+                      className="btn tiny trash-restore-btn"
                       onClick={async () => {
                         await api.vaultRestoreNote(note.id);
                         await loadTrash(sessionTokenRef.current, requestGenRef.current);
@@ -1585,7 +1775,8 @@ export function PrivateVaultPanel({
                     </button>
                   </div>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
         </div>
@@ -1711,7 +1902,12 @@ export function PrivateVaultPanel({
           className="compose-slot bento-compose-bottom vault-compose-bottom"
           aria-label="私密便签输入区"
         >
-          <div className="vault-composer-card">
+          <div
+            className={`vault-composer-card ${dropTarget === "compose" ? "is-drop-target" : ""}`}
+            onDragOver={(event) => handleImageDragOver(event, "compose")}
+            onDragLeave={() => setDropTarget((cur) => (cur === "compose" ? null : cur))}
+            onDrop={(event) => handleImageDrop(event, "compose")}
+          >
             {hasOrdinaryDraft ? (
               <p className="vault-ordinary-hint">普通草稿仍保留，私密便签单独保存</p>
             ) : null}
@@ -1743,22 +1939,48 @@ export function PrivateVaultPanel({
               }}
             />
             {composeAttachments.length > 0 ? (
-              <ul className="vault-att-list" aria-label="私密草稿加密附件">
-                {composeAttachments.map((att) => (
-                  <li key={att.id}>
-                    <span>{att.originalName}</span>
-                    <button
-                      type="button"
-                      className="link-btn"
-                      onClick={async () => {
-                        await api.vaultDeleteAttachment(att.id);
-                        setComposeAttachments((prev) => prev.filter((a) => a.id !== att.id));
-                      }}
-                    >
-                      移除
-                    </button>
-                  </li>
-                ))}
+              <ul className="vault-draft-atts" aria-label="私密草稿加密附件">
+                {composeAttachments.map((att) => {
+                  const prev = previews[att.id];
+                  return (
+                    <li key={att.id} className="vault-draft-att-item">
+                      {prev ? (
+                        <img
+                          src={prev.dataUrl}
+                          alt={att.originalName}
+                          title="双击放大查看与标注"
+                          className="vault-draft-att-thumb"
+                          onDoubleClick={() => void openVaultImageViewer(att.id)}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn tiny"
+                          onClick={() => void loadAttachmentPreview(att.id)}
+                        >
+                          {att.originalName}
+                        </button>
+                      )}
+                      {att.hasAnnotation || prev?.hasAnnotation ? (
+                        <span className="vault-att-annotated-badge">已标注</span>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="vault-draft-att-remove"
+                        aria-label={`移除 ${att.originalName}`}
+                        title="移除加密图片"
+                        onClick={async () => {
+                          await api.vaultDeleteAttachment(att.id);
+                          setComposeAttachments((prevList) =>
+                            prevList.filter((a) => a.id !== att.id),
+                          );
+                        }}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             ) : null}
             <div className="composer-tools vault-unified-tools" role="toolbar" aria-label="私密输入工具">

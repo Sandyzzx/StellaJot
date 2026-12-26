@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::error::{ApiError, Result};
-use crate::storage::attachments::{decode_base64_upload, mime_type_for_rel_path};
+use crate::storage::attachments::{
+    decode_annotation_png, decode_base64_upload, mime_type_for_rel_path, validate_annotations_json,
+};
 use crate::storage::backup::backup_restore_lock;
 use crate::storage::Database;
 use crate::util::{base64_encode, now_ms, sha256_hex};
@@ -102,6 +104,10 @@ pub struct PrivateAttachmentInfo {
     pub mime_type: String,
     pub size_bytes: i64,
     pub created_at: i64,
+    #[serde(default = "default_attachment_version")]
+    pub version: i64,
+    #[serde(default)]
+    pub has_annotation: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -137,6 +143,12 @@ pub struct PrivateAttachmentPreview {
     pub original_name: String,
     pub mime_type: String,
     pub data_url: String,
+    #[serde(default = "default_attachment_version")]
+    pub version: i64,
+    #[serde(default)]
+    pub has_annotation: bool,
+    #[serde(default)]
+    pub annotations_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,12 +167,24 @@ struct DraftPayload {
     base_version: Option<i64>,
 }
 
+fn default_attachment_version() -> i64 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AttachmentMetaPayload {
     original_name: String,
     mime_type: String,
     size_bytes: i64,
+    #[serde(default = "default_attachment_version")]
+    version: i64,
+    #[serde(default)]
+    annotated_rel_path: Option<String>,
+    #[serde(default)]
+    annotated_sha256: Option<String>,
+    #[serde(default)]
+    annotations_json: Option<String>,
 }
 
 // ---------------------------------------------------------------- 内存会话
@@ -940,17 +964,34 @@ impl VaultService {
     }
 
     pub fn purge_trash(&self, db: &Database) -> Result<i64> {
-        let _ = self.require_unlocked()?;
+        let (vault_id, dek, _) = self.require_unlocked()?;
         let mut removed_rel_paths: Vec<String> = Vec::new();
         let purged = db.with_tx(|tx| {
             {
                 let mut stmt = tx.prepare(
-                    "SELECT rel_path FROM private_attachments
+                    "SELECT id, rel_path, meta_ciphertext FROM private_attachments
                      WHERE deleted_at IS NOT NULL OR note_id IN (SELECT id FROM private_notes WHERE deleted_at IS NOT NULL)",
                 )?;
-                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                    ))
+                })?;
                 for row in rows {
-                    removed_rel_paths.push(row?);
+                    let (id, rel, meta_ct) = row?;
+                    removed_rel_paths.push(rel);
+                    if let Ok(meta) = decrypt_json::<AttachmentMetaPayload>(
+                        &dek,
+                        &meta_ct,
+                        &attachment_meta_aad(&vault_id, &id),
+                        "",
+                    ) {
+                        if let Some(ann_rel) = meta.annotated_rel_path {
+                            removed_rel_paths.push(ann_rel);
+                        }
+                    }
                 }
             }
             tx.execute(
@@ -1072,16 +1113,33 @@ impl VaultService {
     }
 
     pub fn delete_draft(&self, db: &Database, owner_key: &str) -> Result<bool> {
-        let _ = self.require_unlocked()?;
+        let (vault_id, dek, _) = self.require_unlocked()?;
         let mut removed_files = Vec::new();
         db.with_tx(|tx| {
             {
                 let mut stmt = tx.prepare(
-                    "SELECT rel_path FROM private_attachments WHERE draft_owner_key=?1",
+                    "SELECT id, rel_path, meta_ciphertext FROM private_attachments WHERE draft_owner_key=?1",
                 )?;
-                let rows = stmt.query_map(params![owner_key], |r| r.get::<_, String>(0))?;
+                let rows = stmt.query_map(params![owner_key], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                    ))
+                })?;
                 for row in rows {
-                    removed_files.push(row?);
+                    let (id, rel, meta_ct) = row?;
+                    removed_files.push(rel);
+                    if let Ok(meta) = decrypt_json::<AttachmentMetaPayload>(
+                        &dek,
+                        &meta_ct,
+                        &attachment_meta_aad(&vault_id, &id),
+                        "",
+                    ) {
+                        if let Some(ann_rel) = meta.annotated_rel_path {
+                            removed_files.push(ann_rel);
+                        }
+                    }
                 }
             }
             tx.execute(
@@ -1163,6 +1221,10 @@ impl VaultService {
             original_name: clean_name.clone(),
             mime_type: mime_type.clone(),
             size_bytes: raw_bytes.len() as i64,
+            version: 1,
+            annotated_rel_path: None,
+            annotated_sha256: None,
+            annotations_json: None,
         };
         let meta_ciphertext = encrypt_json(
             &dek,
@@ -1213,6 +1275,8 @@ impl VaultService {
             mime_type,
             size_bytes: raw_bytes.len() as i64,
             created_at: ts,
+            version: 1,
+            has_annotation: false,
         })
     }
 
@@ -1220,6 +1284,17 @@ impl VaultService {
         &self,
         db: &Database,
         attachment_id: &str,
+    ) -> Result<PrivateAttachmentPreview> {
+        self.read_attachment_preview_with_options(db, attachment_id, false)
+    }
+
+    /// 读取加密图片预览：默认优先解密返回已保存标注成图；若 `prefer_original=true` 返回加密原图。
+    /// 若受保护的加密标注成图缺失或密文损坏，绝不回退泄露未遮挡原图。
+    pub fn read_attachment_preview_with_options(
+        &self,
+        db: &Database,
+        attachment_id: &str,
+        prefer_original: bool,
     ) -> Result<PrivateAttachmentPreview> {
         let (vault_id, dek, _) = self.require_unlocked()?;
         let row: (String, Vec<u8>, String, Option<i64>) = db
@@ -1244,10 +1319,36 @@ impl VaultService {
             &attachment_meta_aad(&vault_id, attachment_id),
             "私密附件元信息损坏",
         )?;
-        let abs = private_attachment_abs(db.data_dir(), &rel_path);
+        let has_annotation = meta.annotated_rel_path.is_some();
+        let (target_rel, target_sha, target_mime, target_aad) =
+            if has_annotation && !prefer_original {
+                let ann_rel = meta
+                    .annotated_rel_path
+                    .as_deref()
+                    .ok_or_else(|| ApiError::new("VAULT_CORRUPT", "私密标注成图引用缺失"))?;
+                let ann_sha = meta
+                    .annotated_sha256
+                    .as_deref()
+                    .ok_or_else(|| ApiError::new("VAULT_CORRUPT", "私密标注成图校验和缺失"))?;
+                (
+                    ann_rel.to_string(),
+                    ann_sha.to_string(),
+                    "image/png".to_string(),
+                    attachment_annotated_blob_aad(&vault_id, attachment_id, ann_rel),
+                )
+            } else {
+                (
+                    rel_path,
+                    expected_sha,
+                    meta.mime_type.clone(),
+                    attachment_blob_aad(&vault_id, attachment_id),
+                )
+            };
+
+        let abs = private_attachment_abs(db.data_dir(), &target_rel);
         let file_bytes = std::fs::read(&abs)
             .map_err(|_| ApiError::not_found("私密附件密文文件缺失"))?;
-        if sha256_hex(&file_bytes) != expected_sha {
+        if sha256_hex(&file_bytes) != target_sha {
             return Err(ApiError::new("VAULT_CORRUPT", "私密附件密文校验失败，文件可能已损坏"));
         }
         if file_bytes.len() < FILE_MAGIC.len() + 12 || &file_bytes[..FILE_MAGIC.len()] != FILE_MAGIC {
@@ -1256,40 +1357,268 @@ impl VaultService {
         let plain = decrypt_blob(
             &dek,
             &file_bytes[FILE_MAGIC.len()..],
-            &attachment_blob_aad(&vault_id, attachment_id),
+            &target_aad,
             "私密附件解密失败",
         )?;
-        let data_url = format!("data:{};base64,{}", meta.mime_type, base64_encode(&plain));
+        let data_url = format!("data:{};base64,{}", target_mime, base64_encode(&plain));
         Ok(PrivateAttachmentPreview {
             id: attachment_id.to_string(),
             original_name: meta.original_name,
-            mime_type: meta.mime_type,
+            mime_type: target_mime,
             data_url,
+            version: meta.version,
+            has_annotation,
+            annotations_json: meta.annotations_json,
         })
     }
 
-    pub fn delete_attachment(&self, db: &Database, attachment_id: &str) -> Result<bool> {
-        let _ = self.require_unlocked()?;
-        let rel: Option<String> = db.with_tx(|tx| {
-            let rel: Option<String> = tx
-                .query_row(
-                    "SELECT rel_path FROM private_attachments WHERE id=?1",
+    /// 保存私密截图标注：成图 PNG 与操作栈均以当前 DEK 加密落盘，绝不修改加密原图文件。
+    pub fn save_attachment_annotation(
+        &self,
+        db: &Database,
+        attachment_id: &str,
+        base_version: i64,
+        png_base64: &str,
+        annotations_json: &str,
+    ) -> Result<PrivateAttachmentInfo> {
+        let (vault_id, dek, _) = self.require_unlocked()?;
+        let png_bytes = decode_annotation_png(png_base64)?;
+        let normalized_json = validate_annotations_json(annotations_json)?;
+
+        let row: (Option<String>, Option<String>, Vec<u8>, i64, Option<i64>) = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT note_id, draft_owner_key, meta_ciphertext, created_at, deleted_at
+                     FROM private_attachments WHERE id=?1",
                     params![attachment_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()
+                .map_err(ApiError::from)
+            })?
+            .ok_or_else(|| ApiError::not_found("私密附件不存在"))?;
+        let (note_id, draft_owner_key, meta_ct, created_at, deleted_at) = row;
+        if deleted_at.is_some() {
+            return Err(ApiError::not_found("私密附件已在回收站，不能保存标注"));
+        }
+        let prev_meta: AttachmentMetaPayload = decrypt_json(
+            &dek,
+            &meta_ct,
+            &attachment_meta_aad(&vault_id, attachment_id),
+            "私密附件元信息损坏",
+        )?;
+        if prev_meta.version != base_version {
+            return Err(ApiError::conflict(prev_meta.version));
+        }
+
+        let ann_id = uuid::Uuid::new_v4().to_string();
+        let new_ann_rel = format!("{PRIVATE_ATTACHMENTS_DIR}/{ann_id}.ann.enc");
+        let encrypted_blob = encrypt_blob(
+            &dek,
+            &png_bytes,
+            &attachment_annotated_blob_aad(&vault_id, attachment_id, &new_ann_rel),
+        )?;
+        let mut file_bytes = Vec::with_capacity(FILE_MAGIC.len() + encrypted_blob.len());
+        file_bytes.extend_from_slice(FILE_MAGIC);
+        file_bytes.extend_from_slice(&encrypted_blob);
+        let new_ann_sha = sha256_hex(&file_bytes);
+
+        let dir = db.data_dir().join(PRIVATE_ATTACHMENTS_DIR);
+        std::fs::create_dir_all(&dir)?;
+        let target = dir.join(format!("{ann_id}.ann.enc"));
+        let tmp = dir.join(format!(".{ann_id}.ann.part"));
+        std::fs::write(&tmp, &file_bytes)?;
+        if let Err(err) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(ApiError::storage(err));
+        }
+
+        let next_version = prev_meta.version + 1;
+        let next_meta = AttachmentMetaPayload {
+            original_name: prev_meta.original_name.clone(),
+            mime_type: prev_meta.mime_type.clone(),
+            size_bytes: prev_meta.size_bytes,
+            version: next_version,
+            annotated_rel_path: Some(new_ann_rel),
+            annotated_sha256: Some(new_ann_sha),
+            annotations_json: Some(normalized_json),
+        };
+        let next_meta_ct = encrypt_json(
+            &dek,
+            &next_meta,
+            &attachment_meta_aad(&vault_id, attachment_id),
+        )?;
+
+        let update_res = db.with_tx(|tx| {
+            let cur_row: Option<(Vec<u8>, Option<i64>)> = tx
+                .query_row(
+                    "SELECT meta_ciphertext, deleted_at FROM private_attachments WHERE id=?1",
+                    params![attachment_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            if rel.is_some() {
+            let Some((cur_ct, cur_deleted)) = cur_row else {
+                return Err(ApiError::not_found("私密附件不存在"));
+            };
+            if cur_deleted.is_some() {
+                return Err(ApiError::not_found("私密附件已在回收站，不能保存标注"));
+            }
+            let cur_meta: AttachmentMetaPayload = decrypt_json(
+                &dek,
+                &cur_ct,
+                &attachment_meta_aad(&vault_id, attachment_id),
+                "私密附件元信息损坏",
+            )?;
+            if cur_meta.version != base_version {
+                return Err(ApiError::conflict(cur_meta.version));
+            }
+            tx.execute(
+                "UPDATE private_attachments SET meta_ciphertext=?1 WHERE id=?2",
+                params![next_meta_ct, attachment_id],
+            )?;
+            Ok(cur_meta.annotated_rel_path)
+        });
+
+        match update_res {
+            Ok(old_ann_rel) => {
+                if let Some(old_rel) = old_ann_rel {
+                    let old_abs = private_attachment_abs(db.data_dir(), &old_rel);
+                    if old_abs.is_file() {
+                        let _ = std::fs::remove_file(old_abs);
+                    }
+                }
+                Ok(PrivateAttachmentInfo {
+                    id: attachment_id.to_string(),
+                    note_id,
+                    draft_owner_key,
+                    original_name: next_meta.original_name,
+                    mime_type: next_meta.mime_type,
+                    size_bytes: next_meta.size_bytes,
+                    created_at,
+                    version: next_version,
+                    has_annotation: true,
+                })
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&target);
+                Err(err)
+            }
+        }
+    }
+
+    /// 还原私密截图为加密原图：清除加密标注成图与操作栈引用并删除旧标注密文文件。
+    pub fn clear_attachment_annotation(
+        &self,
+        db: &Database,
+        attachment_id: &str,
+        base_version: i64,
+    ) -> Result<PrivateAttachmentInfo> {
+        let (vault_id, dek, _) = self.require_unlocked()?;
+        let (info, old_ann_rel) = db.with_tx(|tx| {
+            let row: Option<(Option<String>, Option<String>, Vec<u8>, i64, Option<i64>)> = tx
+                .query_row(
+                    "SELECT note_id, draft_owner_key, meta_ciphertext, created_at, deleted_at
+                     FROM private_attachments WHERE id=?1",
+                    params![attachment_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()?;
+            let Some((note_id, draft_owner_key, meta_ct, created_at, deleted_at)) = row else {
+                return Err(ApiError::not_found("私密附件不存在"));
+            };
+            if deleted_at.is_some() {
+                return Err(ApiError::not_found("私密附件已在回收站"));
+            }
+            let prev_meta: AttachmentMetaPayload = decrypt_json(
+                &dek,
+                &meta_ct,
+                &attachment_meta_aad(&vault_id, attachment_id),
+                "私密附件元信息损坏",
+            )?;
+            if prev_meta.version != base_version {
+                return Err(ApiError::conflict(prev_meta.version));
+            }
+            let next_version = prev_meta.version + 1;
+            let next_meta = AttachmentMetaPayload {
+                original_name: prev_meta.original_name.clone(),
+                mime_type: prev_meta.mime_type.clone(),
+                size_bytes: prev_meta.size_bytes,
+                version: next_version,
+                annotated_rel_path: None,
+                annotated_sha256: None,
+                annotations_json: None,
+            };
+            let next_meta_ct = encrypt_json(
+                &dek,
+                &next_meta,
+                &attachment_meta_aad(&vault_id, attachment_id),
+            )?;
+            tx.execute(
+                "UPDATE private_attachments SET meta_ciphertext=?1 WHERE id=?2",
+                params![next_meta_ct, attachment_id],
+            )?;
+            Ok((
+                PrivateAttachmentInfo {
+                    id: attachment_id.to_string(),
+                    note_id,
+                    draft_owner_key,
+                    original_name: next_meta.original_name,
+                    mime_type: next_meta.mime_type,
+                    size_bytes: next_meta.size_bytes,
+                    created_at,
+                    version: next_version,
+                    has_annotation: false,
+                },
+                prev_meta.annotated_rel_path,
+            ))
+        })?;
+        if let Some(old_rel) = old_ann_rel {
+            let old_abs = private_attachment_abs(db.data_dir(), &old_rel);
+            if old_abs.is_file() {
+                let _ = std::fs::remove_file(old_abs);
+            }
+        }
+        Ok(info)
+    }
+
+    pub fn delete_attachment(&self, db: &Database, attachment_id: &str) -> Result<bool> {
+        let (vault_id, dek, _) = self.require_unlocked()?;
+        let removed: Option<(String, Option<String>)> = db.with_tx(|tx| {
+            let row: Option<(String, Vec<u8>)> = tx
+                .query_row(
+                    "SELECT rel_path, meta_ciphertext FROM private_attachments WHERE id=?1",
+                    params![attachment_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((rel, meta_ct)) = row {
+                let ann_rel = decrypt_json::<AttachmentMetaPayload>(
+                    &dek,
+                    &meta_ct,
+                    &attachment_meta_aad(&vault_id, attachment_id),
+                    "",
+                )
+                .ok()
+                .and_then(|m| m.annotated_rel_path);
                 tx.execute(
                     "DELETE FROM private_attachments WHERE id=?1",
                     params![attachment_id],
                 )?;
+                Ok(Some((rel, ann_rel)))
+            } else {
+                Ok(None)
             }
-            Ok(rel)
         })?;
-        if let Some(rel_path) = rel {
+        if let Some((rel_path, ann_rel)) = removed {
             let abs = private_attachment_abs(db.data_dir(), &rel_path);
             if abs.is_file() {
                 let _ = std::fs::remove_file(abs);
+            }
+            if let Some(ann) = ann_rel {
+                let ann_abs = private_attachment_abs(db.data_dir(), &ann);
+                if ann_abs.is_file() {
+                    let _ = std::fs::remove_file(ann_abs);
+                }
             }
             Ok(true)
         } else {
@@ -1567,6 +1896,8 @@ fn list_decrypted_attachments(
             mime_type: meta.mime_type,
             size_bytes: meta.size_bytes,
             created_at,
+            version: meta.version,
+            has_annotation: meta.annotated_rel_path.is_some(),
         });
     }
     Ok(out)
@@ -1590,4 +1921,8 @@ fn attachment_meta_aad(vault_id: &str, att_id: &str) -> Vec<u8> {
 
 fn attachment_blob_aad(vault_id: &str, att_id: &str) -> Vec<u8> {
     format!("stellajot-vault-v1:att-blob:{vault_id}:{att_id}").into_bytes()
+}
+
+fn attachment_annotated_blob_aad(vault_id: &str, att_id: &str, ann_rel_path: &str) -> Vec<u8> {
+    format!("stellajot-vault-v1:att-ann-blob:{vault_id}:{att_id}:{ann_rel_path}").into_bytes()
 }

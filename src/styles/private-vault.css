@@ -174,13 +174,121 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  margin-top: 6px;
+}
+
+.vault-att-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.vault-att-thumb-btn {
+  position: relative;
+  padding: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--surface-muted);
+  overflow: hidden;
+  cursor: zoom-in;
+  display: inline-flex;
+  transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
+}
+
+.vault-att-thumb-btn:hover,
+.vault-att-thumb-btn:focus-visible {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--line));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--primary) 14%, transparent);
 }
 
 .vault-att-thumb {
-  max-width: 160px;
-  max-height: 110px;
-  border-radius: 6px;
+  display: block;
+  max-width: 168px;
+  max-height: 112px;
+  object-fit: cover;
+  border-radius: 7px;
+  border: 0;
+}
+
+.vault-att-annotated-badge {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+.vault-draft-atts {
+  list-style: none;
+  margin: 6px 0 2px;
+  padding: 0 2px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vault-draft-att-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.vault-draft-att-thumb {
+  display: block;
+  width: 68px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 7px;
   border: 1px solid var(--line-soft);
+  cursor: zoom-in;
+}
+
+.vault-draft-att-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-solid, var(--surface));
+  color: var(--ink-sub);
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16);
+}
+
+.vault-draft-att-remove:hover {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+}
+
+.vault-composer-card.is-drop-target,
+.vault-inline-editor.is-drop-target {
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 20%, transparent);
+}
+
+.vault-card-meta .color-dot {
+  width: 7px;
+  height: 7px;
+}
+
+.checklist-progress-tag.is-all-done {
+  color: var(--ok);
+  background: var(--ok-soft);
+  font-weight: 500;
 }
 
 .vault-att-list {
