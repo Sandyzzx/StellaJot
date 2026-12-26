@@ -63,8 +63,12 @@ if (-not [string]::IsNullOrWhiteSpace($trimmedTag)) {
     $env:STELLAJOT_RELEASE_TAG = ""
     $exactTag = ""
     if (-not $dirty) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         $probe = & git -C $RepoRoot describe --tags --exact-match HEAD 2>$null
-        if ($LASTEXITCODE -eq 0) {
+        $probeExit = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($probeExit -eq 0) {
             $candidate = ($probe | Out-String).Trim()
             if ($candidate -match '^v\d+\.\d+\.\d+$') { $exactTag = $candidate }
         }
