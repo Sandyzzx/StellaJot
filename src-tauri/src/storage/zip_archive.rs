@@ -272,7 +272,17 @@ pub struct ZipReader<R: Read + Seek> {
 }
 
 impl<R: Read + Seek> ZipReader<R> {
-    pub fn open(mut reader: R) -> Result<Self> {
+    pub fn open(reader: R) -> Result<Self> {
+        Self::open_internal(reader, false)
+    }
+
+    /// 兼容由 Windows `Compress-Archive` 等工具生成的反斜杠分隔符 ZIP（仅用于更新包解压）；
+    /// 将 `\` 规范化为 `/` 后仍执行完整路径安全校验（拒绝盘符、绝对路径、`..`、重名冲突与符号链接）。
+    pub fn open_compat_separators(reader: R) -> Result<Self> {
+        Self::open_internal(reader, true)
+    }
+
+    fn open_internal(mut reader: R, normalize_backslash: bool) -> Result<Self> {
         let file_len = reader.seek(SeekFrom::End(0))?;
         if file_len < 22 {
             return Err(ApiError::new("RESTORE_ERROR", "备份 ZIP 文件不完整或已损坏"));
@@ -385,12 +395,27 @@ impl<R: Read + Seek> ZipReader<R> {
                 return Err(ApiError::new("RESTORE_ERROR", "备份 ZIP 包含符号链接，已拒绝恢复"));
             }
 
-            let name = std::str::from_utf8(&cd_buf[name_start..extra_start])
-                .map_err(|_| ApiError::new("RESTORE_ERROR", "备份 ZIP 文件名不是合法 UTF-8"))?
-                .to_string();
+            let raw_name = std::str::from_utf8(&cd_buf[name_start..extra_start])
+                .map_err(|_| ApiError::new("RESTORE_ERROR", "备份 ZIP 文件名不是合法 UTF-8"))?;
+            let name = if normalize_backslash {
+                raw_name.replace('\\', "/")
+            } else {
+                raw_name.to_string()
+            };
 
             // 跳过显式目录占位项，文件项强制路径校验与重名检测。
             if name.ends_with('/') {
+                if normalize_backslash {
+                    let trimmed = name.trim_end_matches('/');
+                    if !trimmed.is_empty() {
+                        validate_archive_name(trimmed)?;
+                    } else {
+                        return Err(ApiError::new(
+                            "RESTORE_ERROR",
+                            format!("备份包包含非法路径：{raw_name}"),
+                        ));
+                    }
+                }
                 cursor = next_cursor;
                 continue;
             }

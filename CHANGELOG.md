@@ -2,6 +2,12 @@
 
 All notable changes to **StellaJot (星便签)** are documented in this file.
 
+## [0.3.1] - 2026-12-26
+
+### 修复全量更新包 ZIP 路径校验失败
+- **发布打包统一使用 POSIX `/` 分隔符**：替换 `scripts/package-portable.ps1` 中 PowerShell 5.1 的 `Compress-Archive` 为 .NET `ZipArchive` 打包实现并附带打包后条目校验，彻底消除 `memory-pack\`、`ocr\` 等反斜杠条目路径，确保旧版客户端（v0.2.x / v0.3.0）可直接自动升级。
+- **更新解压端安全兼容反斜杠路径**：为应用内更新器新增 `ZipReader::open_compat_separators`，在将反斜杠规范化为 `/` 后继续执行完整的越界（`..`）、绝对路径、盘符、`data/` 目录保护、重名冲突与符号链接校验，兼容历史 Windows 工具打包的更新包。
+
 ## [0.3.0] - 2026-12-26
 
 ### 日程月历、近 7 天与重复提醒（Schema v12）

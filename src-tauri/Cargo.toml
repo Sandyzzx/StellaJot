@@ -1,6 +1,6 @@
 [package]
 name = "stellajot"
-version = "0.3.0"
+version = "0.3.1"
 description = "星便签 StellaJot 桌面应用核心"
 authors = ["Sandyzzx <https://github.com/Sandyzzx>"]
 repository = "https://github.com/Sandyzzx/StellaJot"

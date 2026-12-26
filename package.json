@@ -1,7 +1,7 @@
 {
   "name": "stellajot",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "星便签 StellaJot · 本地优先、按日程流转的极简桌面便签",
   "author": {
     "name": "Sandyzzx",

@@ -158,7 +158,66 @@ if ($forbiddenFiles.Count -gt 0) {
     throw "发布目录包含禁止的运行数据/日志：$($forbiddenFiles[0].FullName)"
 }
 
-Compress-Archive -Path (Join-Path $targetDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function New-PosixZipFromDirectory {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$DestinationZip
+    )
+    if (Test-Path -LiteralPath $DestinationZip) {
+        Remove-Item -LiteralPath $DestinationZip -Force
+    }
+    $rootFull = (Get-Item -LiteralPath $SourceDir).FullName.TrimEnd('\', '/')
+    $rootPrefix = $rootFull + [System.IO.Path]::DirectorySeparatorChar
+    $files = @(Get-ChildItem -LiteralPath $rootFull -Recurse -File -Force | Sort-Object FullName)
+    $fs = [System.IO.File]::Open($DestinationZip, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::ReadWrite)
+    try {
+        $archive = New-Object System.IO.Compression.ZipArchive(
+            $fs,
+            [System.IO.Compression.ZipArchiveMode]::Create,
+            $false,
+            [System.Text.Encoding]::UTF8
+        )
+        try {
+            foreach ($file in $files) {
+                if (-not $file.FullName.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    throw "打包文件路径异常：$($file.FullName)"
+                }
+                $rel = $file.FullName.Substring($rootPrefix.Length).Replace('\', '/')
+                if ([string]::IsNullOrWhiteSpace($rel) -or $rel.Contains('\') -or $rel.StartsWith('/')) {
+                    throw "非法 ZIP 条目路径：$rel"
+                }
+                [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $archive,
+                    $file.FullName,
+                    $rel,
+                    [System.IO.Compression.CompressionLevel]::Optimal
+                ) | Out-Null
+            }
+        } finally {
+            $archive.Dispose()
+        }
+    } finally {
+        $fs.Dispose()
+    }
+
+    # 打包后复核：强制确认所有条目均使用 POSIX `/` 分隔符且无越界或 data 目录。
+    $verify = [System.IO.Compression.ZipFile]::OpenRead($DestinationZip)
+    try {
+        foreach ($entry in $verify.Entries) {
+            $n = $entry.FullName
+            if ($n.Contains('\') -or $n.StartsWith('/') -or $n.Contains('..') -or $n -match '(?i)^data(/|$)') {
+                throw "生成的更新包包含非法 ZIP 条目：$n"
+            }
+        }
+    } finally {
+        $verify.Dispose()
+    }
+}
+
+New-PosixZipFromDirectory -SourceDir $targetDir -DestinationZip $zipPath
 $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
 $size = (Get-Item -LiteralPath $zipPath).Length
 $zipName = Split-Path -Leaf $zipPath
@@ -175,7 +234,7 @@ foreach ($entry in $actualCoreTop) {
         throw "增量主程序包包含未授权项：$entry"
     }
 }
-Compress-Archive -Path (Join-Path $coreDir "*") -DestinationPath $coreZipPath -CompressionLevel Optimal
+New-PosixZipFromDirectory -SourceDir $coreDir -DestinationZip $coreZipPath
 $coreHash = (Get-FileHash -LiteralPath $coreZipPath -Algorithm SHA256).Hash
 $coreSize = (Get-Item -LiteralPath $coreZipPath).Length
 Remove-Item -LiteralPath $coreDir -Recurse -Force

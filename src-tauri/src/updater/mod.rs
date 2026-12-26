@@ -525,7 +525,7 @@ fn safe_staging_dest(staging: &Path, name: &str) -> Result<PathBuf> {
 pub fn extract_update_zip(zip_path: &Path, staging: &Path, kind: PackageKind) -> Result<()> {
     let file = File::open(zip_path)
         .map_err(|error| updater_extract_error(format!("无法打开更新包：{error}")))?;
-    let mut zip = ZipReader::open(file)
+    let mut zip = ZipReader::open_compat_separators(file)
         .map_err(|error| updater_extract_error(format!("更新包 ZIP 校验失败：{}", error.message)))?;
     let names: Vec<String> = zip.entry_names().to_vec();
     if names.is_empty() {
@@ -2075,6 +2075,74 @@ mod tests {
         std::fs::create_dir_all(&full_staging2).unwrap();
         extract_update_zip(&full_zip, &full_staging2, PackageKind::Full).unwrap();
         assert!(full_staging2.join("ocr/stellajot-ocr.exe").is_file());
+    }
+
+    #[test]
+    fn zip_extraction_accepts_windows_backslash_separators_safely() {
+        let root = tempfile::tempdir().unwrap();
+        let win_full_zip = root.path().join("win-full.zip");
+        std::fs::write(
+            &win_full_zip,
+            raw_store_zip(&[
+                ("stellajot.exe", b"exe-bytes"),
+                ("version.json", b"{\"version\":\"0.2.4\"}"),
+                ("ocr\\stellajot-ocr.exe", b"ocr-bytes"),
+                (
+                    "memory-pack\\bge-small-zh-v1.5\\model_quantized.onnx",
+                    b"onnx-bytes",
+                ),
+            ]),
+        )
+        .unwrap();
+        let staging = root.path().join("win-staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        extract_update_zip(&win_full_zip, &staging, PackageKind::Full).unwrap();
+        assert_eq!(
+            std::fs::read(staging.join("ocr/stellajot-ocr.exe")).unwrap(),
+            b"ocr-bytes"
+        );
+        assert_eq!(
+            std::fs::read(
+                staging.join("memory-pack/bge-small-zh-v1.5/model_quantized.onnx")
+            )
+            .unwrap(),
+            b"onnx-bytes"
+        );
+
+        // 反斜杠形式的越界、盘符、绝对路径、data 目录覆盖与重名冲突仍必须严格拒绝。
+        for (bad_name, entries) in [
+            ("..\\evil.txt", vec![("..\\evil.txt", b"bad".as_slice())]),
+            (
+                "ocr\\..\\..\\evil.txt",
+                vec![("ocr\\..\\..\\evil.txt", b"bad".as_slice())],
+            ),
+            ("\\abs\\evil.txt", vec![("\\abs\\evil.txt", b"bad".as_slice())]),
+            ("C:\\evil.txt", vec![("C:\\evil.txt", b"bad".as_slice())]),
+            (
+                "data\\stellajot.db",
+                vec![
+                    ("stellajot.exe", b"exe".as_slice()),
+                    ("version.json", b"{}".as_slice()),
+                    ("data\\stellajot.db", b"overwrite".as_slice()),
+                ],
+            ),
+            (
+                "dup-sep",
+                vec![
+                    ("stellajot.exe", b"exe".as_slice()),
+                    ("version.json", b"{}".as_slice()),
+                    ("ocr/stellajot-ocr.exe", b"a".as_slice()),
+                    ("ocr\\stellajot-ocr.exe", b"b".as_slice()),
+                ],
+            ),
+        ] {
+            let bad_zip = root.path().join(format!("{}.zip", bad_name.replace(['\\', '/', ':', '.'], "_")));
+            std::fs::write(&bad_zip, raw_store_zip(&entries)).unwrap();
+            let bad_staging = root.path().join(format!("s-{}", bad_name.replace(['\\', '/', ':', '.'], "_")));
+            std::fs::create_dir_all(&bad_staging).unwrap();
+            let err = extract_update_zip(&bad_zip, &bad_staging, PackageKind::Core).unwrap_err();
+            assert_eq!(err.code, "UPDATER_EXTRACT_ERROR", "非法条目 {bad_name} 必须被拒绝");
+        }
     }
 
     #[test]
