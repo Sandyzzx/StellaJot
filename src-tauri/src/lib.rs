@@ -964,6 +964,7 @@ pub fn run() {
             commands::vault_reset_and_wipe,
             commands::vault_list_notes,
             commands::vault_create_note,
+            commands::vault_quick_create_note,
             commands::vault_update_note,
             commands::vault_delete_note,
             commands::vault_restore_note,

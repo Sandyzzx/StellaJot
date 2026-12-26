@@ -67,6 +67,8 @@ import type {
   SaveDraftInput,
   VaultAttachmentChangedPayload,
   VaultInitResult,
+  VaultQuickAttachmentInput,
+  VaultQuickWriteResult,
   VaultStatus,
   SearchQuery,
   SearchResponse,
@@ -620,6 +622,16 @@ const tauriApi = {
       color: color ?? null,
       draftOwnerKey: draftOwnerKey ?? null,
     }),
+  vaultQuickCreateNote: (
+    body: string,
+    color?: string | null,
+    attachments?: VaultQuickAttachmentInput[] | null,
+  ) =>
+    call<VaultQuickWriteResult>("vault_quick_create_note", {
+      body,
+      color: color ?? null,
+      attachments: attachments && attachments.length > 0 ? attachments : null,
+    }),
   vaultUpdateNote: (
     noteId: string,
     baseVersion: number,
@@ -836,6 +848,8 @@ export const events = {
     activeSubscriber<NoteHandoffAckPayload>("note:handoff-ack", handler),
   onVaultLocked: (handler: EventHandler<unknown>) =>
     activeSubscriber<unknown>("vault:locked", handler),
+  onVaultChanged: (handler: EventHandler<unknown>) =>
+    activeSubscriber<unknown>("vault:changed", handler),
   onVaultAttachmentChanged: (handler: EventHandler<VaultAttachmentChangedPayload>) =>
     activeSubscriber<VaultAttachmentChangedPayload>("vault:attachment-changed", handler),
   onExternalDbChanged: (handler: EventHandler<ExternalContentRevision>) =>

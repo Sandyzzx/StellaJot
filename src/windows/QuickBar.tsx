@@ -4,7 +4,6 @@ import {
   type ComposerAttachmentsHandle,
 } from "../components/ComposerAttachments";
 import { ColorPicker } from "../components/ColorPicker";
-import { PrivateVaultModal } from "../components/PrivateVaultModal";
 import { ReminderPicker, type ReminderPickerValue } from "../components/ReminderPicker";
 import {
   useCallback,
@@ -279,7 +278,27 @@ export function QuickBar({
   const [inputHints, setInputHints] = useState<RelatedRecord[]>([]);
   const [hintsExpanded, setHintsExpanded] = useState(false);
   const [hintsDismissedFor, setHintsDismissedFor] = useState<string | null>(null);
-  const [vaultOpen, setVaultOpen] = useState(false);
+  const [privateMode, setPrivateMode] = useState(false);
+  const privateModeRef = useRef(false);
+  privateModeRef.current = privateMode;
+  const [privateAttachments, setPrivateAttachments] = useState<
+    Array<{ key: string; name: string; dataUrl: string; base64Data: string }>
+  >([]);
+  const privateAttachmentsRef = useRef(privateAttachments);
+  privateAttachmentsRef.current = privateAttachments;
+  const [privateNotice, setPrivateNotice] = useState<{
+    message: string;
+    actionLabel?: string;
+  } | null>(null);
+  const [privateStashHint, setPrivateStashHint] = useState<string | null>(null);
+  const stashedOrdinaryRef = useRef<{
+    text: string;
+    color: string;
+    todo: boolean;
+    attachments: DraftAttachmentView[];
+    recovered: boolean;
+  } | null>(null);
+  const privateAutoHideTimerRef = useRef<number | null>(null);
   const { toast, show, dismiss } = useToast(4000);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -562,6 +581,7 @@ export function QuickBar({
 
   const persistDraft = useCallback(
     (force = false): Promise<void> => {
+      if (privateModeRef.current) return Promise.resolve();
       const body = textRef.current;
       const contextJson = currentContextJson();
       const ownerKey = draftOwnerRef.current;
@@ -1161,6 +1181,9 @@ export function QuickBar({
     };
     register(
       events.onQuickBarCollapsePrepare((request) => {
+        if (privateModeRef.current) {
+          exitPrivateModeRef.current(true);
+        }
         void flushAllRef.current().then((ok) => {
           if (!alive) return;
           void api.quickBarCollapseAck(request.requestId, ok).catch(() => undefined);
@@ -1201,9 +1224,9 @@ export function QuickBar({
     }
   }, [embedded, hydrated]);
 
-  // 停止输入 500ms 防抖刷盘；持续输入最长每 1.5s 刷盘一次；IME 组合态期间不写盘
+  // 停止输入 500ms 防抖刷盘；持续输入最长每 1.5s 刷盘一次；IME 组合态及私密写入态期间不写普通草稿盘
   useEffect(() => {
-    if (!hydrated) return undefined;
+    if (!hydrated || privateMode) return undefined;
     if (composingRef.current) return undefined;
     const contextJson = buildContext(todo, {
       color,
@@ -1235,7 +1258,7 @@ export function QuickBar({
         saveTimerRef.current = null;
       }
     };
-  }, [text, todo, hydrated, attachments.length, composeTick, color, entryDay, todoDay, todoDueAt, todoQuick, todoRemind, todoRemindAt, todoRemindOffsetMin]);
+  }, [text, todo, hydrated, privateMode, attachments.length, composeTick, color, entryDay, todoDay, todoDueAt, todoQuick, todoRemind, todoRemindAt, todoRemindOffsetMin]);
 
   // OCR 完成/删除等事件后刷新当前草稿附件（绑定附件 ID 与版本，迟到结果不会写入其它便签）
   useEffect(() => {
@@ -1264,6 +1287,7 @@ export function QuickBar({
       clearTimers();
       if (savedFeedbackTimerRef.current !== null) window.clearTimeout(savedFeedbackTimerRef.current);
       if (autoCollapseTimerRef.current !== null) window.clearTimeout(autoCollapseTimerRef.current);
+      if (privateAutoHideTimerRef.current !== null) window.clearTimeout(privateAutoHideTimerRef.current);
       if (insertUndoTimerRef.current !== null) window.clearTimeout(insertUndoTimerRef.current);
       compositionDeferRef.current?.end();
       compositionDeferRef.current = null;
@@ -1294,8 +1318,12 @@ export function QuickBar({
     };
   }, []);
 
-  // 普通输入时防抖调用本地时间解析（仅本机，不触发任何网络请求）
+  // 普通输入时防抖调用本地时间解析（仅本机，不触发任何网络请求；私密写入态绝不解析）
   useEffect(() => {
+    if (privateMode) {
+      setParse(null);
+      return undefined;
+    }
     const value = text.trim();
     if (!value) {
       setParse(null);
@@ -1316,12 +1344,12 @@ export function QuickBar({
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [text]);
+  }, [text, privateMode]);
 
-  // 停笔 600ms 轻提示：仅开启试用开关、非输入法组合态且去空白长度 >= 4 时静默请求；
+  // 停笔 600ms 轻提示：仅开启试用开关、非私密写入、非输入法组合态且去空白长度 >= 4 时静默请求；
   // 有命中时只在工具行下方追加单行可忽略提示，绝不抢焦点、不改动正文与回车行为。
   useEffect(() => {
-    if (!inputHintEnabled) {
+    if (!inputHintEnabled || privateMode) {
       setInputHints((previous) => (previous.length ? [] : previous));
       setHintsExpanded((previous) => (previous ? false : previous));
       setHintsDismissedFor((previous) => (previous === null ? previous : null));
@@ -1359,7 +1387,7 @@ export function QuickBar({
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [text, inputHintEnabled, composeTick, hintsDismissedFor]);
+  }, [text, inputHintEnabled, privateMode, composeTick, hintsDismissedFor]);
 
   const openInputHint = useCallback(
     async (item: RelatedRecord) => {
@@ -1448,6 +1476,18 @@ export function QuickBar({
   const uploadDataUrl = useCallback(
     async (dataUrl: string, name: string, replaceKey?: string) => {
       dismissTransientFeedback();
+      if (privateModeRef.current) {
+        if (privateAttachmentsRef.current.length >= 12) {
+          setError("单次最多附带 12 张私密图片");
+          return;
+        }
+        const comma = dataUrl.indexOf(",");
+        const base64Data = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+        const key = replaceKey ?? `pv-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        setPrivateAttachments((previous) => [...previous, { key, name, dataUrl, base64Data }]);
+        setError(null);
+        return;
+      }
       uploading.current++;
       const tempKey = replaceKey ?? `pending-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       if (replaceKey) {
@@ -1589,7 +1629,131 @@ export function QuickBar({
     });
   }, []);
 
+  const exitPrivateMode = useCallback((restoreOrdinary: boolean) => {
+    if (privateAutoHideTimerRef.current !== null) {
+      window.clearTimeout(privateAutoHideTimerRef.current);
+      privateAutoHideTimerRef.current = null;
+    }
+    privateModeRef.current = false;
+    setPrivateMode(false);
+    privateAttachmentsRef.current = [];
+    setPrivateAttachments([]);
+    setPrivateStashHint(null);
+    setPrivateNotice(null);
+    setError(null);
+    const stashed = stashedOrdinaryRef.current;
+    stashedOrdinaryRef.current = null;
+    if (restoreOrdinary && stashed) {
+      textRef.current = stashed.text;
+      setText(stashed.text);
+      lastCheckedValueRef.current = stashed.text;
+      colorRef.current = stashed.color;
+      setColor(stashed.color);
+      todoRef.current = stashed.todo;
+      setTodo(stashed.todo);
+      attachmentsRef.current = stashed.attachments;
+      setAttachments(stashed.attachments);
+      setRecovered(stashed.recovered);
+    } else {
+      textRef.current = "";
+      setText("");
+      lastCheckedValueRef.current = "";
+      colorRef.current = NONE_COLOR;
+      setColor(NONE_COLOR);
+      todoRef.current = false;
+      setTodo(false);
+    }
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.style.height = "auto";
+      if (restoreOrdinary) el.focus();
+    });
+  }, []);
+  const exitPrivateModeRef = useRef(exitPrivateMode);
+  exitPrivateModeRef.current = exitPrivateMode;
+
+  const togglePrivateMode = useCallback(async () => {
+    if (privateAutoHideTimerRef.current !== null) {
+      window.clearTimeout(privateAutoHideTimerRef.current);
+      privateAutoHideTimerRef.current = null;
+    }
+    if (privateModeRef.current) {
+      exitPrivateMode(true);
+      return;
+    }
+    setPrivateNotice(null);
+    setError(null);
+    try {
+      const status = await api.vaultStatus();
+      if (!status.initialized) {
+        setPrivateNotice({
+          message: "尚未开启私密空间，请先设置独立口令",
+          actionLabel: "去开启",
+        });
+        return;
+      }
+      if (!status.unlocked && !status.canBlindWrite) {
+        setPrivateNotice({
+          message: "请先解锁一次私密空间以启用免解锁写入",
+          actionLabel: "去解锁",
+        });
+        return;
+      }
+    } catch (err) {
+      setError(`读取私密空间状态失败：${errorText(err)}`);
+      return;
+    }
+
+    clearTimers();
+    await flushRef.current().catch(() => undefined);
+    await saveChainRef.current.catch(() => undefined);
+
+    const hasOrdinary = Boolean(textRef.current.trim() || attachmentsRef.current.length > 0);
+    stashedOrdinaryRef.current = {
+      text: textRef.current,
+      color: colorRef.current,
+      todo: todoRef.current,
+      attachments: attachmentsRef.current,
+      recovered,
+    };
+    privateModeRef.current = true;
+    setPrivateMode(true);
+    dismissTransientFeedback();
+    textRef.current = "";
+    setText("");
+    lastCheckedValueRef.current = "";
+    lastCursorRef.current = { start: 0, end: 0 };
+    colorRef.current = NONE_COLOR;
+    setColor(NONE_COLOR);
+    todoRef.current = false;
+    setTodo(false);
+    setDateOpen(false);
+    setTodoCustomOpen(false);
+    setQuickLateConfirm(null);
+    setTimeBoundary(null);
+    setReminderNotice(null);
+    setShotMenuOpen(false);
+    setParse(null);
+    setInputHints([]);
+    setHintsExpanded(false);
+    privateAttachmentsRef.current = [];
+    setPrivateAttachments([]);
+    setPrivateStashHint(hasOrdinary ? "已保留原普通草稿，当前内容将加密存入私密空间" : null);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.style.height = "auto";
+      el.focus();
+    });
+  }, [clearTimers, dismissTransientFeedback, exitPrivateMode, recovered]);
+
   const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
+    if (privateAutoHideTimerRef.current !== null) {
+      window.clearTimeout(privateAutoHideTimerRef.current);
+      privateAutoHideTimerRef.current = null;
+    }
+    if (privateNotice) setPrivateNotice(null);
     const rawValue = event.target.value;
     const rawCaret = event.target.selectionStart ?? rawValue.length;
     const native = event.nativeEvent as InputEvent;
@@ -1680,7 +1844,15 @@ export function QuickBar({
       textareaRef.current?.focus();
       return true;
     }
-    if (vaultOpen) return true;
+    if (privateNotice) {
+      setPrivateNotice(null);
+      textareaRef.current?.focus();
+      return true;
+    }
+    if (privateMode) {
+      exitPrivateMode(true);
+      return true;
+    }
     clearTimers();
     endComposingDefer();
     void flushAllRef.current().then((ok) => {
@@ -1695,11 +1867,13 @@ export function QuickBar({
     clearTimers,
     dateOpen,
     endComposingDefer,
+    exitPrivateMode,
+    privateMode,
+    privateNotice,
     quickLateConfirm,
     shotMenuOpen,
     timeBoundary,
     todoCustomOpen,
-    vaultOpen,
   ]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1951,6 +2125,36 @@ export function QuickBar({
 
   const submitPlain = async (candidate?: ParsedCandidate, options?: SubmitPlainOptions) => {
     if (busyRef.current) return;
+    if (privateModeRef.current) {
+      const rawPrivate = textRef.current;
+      const pvAtts = privateAttachmentsRef.current;
+      if (!rawPrivate.trim() && pvAtts.length === 0) return;
+      busyRef.current = true;
+      setBusy(true);
+      setError(null);
+      try {
+        await api.vaultQuickCreateNote(
+          rawPrivate,
+          colorRef.current || NONE_COLOR,
+          pvAtts.map((item) => ({ fileName: item.name, base64Data: item.base64Data })),
+        );
+        exitPrivateMode(true);
+        show("已加密存入私密空间", { tone: "success", durationMs: 2200 });
+        if (!embeddedRef.current) {
+          privateAutoHideTimerRef.current = window.setTimeout(() => {
+            privateAutoHideTimerRef.current = null;
+            void api.hideQuickBar().catch(() => undefined);
+            onHiddenRef.current?.();
+          }, 900);
+        }
+      } catch (err) {
+        setError(`私密存入失败：${errorText(err)}`);
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+      }
+      return;
+    }
     const raw = textRef.current;
     if (uploading.current || attachmentsRef.current.some(a => a.status !== "saved")) {
       setError("请等待图片保存完成，或重试未保存的图片");
@@ -2174,8 +2378,8 @@ export function QuickBar({
   const submitEntryRef = useRef(submitEntry);
   submitEntryRef.current = submitEntry;
 
-  const latestParse = parse;
-  const hasDraftSurface = Boolean(draft) || text !== "" || attachments.length > 0;
+  const latestParse = privateMode ? null : parse;
+  const hasDraftSurface = !privateMode && (Boolean(draft) || text !== "" || attachments.length > 0);
 
   // 焦点在日期/时间/提醒面板内时按 Esc 也只收起当前弹层，不退出或隐藏整个浮窗。
   useEffect(() => {
@@ -2482,11 +2686,19 @@ export function QuickBar({
   ) : null;
 
   const submitButton = (
-    <Tip text={todo ? `添加待办 · ${BODY_KEY_HINT}` : `保存便签 · ${BODY_KEY_HINT}`}>
+    <Tip
+      text={
+        privateMode
+          ? `加密存入私密空间 · ${BODY_KEY_HINT}`
+          : todo
+            ? `添加待办 · ${BODY_KEY_HINT}`
+            : `保存便签 · ${BODY_KEY_HINT}`
+      }
+    >
       <button
         type="button"
-        className="tool save-btn quickbar-submit"
-        aria-label={todo ? "添加待办" : "保存便签"}
+        className={`tool save-btn quickbar-submit ${privateMode ? "is-private" : ""}`}
+        aria-label={privateMode ? "加密存入私密空间" : todo ? "添加待办" : "保存便签"}
         disabled={entryBusy}
         onClick={() => submitEntryRef.current?.()}
       >
@@ -2548,10 +2760,10 @@ export function QuickBar({
           ))}
         </>
       )}
-      <div ref={cardRef} className="quickbar-card">
+      <div ref={cardRef} className={`quickbar-card ${privateMode ? "is-private" : ""}`}>
         <div
           className={`entry ${entryBusy ? "busy" : ""} ${
-            (insertUndo || cardFeedback || savedFeedback) && text === ""
+            (insertUndo || cardFeedback || savedFeedback) && text === "" && !privateMode
               ? "has-saved-feedback"
               : ""
           }`}
@@ -2561,12 +2773,18 @@ export function QuickBar({
           <textarea
             ref={textareaRef}
             className="quickbar-input"
-            aria-label={todo ? "独立待办标题" : "快捷输入"}
+            aria-label={privateMode ? "私密便签输入" : todo ? "独立待办标题" : "快捷输入"}
             rows={1}
             spellCheck={false}
             value={text}
             readOnly={entryBusy || !hydrated}
-            placeholder={todo ? "写下要完成的事…" : "随手记点什么…"}
+            placeholder={
+              privateMode
+                ? "写下私密内容，加密存入私密空间（查看需解锁）…"
+                : todo
+                  ? "写下要完成的事…"
+                  : "随手记点什么…"
+            }
             onChange={handleChange}
             onKeyDown={handleKeyDown}
             onKeyUp={(event) => rememberCursor(event.currentTarget)}
@@ -2610,37 +2828,39 @@ export function QuickBar({
           role="toolbar"
           aria-label="输入工具"
         >
-          <Tip text={density === "wide" ? null : todo ? "切回便签" : "加待办"}>
-            <button
-              type="button"
-              className="tool todo-toggle"
-              aria-label={todo ? "记便签" : "加待办"}
-              aria-pressed={todo}
-              onClick={() => {
-                const nextTodo = !todo;
-                setTodo(nextTodo);
-                setDateOpen(false);
-                setTodoCustomOpen(false);
-                setQuickLateConfirm(null);
-                setTimeBoundary(null);
-                setReminderNotice(null);
-                if (nextTodo) {
-                  setTodoDay(entryDayRef.current || todayIso());
-                } else {
-                  // 退出待办恢复普通便签原来的归属日；未保存的待办专用时间不混入普通便签。
-                  setTodoDay(entryDayRef.current || todayIso());
-                  todoDayRef.current = entryDayRef.current || todayIso();
-                  setTodoDueAt(null);
-                  todoDueAtRef.current = null;
-                  clearTodoReminder();
-                }
-                textareaRef.current?.focus();
-              }}
-            >
-              <Icon name="check" />
-              {density === "wide" ? <span className="tool-label">{todo ? "待办 ✓" : "待办"}</span> : null}
-            </button>
-          </Tip>
+          {!privateMode ? (
+            <Tip text={density === "wide" ? null : todo ? "切回便签" : "加待办"}>
+              <button
+                type="button"
+                className="tool todo-toggle"
+                aria-label={todo ? "记便签" : "加待办"}
+                aria-pressed={todo}
+                onClick={() => {
+                  const nextTodo = !todo;
+                  setTodo(nextTodo);
+                  setDateOpen(false);
+                  setTodoCustomOpen(false);
+                  setQuickLateConfirm(null);
+                  setTimeBoundary(null);
+                  setReminderNotice(null);
+                  if (nextTodo) {
+                    setTodoDay(entryDayRef.current || todayIso());
+                  } else {
+                    // 退出待办恢复普通便签原来的归属日；未保存的待办专用时间不混入普通便签。
+                    setTodoDay(entryDayRef.current || todayIso());
+                    todoDayRef.current = entryDayRef.current || todayIso();
+                    setTodoDueAt(null);
+                    todoDueAtRef.current = null;
+                    clearTodoReminder();
+                  }
+                  textareaRef.current?.focus();
+                }}
+              >
+                <Icon name="check" />
+                {density === "wide" ? <span className="tool-label">{todo ? "待办 ✓" : "待办"}</span> : null}
+              </button>
+            </Tip>
+          ) : null}
           <div className="shot-split" ref={shotSplitRef}>
             <Tip text={density === "wide" ? null : "截图"}>
               <button
@@ -2744,23 +2964,32 @@ export function QuickBar({
             </Tip>
           ) : null}
           {!embedded ? (
-            <Tip text={density === "wide" && measuredToolsWidth >= 480 ? null : "新建私密便签"}>
+            <Tip
+              text={
+                privateMode
+                  ? "当前为私密写入（再次点击返回普通输入）"
+                  : density === "wide" && measuredToolsWidth >= 480
+                    ? null
+                    : "新建私密便签"
+              }
+            >
               <button
                 type="button"
-                className="tool vault-lock-btn"
+                className={`tool vault-lock-btn ${privateMode ? "is-active" : ""}`}
                 aria-label="新建私密便签"
+                aria-pressed={privateMode}
                 onClick={() => {
                   const hasOrdinary = Boolean(text.trim() || attachments.length > 0);
                   if (onOpenPrivateCompose) {
                     onOpenPrivateCompose(hasOrdinary);
                   } else {
-                    setVaultOpen(true);
+                    void togglePrivateMode();
                   }
                 }}
               >
                 <LockGlyph />
-                {density === "wide" && measuredToolsWidth >= 480 ? (
-                  <span className="tool-label">私密</span>
+                {privateMode || (density === "wide" && measuredToolsWidth >= 480) ? (
+                  <span className="tool-label">{privateMode ? "私密 ✓" : "私密"}</span>
                 ) : null}
               </button>
             </Tip>
@@ -2776,35 +3005,37 @@ export function QuickBar({
           />
           <span className="tools-spacer" aria-hidden="true" />
           <div className="tools-right">
-            <div className="inline-pop-wrap">
-              <Tip
-                text={
-                  todo
-                    ? `计划日 ${todoPlanDay}（${weekdayLabel(todoPlanDay)}）`
-                    : `保存到 ${entryDay}（${weekdayLabel(entryDay)}）`
-                }
-              >
-                <button
-                  type="button"
-                  className="tool day-btn"
-                  aria-label={todo ? "计划日期" : "保存日期"}
-                  aria-expanded={dateOpen}
-                  onClick={() => {
-                    setDateOpen((open) => !open);
-                    setTodoCustomOpen(false);
-                    setQuickLateConfirm(null);
-                  }}
+            {!privateMode ? (
+              <div className="inline-pop-wrap">
+                <Tip
+                  text={
+                    todo
+                      ? `计划日 ${todoPlanDay}（${weekdayLabel(todoPlanDay)}）`
+                      : `保存到 ${entryDay}（${weekdayLabel(entryDay)}）`
+                  }
                 >
-                  {density === "wide" ? (
-                    <span className="day-label">
-                      {todo ? relativeDayLabel(todoPlanDay, todayRef) : dayLabelText}
-                    </span>
-                  ) : (
-                    <CalendarGlyph />
-                  )}
-                </button>
-              </Tip>
-            </div>
+                  <button
+                    type="button"
+                    className="tool day-btn"
+                    aria-label={todo ? "计划日期" : "保存日期"}
+                    aria-expanded={dateOpen}
+                    onClick={() => {
+                      setDateOpen((open) => !open);
+                      setTodoCustomOpen(false);
+                      setQuickLateConfirm(null);
+                    }}
+                  >
+                    {density === "wide" ? (
+                      <span className="day-label">
+                        {todo ? relativeDayLabel(todoPlanDay, todayRef) : dayLabelText}
+                      </span>
+                    ) : (
+                      <CalendarGlyph />
+                    )}
+                  </button>
+                </Tip>
+              </div>
+            ) : null}
             {submitButton}
           </div>
         </div>
@@ -2975,22 +3206,53 @@ export function QuickBar({
           </div>
         ) : null}
 
-        <ComposerAttachments
-          ref={composerRef}
-          items={attachments}
-          contextKey={`${draftOwner}:${draft?.id ?? "none"}:${composeTick}`}
-          ocrMaxHeight={embedded ? 260 : 380}
-          onLayoutChange={() => syncQuickBarHeight()}
-          onExpandedChange={(expanded) => setOcrExpanded(expanded)}
-          onChanged={async () => {
-            const current = draftRef.current;
-            if (current) await refreshAttachments(current.id);
-          }}
-          onInsertText={insertTextAtCursor}
-          onRetrySave={retrySaveAttachment}
-          onRemoveLocal={removeLocalAttachment}
-          onRestoreLocal={restoreLocalAttachment}
-        />
+        {privateMode ? (
+          <>
+            {privateStashHint ? (
+              <div className="quickbar-private-hint" role="status">
+                <span>{privateStashHint}</span>
+              </div>
+            ) : null}
+            {privateAttachments.length > 0 ? (
+              <div className="quickbar-private-atts" aria-label="待加密私密图片">
+                {privateAttachments.map((item) => (
+                  <div key={item.key} className="quickbar-private-att-chip">
+                    <img src={item.dataUrl} alt={item.name} />
+                    <button
+                      type="button"
+                      className="quickbar-private-att-remove"
+                      aria-label={`移除图片 ${item.name}`}
+                      onClick={() =>
+                        setPrivateAttachments((previous) =>
+                          previous.filter((entry) => entry.key !== item.key),
+                        )
+                      }
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <ComposerAttachments
+            ref={composerRef}
+            items={attachments}
+            contextKey={`${draftOwner}:${draft?.id ?? "none"}:${composeTick}`}
+            ocrMaxHeight={embedded ? 260 : 380}
+            onLayoutChange={() => syncQuickBarHeight()}
+            onExpandedChange={(expanded) => setOcrExpanded(expanded)}
+            onChanged={async () => {
+              const current = draftRef.current;
+              if (current) await refreshAttachments(current.id);
+            }}
+            onInsertText={insertTextAtCursor}
+            onRetrySave={retrySaveAttachment}
+            onRemoveLocal={removeLocalAttachment}
+            onRestoreLocal={restoreLocalAttachment}
+          />
+        )}
 
         {latestParse && latestParse.candidates.length > 0 ? (
           <div className="candidate-strip" aria-label="本地时间候选">
@@ -3043,6 +3305,37 @@ export function QuickBar({
           </div>
         </div>
 
+        {privateNotice ? (
+          <div className="quickbar-private-notice" role="status">
+            <span>{privateNotice.message}</span>
+            <div className="quickbar-private-notice-actions">
+              {privateNotice.actionLabel ? (
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => {
+                    setPrivateNotice(null);
+                    void api.dockExpandRight().catch(() => undefined);
+                    if (!embeddedRef.current) {
+                      void api.hideQuickBar().catch(() => undefined);
+                    }
+                  }}
+                >
+                  {privateNotice.actionLabel}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="link-btn"
+                aria-label="关闭提示"
+                onClick={() => setPrivateNotice(null)}
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         {error ? (
           <div className="inline-error" role="alert">
             {error}
@@ -3050,7 +3343,7 @@ export function QuickBar({
               type="button"
               className="link-btn"
               onClick={() => {
-                if (error.startsWith("保存失败")) {
+                if (error.startsWith("保存失败") || error.startsWith("私密存入失败")) {
                   setError(null);
                   void submitPlainRef.current();
                 } else {
@@ -3068,16 +3361,6 @@ export function QuickBar({
           <div className="toast-wrap">
             <ToastBanner toast={toast} onDismiss={dismiss} />
           </div>
-        ) : null}
-
-        {!embedded && vaultOpen ? (
-          <PrivateVaultModal
-            open={vaultOpen}
-            initialView="compose"
-            fromQuickBar
-            hasOrdinaryDraft={Boolean(text.trim() || attachments.length > 0)}
-            onClose={() => setVaultOpen(false)}
-          />
         ) : null}
       </div>
     </div>

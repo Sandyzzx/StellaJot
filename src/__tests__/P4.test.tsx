@@ -533,4 +533,79 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
       expect(screen.queryByText("vault-secret.png")).toBeNull();
     });
   });
+
+  it("独立快捷浮窗点击锁按钮复用普通输入框并保持锁激活，免解锁加密写入且不污染普通草稿", async () => {
+    const saveDraft = vi.fn().mockResolvedValue(makeDraft({ body: "原普通草稿" }));
+    const vaultStatus = vi.fn().mockResolvedValue(
+      makeVaultStatus({ initialized: true, unlocked: false, canBlindWrite: true, sessionToken: 0 }),
+    );
+    const vaultQuickCreateNote = vi.fn().mockResolvedValue({
+      id: "p-quick-1",
+      createdAt: 1700000001000,
+      sealed: true,
+    });
+    const hideQuickBar = vi.fn().mockResolvedValue(undefined);
+
+    setRuntimeApi({
+      getDraft: vi.fn().mockResolvedValue(null),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      saveDraft,
+      parseTime: vi.fn().mockResolvedValue({ raw: "", candidates: [] }),
+      vaultStatus,
+      vaultQuickCreateNote,
+      hideQuickBar,
+    } as never);
+
+    render(<QuickBar defaultDay="2026-12-23" colorConfig={defaultColorConfig()} />);
+
+    const textarea = (await screen.findByPlaceholderText("随手记点什么…")) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "原普通草稿" } });
+
+    const lockBtn = screen.getByRole("button", { name: "新建私密便签" });
+    fireEvent.click(lockBtn);
+
+    await waitFor(() => expect(lockBtn).toHaveAttribute("aria-pressed", "true"));
+    // 不弹出独立的私密口令解锁页，直接复用同一个输入框
+    expect(screen.queryByLabelText("私密空间独立口令")).toBeNull();
+    expect(textarea).toHaveAttribute("placeholder", "写下私密内容，加密存入私密空间（查看需解锁）…");
+    expect(textarea.value).toBe("");
+
+    const saveDraftCallsBeforePrivate = saveDraft.mock.calls.length;
+    fireEvent.change(textarea, { target: { value: "免解锁快捷私密记录" } });
+    // 私密输入期间绝不写入普通草稿
+    expect(saveDraft.mock.calls.length).toBe(saveDraftCallsBeforePrivate);
+
+    fireEvent.click(screen.getByRole("button", { name: "加密存入私密空间" }));
+    await waitFor(() =>
+      expect(vaultQuickCreateNote).toHaveBeenCalledWith("免解锁快捷私密记录", "none", []),
+    );
+    await waitFor(() => expect(lockBtn).toHaveAttribute("aria-pressed", "false"));
+    // 提交后恢复原普通草稿且不回显私密正文
+    expect(textarea.value).toBe("原普通草稿");
+    expect(screen.getByText("已加密存入私密空间")).toBeInTheDocument();
+  });
+
+  it("独立快捷浮窗在私密空间未开启时点击锁显示紧凑内联提示而不遮挡变形", async () => {
+    setRuntimeApi({
+      getDraft: vi.fn().mockResolvedValue(null),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      vaultStatus: vi.fn().mockResolvedValue(
+        makeVaultStatus({ initialized: false, unlocked: false, canBlindWrite: false, sessionToken: 0 }),
+      ),
+      dockExpandRight: vi.fn().mockResolvedValue(undefined),
+      hideQuickBar: vi.fn().mockResolvedValue(undefined),
+    } as never);
+
+    render(<QuickBar defaultDay="2026-12-23" colorConfig={defaultColorConfig()} />);
+
+    await screen.findByPlaceholderText("随手记点什么…");
+    const lockBtn = screen.getByRole("button", { name: "新建私密便签" });
+    fireEvent.click(lockBtn);
+
+    expect(
+      await screen.findByText("尚未开启私密空间，请先设置独立口令"),
+    ).toBeInTheDocument();
+    expect(lockBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByLabelText("设置独立口令")).toBeNull();
+  });
 });

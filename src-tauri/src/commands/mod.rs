@@ -1799,6 +1799,27 @@ pub fn vault_create_note(
 }
 
 #[tauri::command]
+pub async fn vault_quick_create_note(
+    app: AppHandle,
+    state: SharedState<'_>,
+    body: String,
+    color: Option<String>,
+    attachments: Option<Vec<crate::vault::VaultQuickAttachmentInput>>,
+) -> Result<crate::vault::VaultQuickWriteResult> {
+    let state = state.inner().clone();
+    let list = attachments.unwrap_or_default();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        state
+            .vault
+            .quick_create_note(&state.db, &body, color.as_deref(), &list)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("加密写入线程异常：{error}")))??;
+    let _ = app.emit("vault:changed", ());
+    Ok(res)
+}
+
+#[tauri::command]
 pub fn vault_update_note(
     state: SharedState<'_>,
     note_id: String,

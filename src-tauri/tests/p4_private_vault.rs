@@ -728,3 +728,107 @@ fn vault_attachment_encrypted_annotations_save_read_restore_and_cleanup() {
         .count();
     assert_eq!(remaining_all, 0);
 }
+
+#[test]
+fn vault_blind_write_works_while_locked_and_reading_still_requires_unlock() {
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let db_path = data_dir.join("stellajot.db");
+    let db = Database::open(&db_path, &data_dir).unwrap();
+    let vault = VaultService::new();
+
+    // 1) 未初始化时免解锁写入必须明确拒绝
+    let uninit_err = vault
+        .quick_create_note(&db, "未初始化私密内容", None, &[])
+        .unwrap_err();
+    assert_eq!(uninit_err.code, "VAULT_NOT_INITIALIZED");
+
+    // 2) 初始化后立即锁定：can_blind_write 应为 true，且锁定态可直接加密写入文本 + 截图
+    let pass = "QuickBlind#2026";
+    let _init = vault.init_vault(&db, pass, Some(3)).unwrap();
+    vault.lock();
+    let locked_status = vault.status(&db).unwrap();
+    assert!(locked_status.initialized);
+    assert!(!locked_status.unlocked);
+    assert!(locked_status.can_blind_write);
+
+    let secret_body = "锁定时快捷写入的私密正文_XYZ_987654";
+    let png_b64 = sample_png_base64();
+    let quick_res = vault
+        .quick_create_note(
+            &db,
+            secret_body,
+            Some("purple"),
+            &[stellajot_lib::vault::VaultQuickAttachmentInput {
+                file_name: "blind-shot.png".to_string(),
+                base64_data: png_b64.clone(),
+            }],
+        )
+        .unwrap();
+    assert!(quick_res.sealed);
+    // 写入后私密空间必须仍然处于锁定状态，读取严格被拒绝
+    assert!(!vault.is_unlocked());
+    assert_eq!(
+        vault.list_notes(&db, None, None, false).unwrap_err().code,
+        "VAULT_LOCKED"
+    );
+
+    // 验证磁盘密文与 SQLite 中无明文泄漏，且使用 SJPS1 封印头
+    let db_raw = std::fs::read(&db_path).unwrap();
+    assert!(!db_raw.windows(secret_body.len()).any(|w| w == secret_body.as_bytes()));
+    let att_dir = data_dir.join("private_attachments");
+    let enc_files: Vec<_> = std::fs::read_dir(&att_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .collect();
+    assert_eq!(enc_files.len(), 1);
+    let enc_bytes = std::fs::read(enc_files[0].path()).unwrap();
+    assert!(enc_bytes.starts_with(b"SJPS1"));
+    assert!(!enc_bytes.windows(8).any(|w| w == b"\x89PNG\r\n\x1a\n"));
+
+    // 3) 解锁后可正常读取、预览附件、编辑与删除
+    vault.unlock(&db, pass, false).unwrap();
+    let notes = vault.list_notes(&db, None, None, false).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].id, quick_res.id);
+    assert_eq!(notes[0].body, secret_body);
+    assert_eq!(notes[0].color, "purple");
+    assert_eq!(notes[0].attachments.len(), 1);
+    assert_eq!(notes[0].attachments[0].original_name, "blind-shot.png");
+
+    let preview = vault
+        .read_attachment_preview(&db, &notes[0].attachments[0].id)
+        .unwrap();
+    assert_eq!(preview.data_url, png_b64);
+
+    // 4) 模拟升级前的旧库（kdf_params_json 无 sealPubkey）：锁定态拒绝，解锁一次自动补齐后即可免解锁写入
+    vault.lock();
+    {
+        let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+        raw_conn
+            .execute(
+                "UPDATE private_vault_meta SET kdf_params_json='{\"mKib\":19456,\"tCost\":2,\"pCost\":1}' WHERE singleton=1",
+                [],
+            )
+            .unwrap();
+    }
+    assert!(!vault.status(&db).unwrap().can_blind_write);
+    assert_eq!(
+        vault
+            .quick_create_note(&db, "旧库未补公钥", None, &[])
+            .unwrap_err()
+            .code,
+        "VAULT_BLIND_WRITE_UNAVAILABLE"
+    );
+    vault.unlock(&db, pass, false).unwrap();
+    vault.lock();
+    assert!(vault.status(&db).unwrap().can_blind_write);
+    let upgraded_write = vault
+        .quick_create_note(&db, "自动补齐公钥后的免解锁写入", None, &[])
+        .unwrap();
+    assert!(upgraded_write.sealed);
+    vault.unlock(&db, pass, false).unwrap();
+    let all_notes = vault.list_notes(&db, None, None, false).unwrap();
+    assert_eq!(all_notes.len(), 2);
+    assert!(all_notes.iter().any(|n| n.body == "自动补齐公钥后的免解锁写入"));
+}

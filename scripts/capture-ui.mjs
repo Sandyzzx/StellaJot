@@ -841,11 +841,14 @@ function buildMockInitScript(scenario) {
               return {
                 initialized: SCENARIO.vaultUninitialized ? false : true,
                 unlocked: Boolean(SCENARIO.vaultUnlocked),
+                canBlindWrite: SCENARIO.vaultUninitialized ? false : true,
                 vaultId: "vault-demo",
                 vaultVersion: 1,
                 sessionToken: SCENARIO.vaultUnlocked ? 1 : 0,
                 idleTimeoutMin: 3,
               };
+            case "vault_quick_create_note":
+              return { id: "pv-quick-demo", createdAt: Date.now(), sealed: !SCENARIO.vaultUnlocked };
             case "vault_list_notes":
               return args.includeTrash ? privateTrash : privateNotes;
             case "vault_read_attachment_preview":
@@ -1119,6 +1122,35 @@ async function main() {
       { hash: "reminder", waitSelector: ".reminder-primary-line" });
     await captureScenario(cdp, url, "07h-quick.png", 440, 96,
       { hash: "quick-bar", waitSelector: ".quickbar-input" });
+    const activateQuickPrivate = `(async () => {
+      for (let i = 0; i < 30; i++) {
+        const btn = document.querySelector('.vault-lock-btn');
+        if (btn) { btn.click(); break; }
+        await new Promise(r => setTimeout(r, 80));
+      }
+      await new Promise(r => setTimeout(r, 250));
+      const ta = document.querySelector('.quickbar-input');
+      const pressed = document.querySelector('.vault-lock-btn')?.getAttribute('aria-pressed');
+      return 'quick-private:pressed=' + pressed + ',placeholder=' + (ta?.getAttribute('placeholder') || '');
+    })()`;
+    await captureScenario(
+      cdp,
+      url,
+      "07i-quick-private-440.png",
+      440,
+      104,
+      { hash: "quick-bar", waitSelector: ".quickbar-input", vaultUnlocked: false },
+      activateQuickPrivate,
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "07j-quick-private-uninit-440.png",
+      440,
+      144,
+      { hash: "quick-bar", waitSelector: ".quickbar-input", vaultUninitialized: true },
+      activateQuickPrivate,
+    );
 
     const openMcpAndEdit = `(async () => {
       const settingsBtn = document.querySelector('button[aria-label="设置"]');

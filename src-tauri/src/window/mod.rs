@@ -1071,6 +1071,7 @@ pub enum DockDeferKind {
     FileDialog,
     Screenshot,
     Dragging,
+    WindowTransition,
 }
 
 impl DockDeferKind {
@@ -1080,6 +1081,7 @@ impl DockDeferKind {
             "file_dialog" => Some(Self::FileDialog),
             "screenshot" => Some(Self::Screenshot),
             "dragging" => Some(Self::Dragging),
+            "window_transition" => Some(Self::WindowTransition),
             _ => None,
         }
     }
@@ -1311,6 +1313,34 @@ pub fn begin_system_defer(kind: &str, token: &str) -> DockDeferGuard {
     }
 }
 
+/// 内部创建/切换子窗口期间的 RAII 保护：防止 WebView2 建窗耗时超过 FOCUS_SETTLE_MS 导致立即收边并锁定私密空间。
+fn begin_window_transition_defer(app: &AppHandle, token: &str) -> DockDeferGuard {
+    let unique = format!("{token}-{}", uuid::Uuid::new_v4());
+    let cancelled = {
+        let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        runtime.begin_defer("__system__", DockDeferKind::WindowTransition, &unique);
+        runtime.pending_away_since = None;
+        runtime.away_since = None;
+        runtime.pending_collapse.take().map(|pending| pending.id)
+    };
+    if let Some(request_id) = cancelled {
+        let payload = CollapseEventPayload { request_id };
+        let _ = app.emit("dock:collapse-cancelled", payload.clone());
+        let _ = app.emit("quickbar:collapse-cancelled", payload);
+    }
+    DockDeferGuard {
+        label: "__system__".to_string(),
+        token: unique,
+    }
+}
+
+/// 内部子窗口创建/聚焦完成后的短暂激活宽限（不清除主面板其他临时操作令牌）。
+fn dock_on_window_transition_complete() {
+    let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    runtime.reset_tracking();
+    runtime.activation_pending_since = Some(now_ms());
+}
+
 /// 星便签任一窗口获得焦点：取消离开计时和未完成的收起请求。
 pub fn dock_on_foreground_gained(app: &AppHandle) {
     let cancelled = {
@@ -1384,6 +1414,24 @@ pub fn dock_on_window_destroyed(app: &AppHandle, label: &str) {
     if let Some(request_id) = cancelled {
         let _ = app.emit("dock:collapse-cancelled", CollapseEventPayload { request_id });
     }
+    // 关闭独立预览窗时，若主面板仍展开且（私密预览窗关闭时）私密空间仍处于解锁态，将焦点还回主面板，
+    // 避免 skip_taskbar 预览窗销毁后 Windows 将焦点交给桌面导致立即收边与锁定。
+    if matches!(label, "img-preview" | "img-preview-vault") && !session_is_locked() {
+        let should_refocus_dock = if label == "img-preview-vault" {
+            app.try_state::<Arc<AppState>>()
+                .is_some_and(|state| state.vault.is_unlocked())
+        } else {
+            true
+        };
+        if should_refocus_dock && !MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) {
+            if let Some(dock) = app.get_webview_window("main-dock") {
+                if dock.is_visible().unwrap_or(false) && !window_is_collapsed(&dock) {
+                    dock_on_window_transition_complete();
+                    let _ = dock.set_focus();
+                }
+            }
+        }
+    }
     let app_handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(FOCUS_SETTLE_MS as u64 + 10));
@@ -1439,8 +1487,48 @@ pub fn idle_collapse_timeout_ms(db: &Database) -> i64 {
     }
 }
 
-/// 当前是否有星便签自己的窗口处于焦点（同应用窗口切换、提醒窗、快捷框均算内部交互）。
+/// Windows 上直接检查系统前台窗口（及其所属宿主）是否归属当前星便签进程：
+/// 1) 规避 WebView2 子窗口持有键盘焦点时 Tao `is_focused()`（要求父 HWND 未收 WM_KILLFOCUS）误报 false；
+/// 2) 规避新窗口刚由 CreateWindowEx 激活但尚未完成 WebView2 初始化进入 `webview_windows()` 的竞态窗口期。
+#[cfg(windows)]
+fn windows_foreground_belongs_to_app() -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetForegroundWindow, GetWindow, GetWindowThreadProcessId, GA_ROOTOWNER,
+        GW_OWNER,
+    };
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_null() {
+        return false;
+    }
+    let current_pid = std::process::id();
+    let hwnd_is_ours = |hwnd: HWND| -> bool {
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        pid == current_pid
+    };
+    if hwnd_is_ours(fg) {
+        return true;
+    }
+    let owner = unsafe { GetWindow(fg, GW_OWNER) };
+    if hwnd_is_ours(owner) {
+        return true;
+    }
+    let root_owner = unsafe { GetAncestor(fg, GA_ROOTOWNER) };
+    hwnd_is_ours(root_owner)
+}
+
+/// 当前是否有星便签自己的窗口处于焦点（同应用窗口切换、提醒窗、快捷框、原图预览窗均算内部交互）。
 fn app_has_focused_window(app: &AppHandle) -> bool {
+    #[cfg(windows)]
+    {
+        if windows_foreground_belongs_to_app() {
+            return true;
+        }
+    }
     app.webview_windows()
         .values()
         .any(|window| window.is_focused().unwrap_or(false))
@@ -3236,23 +3324,28 @@ fn restore_quick_bar_geometry(app: &AppHandle, window: &WebviewWindow) -> Result
 }
 
 pub fn toggle_quick_bar(app: &AppHandle) -> Result<bool> {
-    let window = ensure_quick_bar(app)?;
-    let visible = window.is_visible().unwrap_or(false);
-    if visible {
-        let _ = persist_quick_bar_geometry(app, None);
-        let _ = window.hide();
-        let _ = app.emit("quickbar:visibility", false);
-        Ok(false)
-    } else {
-        restore_quick_bar_geometry(app, &window)?;
-        window
-            .show()
-            .map_err(|error| ApiError::internal(format!("显示快捷输入窗口失败：{error}")))?;
-        let _ = window.set_always_on_top(true);
-        let _ = window.set_focus();
-        let _ = app.emit("quickbar:visibility", true);
-        Ok(true)
+    let already_visible = app
+        .get_webview_window("quick-bar")
+        .is_some_and(|w| w.is_visible().unwrap_or(false));
+    if already_visible {
+        if let Some(window) = app.get_webview_window("quick-bar") {
+            let _ = persist_quick_bar_geometry(app, None);
+            let _ = window.hide();
+            let _ = app.emit("quickbar:visibility", false);
+        }
+        return Ok(false);
     }
+    let _defer = begin_window_transition_defer(app, "quick-bar");
+    let window = ensure_quick_bar(app)?;
+    restore_quick_bar_geometry(app, &window)?;
+    window
+        .show()
+        .map_err(|error| ApiError::internal(format!("显示快捷输入窗口失败：{error}")))?;
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_focus();
+    dock_on_window_transition_complete();
+    let _ = app.emit("quickbar:visibility", true);
+    Ok(true)
 }
 
 pub fn hide_quick_bar(app: &AppHandle) -> Result<()> {
@@ -3268,6 +3361,7 @@ pub fn hide_quick_bar(app: &AppHandle) -> Result<()> {
 
 /// 托盘「新建便签」与托盘截图成功后使用：始终展示并聚焦快捷浮窗（已打开时置前，不误切关闭）。
 pub fn show_quick_bar(app: &AppHandle) -> Result<()> {
+    let _defer = begin_window_transition_defer(app, "quick-bar-show");
     let window = ensure_quick_bar(app)?;
     if !window.is_visible().unwrap_or(false) {
         restore_quick_bar_geometry(app, &window)?;
@@ -3277,6 +3371,7 @@ pub fn show_quick_bar(app: &AppHandle) -> Result<()> {
         .map_err(|error| ApiError::internal(format!("显示快捷输入窗口失败：{error}")))?;
     let _ = window.set_always_on_top(true);
     let _ = window.set_focus();
+    dock_on_window_transition_complete();
     let _ = app.emit("quickbar:visibility", true);
     let _ = app.emit("quickbar:focus-input", ());
     Ok(())
@@ -3313,6 +3408,7 @@ pub fn open_note_window(
         }
         None => None,
     };
+    let _defer = begin_window_transition_defer(app, "note-window");
     let label = format!("note-win-{note_id}");
     let on_top = always_on_top.unwrap_or(false);
     if let Some(window) = app.get_webview_window(&label) {
@@ -3320,6 +3416,7 @@ pub fn open_note_window(
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        dock_on_window_transition_complete();
         if let Some(hid) = clean_handoff {
             let _ = window.emit(
                 "note:handoff",
@@ -3377,8 +3474,12 @@ pub fn open_note_window(
         builder = builder.position(x, y);
     }
     let window = builder
+        .focused(true)
         .build()
         .map_err(|error| ApiError::internal(format!("创建独立便签窗口失败：{error}")))?;
+    let _ = window.show();
+    let _ = window.set_focus();
+    dock_on_window_transition_complete();
 
     if is_large {
         let app_handle = app.clone();
@@ -3424,12 +3525,14 @@ pub fn open_image_preview_window(app: &AppHandle, attachment_id: &str) -> Result
     {
         return Err(ApiError::validation("附件 ID 非法，无法打开原图预览窗口"));
     }
+    let _defer = begin_window_transition_defer(app, "img-preview");
     let label = "img-preview".to_string();
     if let Some(window) = app.get_webview_window(&label) {
         let _ = window.emit("image-preview:open", attachment_id);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        dock_on_window_transition_complete();
         return Ok(label);
     }
     let (monitors, primary) = monitor_descriptors(app);
@@ -3457,15 +3560,19 @@ pub fn open_image_preview_window(app: &AppHandle, attachment_id: &str) -> Result
     .min_inner_size(420.0, 320.0)
     .resizable(true)
     .always_on_top(true)
-    .skip_taskbar(true);
+    .skip_taskbar(true)
+    .focused(true);
     if let Some((x, y)) = pos {
         builder = builder.position(x, y);
     } else {
         builder = builder.center();
     }
-    builder
+    let created = builder
         .build()
         .map_err(|error| ApiError::internal(format!("创建原图预览窗口失败：{error}")))?;
+    let _ = created.show();
+    let _ = created.set_focus();
+    dock_on_window_transition_complete();
     Ok(label)
 }
 
@@ -3480,6 +3587,7 @@ pub fn open_vault_image_preview_window(app: &AppHandle, attachment_id: &str) -> 
     {
         return Err(ApiError::validation("私密附件 ID 非法，无法打开加密原图预览窗口"));
     }
+    let _defer = begin_window_transition_defer(app, "img-preview-vault");
     let route_id = format!("vault:{attachment_id}");
     let label = "img-preview-vault".to_string();
     if let Some(window) = app.get_webview_window(&label) {
@@ -3487,6 +3595,7 @@ pub fn open_vault_image_preview_window(app: &AppHandle, attachment_id: &str) -> 
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        dock_on_window_transition_complete();
         return Ok(label);
     }
     let (monitors, primary) = monitor_descriptors(app);
@@ -3514,15 +3623,19 @@ pub fn open_vault_image_preview_window(app: &AppHandle, attachment_id: &str) -> 
     .min_inner_size(420.0, 320.0)
     .resizable(true)
     .always_on_top(true)
-    .skip_taskbar(true);
+    .skip_taskbar(true)
+    .focused(true);
     if let Some((x, y)) = pos {
         builder = builder.position(x, y);
     } else {
         builder = builder.center();
     }
-    builder
+    let created = builder
         .build()
         .map_err(|error| ApiError::internal(format!("创建加密原图预览窗口失败：{error}")))?;
+    let _ = created.show();
+    let _ = created.set_focus();
+    dock_on_window_transition_complete();
     Ok(label)
 }
 
@@ -4804,5 +4917,38 @@ mod tests {
         assert_eq!(exp_top.y, 0.0);
         assert_eq!(exp_top.x, 500.0);
         assert_eq!(exp_top.width, 340.0);
+    }
+
+    #[test]
+    fn window_transition_defer_prevents_instant_collapse_while_opening_child_window() {
+        let mut runtime = DockRuntime::default();
+        // 模拟打开私密预览窗期间：WebView2 建窗耗时 300ms 远超 FOCUS_SETTLE_MS (60ms)，期间主面板已失焦。
+        runtime.begin_defer("__system__", DockDeferKind::WindowTransition, "vault-preview-1");
+        runtime.note_leave_observed(1_000);
+        assert!(runtime.has_defers());
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 1_300, false, true),
+            AutoCollapseOutcome::Idle
+        );
+        // 建窗完成释放 defer 并进入短暂激活宽限：在宽限内不误收边。
+        runtime.end_defer("__system__", "vault-preview-1");
+        runtime.reset_tracking();
+        runtime.activation_pending_since = Some(1_300);
+        assert!(!runtime.has_defers());
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 1_450, false, false),
+            AutoCollapseOutcome::Idle
+        );
+        // 子窗口前台归属确认后立即清除宽限；此后真正点击外部应用仍立即收边。
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 1_500, true, false),
+            AutoCollapseOutcome::Idle
+        );
+        assert_eq!(runtime.activation_pending_since, None);
+        runtime.note_leave_observed(2_000);
+        assert_eq!(
+            evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 2_060, false, false),
+            AutoCollapseOutcome::Request(1)
+        );
     }
 }

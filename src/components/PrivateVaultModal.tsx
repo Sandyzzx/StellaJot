@@ -426,11 +426,21 @@ export function PrivateVaultPanel({
         else fn();
       })
       .catch(() => undefined);
+    void events
+      .onVaultChanged(() => {
+        if (!alive || sessionTokenRef.current <= 0) return;
+        void loadNotes(searchQuery, sessionTokenRef.current, requestGenRef.current);
+      })
+      .then((fn) => {
+        if (alive) unlisteners.push(fn);
+        else fn();
+      })
+      .catch(() => undefined);
     return () => {
       alive = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [active, status?.unlocked]);
+  }, [active, status?.unlocked, loadNotes, searchQuery]);
 
   useEffect(() => {
     if (!active) {

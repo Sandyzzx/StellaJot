@@ -3642,6 +3642,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "crc32fast",
+ "curve25519-dalek",
  "ed25519-dalek",
  "flate2",
  "getrandom 0.2.17",

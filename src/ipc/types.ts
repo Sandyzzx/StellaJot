@@ -638,6 +638,7 @@ export type DomainEventName =
   | "note:handoff"
   | "note:handoff-ack"
   | "vault:locked"
+  | "vault:changed"
   | "vault:attachment-changed"
   | "external:db-changed"
   | "updater:status";
@@ -917,10 +918,22 @@ export interface Bootstrap {
 export interface VaultStatus {
   initialized: boolean;
   unlocked: boolean;
+  canBlindWrite?: boolean;
   vaultId: string | null;
   vaultVersion: number;
   sessionToken: number;
   idleTimeoutMin: number;
+}
+
+export interface VaultQuickAttachmentInput {
+  fileName: string;
+  base64Data: string;
+}
+
+export interface VaultQuickWriteResult {
+  id: string;
+  createdAt: number;
+  sealed: boolean;
 }
 
 export interface VaultInitResult {

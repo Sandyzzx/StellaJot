@@ -14,8 +14,10 @@ use std::sync::Mutex;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
+use curve25519_dalek::MontgomeryPoint;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::error::{ApiError, Result};
@@ -30,9 +32,12 @@ pub const VAULT_FORMAT_VERSION: i64 = 1;
 pub const PRIVATE_ATTACHMENTS_DIR: &str = "private_attachments";
 const VERIFIER_PLAINTEXT: &[u8] = b"stellajot-private-vault-verifier-v1";
 const FILE_MAGIC: &[u8; 5] = b"SJPV1";
+/// X25519 + SHA-256 + AES-256-GCM 匿名封印魔数（用于私密空间锁定时免解锁写入；解密严格依赖解锁后的 DEK）。
+const SEALED_MAGIC: &[u8; 5] = b"SJPS1";
 const MIN_PASSPHRASE_CHARS: usize = 6;
 const MAX_PASSPHRASE_CHARS: usize = 256;
 const MAX_PRIVATE_BODY_CHARS: usize = 50_000;
+const MAX_QUICK_PRIVATE_ATTACHMENTS: usize = 12;
 
 /// OWASP 推荐下限之上的 Argon2id 参数（19 MiB, t=2, p=1），并写入元信息保证跨版本兼容。
 const DEFAULT_KDF_M_KIB: u32 = 19_456;
@@ -45,6 +50,9 @@ struct KdfParams {
     m_kib: u32,
     t_cost: u32,
     p_cost: u32,
+    /// X25519 公钥（64 字符 hex），仅用于锁定态匿名加密写入，无法用于解密任何内容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seal_pubkey: Option<String>,
 }
 
 impl Default for KdfParams {
@@ -53,6 +61,7 @@ impl Default for KdfParams {
             m_kib: DEFAULT_KDF_M_KIB,
             t_cost: DEFAULT_KDF_T_COST,
             p_cost: DEFAULT_KDF_P_COST,
+            seal_pubkey: None,
         }
     }
 }
@@ -80,10 +89,29 @@ struct VaultMetaRow {
 pub struct VaultStatus {
     pub initialized: bool,
     pub unlocked: bool,
+    /// 是否支持不解锁直接加密写入（新初始化立即具备；旧库解锁一次后自动补齐公钥）。
+    #[serde(default)]
+    pub can_blind_write: bool,
     pub vault_id: Option<String>,
     pub vault_version: i64,
     pub session_token: u64,
     pub idle_timeout_min: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultQuickAttachmentInput {
+    pub file_name: String,
+    pub base64_data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultQuickWriteResult {
+    pub id: String,
+    pub created_at: i64,
+    /// `true` 表示锁定态使用公钥封印写入；`false` 表示已解锁态直接以 DEK 加密写入。
+    pub sealed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -319,6 +347,7 @@ impl VaultService {
             None => Ok(VaultStatus {
                 initialized: false,
                 unlocked: false,
+                can_blind_write: false,
                 vault_id: None,
                 vault_version: 0,
                 session_token: 0,
@@ -334,9 +363,16 @@ impl VaultService {
                 } else {
                     0
                 };
+                let has_seal_pk = row
+                    .kdf_params
+                    .seal_pubkey
+                    .as_deref()
+                    .and_then(decode_hex_32)
+                    .is_some();
                 Ok(VaultStatus {
                     initialized: true,
                     unlocked,
+                    can_blind_write: row.reset_state == "ready" && (unlocked || has_seal_pk),
                     vault_id: Some(row.vault_id),
                     vault_version: row.vault_version,
                     session_token: token,
@@ -365,7 +401,8 @@ impl VaultService {
         let recovery_key = format_recovery_key(&recovery_raw);
         let normalized_recovery = normalize_recovery_key(&recovery_key);
 
-        let params = KdfParams::default();
+        let mut params = KdfParams::default();
+        params.seal_pubkey = Some(encode_hex_32(&derive_seal_pubkey(&vault_id, &dek)));
         let pass_salt = random_bytes_16()?;
         let recovery_salt = random_bytes_16()?;
 
@@ -447,6 +484,26 @@ impl VaultService {
             ));
         }
         let dek = unwrap_dek_with_secret(&meta, secret, use_recovery_key)?;
+        // 兼容升级前初始化的旧库：首次解锁时自动补写 X25519 公钥，不改动 DEK、版本号与旧密文。
+        if meta
+            .kdf_params
+            .seal_pubkey
+            .as_deref()
+            .and_then(decode_hex_32)
+            .is_none()
+        {
+            let mut upgraded = meta.kdf_params.clone();
+            upgraded.seal_pubkey = Some(encode_hex_32(&derive_seal_pubkey(&meta.vault_id, &dek)));
+            if let Ok(params_json) = serde_json::to_string(&upgraded) {
+                let _ = db.with_tx(|tx| {
+                    tx.execute(
+                        "UPDATE private_vault_meta SET kdf_params_json=?1 WHERE singleton=1 AND vault_id=?2",
+                        params![params_json, meta.vault_id],
+                    )?;
+                    Ok(())
+                });
+            }
+        }
         let token = self.next_token();
         {
             let mut guard = self
@@ -477,7 +534,8 @@ impl VaultService {
             .ok_or_else(|| ApiError::validation("私密空间尚未初始化"))?;
         let dek = unwrap_dek_with_secret(&meta, current_secret, use_recovery_key)?;
         let new_salt = random_bytes_16()?;
-        let new_params = KdfParams::default();
+        let mut new_params = KdfParams::default();
+        new_params.seal_pubkey = Some(encode_hex_32(&derive_seal_pubkey(&meta.vault_id, &dek)));
         let new_kek = derive_kek(new_passphrase.as_bytes(), &new_salt, &new_params)?;
         let new_wrapped = aes_encrypt(
             &new_kek,
@@ -697,7 +755,8 @@ impl VaultService {
 
         let mut results = Vec::new();
         for (id, ciphertext, version, created_at, updated_at, deleted_at) in rows {
-            let payload: NotePayload = decrypt_json(
+            let payload: NotePayload = decrypt_vault_json(
+                &vault_id,
                 &dek,
                 &ciphertext,
                 &note_aad(&vault_id, &id, version),
@@ -807,6 +866,220 @@ impl VaultService {
         })
     }
 
+    /// 快捷写入私密便签（含可选图片附件）：
+    /// - 已解锁：直接使用当前会话 DEK 加密落库；
+    /// - 已锁定：使用 X25519 公钥匿名封印（`SJPS1`）写入，绝不解锁会话、绝不读取或回显既有私密内容；
+    /// - 读取/查看/检索/编辑/删除仍严格要求先解锁私密空间。
+    pub fn quick_create_note(
+        &self,
+        db: &Database,
+        body: &str,
+        color: Option<&str>,
+        attachments: &[VaultQuickAttachmentInput],
+    ) -> Result<VaultQuickWriteResult> {
+        let body = body.trim().to_string();
+        if body.is_empty() && attachments.is_empty() {
+            return Err(ApiError::validation("请输入私密内容或添加图片后再保存"));
+        }
+        if body.chars().count() > MAX_PRIVATE_BODY_CHARS {
+            return Err(ApiError::validation("私密便签正文超出长度上限"));
+        }
+        if attachments.len() > MAX_QUICK_PRIVATE_ATTACHMENTS {
+            return Err(ApiError::validation(format!(
+                "单次最多附带 {MAX_QUICK_PRIVATE_ATTACHMENTS} 张私密图片"
+            )));
+        }
+
+        let _ = self.check_idle_timeout();
+        let meta = read_vault_meta(db)?.ok_or_else(|| {
+            ApiError::new(
+                "VAULT_NOT_INITIALIZED",
+                "私密空间尚未开启，请先在主面板「私密」页设置独立口令",
+            )
+        })?;
+        if meta.reset_state != "ready" {
+            return Err(ApiError::new(
+                "VAULT_RESET_PENDING",
+                "上次私密空间重置尚未完成，请先在主面板完成清理初始化",
+            ));
+        }
+
+        let unlocked_dek: Option<Zeroizing<[u8; 32]>> = {
+            let mut guard = self
+                .session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(sess) = guard.as_mut() {
+                if sess.vault_id == meta.vault_id {
+                    sess.last_activity_ms = now_ms();
+                    Some(Zeroizing::new(*sess.dek))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        let sealed_pk: Option<[u8; 32]> = if unlocked_dek.is_some() {
+            None
+        } else {
+            let pk = meta
+                .kdf_params
+                .seal_pubkey
+                .as_deref()
+                .and_then(decode_hex_32)
+                .ok_or_else(|| {
+                    ApiError::new(
+                        "VAULT_BLIND_WRITE_UNAVAILABLE",
+                        "请先在主面板解锁一次私密空间以启用免解锁写入",
+                    )
+                })?;
+            Some(pk)
+        };
+
+        let _guard = backup_restore_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let color = sanitize_color(color.unwrap_or("none"));
+        let note_id = uuid::Uuid::new_v4().to_string();
+        let version = 1i64;
+        let ts = now_ms();
+        let payload = NotePayload { body, color };
+        let note_aad_bytes = note_aad(&meta.vault_id, &note_id, version);
+        let note_ciphertext = if let Some(ref dek) = unlocked_dek {
+            encrypt_json(dek, &payload, &note_aad_bytes)?
+        } else {
+            let pk = sealed_pk.expect("sealed_pk verified above");
+            seal_encrypt_json(&meta.vault_id, &pk, &payload, &note_aad_bytes)?
+        };
+
+        struct PreparedAttachment {
+            id: String,
+            rel_path: String,
+            abs_path: PathBuf,
+            meta_ciphertext: Vec<u8>,
+            ciphertext_sha256: String,
+            ciphertext_bytes: i64,
+        }
+
+        let mut prepared: Vec<PreparedAttachment> = Vec::with_capacity(attachments.len());
+        let dir = db.data_dir().join(PRIVATE_ATTACHMENTS_DIR);
+        if !attachments.is_empty() {
+            std::fs::create_dir_all(&dir)?;
+        }
+
+        for item in attachments {
+            let (raw_bytes, ext) = decode_base64_upload(&item.file_name, &item.base64_data)?;
+            let mime_type = mime_type_for_rel_path(&format!("image.{ext}")).to_string();
+            if !mime_type.starts_with("image/") {
+                return Err(ApiError::validation("私密空间首版仅支持加密图片附件"));
+            }
+            let att_id = uuid::Uuid::new_v4().to_string();
+            let rel_path = format!("{PRIVATE_ATTACHMENTS_DIR}/{att_id}.enc");
+            let blob_aad = attachment_blob_aad(&meta.vault_id, &att_id);
+            let file_bytes = if let Some(ref dek) = unlocked_dek {
+                let encrypted_blob = encrypt_blob(dek, &raw_bytes, &blob_aad)?;
+                let mut out = Vec::with_capacity(FILE_MAGIC.len() + encrypted_blob.len());
+                out.extend_from_slice(FILE_MAGIC);
+                out.extend_from_slice(&encrypted_blob);
+                out
+            } else {
+                let pk = sealed_pk.expect("sealed_pk verified above");
+                seal_encrypt(&meta.vault_id, &pk, &raw_bytes, &blob_aad)?
+            };
+            let ciphertext_sha256 = sha256_hex(&file_bytes);
+            let ciphertext_bytes = file_bytes.len() as i64;
+            let clean_name = item
+                .file_name
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("image.png")
+                .chars()
+                .take(120)
+                .collect::<String>();
+            let meta_payload = AttachmentMetaPayload {
+                original_name: if clean_name.is_empty() {
+                    "image.png".to_string()
+                } else {
+                    clean_name
+                },
+                mime_type,
+                size_bytes: raw_bytes.len() as i64,
+                version: 1,
+                annotated_rel_path: None,
+                annotated_sha256: None,
+                annotations_json: None,
+            };
+            let meta_aad = attachment_meta_aad(&meta.vault_id, &att_id);
+            let meta_ciphertext = if let Some(ref dek) = unlocked_dek {
+                encrypt_json(dek, &meta_payload, &meta_aad)?
+            } else {
+                let pk = sealed_pk.expect("sealed_pk verified above");
+                seal_encrypt_json(&meta.vault_id, &pk, &meta_payload, &meta_aad)?
+            };
+
+            let target = dir.join(format!("{att_id}.enc"));
+            let tmp = dir.join(format!(".{att_id}.part"));
+            if let Err(err) = std::fs::write(&tmp, &file_bytes)
+                .and_then(|_| std::fs::rename(&tmp, &target))
+            {
+                let _ = std::fs::remove_file(&tmp);
+                for prev in &prepared {
+                    let _ = std::fs::remove_file(&prev.abs_path);
+                }
+                return Err(ApiError::storage(err));
+            }
+            prepared.push(PreparedAttachment {
+                id: att_id,
+                rel_path,
+                abs_path: target,
+                meta_ciphertext,
+                ciphertext_sha256,
+                ciphertext_bytes,
+            });
+        }
+
+        let insert_res = db.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO private_notes(id, ciphertext, version, created_at, updated_at, deleted_at)
+                 VALUES(?1, ?2, ?3, ?4, ?4, NULL)",
+                params![note_id, note_ciphertext, version, ts],
+            )?;
+            for att in &prepared {
+                tx.execute(
+                    "INSERT INTO private_attachments(
+                       id, note_id, draft_owner_key, rel_path, meta_ciphertext,
+                       ciphertext_sha256, ciphertext_bytes, created_at, deleted_at
+                     ) VALUES(?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, NULL)",
+                    params![
+                        att.id,
+                        note_id,
+                        att.rel_path,
+                        att.meta_ciphertext,
+                        att.ciphertext_sha256,
+                        att.ciphertext_bytes,
+                        ts
+                    ],
+                )?;
+            }
+            Ok(())
+        });
+        if let Err(err) = insert_res {
+            for att in &prepared {
+                let _ = std::fs::remove_file(&att.abs_path);
+            }
+            return Err(err);
+        }
+
+        Ok(VaultQuickWriteResult {
+            id: note_id,
+            created_at: ts,
+            sealed: unlocked_dek.is_none(),
+        })
+    }
+
     pub fn update_note(
         &self,
         db: &Database,
@@ -908,7 +1181,8 @@ impl VaultService {
             if ver != base_version {
                 return Err(ApiError::conflict(ver));
             }
-            let payload: NotePayload = decrypt_json(
+            let payload: NotePayload = decrypt_vault_json(
+                &vault_id,
                 &dek,
                 &old_ct,
                 &note_aad(&vault_id, note_id, ver),
@@ -942,7 +1216,8 @@ impl VaultService {
             let Some((old_ct, ver)) = row else {
                 return Err(ApiError::not_found("私密回收站中未找到该便签"));
             };
-            let payload: NotePayload = decrypt_json(
+            let payload: NotePayload = decrypt_vault_json(
+                &vault_id,
                 &dek,
                 &old_ct,
                 &note_aad(&vault_id, note_id, ver),
@@ -982,7 +1257,8 @@ impl VaultService {
                 for row in rows {
                     let (id, rel, meta_ct) = row?;
                     removed_rel_paths.push(rel);
-                    if let Ok(meta) = decrypt_json::<AttachmentMetaPayload>(
+                    if let Ok(meta) = decrypt_vault_json::<AttachmentMetaPayload>(
+                        &vault_id,
                         &dek,
                         &meta_ct,
                         &attachment_meta_aad(&vault_id, &id),
@@ -1130,7 +1406,8 @@ impl VaultService {
                 for row in rows {
                     let (id, rel, meta_ct) = row?;
                     removed_files.push(rel);
-                    if let Ok(meta) = decrypt_json::<AttachmentMetaPayload>(
+                    if let Ok(meta) = decrypt_vault_json::<AttachmentMetaPayload>(
+                        &vault_id,
                         &dek,
                         &meta_ct,
                         &attachment_meta_aad(&vault_id, &id),
@@ -1334,7 +1611,8 @@ impl VaultService {
         if deleted_at.is_some() {
             return Err(ApiError::not_found("私密附件已在回收站"));
         }
-        let meta: AttachmentMetaPayload = decrypt_json(
+        let meta: AttachmentMetaPayload = decrypt_vault_json(
+            &vault_id,
             &dek,
             &meta_ct,
             &attachment_meta_aad(&vault_id, attachment_id),
@@ -1372,15 +1650,28 @@ impl VaultService {
         if sha256_hex(&file_bytes) != target_sha {
             return Err(ApiError::new("VAULT_CORRUPT", "私密附件密文校验失败，文件可能已损坏"));
         }
-        if file_bytes.len() < FILE_MAGIC.len() + 12 || &file_bytes[..FILE_MAGIC.len()] != FILE_MAGIC {
+        let plain = if file_bytes.len() >= FILE_MAGIC.len() + 12
+            && &file_bytes[..FILE_MAGIC.len()] == FILE_MAGIC
+        {
+            decrypt_blob(
+                &dek,
+                &file_bytes[FILE_MAGIC.len()..],
+                &target_aad,
+                "私密附件解密失败",
+            )?
+        } else if file_bytes.len() >= SEALED_MAGIC.len() + 32 + 12 + 16
+            && &file_bytes[..SEALED_MAGIC.len()] == SEALED_MAGIC
+        {
+            seal_decrypt(
+                &vault_id,
+                &dek,
+                &file_bytes,
+                &target_aad,
+                "私密附件解密失败",
+            )?
+        } else {
             return Err(ApiError::new("VAULT_CORRUPT", "私密附件格式无效"));
-        }
-        let plain = decrypt_blob(
-            &dek,
-            &file_bytes[FILE_MAGIC.len()..],
-            &target_aad,
-            "私密附件解密失败",
-        )?;
+        };
         let data_url = format!("data:{};base64,{}", target_mime, base64_encode(&plain));
         if !self.preview_session_active(token) {
             return Err(ApiError::new("VAULT_LOCKED", "私密会话已失效"));
@@ -1425,7 +1716,8 @@ impl VaultService {
         if deleted_at.is_some() {
             return Err(ApiError::not_found("私密附件已在回收站，不能保存标注"));
         }
-        let prev_meta: AttachmentMetaPayload = decrypt_json(
+        let prev_meta: AttachmentMetaPayload = decrypt_vault_json(
+            &vault_id,
             &dek,
             &meta_ct,
             &attachment_meta_aad(&vault_id, attachment_id),
@@ -1487,7 +1779,8 @@ impl VaultService {
             if cur_deleted.is_some() {
                 return Err(ApiError::not_found("私密附件已在回收站，不能保存标注"));
             }
-            let cur_meta: AttachmentMetaPayload = decrypt_json(
+            let cur_meta: AttachmentMetaPayload = decrypt_vault_json(
+                &vault_id,
                 &dek,
                 &cur_ct,
                 &attachment_meta_aad(&vault_id, attachment_id),
@@ -1616,7 +1909,8 @@ impl VaultService {
                 )
                 .optional()?;
             if let Some((rel, meta_ct)) = row {
-                let ann_rel = decrypt_json::<AttachmentMetaPayload>(
+                let ann_rel = decrypt_vault_json::<AttachmentMetaPayload>(
+                    &vault_id,
                     &dek,
                     &meta_ct,
                     &attachment_meta_aad(&vault_id, attachment_id),
@@ -1791,6 +2085,156 @@ fn decrypt_json<T: for<'de> Deserialize<'de>>(
     serde_json::from_slice(&plain).map_err(|_| ApiError::new("VAULT_CORRUPT", err_msg))
 }
 
+fn encode_hex_32(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn decode_hex_32(input: &str) -> Option<[u8; 32]> {
+    let bytes = input.trim().as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let hex_val = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = hex_val(bytes[i * 2])?;
+        let lo = hex_val(bytes[i * 2 + 1])?;
+        out[i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+/// 由 DEK 与 vault_id 确定性派生 X25519 私钥（仅在解锁态内存计算并立即清零，绝不落盘）。
+fn derive_seal_secret(vault_id: &str, dek: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"stellajot-vault-v1:seal-x25519-sk:");
+    hasher.update(vault_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(dek);
+    let digest = hasher.finalize();
+    let mut sk = Zeroizing::new([0u8; 32]);
+    sk.copy_from_slice(&digest);
+    sk
+}
+
+fn derive_seal_pubkey(vault_id: &str, dek: &[u8; 32]) -> [u8; 32] {
+    let sk = derive_seal_secret(vault_id, dek);
+    MontgomeryPoint::mul_base_clamped(*sk).to_bytes()
+}
+
+fn derive_seal_sym_key(
+    vault_id: &str,
+    eph_pk: &[u8; 32],
+    recipient_pk: &[u8; 32],
+    shared: &[u8; 32],
+) -> Zeroizing<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"stellajot-vault-v1:seal-key:");
+    hasher.update(vault_id.as_bytes());
+    hasher.update(eph_pk);
+    hasher.update(recipient_pk);
+    hasher.update(shared);
+    let digest = hasher.finalize();
+    let mut key = Zeroizing::new([0u8; 32]);
+    key.copy_from_slice(&digest);
+    key
+}
+
+fn seal_encrypt(
+    vault_id: &str,
+    recipient_pk: &[u8; 32],
+    plaintext: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>> {
+    let eph_sk = Zeroizing::new(random_bytes_32()?);
+    let eph_pk = MontgomeryPoint::mul_base_clamped(*eph_sk).to_bytes();
+    let shared = Zeroizing::new(MontgomeryPoint(*recipient_pk).mul_clamped(*eph_sk).to_bytes());
+    if shared.iter().all(|&b| b == 0) {
+        return Err(ApiError::new("VAULT_CORRUPT", "私密空间封印公钥无效"));
+    }
+    let sym_key = derive_seal_sym_key(vault_id, &eph_pk, recipient_pk, &shared);
+    let mut bound_aad = Vec::with_capacity(aad.len() + 5 + 32);
+    bound_aad.extend_from_slice(aad);
+    bound_aad.extend_from_slice(b"|eph:");
+    bound_aad.extend_from_slice(&eph_pk);
+    let ct = aes_encrypt(&sym_key, plaintext, &bound_aad)?;
+    let mut out = Vec::with_capacity(SEALED_MAGIC.len() + 32 + ct.len());
+    out.extend_from_slice(SEALED_MAGIC);
+    out.extend_from_slice(&eph_pk);
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+fn seal_encrypt_json<T: Serialize>(
+    vault_id: &str,
+    recipient_pk: &[u8; 32],
+    val: &T,
+    aad: &[u8],
+) -> Result<Vec<u8>> {
+    let raw = serde_json::to_vec(val)?;
+    seal_encrypt(vault_id, recipient_pk, &raw, aad)
+}
+
+fn seal_decrypt(
+    vault_id: &str,
+    dek: &[u8; 32],
+    blob: &[u8],
+    aad: &[u8],
+    err_msg: &str,
+) -> Result<Vec<u8>> {
+    let header_len = SEALED_MAGIC.len() + 32;
+    if blob.len() < header_len + 12 + 16 || &blob[..SEALED_MAGIC.len()] != SEALED_MAGIC {
+        return Err(ApiError::new("VAULT_CORRUPT", err_msg));
+    }
+    let mut eph_pk = [0u8; 32];
+    eph_pk.copy_from_slice(&blob[SEALED_MAGIC.len()..header_len]);
+    let sk = derive_seal_secret(vault_id, dek);
+    let recipient_pk = MontgomeryPoint::mul_base_clamped(*sk).to_bytes();
+    let shared = Zeroizing::new(MontgomeryPoint(eph_pk).mul_clamped(*sk).to_bytes());
+    if shared.iter().all(|&b| b == 0) {
+        return Err(ApiError::new("VAULT_CORRUPT", err_msg));
+    }
+    let sym_key = derive_seal_sym_key(vault_id, &eph_pk, &recipient_pk, &shared);
+    let mut bound_aad = Vec::with_capacity(aad.len() + 5 + 32);
+    bound_aad.extend_from_slice(aad);
+    bound_aad.extend_from_slice(b"|eph:");
+    bound_aad.extend_from_slice(&eph_pk);
+    aes_decrypt(&sym_key, &blob[header_len..], &bound_aad, err_msg)
+        .map_err(|_| ApiError::new("VAULT_CORRUPT", err_msg))
+}
+
+/// 透明解密普通 DEK 密文或锁定态 `SJPS1` 公钥封印密文。
+fn decrypt_vault_json<T: for<'de> Deserialize<'de>>(
+    vault_id: &str,
+    dek: &[u8; 32],
+    blob: &[u8],
+    aad: &[u8],
+    err_msg: &str,
+) -> Result<T> {
+    if blob.len() >= SEALED_MAGIC.len() + 32 + 12 + 16
+        && &blob[..SEALED_MAGIC.len()] == SEALED_MAGIC
+    {
+        if let Ok(plain) = seal_decrypt(vault_id, dek, blob, aad, err_msg) {
+            return serde_json::from_slice(&plain)
+                .map_err(|_| ApiError::new("VAULT_CORRUPT", err_msg));
+        }
+    }
+    decrypt_json(dek, blob, aad, err_msg)
+}
+
 fn unwrap_dek_with_secret(
     meta: &VaultMetaRow,
     secret: &str,
@@ -1906,7 +2350,8 @@ fn list_decrypted_attachments(
     })?;
     let mut out = Vec::with_capacity(rows.len());
     for (id, nid, dkey, meta_ct, created_at) in rows {
-        let meta: AttachmentMetaPayload = decrypt_json(
+        let meta: AttachmentMetaPayload = decrypt_vault_json(
+            vault_id,
             dek,
             &meta_ct,
             &attachment_meta_aad(vault_id, &id),
