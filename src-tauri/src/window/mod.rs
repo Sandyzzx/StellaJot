@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{
@@ -17,7 +16,6 @@ use tauri::{
 };
 
 use crate::error::{ApiError, Result};
-use crate::storage::models::{WindowState, WINDOW_STATE_COLS};
 use crate::storage::Database;
 use crate::util::now_ms;
 use crate::AppState;
@@ -773,74 +771,8 @@ pub fn clamp_geometry_to_work_area(
     }
 }
 
-// ---------------------------------------------------------------- 窗口状态持久化
-
-impl Database {
-    /// 写入/更新窗口状态（label 为主键），供多窗口与恢复位置使用。
-    pub fn save_window_state(
-        &self,
-        label: &str,
-        monitor_id: &str,
-        geometry_json: &str,
-        view_json: &str,
-    ) -> Result<WindowState> {
-        let label = label.trim();
-        if label.is_empty() || label.len() > 160 {
-            return Err(ApiError::validation("窗口 label 不能为空且不能超过 160 字节"));
-        }
-        if geometry_json.len() > 8 * 1024 {
-            return Err(ApiError::validation("窗口几何 JSON 过大"));
-        }
-        if view_json.len() > 64 * 1024 {
-            return Err(ApiError::validation("窗口视图状态 JSON 过大"));
-        }
-        let monitor_id = if monitor_id.trim().is_empty() {
-            "unknown"
-        } else {
-            monitor_id.trim()
-        };
-        let ts = now_ms();
-        self.with_tx(|tx| {
-            tx.execute(
-                "INSERT INTO window_states(label,monitor_id,geometry_json,view_json,updated_at)
-                 VALUES(?1,?2,?3,?4,?5)
-                 ON CONFLICT(label) DO UPDATE SET
-                   monitor_id=excluded.monitor_id,
-                   geometry_json=excluded.geometry_json,
-                   view_json=excluded.view_json,
-                   updated_at=excluded.updated_at",
-                params![label, monitor_id, geometry_json, view_json, ts],
-            )?;
-            fetch_window_state(tx, label)?.ok_or_else(|| ApiError::internal("窗口状态写入后读取失败"))
-        })
-    }
-
-    pub fn get_window_state(&self, label: &str) -> Result<Option<WindowState>> {
-        self.with_conn(|conn| fetch_window_state(conn, label.trim()))
-    }
-
-    pub fn list_window_states(&self) -> Result<Vec<WindowState>> {
-        self.with_conn(|conn| {
-            let sql = format!(
-                "SELECT {WINDOW_STATE_COLS} FROM window_states ORDER BY label"
-            );
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map([], crate::storage::models::window_state_from_row)?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-        })
-    }
-}
-
-fn fetch_window_state(conn: &rusqlite::Connection, label: &str) -> Result<Option<WindowState>> {
-    let sql = format!("SELECT {WINDOW_STATE_COLS} FROM window_states WHERE label = ?1");
-    Ok(conn
-        .query_row(
-            &sql,
-            params![label],
-            crate::storage::models::window_state_from_row,
-        )
-        .optional()?)
-}
+// 窗口状态持久化（save_window_state / get_window_state / list_window_states）
+// 已迁入跨平台内核 crates/stellajot-core/src/storage/mod.rs。
 
 // ---------------------------------------------------------------- 显示器与运行时辅助
 

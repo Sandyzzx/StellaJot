@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 12;
+pub const LATEST_SCHEMA_VERSION: i64 = 13;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -704,6 +704,33 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             params![now_ms()],
         )?;
         tx.pragma_update(None, "user_version", 12)?;
+        tx.commit()?;
+    }
+
+    if current < 13 {
+        let tx = conn.transaction()?;
+        let mut att_cols: Vec<String> = Vec::new();
+        {
+            let mut stmt = tx.prepare("PRAGMA table_info(attachments)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for row in rows {
+                att_cols.push(row?);
+            }
+        }
+        if !att_cols.iter().any(|c| c == "media_kind") {
+            tx.execute(
+                "ALTER TABLE attachments ADD COLUMN media_kind TEXT NOT NULL DEFAULT 'image'",
+                [],
+            )?;
+        }
+        if !att_cols.iter().any(|c| c == "duration_ms") {
+            tx.execute("ALTER TABLE attachments ADD COLUMN duration_ms INTEGER", [])?;
+        }
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(13, ?1, 'v0.3.1 跨端音频附件：media_kind 与 duration_ms 字段（与 Windows/HarmonyOS ZIP 备份互通）')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 13)?;
         tx.commit()?;
     }
 

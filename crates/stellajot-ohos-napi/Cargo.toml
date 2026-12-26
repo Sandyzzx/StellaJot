@@ -1,0 +1,20 @@
+[package]
+name = "stellajot-ohos-napi"
+version = "0.3.1"
+description = "星便签 StellaJot 鸿蒙（HarmonyOS NEXT / 鸿蒙电脑）N-API & C-ABI 跨语言桥接层"
+authors = ["Sandyzzx <https://github.com/Sandyzzx>"]
+repository = "https://github.com/Sandyzzx/StellaJot"
+edition = "2021"
+rust-version = "1.88"
+
+[lib]
+name = "stellajot_ohos_napi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+stellajot-core = { path = "../stellajot-core", default-features = false, features = ["mcp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

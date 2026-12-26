@@ -1586,6 +1586,98 @@ impl VaultService {
         self.read_attachment_preview_with_options(db, attachment_id, false)
     }
 
+    /// 返回当前已解锁私密会话的短时随机令牌（供鸿蒙 `__media/vault` 二进制流绑定会话，锁定瞬间失效）。
+    pub fn current_session_token(&self) -> Option<u64> {
+        let guard = self.session.lock().ok()?;
+        guard.as_ref().map(|s| s.session_token)
+    }
+
+    /// 零 Base64 私密附件解密字节流（用于鸿蒙 `WebSchemeHandler /__media/vault/<id>`）。
+    /// 必须携带当前活跃会话令牌；锁定或令牌不匹配立即拒绝。
+    pub fn read_attachment_bytes(
+        &self,
+        db: &Database,
+        attachment_id: &str,
+        prefer_original: bool,
+        expected_token: Option<u64>,
+    ) -> Result<(String, Vec<u8>)> {
+        let (vault_id, dek, token) = self.require_unlocked()?;
+        if let Some(expected) = expected_token {
+            if expected != token {
+                return Err(ApiError::new("VAULT_LOCKED", "私密媒体令牌已失效"));
+            }
+        }
+        let row: (String, Vec<u8>, String, Option<i64>) = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT rel_path, meta_ciphertext, ciphertext_sha256, deleted_at
+                     FROM private_attachments WHERE id=?1",
+                    params![attachment_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .map_err(ApiError::from)
+            })?
+            .ok_or_else(|| ApiError::not_found("私密附件不存在"))?;
+        let (rel_path, meta_ct, expected_sha, deleted_at) = row;
+        if deleted_at.is_some() {
+            return Err(ApiError::not_found("私密附件已在回收站"));
+        }
+        let meta: AttachmentMetaPayload = decrypt_vault_json(
+            &vault_id,
+            &dek,
+            &meta_ct,
+            &attachment_meta_aad(&vault_id, attachment_id),
+            "私密附件元信息损坏",
+        )?;
+        let has_annotation = meta.annotated_rel_path.is_some();
+        let (target_rel, target_sha, target_mime, target_aad) =
+            if has_annotation && !prefer_original {
+                let ann_rel = meta
+                    .annotated_rel_path
+                    .as_deref()
+                    .ok_or_else(|| ApiError::new("VAULT_CORRUPT", "私密标注成图引用缺失"))?;
+                let ann_sha = meta
+                    .annotated_sha256
+                    .as_deref()
+                    .ok_or_else(|| ApiError::new("VAULT_CORRUPT", "私密标注成图校验和缺失"))?;
+                (
+                    ann_rel.to_string(),
+                    ann_sha.to_string(),
+                    "image/png".to_string(),
+                    attachment_annotated_blob_aad(&vault_id, attachment_id, ann_rel),
+                )
+            } else {
+                (
+                    rel_path,
+                    expected_sha,
+                    meta.mime_type.clone(),
+                    attachment_blob_aad(&vault_id, attachment_id),
+                )
+            };
+        let abs = private_attachment_abs(db.data_dir(), &target_rel);
+        let file_bytes = std::fs::read(&abs)
+            .map_err(|_| ApiError::not_found("私密附件密文文件缺失"))?;
+        if sha256_hex(&file_bytes) != target_sha {
+            return Err(ApiError::new("VAULT_CORRUPT", "私密附件密文校验失败，文件可能已损坏"));
+        }
+        let plain = if file_bytes.len() >= FILE_MAGIC.len() + 12
+            && &file_bytes[..FILE_MAGIC.len()] == FILE_MAGIC
+        {
+            decrypt_blob(&dek, &file_bytes[FILE_MAGIC.len()..], &target_aad, "私密附件解密失败")?
+        } else if file_bytes.len() >= SEALED_MAGIC.len() + 32 + 12 + 16
+            && &file_bytes[..SEALED_MAGIC.len()] == SEALED_MAGIC
+        {
+            seal_decrypt(&vault_id, &dek, &file_bytes, &target_aad, "私密附件解密失败")?
+        } else {
+            return Err(ApiError::new("VAULT_CORRUPT", "私密附件格式无效"));
+        };
+        if !self.preview_session_active(token) {
+            return Err(ApiError::new("VAULT_LOCKED", "私密会话已失效"));
+        }
+        Ok((target_mime, plain))
+    }
+
     /// 读取加密图片预览：默认优先解密返回已保存标注成图；若 `prefer_original=true` 返回加密原图。
     /// 若受保护的加密标注成图缺失或密文损坏，绝不回退泄露未遮挡原图。
     pub fn read_attachment_preview_with_options(

@@ -430,7 +430,7 @@ fn v11_to_v12_migration_snapshots_private_attachments_and_aborts_on_duplicate_op
         let conn = Connection::open(&db_path).unwrap();
         conn.execute_batch(
             "DROP INDEX IF EXISTS items_one_open_per_series;
-             DELETE FROM schema_migrations WHERE version = 12;
+             DELETE FROM schema_migrations WHERE version >= 12;
              PRAGMA user_version = 11;",
         )
         .unwrap();
@@ -438,7 +438,7 @@ fn v11_to_v12_migration_snapshots_private_attachments_and_aborts_on_duplicate_op
 
     // 重新打开触发 v11 → v12 迁移 + 迁移前快照
     let reopened = Database::open(&db_path, dir.path()).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 12);
+    assert_eq!(reopened.schema_version().unwrap(), 13);
     let snap_dir = reopened
         .get_setting_json("migration.v12_snapshot")
         .unwrap()
@@ -459,7 +459,7 @@ fn v11_to_v12_migration_snapshots_private_attachments_and_aborts_on_duplicate_op
              INSERT INTO items(id,kind,title,tz,series_id,occurrence_key,created_at,updated_at)
              VALUES('dup-1','todo','A','Asia/Shanghai','ser-dup','k1',1,1),
                    ('dup-2','todo','B','Asia/Shanghai','ser-dup','k2',1,1);
-             DELETE FROM schema_migrations WHERE version = 12;
+             DELETE FROM schema_migrations WHERE version >= 12;
              PRAGMA user_version = 11;",
         )
         .unwrap();

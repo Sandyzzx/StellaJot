@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, Result};
-use crate::memory::embedder::{OnnxBgeEmbedder, TextEmbedder, BGE_DIM, BGE_MODEL_ID};
+#[cfg(feature = "ort-backend")]
+use crate::memory::embedder::{OnnxBgeEmbedder, TextEmbedder};
+use crate::memory::embedder::{BGE_DIM, BGE_MODEL_ID};
 use crate::util::{now_ms, sha256_hex};
 
 pub const PACK_MODEL_FILE: &str = "model_quantized.onnx";
@@ -13,6 +15,7 @@ pub const PACK_MODEL_NAME: &str = "BGE-small-zh-v1.5 INT8";
 pub const HF_MIRROR_BASE: &str = "https://hf-mirror.com/Xenova/bge-small-zh-v1.5/resolve/main/";
 pub const HUGGINGFACE_BASE: &str =
     "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/";
+#[cfg(all(windows, feature = "win-http"))]
 const MAX_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -252,6 +255,7 @@ fn file_digest(path: &Path) -> Result<(u64, String)> {
     Ok((bytes.len() as u64, sha256_hex(&bytes)))
 }
 
+#[cfg(feature = "ort-backend")]
 fn validate_embedding(vector: &[f32], dim: usize) -> Result<()> {
     if vector.len() != dim {
         return Err(ApiError::new(
@@ -288,6 +292,7 @@ fn finalize_staging(
 ) -> Result<PackMeta> {
     let staging_model = staging.join(PACK_MODEL_FILE);
     let staging_vocab = staging.join(PACK_VOCAB_FILE);
+    #[cfg(feature = "ort-backend")]
     {
         let embedder = OnnxBgeEmbedder::with_ocr_exe(
             &staging_model,
@@ -300,6 +305,12 @@ fn finalize_staging(
         let query = embedder.embed_query("找回记录")?;
         validate_embedding(&query, BGE_DIM)?;
         // embedder 在块结束时释放 Session，避免 Windows 文件句柄影响原子切换。
+    }
+    #[cfg(not(feature = "ort-backend"))]
+    {
+        let _ = ocr_exe;
+        // 非 ORT 平台（如鸿蒙端侧 MindSpore Lite）仍执行词汇表非空与完整性校验。
+        let _ = crate::memory::tokenizer::WordPieceTokenizer::from_vocab_file(&staging_vocab)?;
     }
     let (model_bytes, model_sha) = file_digest(&staging_model)?;
     let (vocab_bytes, vocab_sha) = file_digest(&staging_vocab)?;
@@ -426,7 +437,7 @@ pub fn download_pack(
     result
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "win-http"))]
 fn download_url_to_file(url: &str, dest: &Path) -> Result<()> {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
@@ -628,7 +639,7 @@ fn download_url_to_file(url: &str, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(all(windows, feature = "win-http")))]
 fn download_url_to_file(_url: &str, _dest: &Path) -> Result<()> {
     Err(ApiError::new(
         "MEMORY_DOWNLOAD_ERROR",

@@ -19,7 +19,9 @@ use crate::error::{ApiError, Result};
 use crate::memory::chunking::{
     chunk_text, mean_normalize_embeddings, CHUNK_STRATEGY_VERSION,
 };
-use crate::memory::embedder::{OnnxBgeEmbedder, TextEmbedder, BGE_DIM, BGE_MODEL_ID};
+#[cfg(feature = "ort-backend")]
+use crate::memory::embedder::OnnxBgeEmbedder;
+use crate::memory::embedder::{TextEmbedder, BGE_DIM, BGE_MODEL_ID};
 use crate::memory::hybrid::encode_embedding;
 use crate::storage::{read_setting_bool, Database};
 use crate::util::sha256_hex;
@@ -371,14 +373,25 @@ impl MemoryService {
                 return Ok(existing.clone());
             }
         }
-        let embedder = Arc::new(OnnxBgeEmbedder::with_ocr_exe(
-            &info.model_path,
-            &info.vocab_path,
-            &info.meta.model_id,
-            self.ocr_exe.clone(),
-        )?);
-        *guard = Some(embedder.clone());
-        Ok(embedder)
+        #[cfg(feature = "ort-backend")]
+        {
+            let embedder = Arc::new(OnnxBgeEmbedder::with_ocr_exe(
+                &info.model_path,
+                &info.vocab_path,
+                &info.meta.model_id,
+                self.ocr_exe.clone(),
+            )?);
+            *guard = Some(embedder.clone());
+            Ok(embedder)
+        }
+        #[cfg(not(feature = "ort-backend"))]
+        {
+            let _ = (&info, &mut guard);
+            Err(ApiError::new(
+                "MEMORY_RUNTIME_UNAVAILABLE",
+                "当前平台未启用内置 ONNX Runtime，请通过宿主 MindSpore Lite 注入 TextEmbedder 或使用全文检索",
+            ))
+        }
     }
 
     /// 按当前记录版本与权限统计可检索文档与已索引向量数。

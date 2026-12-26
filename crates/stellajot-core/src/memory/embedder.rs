@@ -1,12 +1,21 @@
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+#[cfg(feature = "ort-backend")]
+use std::path::{Path, PathBuf};
+#[cfg(feature = "ort-backend")]
+use std::sync::Mutex;
+#[cfg(feature = "ort-backend")]
 use std::time::Instant;
 
+#[cfg(feature = "ort-backend")]
 use ort::session::Session;
+#[cfg(feature = "ort-backend")]
 use ort::value::Tensor;
 
-use crate::error::{ApiError, Result};
+use crate::error::Result;
+#[cfg(feature = "ort-backend")]
+use crate::error::ApiError;
+#[cfg(feature = "ort-backend")]
 use crate::memory::tokenizer::WordPieceTokenizer;
 
 /// BGE-small-zh-v1.5 中文短便签检索采用对称编码：实测在 2–8 字短查询场景下，
@@ -27,6 +36,7 @@ pub trait TextEmbedder: Send + Sync {
 /// 生成动态库候选路径（按优先级）：
 /// `STELLAJOT_ORT_DLL` 环境变量 → `ocr_exe` 同级目录 → 资源/可执行文件/当前目录下
 /// `ocr/onnxruntime.dll` → 开发态 `ocr-worker/publish/win-x64/onnxruntime.dll`。
+#[cfg(feature = "ort-backend")]
 pub fn ort_dll_candidates(
     ocr_exe: Option<&Path>,
     exe_dir: Option<&Path>,
@@ -99,6 +109,7 @@ pub fn ort_dll_candidates(
     candidates
 }
 
+#[cfg(feature = "ort-backend")]
 pub fn resolve_ort_dll(ocr_exe: Option<&Path>) -> Result<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
@@ -131,8 +142,10 @@ pub fn resolve_ort_dll(ocr_exe: Option<&Path>) -> Result<PathBuf> {
         })
 }
 
+#[cfg(feature = "ort-backend")]
 static ORT_INITIALIZED: Mutex<bool> = Mutex::new(false);
 
+#[cfg(feature = "ort-backend")]
 fn init_ort(dll_path: &Path) -> Result<()> {
     let mut initialized = ORT_INITIALIZED
         .lock()
@@ -156,6 +169,7 @@ fn init_ort(dll_path: &Path) -> Result<()> {
 
 /// 生产实现：基于本地 ONNX Runtime 与 BGE-small-zh-v1.5 INT8 模型。
 /// 延迟加载 Session，支持显式 `unload()` 释放内存。
+#[cfg(feature = "ort-backend")]
 pub struct OnnxBgeEmbedder {
     model_id: String,
     dim: usize,
@@ -166,6 +180,7 @@ pub struct OnnxBgeEmbedder {
     last_used: Mutex<Option<Instant>>,
 }
 
+#[cfg(feature = "ort-backend")]
 impl OnnxBgeEmbedder {
     pub fn new(
         model_path: impl Into<PathBuf>,
@@ -339,6 +354,7 @@ impl OnnxBgeEmbedder {
     }
 }
 
+#[cfg(feature = "ort-backend")]
 impl TextEmbedder for OnnxBgeEmbedder {
     fn model_id(&self) -> &str {
         &self.model_id
@@ -582,6 +598,7 @@ mod tests {
         assert!(embedder.is_loaded());
     }
 
+    #[cfg(feature = "ort-backend")]
     #[test]
     fn ort_candidate_priority_prefers_env_and_ocr_sibling() {
         let ocr = Path::new("D:/app/ocr/stellajot-ocr.exe");

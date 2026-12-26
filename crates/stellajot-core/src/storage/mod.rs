@@ -284,13 +284,13 @@ impl Database {
     }
 
     /// 只读查询也可以走同一连接，保证内存数据库与文件数据库行为一致。
-    pub(crate) fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = self.conn();
         f(&conn)
     }
 
     /// 非幂等场景（启动自检、任务认领）使用的单事务写入口。
-    pub(crate) fn with_tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+    pub fn with_tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let value = f(&tx)?;
@@ -581,7 +581,7 @@ pub(crate) fn read_setting_i64(conn: &Connection, key: &str, default: i64) -> Re
         .unwrap_or(default))
 }
 
-pub(crate) fn read_setting_string(conn: &Connection, key: &str, default: &str) -> Result<String> {
+pub fn read_setting_string(conn: &Connection, key: &str, default: &str) -> Result<String> {
     Ok(read_setting(conn, key)?
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_else(|| default.to_string()))
@@ -706,4 +706,73 @@ pub(crate) fn increment_external_content_revision(tx: &Transaction<'_>) -> Resul
 /// 兼容旧调用：检查数据库完整性。
 pub fn integrity_check(conn: &Connection) -> Result<String> {
     Ok(conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?)
+}
+
+// ---------------------------------------------------------------- 窗口状态持久化（跨平台：Windows / 鸿蒙 PC 共用）
+
+impl Database {
+    /// 写入/更新窗口状态（label 为主键），供多窗口与恢复位置使用。
+    pub fn save_window_state(
+        &self,
+        label: &str,
+        monitor_id: &str,
+        geometry_json: &str,
+        view_json: &str,
+    ) -> Result<models::WindowState> {
+        let label = label.trim();
+        if label.is_empty() || label.len() > 160 {
+            return Err(ApiError::validation("窗口 label 不能为空且不能超过 160 字节"));
+        }
+        if geometry_json.len() > 8 * 1024 {
+            return Err(ApiError::validation("窗口几何 JSON 过大"));
+        }
+        if view_json.len() > 64 * 1024 {
+            return Err(ApiError::validation("窗口视图状态 JSON 过大"));
+        }
+        let monitor_id = if monitor_id.trim().is_empty() {
+            "unknown"
+        } else {
+            monitor_id.trim()
+        };
+        let ts = now_ms();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO window_states(label,monitor_id,geometry_json,view_json,updated_at)
+                 VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(label) DO UPDATE SET
+                   monitor_id=excluded.monitor_id,
+                   geometry_json=excluded.geometry_json,
+                   view_json=excluded.view_json,
+                   updated_at=excluded.updated_at",
+                params![label, monitor_id, geometry_json, view_json, ts],
+            )?;
+            fetch_window_state(tx, label)?.ok_or_else(|| ApiError::internal("窗口状态写入后读取失败"))
+        })
+    }
+
+    pub fn get_window_state(&self, label: &str) -> Result<Option<models::WindowState>> {
+        self.with_conn(|conn| fetch_window_state(conn, label.trim()))
+    }
+
+    pub fn list_window_states(&self) -> Result<Vec<models::WindowState>> {
+        self.with_conn(|conn| {
+            let sql = format!(
+                "SELECT {} FROM window_states ORDER BY label",
+                models::WINDOW_STATE_COLS
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], models::window_state_from_row)?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+}
+
+fn fetch_window_state(conn: &Connection, label: &str) -> Result<Option<models::WindowState>> {
+    let sql = format!(
+        "SELECT {} FROM window_states WHERE label = ?1",
+        models::WINDOW_STATE_COLS
+    );
+    Ok(conn
+        .query_row(&sql, params![label], models::window_state_from_row)
+        .optional()?)
 }

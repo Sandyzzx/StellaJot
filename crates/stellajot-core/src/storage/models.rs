@@ -244,6 +244,10 @@ pub fn draft_from_row(row: &Row<'_>) -> rusqlite::Result<Draft> {
     })
 }
 
+fn default_media_kind() -> String {
+    "image".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Attachment {
@@ -268,9 +272,13 @@ pub struct Attachment {
     pub annotation_digest: Option<String>,
     #[serde(default)]
     pub ocr_external_blocked: bool,
+    #[serde(default = "default_media_kind")]
+    pub media_kind: String,
+    #[serde(default)]
+    pub duration_ms: Option<i64>,
 }
 
-pub const ATTACHMENT_COLS: &str = "id,note_id,draft_id,rel_path,digest,ocr_status,ocr_raw,ocr_edited,lines_json,model_version,version,created_at,deleted_at,annotated_rel_path,annotations_json,annotation_digest,ocr_external_blocked";
+pub const ATTACHMENT_COLS: &str = "id,note_id,draft_id,rel_path,digest,ocr_status,ocr_raw,ocr_edited,lines_json,model_version,version,created_at,deleted_at,annotated_rel_path,annotations_json,annotation_digest,ocr_external_blocked,media_kind,duration_ms";
 
 pub fn attachment_from_row(row: &Row<'_>) -> rusqlite::Result<Attachment> {
     Ok(Attachment {
@@ -291,6 +299,8 @@ pub fn attachment_from_row(row: &Row<'_>) -> rusqlite::Result<Attachment> {
         annotations_json: row.get(14)?,
         annotation_digest: row.get(15)?,
         ocr_external_blocked: row.get::<_, i64>(16)? != 0,
+        media_kind: row.get(17)?,
+        duration_ms: row.get(18)?,
     })
 }
 
@@ -859,6 +869,10 @@ pub struct AttachmentPreview {
     pub note_id: Option<String>,
     #[serde(default)]
     pub ocr_inserted_in_note: bool,
+    #[serde(default = "default_media_kind")]
+    pub media_kind: String,
+    #[serde(default)]
+    pub duration_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

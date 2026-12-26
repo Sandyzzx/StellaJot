@@ -3653,6 +3653,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "stellajot-core",
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",
@@ -3661,6 +3662,39 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "stellajot-core"
+version = "0.3.1"
+dependencies = [
+ "aes-gcm",
+ "argon2",
+ "chrono",
+ "chrono-tz",
+ "crc32fast",
+ "curve25519-dalek",
+ "flate2",
+ "getrandom 0.2.17",
+ "ort",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "stellajot-ohos-napi"
+version = "0.3.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "stellajot-core",
+ "tempfile",
 ]
 
 [[package]]

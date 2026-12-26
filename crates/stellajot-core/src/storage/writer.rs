@@ -1920,8 +1920,10 @@ impl Database {
                 }
             }
             let ts = now_ms();
-            // 读取 `ocr.auto_enabled`：关闭时新附件标记为 skipped、不自动入队；仍可手动 trigger_ocr。
-            let auto_enabled = read_setting_bool(tx, "ocr.auto_enabled", true)?;
+            let media_kind = crate::storage::attachments::media_kind_for_rel_path(&rel_path);
+            let is_audio = media_kind == "audio";
+            // 读取 `ocr.auto_enabled`：关闭或音频附件时标记为 skipped、不自动入图 OCR 队。
+            let auto_enabled = !is_audio && read_setting_bool(tx, "ocr.auto_enabled", true)?;
             let ocr_status = if auto_enabled { "queued" } else { "skipped" };
             let attachment = Attachment {
                 id: new_id(),
@@ -1941,10 +1943,12 @@ impl Database {
                 annotations_json: None,
                 annotation_digest: None,
                 ocr_external_blocked: false,
+                media_kind: media_kind.to_string(),
+                duration_ms: None,
             };
             tx.execute(
-                "INSERT INTO attachments(id,note_id,draft_id,rel_path,digest,ocr_status,ocr_raw,ocr_edited,lines_json,model_version,version,created_at,deleted_at)
-                 VALUES(?1,?2,?3,?4,?5,?6,NULL,NULL,NULL,NULL,1,?7,NULL)",
+                "INSERT INTO attachments(id,note_id,draft_id,rel_path,digest,ocr_status,ocr_raw,ocr_edited,lines_json,model_version,version,created_at,deleted_at,media_kind,duration_ms)
+                 VALUES(?1,?2,?3,?4,?5,?6,NULL,NULL,NULL,NULL,1,?7,NULL,?8,?9)",
                 params![
                     attachment.id,
                     attachment.note_id,
@@ -1952,7 +1956,9 @@ impl Database {
                     attachment.rel_path,
                     attachment.digest,
                     ocr_status,
-                    attachment.created_at
+                    attachment.created_at,
+                    attachment.media_kind,
+                    attachment.duration_ms
                 ],
             )?;
             sync_attachment_doc(tx, &attachment)?;
@@ -2367,7 +2373,7 @@ impl Database {
 
     /// OCR may finish after a draft was promoted to a note. Only rebase the
     /// exact ownership transition, still checking digest and version in SQL.
-    pub(crate) fn apply_captured_ocr(
+    pub fn apply_captured_ocr(
         &self, operation_id:&str, captured:&Attachment, payload:OcrPayload,
     )->Result<OcrApplyOutcome>{
         self.apply_ocr_checked(operation_id, &captured.id, captured.version, &captured.digest, payload, Some(captured))

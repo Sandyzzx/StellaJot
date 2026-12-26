@@ -232,9 +232,26 @@ fn extension_for_upload(file_name: &str, mime_hint: Option<&str>) -> String {
         "image/gif" => "gif",
         "image/bmp" => "bmp",
         "image/tiff" => "tiff",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => "m4a",
+        "audio/mpeg" => "mp3",
+        "audio/ogg" => "ogg",
+        "audio/webm" => "webm",
         _ => "bin",
     };
     mapped.to_string()
+}
+
+/// 根据附件相对路径判断媒体类型（`image` | `audio`）。
+pub fn media_kind_for_rel_path(rel_path: &str) -> &'static str {
+    let ext = rel_path
+        .rsplit_once('.')
+        .map(|(_, value)| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "wav" | "m4a" | "mp3" | "ogg" | "aac" | "webm" => "audio",
+        _ => "image",
+    }
 }
 
 /// 受控预览 MIME：只按扩展名白名单映射，不信任文件内容里的声明。
@@ -250,6 +267,12 @@ pub fn mime_type_for_rel_path(rel_path: &str) -> &'static str {
         "gif" => "image/gif",
         "bmp" => "image/bmp",
         "tif" | "tiff" => "image/tiff",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
+        "aac" => "audio/aac",
+        "webm" => "audio/webm",
         "txt" => "text/plain",
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
@@ -393,12 +416,67 @@ impl Database {
             has_ocr_text,
             note_id: attachment.note_id,
             ocr_inserted_in_note,
+            media_kind: attachment.media_kind,
+            duration_ms: attachment.duration_ms,
+        })
+    }
+
+    /// 零 Base64 二进制流读取（供鸿蒙 ArkWeb `WebSchemeHandler /__media/normal/<id>` 使用）。
+    pub fn read_attachment_preview_bytes(
+        &self,
+        attachment_id: &str,
+        prefer_original: bool,
+    ) -> Result<(String, Vec<u8>)> {
+        let (_, _, file_path) = self.resolve_attachment_preview(attachment_id, prefer_original)?;
+        let bytes = std::fs::read(&file_path).map_err(|_| ApiError::not_found("附件文件不可读取"))?;
+        let mime_type = mime_type_for_rel_path(file_path.to_string_lossy().as_ref()).to_string();
+        Ok((mime_type, bytes))
+    }
+
+    /// 写入语音附件的时长与离线转写文本（复用 `ocr_raw` 使其自动进入全文/语义索引）。
+    pub fn set_attachment_audio_meta(
+        &self,
+        attachment_id: &str,
+        duration_ms: Option<i64>,
+        transcript_raw: Option<&str>,
+    ) -> Result<Attachment> {
+        let transcript = transcript_raw
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let status = if transcript.is_some() { "done" } else { "skipped" };
+        self.with_tx(|tx| {
+            let changed = tx.execute(
+                "UPDATE attachments
+                 SET media_kind = 'audio',
+                     duration_ms = COALESCE(?1, duration_ms),
+                     ocr_raw = COALESCE(?2, ocr_raw),
+                     ocr_status = CASE WHEN ?2 IS NOT NULL THEN ?3 ELSE ocr_status END,
+                     model_version = CASE WHEN ?2 IS NOT NULL THEN 'core-speech-offline' ELSE model_version END,
+                     version = version + 1
+                 WHERE id = ?4 AND deleted_at IS NULL",
+                rusqlite::params![duration_ms, transcript, status, attachment_id],
+            )?;
+            if changed == 0 {
+                return Err(ApiError::not_found(format!("附件 {attachment_id} 不存在")));
+            }
+            let sql = format!(
+                "SELECT {} FROM attachments WHERE id = ?1",
+                crate::storage::models::ATTACHMENT_COLS
+            );
+            let updated = tx.query_row(
+                &sql,
+                rusqlite::params![attachment_id],
+                crate::storage::models::attachment_from_row,
+            )?;
+            crate::storage::writer::sync_attachment_doc(tx, &updated)?;
+            Ok(updated)
         })
     }
 
     // The independent viewer reads the pixels itself. Validate ownership and
     // readability here without allocating a second full base64 image.
-    pub(crate) fn validate_attachment_preview(&self, attachment_id: &str) -> Result<()> {
+    pub fn validate_attachment_preview(&self, attachment_id: &str) -> Result<()> {
         let (_, _, path) = self.resolve_attachment_preview(attachment_id, false)?;
         std::fs::File::open(path).map_err(|_| ApiError::not_found("附件文件不可读取"))?;
         Ok(())

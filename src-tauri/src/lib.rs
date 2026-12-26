@@ -4,19 +4,14 @@ pub mod commands;
 #[cfg(windows)]
 mod capture;
 pub mod credentials;
-pub mod error;
-pub mod mcp;
-pub mod memory;
 pub mod ocr;
 pub mod platform_win;
-pub mod schedule;
-pub mod scheduler;
 pub mod sound;
-pub mod storage;
 pub mod updater;
-pub mod util;
-pub mod vault;
 pub mod window;
+
+// 复用纯跨平台领域核 crates/stellajot-core，保持既有 crate::* 模块路径与单测 100% 兼容。
+pub use stellajot_core::{error, mcp, memory, ports, schedule, scheduler, storage, util, vault};
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
