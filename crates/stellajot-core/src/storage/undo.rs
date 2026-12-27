@@ -202,8 +202,9 @@ impl Database {
                             let current = fetch_note(tx, &row.target_id)?
                                 .ok_or_else(|| ApiError::not_found("便签已不存在"))?;
                             let version = current.version + 1;
+                            let tags_json = serde_json::to_string(&before_note.tags)?;
                             tx.execute(
-                                "UPDATE notes SET title=?1,body=?2,day=?3,color=?4,local_only=?5,searchable=?6,version=?7,updated_at=?8,deleted_at=?9,completed_at=?11 WHERE id=?10",
+                                "UPDATE notes SET title=?1,body=?2,day=?3,color=?4,local_only=?5,searchable=?6,version=?7,updated_at=?8,deleted_at=?9,completed_at=?11,pinned_to_library=?12,tags_json=?13 WHERE id=?10",
                                 params![
                                     before_note.title,
                                     before_note.body,
@@ -215,10 +216,18 @@ impl Database {
                                     ts,
                                     before_note.deleted_at,
                                     row.target_id,
-                                    before_note.completed_at
+                                    before_note.completed_at,
+                                    before_note.pinned_to_library as i64,
+                                    tags_json
                                 ],
                             )?;
                             let restored_note = fetch_note(tx, &row.target_id)?.expect("便签必须存在");
+                            crate::storage::writer::sync_note_tags(
+                                tx,
+                                &restored_note.id,
+                                &restored_note.tags,
+                                restored_note.deleted_at.is_some(),
+                            )?;
                             sync_note_doc(tx, &restored_note)?;
                             sync_attachment_docs_for_note(tx, &row.target_id)?;
                             targets.push(UndoTarget {

@@ -2141,3 +2141,38 @@ pub fn purge_trash_entry(
 pub fn get_dock_edge(app: AppHandle) -> Result<String> {
     Ok(crate::window::dock_get_edge(&app))
 }
+
+// ---------------------------------------------------------------- v0.4.0：便签与笔记融合（常驻笔记库、结构化标签与专题起草）
+
+#[tauri::command]
+pub fn list_library_notes(
+    state: SharedState<'_>,
+    tag: Option<String>,
+    only_pinned: Option<bool>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<Vec<Note>> {
+    state.db.list_library_notes(
+        tag.as_deref(),
+        only_pinned.unwrap_or(false),
+        limit.unwrap_or(100),
+        offset.unwrap_or(0),
+    )
+}
+
+#[tauri::command]
+pub fn list_tags(state: SharedState<'_>) -> Result<Vec<crate::storage::models::TagSummary>> {
+    state.db.list_tags()
+}
+
+#[tauri::command]
+pub fn draft_note_from_selection(
+    state: SharedState<'_>,
+    operation_id: String,
+    source_note_ids: Vec<String>,
+    title: Option<String>,
+) -> Result<Note> {
+    state
+        .db
+        .draft_note_from_selection(&operation_id, &source_note_ids, title.as_deref())
+}

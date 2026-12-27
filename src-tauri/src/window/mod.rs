@@ -3368,8 +3368,8 @@ pub fn open_note_window(
         .or_else(|| monitors.into_iter().next());
 
     let (init_w, init_h, min_w, min_h, init_pos) = if is_large {
-        let mut w = 520.0_f64;
-        let mut h = 640.0_f64;
+        let mut w = 720.0_f64;
+        let mut h = 700.0_f64;
         if let Some(state) = app.try_state::<Arc<AppState>>() {
             if let Ok(Some(saved)) = state.db.get_window_state("note-win-long-default") {
                 if let Ok(geom) = serde_json::from_str::<WindowGeometry>(&saved.geometry_json) {

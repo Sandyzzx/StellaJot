@@ -800,6 +800,22 @@ struct BuiltCluster {
     timeline: Vec<MemoryTimelineEntry>,
 }
 
+/// v0.4.0 时间窗口衰减：14 天内保持全权重，超过 14 天平滑衰减至 0.86，避免跨年度同名周期（如去年与今年报销）串台。
+fn time_decay_factor(ts_a: i64, ts_b: i64) -> f32 {
+    const MIN_REAL_UTC_MS: i64 = 1_000_000_000_000;
+    if ts_a < MIN_REAL_UTC_MS || ts_b < MIN_REAL_UTC_MS {
+        return 1.0;
+    }
+    let delta_days = ((ts_a - ts_b).abs() as f32) / 86_400_000.0;
+    if delta_days <= 14.0 {
+        1.0
+    } else if delta_days >= 90.0 {
+        0.86
+    } else {
+        1.0 - ((delta_days - 14.0) / 76.0) * 0.14
+    }
+}
+
 fn agglomerate(records: &[LiveVectorRecord], dismissed: &HashSet<PairKey>) -> Vec<BuiltCluster> {
     let n = records.len();
     if n < 2 {
@@ -809,7 +825,12 @@ fn agglomerate(records: &[LiveVectorRecord], dismissed: &HashSet<PairKey>) -> Ve
     for i in 0..n {
         sim[i][i] = 1.0;
         for j in (i + 1)..n {
-            let value = cosine_similarity(&records[i].vector, &records[j].vector).unwrap_or(-2.0);
+            let raw = cosine_similarity(&records[i].vector, &records[j].vector).unwrap_or(-2.0);
+            let value = if raw > 0.0 {
+                raw * time_decay_factor(records[i].created_at, records[j].created_at)
+            } else {
+                raw
+            };
             sim[i][j] = value;
             sim[j][i] = value;
         }

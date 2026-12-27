@@ -65,7 +65,7 @@ fn v4_to_v5_migration_keeps_notes_items_attachments_and_drafts() {
     let db_path = data_dir.join("stellajot.db");
     let (note_id, item_id, attachment_id, draft_id, attachment_rel) = {
         let db = Database::open(&db_path, &data_dir).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 13);
+        assert_eq!(db.schema_version().unwrap(), 14);
         let store = AttachmentStore::new(&data_dir).unwrap();
         let note = create_note(&db, "v4-note", "升级前保存的便签正文", "2026-12-20");
         let item = db
@@ -139,7 +139,7 @@ fn v4_to_v5_migration_keeps_notes_items_attachments_and_drafts() {
     };
 
     let db = Database::open(&db_path, &data_dir).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 13);
+    assert_eq!(db.schema_version().unwrap(), 14);
     let conn = Connection::open(&db_path).unwrap();
     let table: i64 = conn
         .query_row(
@@ -691,7 +691,7 @@ fn backup_excludes_vectors_and_restore_rebuilds_lexical_and_hybrid() {
 
     let restore_dir = dir.path().join("restored");
     let report = Database::restore_backup(&backup.backup_dir, &restore_dir).unwrap();
-    assert_eq!(report.schema_version, 13);
+    assert_eq!(report.schema_version, 14);
     let restored = Database::open(restore_dir.join("stellajot.db"), &restore_dir).unwrap();
     assert_eq!(vector_count(&restored), 0);
     assert_eq!(

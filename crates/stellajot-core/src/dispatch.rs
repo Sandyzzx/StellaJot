@@ -125,6 +125,20 @@ pub fn dispatch_json(ctx: &CoreContext, cmd: &str, args_json: &str) -> Result<St
             ok_json(&list)
         }
         "list_day_notes" => ok_json(&db.day_notes(req_str(&args, "day")?)?),
+        "list_library_notes" => {
+            let tag = opt_str(&args, "tag");
+            let only_pinned = opt_bool(&args, "onlyPinned").unwrap_or(false);
+            let limit = opt_i64(&args, "limit").unwrap_or(100);
+            let offset = opt_i64(&args, "offset").unwrap_or(0);
+            ok_json(&db.list_library_notes(tag, only_pinned, limit, offset)?)
+        }
+        "list_tags" => ok_json(&db.list_tags()?),
+        "draft_note_from_selection" => {
+            let op = req_str(&args, "operationId")?;
+            let source_ids: Vec<String> = req_typed(&args, "sourceNoteIds")?;
+            let title = opt_str(&args, "title");
+            ok_json(&db.draft_note_from_selection(op, &source_ids, title)?)
+        }
         "update_note" => {
             let op = req_str(&args, "operationId")?;
             let id = req_str(&args, "id")?;

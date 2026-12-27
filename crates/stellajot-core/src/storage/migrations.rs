@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 13;
+pub const LATEST_SCHEMA_VERSION: i64 = 14;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -49,6 +49,7 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("notes.colors", "[{\"id\":\"coral\",\"name\":\"珊瑚红\"},{\"id\":\"mint\",\"name\":\"薄荷绿\"},{\"id\":\"blue\",\"name\":\"雾蓝\"},{\"id\":\"amber\",\"name\":\"杏黄\"}]"),
     ("notes.color_display", "\"dot\""),
     ("notes.sort", "\"time\""),
+    ("notes.expanded_keep_tint", "false"),
     ("migration.v13_snapshot", "\"\""),
     ("migration.v13_migrated_at", "0"),
     // A.1：提醒音效开关（默认开启，仅播放短提示音，不调整系统音量）
@@ -91,6 +92,7 @@ pub const MAIN_TABLES: &[&str] = &[
     "mcp_clients",
     "mcp_write_requests",
     "mcp_audit_log",
+    "note_tags",
 ];
 
 const MIGRATION_V1: &str = r#"
@@ -734,6 +736,45 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
         tx.commit()?;
     }
 
+    if current < 14 {
+        let tx = conn.transaction()?;
+        let mut note_cols: Vec<String> = Vec::new();
+        {
+            let mut stmt = tx.prepare("PRAGMA table_info(notes)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for row in rows {
+                note_cols.push(row?);
+            }
+        }
+        if !note_cols.iter().any(|c| c == "pinned_to_library") {
+            tx.execute(
+                "ALTER TABLE notes ADD COLUMN pinned_to_library INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !note_cols.iter().any(|c| c == "tags_json") {
+            tx.execute(
+                "ALTER TABLE notes ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS note_tags (
+               note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+               tag TEXT NOT NULL,
+               PRIMARY KEY (note_id, tag)
+             );
+             CREATE INDEX IF NOT EXISTS note_tags_tag ON note_tags(tag);
+             CREATE INDEX IF NOT EXISTS notes_pinned_library ON notes(pinned_to_library, updated_at DESC) WHERE deleted_at IS NULL;",
+        )?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(14, ?1, 'v0.4.0 便签与笔记融合：常驻笔记库 pinned_to_library、结构化标签 tags_json 与 note_tags 索引表')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 14)?;
+        tx.commit()?;
+    }
+
     // 可重复执行：即使 schema 已是 v4，仍有未迁移标记的旧行时安全补做（每条只处理一次）。
     let pending: i64 = conn
         .query_row(
@@ -951,6 +992,30 @@ pub fn create_v12_snapshot(conn: &Connection, data_dir: &Path) -> Result<Option<
     Ok(Some(snapshot_dir))
 }
 
+fn ensure_v14_note_columns(conn: &Connection) -> Result<()> {
+    let mut note_cols: Vec<String> = Vec::new();
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(notes)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for row in rows {
+            note_cols.push(row?);
+        }
+    }
+    if !note_cols.iter().any(|c| c == "pinned_to_library") {
+        conn.execute(
+            "ALTER TABLE notes ADD COLUMN pinned_to_library INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !note_cols.iter().any(|c| c == "tags_json") {
+        conn.execute(
+            "ALTER TABLE notes ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 fn apply_v13_data_migration(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     use crate::storage::models::{note_from_row, NOTE_COLS};
     use crate::storage::writer::sync_note_doc;
@@ -965,6 +1030,8 @@ fn apply_v13_data_migration(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| crate::util::DEFAULT_TZ.to_string());
     let tz = crate::util::parse_tz(&tz_name).unwrap_or(chrono_tz::Asia::Shanghai);
+    // NOTE_COLS 包含 v14 字段，确保 v1→v14 连续升级时读取 notes 行不缺列（幂等）。
+    ensure_v14_note_columns(tx)?;
     let rows: Vec<(String, String, String, Option<String>, i64, i64, Option<i64>)> = {
         let mut stmt = tx.prepare(
             "SELECT id, title, body, day, created_at, legacy_resident, legacy_resident_at

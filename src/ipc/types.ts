@@ -58,12 +58,19 @@ export interface ApiErrorShape {
   details: unknown | null;
 }
 
+export interface TagSummary {
+  tag: string;
+  count: number;
+}
+
 export interface Note {
   completedAt?: number | null;
   legacyResident?: boolean;
   legacyResidentAt?: number | null;
   legacyTitle?: string | null;
   coverId?: string | null;
+  pinnedToLibrary?: boolean;
+  tags?: string[];
   id: string;
   title: string;
   body: string;
@@ -204,6 +211,8 @@ export interface CreateNoteInput {
   body?: string;
   day?: string | null;
   color?: string;
+  pinnedToLibrary?: boolean;
+  tags?: string[];
   localOnly?: boolean;
   searchable?: boolean;
 }
@@ -215,6 +224,8 @@ export interface NotePatch {
   day?: string | null;
   clearDay?: boolean;
   color?: string | null;
+  pinnedToLibrary?: boolean | null;
+  tags?: string[] | null;
   localOnly?: boolean | null;
   searchable?: boolean | null;
 }
@@ -958,6 +969,9 @@ export interface PrivateAttachmentInfo {
 }
 
 export interface PrivateNote {
+  title?: string;
+  pinnedToLibrary?: boolean;
+  tags?: string[];
   id: string;
   body: string;
   color: string;

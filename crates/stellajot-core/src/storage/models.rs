@@ -96,6 +96,48 @@ impl ToSql for ItemStatus {
     }
 }
 
+/// 规范化结构化标签：去首尾空白与前导 `#`、长度限制 1..=24 字符、排除纯 3/6/8 位十六进制色值、按出现序去重且最多 16 个。
+pub fn normalize_tags(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in raw {
+        let cleaned = item.trim().trim_start_matches('#').trim();
+        let char_len = cleaned.chars().count();
+        if char_len == 0 || char_len > 24 {
+            continue;
+        }
+        if cleaned.chars().any(char::is_whitespace) {
+            continue;
+        }
+        // 排除 CSS 十六进制色值（#fff / #5B62F6 / #5B62F6FF）避免误收为标签。
+        if matches!(char_len, 3 | 6 | 8) && cleaned.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let lower = cleaned.to_lowercase();
+        if seen.insert(lower) {
+            out.push(cleaned.to_string());
+            if out.len() >= 16 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+pub fn parse_tags_json(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw)
+        .map(|list| normalize_tags(&list))
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TagSummary {
+    pub tag: String,
+    pub count: i64,
+    pub latest_updated_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Note {
@@ -109,6 +151,10 @@ pub struct Note {
     pub legacy_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_id: Option<String>,
+    #[serde(default)]
+    pub pinned_to_library: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub id: String,
     pub title: String,
     pub body: String,
@@ -124,15 +170,19 @@ pub struct Note {
 
 pub const NOTE_COLS: &str =
     "id,title,body,day,color,local_only,searchable,version,created_at,updated_at,deleted_at,completed_at,legacy_resident,legacy_resident_at,legacy_title,
-     (SELECT a.id FROM attachments a WHERE a.note_id=notes.id AND a.deleted_at IS NULL ORDER BY a.created_at,a.id LIMIT 1) AS cover_id";
+     (SELECT a.id FROM attachments a WHERE a.note_id=notes.id AND a.deleted_at IS NULL ORDER BY a.created_at,a.id LIMIT 1) AS cover_id,
+     pinned_to_library,tags_json";
 
 pub fn note_from_row(row: &Row<'_>) -> rusqlite::Result<Note> {
+    let tags_raw: String = row.get::<_, Option<String>>(17)?.unwrap_or_else(|| "[]".to_string());
     Ok(Note {
         completed_at: row.get(11)?,
         legacy_resident: row.get::<_, i64>(12)? != 0,
         legacy_resident_at: row.get(13)?,
         legacy_title: row.get(14)?,
         cover_id: row.get(15)?,
+        pinned_to_library: row.get::<_, Option<i64>>(16)?.unwrap_or(0) != 0,
+        tags: parse_tags_json(&tags_raw),
         id: row.get(0)?,
         title: row.get(1)?,
         body: row.get(2)?,
@@ -416,6 +466,10 @@ pub struct CreateNoteInput {
     pub local_only: bool,
     #[serde(default = "default_true")]
     pub searchable: bool,
+    #[serde(default)]
+    pub pinned_to_library: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 impl Default for CreateNoteInput {
@@ -427,6 +481,8 @@ impl Default for CreateNoteInput {
             color: default_color(),
             local_only: false,
             searchable: true,
+            pinned_to_library: false,
+            tags: Vec::new(),
         }
     }
 }
@@ -450,6 +506,10 @@ pub struct NotePatch {
     pub local_only: Option<bool>,
     #[serde(default)]
     pub searchable: Option<bool>,
+    #[serde(default)]
+    pub pinned_to_library: Option<bool>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

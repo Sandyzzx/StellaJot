@@ -1370,6 +1370,8 @@ pub fn approve_mcp_write_request(
                         body,
                         day,
                         color,
+                        pinned_to_library: false,
+                        tags: Vec::new(),
                         local_only: false,
                         searchable: true,
                     },

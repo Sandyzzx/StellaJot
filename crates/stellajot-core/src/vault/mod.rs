@@ -144,6 +144,12 @@ pub struct PrivateNote {
     pub id: String,
     pub body: String,
     pub color: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub pinned_to_library: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub version: i64,
     pub created_at: i64,
     pub updated_at: i64,
@@ -184,6 +190,12 @@ pub struct PrivateAttachmentPreview {
 struct NotePayload {
     body: String,
     color: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    pinned_to_library: bool,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -781,6 +793,9 @@ impl VaultService {
                 id,
                 body: payload.body,
                 color: payload.color,
+                title: payload.title,
+                pinned_to_library: payload.pinned_to_library,
+                tags: payload.tags,
                 version,
                 created_at,
                 updated_at,
@@ -825,6 +840,9 @@ impl VaultService {
         let payload = NotePayload {
             body: body.clone(),
             color: color.clone(),
+            title: String::new(),
+            pinned_to_library: false,
+            tags: Vec::new(),
         };
         let ciphertext = encrypt_json(&dek, &payload, &note_aad(&vault_id, &id, version))?;
 
@@ -858,6 +876,9 @@ impl VaultService {
             id,
             body,
             color,
+            title: String::new(),
+            pinned_to_library: false,
+            tags: Vec::new(),
             version,
             created_at: ts,
             updated_at: ts,
@@ -946,7 +967,13 @@ impl VaultService {
         let note_id = uuid::Uuid::new_v4().to_string();
         let version = 1i64;
         let ts = now_ms();
-        let payload = NotePayload { body, color };
+        let payload = NotePayload {
+            body,
+            color,
+            title: String::new(),
+            pinned_to_library: false,
+            tags: Vec::new(),
+        };
         let note_aad_bytes = note_aad(&meta.vault_id, &note_id, version);
         let note_ciphertext = if let Some(ref dek) = unlocked_dek {
             encrypt_json(dek, &payload, &note_aad_bytes)?
@@ -1118,6 +1145,9 @@ impl VaultService {
         let payload = NotePayload {
             body: body.clone(),
             color: color.clone(),
+            title: String::new(),
+            pinned_to_library: false,
+            tags: Vec::new(),
         };
         let ciphertext = encrypt_json(&dek, &payload, &note_aad(&vault_id, note_id, next_ver))?;
         let draft_key = draft_owner_key
@@ -1153,6 +1183,9 @@ impl VaultService {
             id: note_id.to_string(),
             body,
             color,
+            title: String::new(),
+            pinned_to_library: false,
+            tags: Vec::new(),
             version: next_ver,
             created_at,
             updated_at: ts,
