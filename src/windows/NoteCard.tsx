@@ -1,8 +1,9 @@
 import { closeCurrentSurface, onSurfaceCloseRequested } from "../platform/bridge";
-import {Icon} from "../components/Tools";
+import { Icon } from "../components/Tools";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -12,6 +13,8 @@ import {
 } from "react";
 import { AttachmentStrip } from "../components/AttachmentStrip";
 import { ConflictBanner, type ConflictData } from "../components/ConflictBanner";
+import { MarkdownView } from "../components/MarkdownView";
+import { TagBar } from "../components/TagBar";
 import { ToastBanner } from "../components/ToastBanner";
 import { useToast } from "../hooks/useToast";
 import { api, events, IpcError } from "../ipc/client";
@@ -22,6 +25,7 @@ import {
   type Note,
   type NotePatch,
   type RelatedRecord,
+  type TagSummary,
 } from "../ipc/types";
 import {
   clipboardImageName,
@@ -45,18 +49,29 @@ import {
   autoConvertChecklistShorthand,
   insertSmartNewline,
   parseChecklistLine,
+  toggleChecklistLine,
   toggleSelectionChecklist,
 } from "../lib/checklist";
+import {
+  absorbTrailingTagToken,
+  applyMarkdownFormat,
+  extractNoteHeading,
+  normalizeTags,
+  type MarkdownFormatAction,
+} from "../lib/markdown";
 
 export interface NoteCardProps {
   noteId: string;
   initialHandoffId?: string;
+  initialPinned?: boolean;
+  initialReading?: boolean;
+  expandedKeepTint?: boolean;
   standalone?: boolean;
   reduceMotion?: boolean;
   colorConfig?: ColorConfig;
   windowLabel?: string;
   onClose?: () => void;
-  onDeleted?: (operationId:string) => void;
+  onDeleted?: (operationId: string) => void;
   onSwitchedNote?: (newNoteId: string) => void;
 }
 
@@ -91,6 +106,9 @@ function loadStickerOpacity(): number {
 export function NoteCard({
   noteId,
   initialHandoffId,
+  initialPinned = false,
+  initialReading = false,
+  expandedKeepTint = false,
   standalone = false,
   windowLabel,
   colorConfig,
@@ -110,19 +128,23 @@ export function NoteCard({
   const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
   const [conflict, setConflict] = useState<ConflictData | null>(null);
   const [conflictBusy, setConflictBusy] = useState(false);
-  const [pinned, setPinned] = useState(false);
+  const [pinned, setPinned] = useState(initialPinned);
   const [stickerOpacity, setStickerOpacity] = useState<number>(() => loadStickerOpacity());
   const [composeTick, setComposeTick] = useState(0);
   const [busyAction, setBusyAction] = useState(false);
-  const [reading, setReading] = useState(false);
+  const [reading, setReading] = useState(initialReading);
   const [hasDraft, setHasDraft] = useState(false);
   const [lastSavedOpId, setLastSavedOpId] = useState<string | null>(null);
   const [relatedRecords, setRelatedRecords] = useState<RelatedRecord[]>([]);
   const [relatedOpen, setRelatedOpen] = useState(false);
+  const [allTags, setAllTags] = useState<TagSummary[]>([]);
+  const [scrolledPastTitle, setScrolledPastTitle] = useState(false);
+  const [formatMenuOpen, setFormatMenuOpen] = useState(false);
   const { toast, show, dismiss } = useToast(4000);
 
   const draftRef = useRef<Draft | null>(null);
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const studioScrollRef = useRef<HTMLDivElement | null>(null);
   const initialHandoffDoneRef = useRef<string | null>(null);
   const activeIdRef = useRef(noteId);
   const noteRef = useRef<Note | null>(null);
@@ -139,6 +161,7 @@ export function NoteCard({
   const conflictRef = useRef<ConflictData | null>(null);
   const conflictLatestRef = useRef<ConflictLatestRef | null>(null);
   const lastSavedRef = useRef<{ title: string; body: string; version: number } | null>(null);
+
   const clearTimers = useCallback(() => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
@@ -184,6 +207,20 @@ export function NoteCard({
       // 附件刷新失败不覆盖正文
     }
   }, []);
+
+  const refreshTagsCatalog = useCallback(() => {
+    if (typeof api.listTags !== "function") return;
+    api
+      .listTags()
+      .then((list) => {
+        if (Array.isArray(list)) setAllTags(list);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    refreshTagsCatalog();
+  }, [refreshTagsCatalog]);
 
   // 查看便签时静默回捞相关记录：功能关闭/无结果/冲突态时留白，不抢焦点、不自动展开。
   useEffect(() => {
@@ -274,36 +311,67 @@ export function NoteCard({
     }
   };
 
+  const citeRelatedRecord = (item: RelatedRecord) => {
+    const dateLabel = item.date ?? "历史碎片";
+    const summary = (item.snippet || item.title || "").trim().replace(/\s+/g, " ");
+    if (!summary) return;
+    const citation = `> [${dateLabel}] ${summary}`;
+    const current = bodyRef.current.trimEnd();
+    const nextBody = current ? `${current}\n\n${citation}\n` : `${citation}\n`;
+    bodyRef.current = nextBody;
+    setBody(nextBody);
+    dirtyRef.current = true;
+    setSaveState((prev) => (prev === "conflict" ? prev : "dirty"));
+    setReading(false);
+    show("已引用到正文", { tone: "success", durationMs: 2200 });
+    requestAnimationFrame(() => {
+      const el = bodyTextareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.selectionStart = nextBody.length;
+      el.selectionEnd = nextBody.length;
+    });
+  };
+
   const deleting = useRef(false);
   const closedDeleted = useRef(false);
-  const closeHost = useRef({standalone,onClose,onDeleted});
-  closeHost.current={standalone,onClose,onDeleted};
-  const closeDeleted = useCallback(async (opId?:string) => {
-    const host=closeHost.current;
-    if(closedDeleted.current || (!host.standalone && !host.onClose && !host.onDeleted))return;
-    closedDeleted.current=true;
-    clearTimers();
-    dirtyRef.current=false;
-    noteRef.current=null;
-    if(host.standalone){
-      try {await closeCurrentSurface()}
-      catch {setLoadError("便签已移入回收站，请关闭此窗口")}
-    }else if(opId && host.onDeleted)host.onDeleted(opId);
-    else host.onClose?.();
-  },[clearTimers]);
+  const closeHost = useRef({ standalone, onClose, onDeleted });
+  closeHost.current = { standalone, onClose, onDeleted };
+  const closeDeleted = useCallback(
+    async (opId?: string) => {
+      const host = closeHost.current;
+      if (closedDeleted.current || (!host.standalone && !host.onClose && !host.onDeleted)) return;
+      closedDeleted.current = true;
+      clearTimers();
+      dirtyRef.current = false;
+      noteRef.current = null;
+      if (host.standalone) {
+        try {
+          await closeCurrentSurface();
+        } catch {
+          setLoadError("便签已移入回收站，请关闭此窗口");
+        }
+      } else if (opId && host.onDeleted) host.onDeleted(opId);
+      else host.onClose?.();
+    },
+    [clearTimers],
+  );
 
   const loadNote = useCallback(
     async (id: string) => {
       try {
         const loaded = await api.getNote(id);
         if (activeIdRef.current !== id) return;
-        if(loaded.deletedAt!=null){await closeDeleted();return}
+        if (loaded.deletedAt != null) {
+          await closeDeleted();
+          return;
+        }
         applyLoadedNote(loaded);
         setLoadError(null);
         setConflict(null);
         conflictRef.current = null;
         conflictLatestRef.current = null;
-        setReading(false);
+        setReading(initialReading);
         setLastSavedOpId(null);
         draftRef.current = null;
         setHasDraft(false);
@@ -320,13 +388,13 @@ export function NoteCard({
               setBody(existing.body);
               dirtyRef.current = true;
               setSaveState("dirty");
+              setReading(false);
             }
           }
         } catch {
           // 草稿读取失败时使用已保存正文
         }
         await refreshAttachments();
-        // v0.2 §1.2：若本次打开携带侧栏交接编号，核对草稿版本后恢复选区与滚动并发送回执。
         if (initialHandoffId && initialHandoffDoneRef.current !== initialHandoffId) {
           initialHandoffDoneRef.current = initialHandoffId;
           if (loadedDraft) {
@@ -391,7 +459,7 @@ export function NoteCard({
         }
       }
     },
-    [applyLoadedNote, closeDeleted, initialHandoffId, refreshAttachments],
+    [applyLoadedNote, closeDeleted, initialHandoffId, initialReading, refreshAttachments],
   );
 
   useEffect(() => {
@@ -399,7 +467,7 @@ export function NoteCard({
     void loadNote(noteId);
   }, [noteId, loadNote]);
 
-  // 外部事件驱动刷新：仅当本地无未保存修改时重新拉取正文，避免覆盖正在输入的内容。
+  // 外部事件驱动刷新
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
     let alive = true;
@@ -411,8 +479,14 @@ export function NoteCard({
             void api
               .getNote(activeIdRef.current)
               .then((loaded) => {
-                if (!alive || dirtyRef.current || activeIdRef.current !== loaded.id || deleting.current)return;
-                if (loaded.deletedAt!=null)void closeDeleted();
+                if (
+                  !alive ||
+                  dirtyRef.current ||
+                  activeIdRef.current !== loaded.id ||
+                  deleting.current
+                )
+                  return;
+                if (loaded.deletedAt != null) void closeDeleted();
                 else applyLoadedNote(loaded);
               })
               .catch(() => undefined);
@@ -427,7 +501,6 @@ export function NoteCard({
           if (!alive || payload.noteId !== activeIdRef.current) return;
           const hid = payload.handoffId;
           if (dirtyRef.current || conflictRef.current) {
-            // 已开独立窗口存在未保存修改：保护双方内容，拒绝静默覆盖。
             show("侧栏请求移交编辑，但本窗口已有未保存修改；已保留双方内容供核对", {
               tone: "error",
               durationMs: 5000,
@@ -514,7 +587,7 @@ export function NoteCard({
       alive = false;
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [applyLoadedNote, closeDeleted, refreshAttachments]);
+  }, [applyLoadedNote, closeDeleted, refreshAttachments, show]);
 
   const setConflictState = useCallback(
     (data: ConflictData, latest: ConflictLatestRef | null) => {
@@ -541,8 +614,7 @@ export function NoteCard({
           day: currentNote.day,
         });
         const current = draftRef.current;
-        const modified =
-          nextBody !== currentNote.body || nextTitle !== currentNote.title;
+        const modified = nextBody !== currentNote.body || nextTitle !== currentNote.title;
         if (!modified) {
           if (current) {
             try {
@@ -700,7 +772,7 @@ export function NoteCard({
     });
   }, []);
 
-  // 窗口级失焦/隐藏时主动刷新未保存草稿（系统失焦可能不触发 textarea onBlur）
+  // 窗口级失焦/隐藏时主动刷新未保存草稿
   useEffect(() => {
     const onWindowBlur = () => {
       if (!conflictRef.current) void persistDraftRef.current(false);
@@ -716,7 +788,7 @@ export function NoteCard({
     };
   }, []);
 
-  // 停笔 500ms 保存草稿（不随每次按键写回正式便签）；IME 组合态期间不写盘
+  // 停笔 500ms 保存草稿；IME 组合态期间不写盘
   useEffect(() => {
     if (!noteRef.current) return undefined;
     if (composingRef.current) return undefined;
@@ -743,7 +815,25 @@ export function NoteCard({
     };
   }, [title, body, composeTick]);
 
-  // 卸载前尽力保存草稿（Esc/切换卡片/窗口关闭均保留修改）
+  // Ctrl+E 快捷切换预览 / 编辑（独立笔记态）
+  useEffect(() => {
+    if (!standalone) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "e") {
+        if (conflictRef.current) return;
+        event.preventDefault();
+        if (reading) {
+          setReading(false);
+        } else {
+          void saveNowRef.current(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [reading, standalone]);
+
+  // 卸载前尽力保存草稿
   useEffect(() => {
     return () => {
       clearTimers();
@@ -780,6 +870,100 @@ export function NoteCard({
     };
   }, [clearTimers, runSaveTask]);
 
+  const applyPatch = useCallback(
+    async (patch: NotePatch) => {
+      if (busyAction) return;
+      setBusyAction(true);
+      try {
+        await saveChainRef.current.catch(() => undefined);
+        const current = noteRef.current;
+        if (!current) return;
+        const updated = await api.updateNote(newOperationId(), current.id, current.version, patch);
+        noteRef.current = updated;
+        setNote(updated);
+        if (patch.body !== undefined && patch.body !== null) {
+          bodyRef.current = updated.body;
+          setBody(updated.body);
+        }
+        if (patch.title !== undefined && patch.title !== null) {
+          titleRef.current = updated.title;
+          setTitle(updated.title);
+        }
+        if (lastSavedRef.current) {
+          lastSavedRef.current = {
+            title: patch.title !== undefined && patch.title !== null ? updated.title : lastSavedRef.current.title,
+            body: patch.body !== undefined && patch.body !== null ? updated.body : lastSavedRef.current.body,
+            version: updated.version,
+          };
+        }
+        if (patch.tags !== undefined) {
+          refreshTagsCatalog();
+        }
+        setSaveError(null);
+      } catch (err) {
+        if (err instanceof IpcError && err.code === "VERSION_CONFLICT") {
+          const current = noteRef.current;
+          let latest: Note | null = null;
+          if (current) {
+            try {
+              latest = await api.getNote(current.id);
+            } catch {
+              latest = null;
+            }
+          }
+          const latestVersion = err.currentVersion ?? latest?.version ?? 1;
+          setConflictState(
+            {
+              localTitle: titleRef.current,
+              localBody: bodyRef.current,
+              latestTitle: latest?.title ?? "",
+              latestBody: latest?.body ?? "",
+              latestVersion,
+              reason: `修改属性时检测到新版本（v${latestVersion}），已保留你的当前输入。`,
+            },
+            latest ? { title: latest.title, body: latest.body, version: latest.version } : null,
+          );
+        } else {
+          setSaveError(errorText(err));
+          show("属性保存失败", { tone: "error", detail: errorText(err) });
+        }
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [busyAction, refreshTagsCatalog, setConflictState, show],
+  );
+
+  const handleTagsChange = useCallback(
+    async (nextTags: string[]) => {
+      const normalized = normalizeTags(nextTags);
+      await applyPatch({ tags: normalized });
+    },
+    [applyPatch],
+  );
+
+  const handleTogglePinToLibrary = useCallback(async () => {
+    const current = noteRef.current;
+    if (!current) return;
+    const nextPinned = !current.pinnedToLibrary;
+    await applyPatch({ pinnedToLibrary: nextPinned });
+    show(nextPinned ? "已沉淀为常驻笔记" : "已取消常驻笔记", {
+      tone: "success",
+      durationMs: 2000,
+    });
+  }, [applyPatch, show]);
+
+  const handleChecklistToggle = useCallback(
+    async (lineIndex: number) => {
+      const { changed, nextText } = toggleChecklistLine(bodyRef.current, lineIndex);
+      if (!changed) return;
+      bodyRef.current = nextText;
+      setBody(nextText);
+      await applyPatch({ body: nextText });
+    },
+    [applyPatch],
+  );
+
   const handleBodyChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const rawValue = event.target.value;
     const rawCaret = event.target.selectionStart ?? rawValue.length;
@@ -804,20 +988,32 @@ export function NoteCard({
     }
   };
 
-  const closeCard=useCallback(async()=>{
-    if(composingRef.current)return;
+  const handleTitleChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const value = event.target.value;
+    titleRef.current = value;
+    setTitle(value);
+    dirtyRef.current = true;
+    setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
+  };
+
+  const closeCard = useCallback(async () => {
+    if (composingRef.current) return;
     await saveNowRef.current(false);
-    if(dirtyRef.current||conflictRef.current)return;
-    if(standalone)await closeCurrentSurface();
+    if (dirtyRef.current || conflictRef.current) return;
+    if (standalone) await closeCurrentSurface();
     else onClose?.();
-  },[standalone,onClose]);
-  useEffect(()=>{
-    if(!standalone)return;
-    const listener=onSurfaceCloseRequested(()=>{
+  }, [standalone, onClose]);
+
+  useEffect(() => {
+    if (!standalone) return;
+    const listener = onSurfaceCloseRequested(() => {
       void closeCard();
     });
-    return ()=>{void listener.then(off=>off())};
-  },[standalone,closeCard]);
+    return () => {
+      void listener.then((off) => off());
+    };
+  }, [standalone, closeCard]);
+
   const flushOnBlur = () => {
     composingRef.current = false;
     compositionDeferRef.current?.end();
@@ -836,6 +1032,29 @@ export function NoteCard({
       event.stopPropagation();
       collapseKeepingDraft();
       return;
+    }
+    // §3.1 零冲突 #标签 空格吸收为结构化胶囊（跳过标题 `# `、代码与十六进制色值）
+    if (event.key === " " && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const target = event.currentTarget;
+      const caret = target.selectionStart ?? bodyRef.current.length;
+      if (caret === (target.selectionEnd ?? caret)) {
+        const absorbed = absorbTrailingTagToken(bodyRef.current, caret);
+        if (absorbed) {
+          event.preventDefault();
+          bodyRef.current = absorbed.nextText;
+          setBody(absorbed.nextText);
+          dirtyRef.current = true;
+          setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
+          const currentTags = noteRef.current?.tags ?? [];
+          const nextTags = normalizeTags([...currentTags, absorbed.tag]);
+          void applyPatch({ tags: nextTags });
+          requestAnimationFrame(() => {
+            target.selectionStart = absorbed.nextCaret;
+            target.selectionEnd = absorbed.nextCaret;
+          });
+          return;
+        }
+      }
     }
     if (isShiftNewlineKey(event)) {
       const target = event.currentTarget;
@@ -882,58 +1101,37 @@ export function NoteCard({
     }
   };
 
-  const resumeEditing = () => {
-    setReading(false);
+  const applyFormat = (action: MarkdownFormatAction) => {
+    setFormatMenuOpen(false);
+    if (reading) {
+      setReading(false);
+    }
+    requestAnimationFrame(() => {
+      const ta = bodyTextareaRef.current;
+      const selStart = ta?.selectionStart ?? bodyRef.current.length;
+      const selEnd = ta?.selectionEnd ?? selStart;
+      const { nextText, nextStart, nextEnd } = applyMarkdownFormat(
+        bodyRef.current,
+        selStart,
+        selEnd,
+        action,
+      );
+      bodyRef.current = nextText;
+      setBody(nextText);
+      dirtyRef.current = true;
+      setSaveState((prev) => (prev === "conflict" ? prev : "dirty"));
+      requestAnimationFrame(() => {
+        const el = bodyTextareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(nextStart, nextEnd);
+      });
+    });
   };
 
-  const applyPatch = async (patch: NotePatch) => {
-    if (busyAction) return;
-    setBusyAction(true);
-    try {
-      await saveChainRef.current.catch(() => undefined);
-      const current = noteRef.current;
-      if (!current) return;
-      const updated = await api.updateNote(newOperationId(), current.id, current.version, patch);
-      noteRef.current = updated;
-      setNote(updated);
-      if (lastSavedRef.current) {
-        lastSavedRef.current = {
-          title: lastSavedRef.current.title,
-          body: lastSavedRef.current.body,
-          version: updated.version,
-        };
-      }
-      setSaveError(null);
-    } catch (err) {
-      if (err instanceof IpcError && err.code === "VERSION_CONFLICT") {
-        const current = noteRef.current;
-        let latest: Note | null = null;
-        if (current) {
-          try {
-            latest = await api.getNote(current.id);
-          } catch {
-            latest = null;
-          }
-        }
-        const latestVersion = err.currentVersion ?? latest?.version ?? 1;
-        setConflictState(
-          {
-            localTitle: titleRef.current,
-            localBody: bodyRef.current,
-            latestTitle: latest?.title ?? "",
-            latestBody: latest?.body ?? "",
-            latestVersion,
-            reason: `修改属性时检测到新版本（v${latestVersion}），已保留你的当前输入。`,
-          },
-          latest ? { title: latest.title, body: latest.body, version: latest.version } : null,
-        );
-      } else {
-        setSaveError(errorText(err));
-        show("属性保存失败", { tone: "error", detail: errorText(err) });
-      }
-    } finally {
-      setBusyAction(false);
-    }
+  const resumeEditing = () => {
+    setReading(false);
+    requestAnimationFrame(() => bodyTextareaRef.current?.focus());
   };
 
   const handleKeepMine = async () => {
@@ -1116,15 +1314,17 @@ export function NoteCard({
       const opId = newOperationId();
       if (dirtyRef.current) {
         await saveNowRef.current(false);
-        if (dirtyRef.current || conflictRef.current)return;
+        if (dirtyRef.current || conflictRef.current) return;
       }
-      const target=noteRef.current ?? latestNote;
-      deleting.current=true;
+      const target = noteRef.current ?? latestNote;
+      deleting.current = true;
       try {
         await api.deleteNote(opId, target.id, target.version);
         await closeDeleted(opId);
-      } finally {deleting.current=false}
-      if(closedDeleted.current)return;
+      } finally {
+        deleting.current = false;
+      }
+      if (closedDeleted.current) return;
       show("已移入回收站", {
         tone: "success",
         action: {
@@ -1175,11 +1375,28 @@ export function NoteCard({
       const label = windowLabel ?? `note-win-${activeIdRef.current}`;
       const result = await api.setWindowAlwaysOnTop(label, next);
       setPinned(result);
-      if (standalone && result && !dirtyRef.current && !conflictRef.current && saveState === "saved") {
+      if (
+        standalone &&
+        result &&
+        !dirtyRef.current &&
+        !conflictRef.current &&
+        saveState === "saved"
+      ) {
         setReading(true);
       }
     } catch (err) {
       show("置顶切换失败", { tone: "error", detail: errorText(err) });
+    }
+  };
+
+  const handleExpandToStudio = async () => {
+    if (!standalone) return;
+    try {
+      const label = windowLabel ?? `note-win-${activeIdRef.current}`;
+      const result = await api.setWindowAlwaysOnTop(label, false);
+      setPinned(result);
+    } catch {
+      setPinned(false);
     }
   };
 
@@ -1235,7 +1452,11 @@ export function NoteCard({
   const uploadFiles = useCallback(
     async (files: File[]) => {
       for (const file of files) {
-        if (!file.type.startsWith("image/") && !/\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)) continue;
+        if (
+          !file.type.startsWith("image/") &&
+          !/\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)
+        )
+          continue;
         let dataUrl: string;
         try {
           dataUrl = await readFileAsDataUrl(file);
@@ -1292,6 +1513,13 @@ export function NoteCard({
     }
   };
 
+  const extractedHeading = useMemo(
+    () => extractNoteHeading(title, body),
+    [title, body],
+  );
+
+  const charCount = useMemo(() => Array.from(body.trim()).length, [body]);
+
   const statusText =
     saveState === "saving"
       ? "正在保存…"
@@ -1309,9 +1537,15 @@ export function NoteCard({
     return (
       <article className="note-card paper-ivory" data-paper="ivory">
         <div className="note-error" role="alert">
-          <button type="button" className="btn tiny" onClick={()=>void closeCard()}>关闭便签</button>
+          <button type="button" className="btn tiny" onClick={() => void closeCard()}>
+            关闭便签
+          </button>
           <p>便签载入失败：{loadError}</p>
-          <button type="button" className="btn tiny primary" onClick={() => void loadNote(activeIdRef.current)}>
+          <button
+            type="button"
+            className="btn tiny primary"
+            onClick={() => void loadNote(activeIdRef.current)}
+          >
             重试
           </button>
         </div>
@@ -1330,128 +1564,38 @@ export function NoteCard({
   const colorDef = resolveColorDef(note.color, palette.colors);
   const hasColorTint = Boolean(note.color && note.color !== "none" && colorDef?.hex);
   const isMinimalPinned =
-    standalone &&
-    pinned &&
-    reading &&
-    !conflict &&
-    saveState === "saved";
+    standalone && pinned && reading && !conflict && saveState === "saved";
+  const isStudioMode = standalone && !isMinimalPinned;
 
+  const accentHex = hasColorTint && colorDef?.hex ? colorDef.hex : "var(--primary)";
   const cardStyle: React.CSSProperties = {
     ...(hasColorTint && colorDef?.hex
-      ? ({ "--note-paper-tint": colorDef.hex } as React.CSSProperties)
-      : {}),
+      ? ({
+          "--note-paper-tint": colorDef.hex,
+          "--note-accent-strip": colorDef.hex,
+        } as React.CSSProperties)
+      : ({ "--note-accent-strip": "var(--primary)" } as React.CSSProperties)),
     ...(standalone && stickerOpacity < 1 ? { opacity: stickerOpacity } : {}),
   };
 
-  return (
-    <article
-      className={`note-card ${hasColorTint ? "has-color-tint" : "paper-ivory"} ${
-        standalone ? "is-standalone" : "is-docked"
-      } ${isMinimalPinned ? "is-minimal-pinned" : ""}`}
-      data-paper={note.color || "none"}
-      data-note-id={activeId}
-      data-minimal-pinned={isMinimalPinned ? "true" : "false"}
-      style={cardStyle}
-      aria-label="便签编辑"
-      onPaste={handlePaste}
-      onDrop={handleDrop}
-      onDragOver={handleDragOver}
-    >
-      <header className="note-topbar" data-tauri-drag-region="">
-        <div className="note-topbar-left" data-tauri-drag-region="">
-          {!isMinimalPinned ? (
-            <>
-              <span className={`note-day-tag ${note.day ? "" : "is-resident"}`}>
-                {note.day ? `归属 ${note.day}` : "未定日期"}
-              </span>
-              <span className={`save-indicator save-${saveState}`} role="status" aria-live="polite">
-                {statusText}
-              </span>
-              {hasDraft ? <span className="draft-tag">草稿</span> : null}
-              {reading && lastSavedOpId ? (
-                <button
-                  type="button"
-                  className="link-btn note-undo-save"
-                  onClick={async () => {
-                    const op = lastSavedOpId;
-                    try {
-                      await undoOperation(op);
-                      setLastSavedOpId(null);
-                      await loadNote(activeIdRef.current);
-                    } catch (err) {
-                      show("撤销失败", { tone: "error", detail: errorText(err) });
-                    }
-                  }}
-                >
-                  撤销
-                </button>
-              ) : null}
-            </>
-          ) : null}
-        </div>
-        <div className="note-topbar-actions">
-          {!isMinimalPinned && !reading ? (
-            <button
-              type="button"
-              className="btn tiny"
-              aria-label="保存便签"
-              title={BODY_KEY_HINT}
-              disabled={saveState === "saving" || saveState === "conflict"}
-              onClick={() => void saveNowRef.current(false)}
-            >
-              保存
-            </button>
-          ) : null}
-          {!isMinimalPinned && standalone ? (
-            <button
-              type="button"
-              className="btn tiny note-opacity-btn"
-              aria-label={`贴纸透明度 ${Math.round(stickerOpacity * 100)}%`}
-              title="切换贴纸透明度（100% / 88% / 75%）"
-              onClick={handleCycleOpacity}
-            >
-              {Math.round(stickerOpacity * 100)}%
-            </button>
-          ) : null}
-          {standalone ? (
-            <button
-              type="button"
-              className={`btn tiny ${pinned ? "active" : ""}`}
-              aria-label="置顶"
-              title={pinned ? "取消置顶" : "置顶为桌面贴纸"}
-              aria-pressed={pinned}
-              onClick={() => void handleTogglePin()}
-            >
-              <Icon name="pin"/>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn tiny"
-              aria-label="弹为独立窗口" title="弹为独立窗口" onClick={() => void handleOpenStandalone()}
-            >
-              <Icon name="pop"/>
-            </button>
-          )}
-          {onClose || standalone ? (
-            <button type="button" className="btn tiny" aria-label="关闭便签" title="保存并关闭" onClick={()=>void closeCard()}>
-              <Icon name="close"/>
-            </button>
-          ) : null}
-          {!isMinimalPinned ? (
-            <button
-              type="button"
-              className="btn tiny danger"
-              disabled={busyAction}
-              aria-label="删除到回收站" title="删除到回收站" onClick={() => void handleDelete()}
-            >
-              <Icon name="bin"/>
-            </button>
-          ) : null}
-        </div>
-      </header>
+  const openExternal = (url: string) => {
+    void api.openExternalUrl(url).catch(() => undefined);
+  };
 
-      {!isMinimalPinned ? (
+  const skipExtractedFirstLine =
+    (isMinimalPinned || isStudioMode) &&
+    (extractedHeading.fromBodyFirstLine ||
+      (isMinimalPinned && Boolean(extractedHeading.heading)));
+  const readingBodyText = skipExtractedFirstLine
+    ? extractedHeading.bodyWithoutHeading
+    : note.body;
+  const readingLineOffset = skipExtractedFirstLine
+    ? note.body.replace(/\r\n/g, "\n").split("\n").length -
+      extractedHeading.bodyWithoutHeading.split("\n").length
+    : 0;
+
+  const renderAttributesAndTools = () => (
+    <div className={isStudioMode ? "note-studio-footer" : "note-footer-stack"}>
       <div className="note-attributes">
         {colorDef?.legacy ? (
           <span
@@ -1494,74 +1638,7 @@ export function NoteCard({
           </span>
         ) : null}
       </div>
-      ) : null}
 
-      {conflict ? (
-        <ConflictBanner
-          conflict={conflict}
-          busy={conflictBusy}
-          onKeepMine={handleKeepMine}
-          onAdoptLatest={handleAdoptLatest}
-          onSaveAsNew={handleSaveAsNew}
-        />
-      ) : null}
-
-      {saveState === "error" ? (
-        <div className="save-error-banner" role="alert">
-          <span>保存失败，原文已保留：{saveError ?? "磁盘或数据库暂时不可用"}</span>
-          <button type="button" className="btn tiny" onClick={() => void saveNowRef.current(true)}>
-            重试保存
-          </button>
-        </div>
-      ) : null}
-
-      {reading ? (
-        <div
-          className="note-reading"
-          role="button"
-          tabIndex={0}
-          aria-label="继续编辑便签"
-          title="点击继续编辑"
-          onClick={resumeEditing}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              resumeEditing();
-            }
-          }}
-        >
-          <p className="note-reading-body">
-            {note.body.trim() ? note.body : note.coverId ? "图片便签" : "（空白便签）"}
-          </p>
-        </div>
-      ) : (
-        <textarea
-          ref={bodyTextareaRef}
-          className="note-body-input"
-          aria-label="便签正文"
-          placeholder="记下想法、会议要点，或直接粘贴截图…"
-          value={body}
-          rows={Math.min(14, Math.max(3, body.split("\n").length + 1))}
-          onChange={handleBodyChange}
-          onKeyDown={handleBodyKeyDown}
-          onBlur={flushOnBlur}
-          onCompositionStart={() => {
-            composingRef.current = true;
-            if (!compositionDeferRef.current) {
-              compositionDeferRef.current = beginDockDefer("composing");
-            }
-            clearTimers();
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-            compositionDeferRef.current?.end();
-            compositionDeferRef.current = null;
-            setComposeTick((tick) => tick + 1);
-          }}
-        />
-      )}
-
-      {!isMinimalPinned ? (
       <div className="note-attach-toolbar composer-tools">
         <div className="shot-split">
           <button
@@ -1631,6 +1708,45 @@ export function NoteCard({
           <Icon name="checklist" />
           <span className="tool-label">清单</span>
         </button>
+
+        {isStudioMode ? (
+          <div className="md-format-wrap">
+            <button
+              type="button"
+              className={`tool md-format-btn ${formatMenuOpen ? "active" : ""}`}
+              aria-label="Markdown 格式工具"
+              aria-expanded={formatMenuOpen}
+              title="插入 Markdown 格式"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setFormatMenuOpen((open) => !open)}
+            >
+              Aa
+            </button>
+            {formatMenuOpen ? (
+              <div className="md-format-menu" role="menu" aria-label="Markdown 格式选项">
+                <button type="button" role="menuitem" onClick={() => applyFormat("heading")}>
+                  ## 小节标题
+                </button>
+                <button type="button" role="menuitem" onClick={() => applyFormat("bold")}>
+                  **加粗**
+                </button>
+                <button type="button" role="menuitem" onClick={() => applyFormat("italic")}>
+                  *斜体*
+                </button>
+                <button type="button" role="menuitem" onClick={() => applyFormat("quote")}>
+                  &gt; 引用
+                </button>
+                <button type="button" role="menuitem" onClick={() => applyFormat("code")}>
+                  `行内代码`
+                </button>
+                <button type="button" role="menuitem" onClick={() => applyFormat("codeblock")}>
+                  ``` 代码块
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         <input
           ref={noteFileInputRef}
           type="file"
@@ -1648,20 +1764,151 @@ export function NoteCard({
           }}
         />
       </div>
+      {isStudioMode ? (
+        <span className="note-studio-wordcount" aria-label="字数统计">
+          {charCount} 字 · Markdown
+        </span>
       ) : null}
+    </div>
+  );
+
+  const renderMainContent = () => (
+    <>
+      {conflict ? (
+        <ConflictBanner
+          conflict={conflict}
+          busy={conflictBusy}
+          onKeepMine={handleKeepMine}
+          onAdoptLatest={handleAdoptLatest}
+          onSaveAsNew={handleSaveAsNew}
+        />
+      ) : null}
+
+      {saveState === "error" ? (
+        <div className="save-error-banner" role="alert">
+          <span>保存失败，原文已保留：{saveError ?? "磁盘或数据库暂时不可用"}</span>
+          <button
+            type="button"
+            className="btn tiny"
+            onClick={() => void saveNowRef.current(true)}
+          >
+            重试保存
+          </button>
+        </div>
+      ) : null}
+
+      {isStudioMode ? (
+        <div className="note-studio-head-block">
+          <input
+            type="text"
+            className="note-studio-title-input"
+            aria-label="笔记标题"
+            placeholder="无标题笔记（可选）"
+            value={title || (extractedHeading.fromBodyFirstLine ? extractedHeading.heading ?? "" : "")}
+            onChange={handleTitleChange}
+            onBlur={flushOnBlur}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                if (reading) setReading(false);
+                requestAnimationFrame(() => bodyTextareaRef.current?.focus());
+              }
+            }}
+          />
+          <TagBar
+            tags={note.tags ?? []}
+            suggestions={allTags}
+            editable={!conflict}
+            onChange={(next) => void handleTagsChange(next)}
+          />
+        </div>
+      ) : !isMinimalPinned ? (
+        <TagBar
+          tags={note.tags ?? []}
+          suggestions={allTags}
+          editable={!conflict}
+          compact
+          onChange={(next) => void handleTagsChange(next)}
+        />
+      ) : null}
+
+      {reading ? (
+        <div
+          className={`note-reading ${isMinimalPinned ? "is-sticky-reading" : ""} ${
+            isStudioMode ? "is-studio-reading" : ""
+          }`}
+          role="button"
+          tabIndex={0}
+          aria-label="继续编辑便签"
+          title="点击继续编辑"
+          onClick={resumeEditing}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              resumeEditing();
+            }
+          }}
+        >
+          {readingBodyText.trim() ? (
+            <MarkdownView
+              text={readingBodyText}
+              tier={isStudioMode ? "full" : "compact"}
+              lineIndexOffset={readingLineOffset}
+              interactiveChecklist={!conflict}
+              onToggleChecklistLine={(idx) => void handleChecklistToggle(idx)}
+              allowUrls
+              onOpenUrl={openExternal}
+              onExpandCodeBlock={isMinimalPinned ? () => void handleExpandToStudio() : undefined}
+            />
+          ) : (
+            <p className="note-reading-body muted">
+              {note.coverId ? "图片便签" : "（空白便签）"}
+            </p>
+          )}
+        </div>
+      ) : (
+        <textarea
+          ref={bodyTextareaRef}
+          className={`note-body-input ${isStudioMode ? "is-studio-textarea" : ""}`}
+          aria-label="便签正文"
+          placeholder="记下想法、支持 Markdown 与 #标签，或直接粘贴截图…"
+          value={body}
+          rows={isStudioMode ? Math.max(12, body.split("\n").length + 2) : Math.min(14, Math.max(3, body.split("\n").length + 1))}
+          onChange={handleBodyChange}
+          onKeyDown={handleBodyKeyDown}
+          onBlur={flushOnBlur}
+          onCompositionStart={() => {
+            composingRef.current = true;
+            if (!compositionDeferRef.current) {
+              compositionDeferRef.current = beginDockDefer("composing");
+            }
+            clearTimers();
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+            compositionDeferRef.current?.end();
+            compositionDeferRef.current = null;
+            setComposeTick((tick) => tick + 1);
+          }}
+        />
+      )}
 
       {pendingUploads.length > 0 ? (
         <div className="pending-uploads" aria-label="正在保存的截图">
           {pendingUploads.map((item) => (
             <div key={item.key} className={`pending-thumb status-${item.status}`}>
               <img src={item.dataUrl} alt={item.name} />
-              <span>{item.status === "saving" ? "正在保存…" : `保存失败：${item.error ?? ""}`}</span>
+              <span>
+                {item.status === "saving" ? "正在保存…" : `保存失败：${item.error ?? ""}`}
+              </span>
               {item.status === "error" ? (
                 <button
                   type="button"
                   className="link-btn"
                   onClick={() =>
-                    setPendingUploads((previous) => previous.filter((entry) => entry.key !== item.key))
+                    setPendingUploads((previous) =>
+                      previous.filter((entry) => entry.key !== item.key),
+                    )
                   }
                 >
                   移除
@@ -1674,7 +1921,7 @@ export function NoteCard({
 
       <AttachmentStrip attachments={attachments} onRefresh={refreshAttachments} />
 
-      {!conflict && relatedRecords.length > 0 ? (
+      {!conflict && !isMinimalPinned && relatedRecords.length > 0 ? (
         <section className="related-records" aria-label="相关记录">
           <button
             type="button"
@@ -1713,6 +1960,16 @@ export function NoteCard({
                       <span className="related-reason">{item.reason}</span>
                     </span>
                   </button>
+                  {isStudioMode ? (
+                    <button
+                      type="button"
+                      className="related-cite-btn"
+                      title="以引用块插入到当前笔记正文"
+                      onClick={() => citeRelatedRecord(item)}
+                    >
+                      + 引用
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="related-dismiss"
@@ -1727,6 +1984,240 @@ export function NoteCard({
           ) : null}
         </section>
       ) : null}
+    </>
+  );
+
+  return (
+    <article
+      className={`note-card ${hasColorTint ? "has-color-tint" : "paper-ivory"} ${
+        standalone ? "is-standalone" : "is-docked"
+      } ${isMinimalPinned ? "is-minimal-pinned" : ""} ${isStudioMode ? "is-studio" : ""} ${
+        isStudioMode && expandedKeepTint && hasColorTint ? "is-studio-tinted" : ""
+      }`}
+      data-paper={note.color || "none"}
+      data-note-id={activeId}
+      data-minimal-pinned={isMinimalPinned ? "true" : "false"}
+      data-studio-mode={isStudioMode ? "true" : "false"}
+      style={cardStyle}
+      aria-label="便签编辑"
+      onPaste={handlePaste}
+      onDrop={handleDrop}
+      onDragOver={handleDragOver}
+    >
+      {isStudioMode ? (
+        <div
+          className="note-studio-accent-bar"
+          style={{ background: accentHex }}
+          aria-hidden="true"
+        />
+      ) : null}
+
+      <header
+        className={`note-topbar ${isMinimalPinned ? "is-sticky-topbar" : ""} ${
+          isStudioMode ? "is-studio-topbar" : ""
+        }`}
+        data-tauri-drag-region=""
+      >
+        <div className="note-topbar-left" data-tauri-drag-region="">
+          {isMinimalPinned ? (
+            <>
+              <span
+                className="sticky-accent-dash"
+                style={{ background: accentHex }}
+                aria-hidden="true"
+              />
+              {extractedHeading.heading ? (
+                <span
+                  className="sticky-title-text"
+                  data-tauri-drag-region=""
+                  title={extractedHeading.heading}
+                >
+                  {extractedHeading.heading}
+                </span>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <span className={`note-day-tag ${note.day ? "" : "is-resident"}`}>
+                {note.day ? `归属 ${note.day}` : "未定日期"}
+              </span>
+              <span className={`save-indicator save-${saveState}`} role="status" aria-live="polite">
+                {statusText}
+              </span>
+              {hasDraft ? <span className="draft-tag">草稿</span> : null}
+              {isStudioMode && extractedHeading.heading ? (
+                <span
+                  className={`note-sticky-scroll-title ${scrolledPastTitle ? "is-visible" : ""}`}
+                  title={extractedHeading.heading}
+                  data-tauri-drag-region=""
+                >
+                  {extractedHeading.heading}
+                </span>
+              ) : null}
+              {reading && lastSavedOpId ? (
+                <button
+                  type="button"
+                  className="link-btn note-undo-save"
+                  onClick={async () => {
+                    const op = lastSavedOpId;
+                    try {
+                      await undoOperation(op);
+                      setLastSavedOpId(null);
+                      await loadNote(activeIdRef.current);
+                    } catch (err) {
+                      show("撤销失败", { tone: "error", detail: errorText(err) });
+                    }
+                  }}
+                >
+                  撤销
+                </button>
+              ) : null}
+            </>
+          )}
+        </div>
+
+        <div className={`note-topbar-actions ${isMinimalPinned ? "sticky-hover-actions" : ""}`}>
+          {isStudioMode ? (
+            <>
+              <button
+                type="button"
+                className={`btn tiny note-star-btn ${note.pinnedToLibrary ? "active" : ""}`}
+                aria-label={note.pinnedToLibrary ? "取消常驻笔记" : "沉淀为常驻笔记"}
+                aria-pressed={Boolean(note.pinnedToLibrary)}
+                title={note.pinnedToLibrary ? "已常驻笔记库（点击取消）" : "沉淀为常驻笔记"}
+                disabled={busyAction || saveState === "conflict"}
+                onClick={() => void handleTogglePinToLibrary()}
+              >
+                {note.pinnedToLibrary ? "★ 常驻" : "☆ 常驻"}
+              </button>
+              <button
+                type="button"
+                className={`btn tiny note-mode-toggle ${reading ? "active" : ""}`}
+                aria-label={reading ? "切换到编辑模式" : "切换到阅读预览"}
+                title="切换阅读预览 / Markdown 编辑（Ctrl+E）"
+                disabled={saveState === "conflict"}
+                onClick={() => {
+                  if (reading) {
+                    resumeEditing();
+                  } else {
+                    void saveNowRef.current(false);
+                  }
+                }}
+              >
+                {reading ? "✎ 编辑" : "👁 预览"}
+              </button>
+            </>
+          ) : null}
+
+          {!isMinimalPinned && !reading ? (
+            <button
+              type="button"
+              className="btn tiny primary"
+              aria-label="保存便签"
+              title={BODY_KEY_HINT}
+              disabled={saveState === "saving" || saveState === "conflict"}
+              onClick={() => void saveNowRef.current(false)}
+            >
+              保存
+            </button>
+          ) : null}
+
+          {!isMinimalPinned && standalone ? (
+            <button
+              type="button"
+              className="btn tiny note-opacity-btn"
+              aria-label={`贴纸透明度 ${Math.round(stickerOpacity * 100)}%`}
+              title="切换窗口透明度（100% / 88% / 75%）"
+              onClick={handleCycleOpacity}
+            >
+              {Math.round(stickerOpacity * 100)}%
+            </button>
+          ) : null}
+
+          {standalone ? (
+            <button
+              type="button"
+              className={`btn tiny ${pinned ? "active" : ""}`}
+              aria-label="置顶"
+              title={pinned ? "取消置顶" : "贴到桌面（置顶贴纸态）"}
+              aria-pressed={pinned}
+              onClick={() => void handleTogglePin()}
+            >
+              <Icon name="pin" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn tiny"
+              aria-label="弹为独立窗口"
+              title="弹为独立窗口"
+              onClick={() => void handleOpenStandalone()}
+            >
+              <Icon name="pop" />
+            </button>
+          )}
+
+          {isMinimalPinned ? (
+            <button
+              type="button"
+              className="btn tiny sticky-expand-btn"
+              aria-label="展开为长文笔记"
+              title="展开为长文笔记（取消置顶）"
+              onClick={() => void handleExpandToStudio()}
+            >
+              ⤢
+            </button>
+          ) : null}
+
+          {onClose || standalone ? (
+            <button
+              type="button"
+              className="btn tiny"
+              aria-label="关闭便签"
+              title="保存并关闭"
+              onClick={() => void closeCard()}
+            >
+              <Icon name="close" />
+            </button>
+          ) : null}
+
+          {!isMinimalPinned ? (
+            <button
+              type="button"
+              className="btn tiny danger"
+              disabled={busyAction}
+              aria-label="删除到回收站"
+              title="删除到回收站"
+              onClick={() => void handleDelete()}
+            >
+              <Icon name="bin" />
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      {isStudioMode ? (
+        <>
+          <div
+            ref={studioScrollRef}
+            className="note-studio-scroll"
+            onScroll={(event) => {
+              const top = event.currentTarget.scrollTop;
+              setScrolledPastTitle(top > 52);
+            }}
+          >
+            <div className="note-studio-sheet">{renderMainContent()}</div>
+          </div>
+          {renderAttributesAndTools()}
+        </>
+      ) : (
+        <>
+          {!isMinimalPinned ? renderAttributesAndTools() : null}
+          <div className={isMinimalPinned ? "note-sticky-scroll" : "note-docked-body"}>
+            {renderMainContent()}
+          </div>
+        </>
+      )}
 
       {toast ? (
         <div className="toast-wrap">

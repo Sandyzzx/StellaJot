@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { hasRichContent, parseNoteLines, type LineSegment } from "../lib/checklist";
+import { hasMarkdownFormatting, parseInlineMarkdown, type InlineToken } from "../lib/markdown";
 
 export interface LongNoteBodyProps {
   text: string;
@@ -41,7 +42,10 @@ export function LongNoteBody({
   const [linkMenu, setLinkMenu] = useState<{ url: string; x: number; y: number } | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
-  const isRich = useMemo(() => !ghost && hasRichContent(text), [ghost, text]);
+  const isRich = useMemo(
+    () => !ghost && (hasRichContent(text) || hasMarkdownFormatting(text)),
+    [ghost, text],
+  );
   const parsedLines = useMemo(() => (isRich ? parseNoteLines(text) : []), [isRich, text]);
 
   const measureOverflow = useCallback(() => {
@@ -178,6 +182,79 @@ export function LongNoteBody({
     setLinkMenu({ url, x, y });
   };
 
+  const renderInlineMd = (rawText: string, rawStart: number, keyPrefix: string): ReactNode[] => {
+    const tokens: InlineToken[] = parseInlineMarkdown(rawText);
+    const renderList = (list: InlineToken[], prefix: string): ReactNode[] =>
+      list.map((tok, i) => {
+        const key = `${prefix}-${i}`;
+        switch (tok.type) {
+          case "text":
+            return (
+              <span key={key} data-raw-start={rawStart}>
+                {tok.text}
+              </span>
+            );
+          case "code":
+            return (
+              <code key={key} className="md-inline-code" data-raw-start={rawStart}>
+                {tok.text}
+              </code>
+            );
+          case "strong":
+            return <strong key={key}>{renderList(tok.children, key)}</strong>;
+          case "em":
+            return <em key={key}>{renderList(tok.children, key)}</em>;
+          case "strike":
+            return <del key={key}>{renderList(tok.children, key)}</del>;
+          case "link":
+            if (!allowUrls || ghost) {
+              return <span key={key}>{tok.label}</span>;
+            }
+            return (
+              <span
+                key={key}
+                role="link"
+                tabIndex={0}
+                className="note-inline-url"
+                data-raw-start={rawStart}
+                data-url={tok.url}
+                title={`Ctrl + 单击或右键打开链接：${tok.url}`}
+                aria-label={`打开链接 ${tok.url}`}
+                onClick={(event) => {
+                  if (event.ctrlKey || event.metaKey) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onOpenUrl?.(tok.url);
+                  }
+                }}
+                onAuxClick={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onOpenUrl?.(tok.url);
+                  }
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  openLinkMenuAt(tok.url, event.clientX, event.clientY);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onOpenUrl?.(tok.url);
+                  }
+                }}
+              >
+                {tok.label}
+              </span>
+            );
+        }
+      });
+    return renderList(tokens, keyPrefix);
+  };
+
   const renderSegments = (segments: LineSegment[]) =>
     segments.map((seg, idx) => {
       if (seg.type === "url" && allowUrls && !ghost) {
@@ -222,6 +299,13 @@ export function LongNoteBody({
           </span>
         );
       }
+      if (seg.type === "text" && hasMarkdownFormatting(seg.text)) {
+        return (
+          <span key={`${seg.rawStart}-${idx}`} data-raw-start={seg.rawStart}>
+            {renderInlineMd(seg.text, seg.rawStart, `seg-${seg.rawStart}-${idx}`)}
+          </span>
+        );
+      }
       return (
         <span key={`${seg.rawStart}-${idx}`} data-raw-start={seg.rawStart}>
           {seg.type === "url" ? seg.display : seg.text}
@@ -238,53 +322,132 @@ export function LongNoteBody({
           }}
           className={`a3-card-body note-body-text note-rich-body ${clamped ? "note-rich-clamp" : ""}`}
         >
-          {parsedLines.map((line, idx) => {
-            const maskedInClamp = clamped && overflowing && idx >= 4;
-            if (line.kind === "checklist") {
-              const canToggle = interactiveChecklist && Boolean(onToggleChecklistLine) && !maskedInClamp;
-              return (
+          {(() => {
+            const rendered: ReactNode[] = [];
+            let idx = 0;
+            while (idx < parsedLines.length) {
+              const line = parsedLines[idx]!;
+              const maskedInClamp = clamped && overflowing && idx >= 4;
+              const fenceMatch = /^[ \t]*```([a-zA-Z0-9_-]*)\s*$/.exec(line.content);
+              if (fenceMatch) {
+                const lang = (fenceMatch[1] ?? "").trim();
+                const startLineIdx = line.lineIndex;
+                const startRaw = line.rawStart;
+                let codeLines = 0;
+                idx += 1;
+                while (idx < parsedLines.length && !/^[ \t]*```\s*$/.test(parsedLines[idx]!.content)) {
+                  codeLines += 1;
+                  idx += 1;
+                }
+                if (idx < parsedLines.length) idx += 1;
+                rendered.push(
+                  <div
+                    key={`fence-${startLineIdx}`}
+                    className="note-rich-line"
+                    data-raw-start={startRaw}
+                    data-line-index={startLineIdx}
+                  >
+                    <span
+                      className="md-compact-chip"
+                      onClick={(event) => {
+                        if (!onOpenWindow) return;
+                        event.stopPropagation();
+                        onOpenWindow(true);
+                      }}
+                    >
+                      <span className="md-compact-chip-tag">
+                        {lang ? lang.toUpperCase() : "代码"}
+                      </span>
+                      <span className="md-compact-chip-text">
+                        代码片段（{Math.max(1, codeLines)} 行）· 展开查看
+                      </span>
+                    </span>
+                  </div>,
+                );
+                continue;
+              }
+              if (line.kind === "checklist") {
+                const canToggle = interactiveChecklist && Boolean(onToggleChecklistLine) && !maskedInClamp;
+                rendered.push(
+                  <div
+                    key={line.lineIndex}
+                    className={`note-rich-line checklist-row ${line.checked ? "is-checked" : ""}`}
+                    data-raw-start={line.rawStart + line.prefixLength}
+                    data-raw-end={line.rawEnd}
+                    data-line-index={line.lineIndex}
+                  >
+                    <input
+                      type="checkbox"
+                      className="checklist-box"
+                      checked={line.checked}
+                      disabled={!canToggle}
+                      aria-label={`${line.checked ? "取消勾选" : "勾选"}清单项 ${line.content || "空项"}`}
+                      onClick={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.stopPropagation();
+                        }
+                      }}
+                      onChange={(event) => {
+                        event.stopPropagation();
+                        if (canToggle) {
+                          onToggleChecklistLine?.(line.lineIndex);
+                        }
+                      }}
+                    />
+                    <span className="checklist-text">{renderSegments(line.segments)}</span>
+                  </div>,
+                );
+                idx += 1;
+                continue;
+              }
+              const headingMatch = /^(#{1,3})[ \t]+(.+)$/.exec(line.content);
+              if (headingMatch) {
+                rendered.push(
+                  <div
+                    key={line.lineIndex}
+                    className="note-rich-line md-heading-compact"
+                    data-raw-start={line.rawStart}
+                    data-raw-end={line.rawEnd}
+                    data-line-index={line.lineIndex}
+                  >
+                    {renderInlineMd(headingMatch[2] ?? "", line.rawStart, `hd-${line.lineIndex}`)}
+                  </div>,
+                );
+                idx += 1;
+                continue;
+              }
+              const quoteMatch = /^[ \t]*>[ \t]?(.*)$/.exec(line.content);
+              if (quoteMatch) {
+                rendered.push(
+                  <div
+                    key={line.lineIndex}
+                    className="note-rich-line md-blockquote"
+                    data-raw-start={line.rawStart}
+                    data-raw-end={line.rawEnd}
+                    data-line-index={line.lineIndex}
+                  >
+                    {renderInlineMd(quoteMatch[1] || "\u200B", line.rawStart, `qt-${line.lineIndex}`)}
+                  </div>,
+                );
+                idx += 1;
+                continue;
+              }
+              rendered.push(
                 <div
                   key={line.lineIndex}
-                  className={`note-rich-line checklist-row ${line.checked ? "is-checked" : ""}`}
-                  data-raw-start={line.rawStart + line.prefixLength}
+                  className="note-rich-line"
+                  data-raw-start={line.rawStart}
                   data-raw-end={line.rawEnd}
                   data-line-index={line.lineIndex}
                 >
-                  <input
-                    type="checkbox"
-                    className="checklist-box"
-                    checked={line.checked}
-                    disabled={!canToggle}
-                    aria-label={`${line.checked ? "取消勾选" : "勾选"}清单项 ${line.content || "空项"}`}
-                    onClick={(event) => event.stopPropagation()}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.stopPropagation();
-                      }
-                    }}
-                    onChange={(event) => {
-                      event.stopPropagation();
-                      if (canToggle) {
-                        onToggleChecklistLine?.(line.lineIndex);
-                      }
-                    }}
-                  />
-                  <span className="checklist-text">{renderSegments(line.segments)}</span>
-                </div>
+                  {line.content.length > 0 ? renderSegments(line.segments) : "\u200B"}
+                </div>,
               );
+              idx += 1;
             }
-            return (
-              <div
-                key={line.lineIndex}
-                className="note-rich-line"
-                data-raw-start={line.rawStart}
-                data-raw-end={line.rawEnd}
-                data-line-index={line.lineIndex}
-              >
-                {line.content.length > 0 ? renderSegments(line.segments) : "\u200B"}
-              </div>
-            );
-          })}
+            return rendered;
+          })()}
         </div>
       ) : (
         <p

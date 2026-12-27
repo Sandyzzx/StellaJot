@@ -1,0 +1,277 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { MarkdownView } from "../components/MarkdownView";
+import { NotesLibraryView } from "../components/NotesLibraryView";
+import { TagBar } from "../components/TagBar";
+import {
+  absorbTrailingTagToken,
+  applyMarkdownFormat,
+  extractInlineTags,
+  extractNoteHeading,
+  isValidTagName,
+  parseMarkdownBlocks,
+} from "../lib/markdown";
+import { defaultColorConfig } from "../lib/colors";
+import { NoteCard } from "../windows/NoteCard";
+import { installApi, makeNote } from "./helpers";
+
+describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、双态窗口、笔记库与专题流）", () => {
+  it("零冲突 #标签语法：区分 Markdown 标题、代码、URL 锚点与十六进制色值", () => {
+    expect(isValidTagName("#鸿蒙迁移")).toBe(true);
+    expect(isValidTagName("Q4复盘")).toBe(true);
+    expect(isValidTagName("#fff")).toBe(false);
+    expect(isValidTagName("#5B62F6")).toBe(false);
+    expect(isValidTagName("#11223344")).toBe(false);
+    expect(isValidTagName("   ")).toBe(false);
+
+    // 空格触发吸收合法 #标签，并保持正文纯净
+    const absorbed = absorbTrailingTagToken("整理鸿蒙架构 #鸿蒙迁移", "整理鸿蒙架构 #鸿蒙迁移".length);
+    expect(absorbed).not.toBeNull();
+    expect(absorbed?.tag).toBe("鸿蒙迁移");
+    expect(absorbed?.nextText).toBe("整理鸿蒙架构");
+
+    // 代码块、行内代码、URL 与色值绝不误吸收
+    expect(absorbTrailingTagToken("```\n#notATag", "```\n#notATag".length)).toBeNull();
+    expect(absorbTrailingTagToken("行内 `#codeTag", "行内 `#codeTag".length)).toBeNull();
+    expect(absorbTrailingTagToken("主色 #5B62F6", "主色 #5B62F6".length)).toBeNull();
+    expect(absorbTrailingTagToken("参考 https://a.com#top", "参考 https://a.com#top".length)).toBeNull();
+
+    // 批量提取跳过标题 `# `、围栏代码、行内代码、URL 与色值
+    const sample = [
+      "# 标题行不是标签",
+      "今天推进 #鸿蒙迁移 与 #架构设计，参考 https://example.com#section 和 #5B62F6",
+      "行内 `#跳过我` 保持原样",
+      "```ts",
+      "const x = '#代码块内跳过';",
+      "```",
+    ].join("\n");
+    expect(extractInlineTags(sample)).toEqual(["鸿蒙迁移", "架构设计"]);
+  });
+
+  it("标题提取规则：有显式标题或首行 # 标题时提取不重复；无标题返回 null 绝不抄正文第一句", () => {
+    const explicit = extractNoteHeading("鸿蒙迁移复盘", "今天完成 ARM64 编包");
+    expect(explicit.heading).toBe("鸿蒙迁移复盘");
+    expect(explicit.bodyWithoutHeading).toBe("今天完成 ARM64 编包");
+    expect(explicit.fromBodyFirstLine).toBe(false);
+
+    const firstHeading = extractNoteHeading("", "# 架构评审纪要\n\n- [ ] 核对 Schema v14");
+    expect(firstHeading.heading).toBe("架构评审纪要");
+    expect(firstHeading.bodyWithoutHeading).toBe("- [ ] 核对 Schema v14");
+    expect(firstHeading.fromBodyFirstLine).toBe(true);
+
+    const untitled = extractNoteHeading("", "顺手买牛奶和鸡蛋\n下班取快递");
+    expect(untitled.heading).toBeNull();
+    expect(untitled.bodyWithoutHeading).toBe("顺手买牛奶和鸡蛋\n下班取快递");
+  });
+
+  it("Markdown 两档渲染与格式辅助：compact 折叠代码块，full 渲染完整层级与复制按钮", () => {
+    const md = [
+      "## 核心结论",
+      "保持 **0.5 秒极速记下** 与 *轻量 Markdown* 以及 `Schema v14` 无冲突。",
+      "> 保持单一真源，避免便签和笔记数据分叉",
+      "- [ ] 核对双态窗口",
+      "- [x] 完成 Schema v14",
+      "```rust",
+      "let version = 14;",
+      "```",
+    ].join("\n");
+
+    const blocks = parseMarkdownBlocks(md);
+    expect(blocks.map((b) => b.type)).toEqual([
+      "heading",
+      "paragraph",
+      "blockquote",
+      "checklist",
+      "checklist",
+      "codeblock",
+    ]);
+
+    const onToggle = vi.fn();
+    const { rerender } = render(
+      <MarkdownView text={md} tier="compact" interactiveChecklist onToggleChecklistLine={onToggle} />,
+    );
+    expect(screen.getByText(/代码片段（1 行）· 展开查看/)).toBeInTheDocument();
+    const checkbox = screen.getByRole("checkbox", { name: /勾选清单项 核对双态窗口/ });
+    fireEvent.click(checkbox);
+    expect(onToggle).toHaveBeenCalledWith(3);
+
+    rerender(<MarkdownView text={md} tier="full" interactiveChecklist onToggleChecklistLine={onToggle} />);
+    expect(screen.getByRole("button", { name: "复制代码" })).toBeInTheDocument();
+    expect(screen.getByText("let version = 14;")).toBeInTheDocument();
+
+    const formatted = applyMarkdownFormat("重点内容", 0, 4, "bold");
+    expect(formatted.nextText).toBe("**重点内容**");
+  });
+
+  it("TagBar 支持添加、建议补全与移除结构化标签", async () => {
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <TagBar
+        tags={["架构"]}
+        suggestions={[
+          { tag: "鸿蒙迁移", count: 5 },
+          { tag: "架构", count: 3 },
+        ]}
+        editable
+        onChange={onChange}
+      />,
+    );
+    expect(screen.getByText("#架构")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "添加标签" }));
+    const input = screen.getByLabelText("输入标签名");
+    fireEvent.change(input, { target: { value: "新专题" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith(["架构", "新专题"]);
+  });
+
+  it("NoteCard 桌面贴纸态 vs 放大长文笔记态：顶栏标题规则、常驻标星、滚动吸顶标题与淡彩偏好", async () => {
+    const titledNote = makeNote({
+      id: "n-studio",
+      title: "星便签 v0.4 架构设计",
+      body: "## 关键决策\n- [ ] 完成视觉验收\n\n正文内容",
+      color: "blue",
+      pinnedToLibrary: false,
+      tags: ["架构设计"],
+      version: 1,
+    });
+    const updateNote = vi.fn(async (_op, _id, _ver, patch) => ({
+      ...titledNote,
+      ...patch,
+      version: 2,
+    }));
+    installApi({
+      getNote: vi.fn().mockResolvedValue(titledNote),
+      updateNote,
+      getDraft: vi.fn().mockResolvedValue(null),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([{ tag: "架构设计", count: 2 }]),
+      getRelatedRecords: vi.fn().mockResolvedValue({ enabled: true, items: [] }),
+      setWindowAlwaysOnTop: vi.fn(async (_label, next) => next),
+    });
+
+    // 1. 桌面置顶贴纸态（有标题时显示在 29px 顶栏，不重复渲染底栏）
+    const { container, unmount } = render(
+      <NoteCard noteId={titledNote.id} standalone initialPinned initialReading />,
+    );
+    await screen.findByText("星便签 v0.4 架构设计");
+    expect(container.querySelector(".note-card")?.getAttribute("data-minimal-pinned")).toBe("true");
+    expect(container.querySelector(".sticky-title-text")).toHaveTextContent("星便签 v0.4 架构设计");
+    expect(container.querySelector(".note-studio-footer")).toBeNull();
+    expect(screen.getByRole("button", { name: "展开为长文笔记" })).toBeInTheDocument();
+
+    // 点击 ⤢ 一键从贴纸态切换到放大长文笔记态
+    fireEvent.click(screen.getByRole("button", { name: "展开为长文笔记" }));
+    await waitFor(() =>
+      expect(container.querySelector(".note-card")?.getAttribute("data-studio-mode")).toBe("true"),
+    );
+    expect(container.querySelector(".note-studio-accent-bar")).not.toBeNull();
+    expect(screen.getByLabelText("笔记标题")).toHaveValue("星便签 v0.4 架构设计");
+
+    // 向下滚动超过标题后，42px 顶栏吸顶标题淡入
+    const scrollBox = container.querySelector(".note-studio-scroll") as HTMLDivElement;
+    Object.defineProperty(scrollBox, "scrollTop", { value: 120, configurable: true });
+    fireEvent.scroll(scrollBox);
+    expect(container.querySelector(".note-sticky-scroll-title")).toHaveClass("is-visible");
+
+    // 点击 ★ 常驻 沉淀到笔记库
+    fireEvent.click(screen.getByRole("button", { name: "沉淀为常驻笔记" }));
+    await waitFor(() =>
+      expect(updateNote).toHaveBeenCalledWith(
+        expect.any(String),
+        "n-studio",
+        1,
+        expect.objectContaining({ pinnedToLibrary: true }),
+      ),
+    );
+    unmount();
+
+    // 2. 无标题桌面贴纸态：顶栏留白不重复抄正文第一句
+    const untitled = makeNote({
+      id: "n-untitled",
+      title: "",
+      body: "下班顺手买牛奶\n带回快递",
+      color: "amber",
+      version: 1,
+    });
+    installApi({
+      getNote: vi.fn().mockResolvedValue(untitled),
+      getDraft: vi.fn().mockResolvedValue(null),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([]),
+      getRelatedRecords: vi.fn().mockResolvedValue({ enabled: false, items: [] }),
+    });
+    const r2 = render(<NoteCard noteId={untitled.id} standalone initialPinned initialReading />);
+    await screen.findByText(/下班顺手买牛奶/);
+    expect(r2.container.querySelector(".sticky-title-text")).toBeNull();
+  });
+
+  it("NotesLibraryView 支持常驻笔记、#标签专题流筛选与多选起草笔记", async () => {
+    const pinnedNote = makeNote({
+      id: "lib-1",
+      title: "鸿蒙架构方案",
+      body: "已完成 N-API 封装",
+      pinnedToLibrary: true,
+      tags: ["鸿蒙迁移"],
+    });
+    const streamNote = makeNote({
+      id: "lib-2",
+      title: "",
+      body: "排查 HVIGOR 环境变量",
+      pinnedToLibrary: false,
+      tags: ["鸿蒙迁移"],
+    });
+    const draftedNote = makeNote({
+      id: "lib-drafted",
+      title: "鸿蒙迁移 · 整理笔记",
+      body: "## 2026-12-27\n\n排查 HVIGOR 环境变量",
+      pinnedToLibrary: true,
+      tags: ["鸿蒙迁移"],
+    });
+
+    const listLibraryNotes = vi.fn(async (tag: string | null, onlyPinned: boolean) => {
+      if (onlyPinned) return [pinnedNote];
+      if (tag === "鸿蒙迁移") return [pinnedNote, streamNote];
+      return [pinnedNote, streamNote];
+    });
+    const draftNoteFromSelection = vi.fn().mockResolvedValue(draftedNote);
+    const onOpenNoteWindow = vi.fn();
+
+    installApi({
+      listTags: vi.fn().mockResolvedValue([{ tag: "鸿蒙迁移", count: 2 }]),
+      listLibraryNotes,
+      draftNoteFromSelection,
+      createNote: vi.fn().mockResolvedValue(pinnedNote),
+      updateNote: vi.fn().mockResolvedValue(pinnedNote),
+    });
+
+    const user = userEvent.setup();
+    render(
+      <NotesLibraryView
+        colorConfig={defaultColorConfig()}
+        onOpenNoteWindow={onOpenNoteWindow}
+        onOpenExternalUrl={vi.fn()}
+        onChanged={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("鸿蒙架构方案")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "# 专题流" }));
+    await waitFor(() => expect(screen.getByText(/排查 HVIGOR 环境变量/)).toBeInTheDocument());
+
+    await user.click(screen.getByRole("button", { name: "多选整理" }));
+    await user.click(screen.getByLabelText("选择便签 鸿蒙架构方案"));
+    await user.click(screen.getByLabelText("选择便签 lib-2"));
+    await user.click(screen.getByRole("button", { name: "基于选中起草笔记" }));
+
+    await waitFor(() =>
+      expect(draftNoteFromSelection).toHaveBeenCalledWith(
+        expect.any(String),
+        ["lib-1", "lib-2"],
+        null,
+      ),
+    );
+  });
+});

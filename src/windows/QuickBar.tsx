@@ -57,6 +57,7 @@ import {
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
 } from "../lib/editorKeys";
+import { absorbTrailingTagToken, normalizeTags } from "../lib/markdown";
 import {
   autoConvertChecklistShorthand,
   insertSmartNewline,
@@ -262,6 +263,9 @@ export function QuickBar({
   const [insertUndo, setInsertUndo] = useState<InsertUndoState | null>(null);
   const [recovered, setRecovered] = useState(false);
   const [text, setText] = useState("");
+  const [pendingTags, setPendingTags] = useState<string[]>([]);
+  const pendingTagsRef = useRef<string[]>([]);
+  pendingTagsRef.current = pendingTags;
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [restoredLocalOnly, setRestoredLocalOnly] = useState(false);
@@ -895,6 +899,8 @@ export function QuickBar({
       setAttachments([]);
       textRef.current = "";
       setText("");
+      pendingTagsRef.current = [];
+      setPendingTags([]);
       lastCheckedValueRef.current = "";
       lastCursorRef.current = { start: 0, end: 0 };
       setTodo(false);
@@ -1657,6 +1663,8 @@ export function QuickBar({
     } else {
       textRef.current = "";
       setText("");
+      pendingTagsRef.current = [];
+      setPendingTags([]);
       lastCheckedValueRef.current = "";
       colorRef.current = NONE_COLOR;
       setColor(NONE_COLOR);
@@ -1891,6 +1899,33 @@ export function QuickBar({
       event.preventDefault();
       handleWindowEscape();
       return;
+    }
+    if (!privateMode && !todo && event.key === " " && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const target = event.currentTarget;
+      const caret = target.selectionStart ?? textRef.current.length;
+      if (caret === (target.selectionEnd ?? caret)) {
+        const absorbed = absorbTrailingTagToken(textRef.current, caret);
+        if (absorbed) {
+          event.preventDefault();
+          const nextTags = normalizeTags([...pendingTagsRef.current, absorbed.tag]);
+          pendingTagsRef.current = nextTags;
+          setPendingTags(nextTags);
+          userInteractedRef.current = true;
+          setRecovered(false);
+          dismissTransientFeedback();
+          lastCheckedValueRef.current = absorbed.nextText;
+          textRef.current = absorbed.nextText;
+          setText(absorbed.nextText);
+          lastCursorRef.current = { start: absorbed.nextCaret, end: absorbed.nextCaret };
+          requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (!el) return;
+            el.selectionStart = absorbed.nextCaret;
+            el.selectionEnd = absorbed.nextCaret;
+          });
+          return;
+        }
+      }
     }
     if (isShiftNewlineKey(event)) {
       const target = event.currentTarget;
@@ -2278,6 +2313,7 @@ export function QuickBar({
         body: raw,
         day,
         color: saveColor,
+        tags: pendingTagsRef.current.length > 0 ? pendingTagsRef.current : undefined,
         localOnly,
         searchable: true,
       };
@@ -2798,6 +2834,27 @@ export function QuickBar({
               void flushRef.current();
             }}
           />
+          {!privateMode && pendingTags.length > 0 ? (
+            <div className="tag-bar is-compact quickbar-tag-bar" aria-label="已吸收标签">
+              {pendingTags.map((tag) => (
+                <span key={tag} className="tag-pill">
+                  <span className="tag-pill-text">#{tag}</span>
+                  <button
+                    type="button"
+                    className="tag-pill-remove"
+                    aria-label={`移除标签 ${tag}`}
+                    onClick={() => {
+                      const next = pendingTags.filter((item) => item !== tag);
+                      pendingTagsRef.current = next;
+                      setPendingTags(next);
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
           {insertUndo ? (
             <div className="saved-feedback in-place insert-feedback-inline" role="status">
               <span>已插入识别文字</span>

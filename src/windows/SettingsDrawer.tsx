@@ -1699,6 +1699,25 @@ export function SettingsDrawer({
 
                 <label className="sj-row">
                   <span className="sj-row-left">
+                    <span className="sj-row-title">放大窗口保持便签淡彩底色</span>
+                    <span className="sj-row-sub">关闭时采用护眼纯白/深曜石纸面 + 顶部色带</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="sj-switch"
+                    aria-label="放大窗口保持便签淡彩底色"
+                    checked={
+                      map["notes.expanded_keep_tint"] === true ||
+                      map["notes.expanded_keep_tint"] === "true"
+                    }
+                    onChange={(event) =>
+                      void updateSetting("notes.expanded_keep_tint", event.target.checked)
+                    }
+                  />
+                </label>
+
+                <label className="sj-row">
+                  <span className="sj-row-left">
                     <span className="sj-row-title">关闭纸屑礼花与界面过渡动画</span>
                   </span>
                   <select

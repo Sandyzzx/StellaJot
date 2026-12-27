@@ -15,7 +15,7 @@ type Route =
   | { kind: "quick-bar" }
   | { kind: "reminder" }
   | { kind: "image"; attachmentId: string }
-  | { kind: "note"; noteId: string; handoffId?: string };
+  | { kind: "note"; noteId: string; handoffId?: string; initialPinned?: boolean; initialReading?: boolean };
 
 export type ThemePalette = "starry" | "pine" | "mist" | "dusk";
 
@@ -44,7 +44,14 @@ export function resolveRoute(hash: string): Route {
     if (noteId) {
       const params = query ? new URLSearchParams(query) : null;
       const handoffId = params?.get("handoff")?.trim() || undefined;
-      return { kind: "note", noteId, handoffId };
+      const initialPinned = params?.get("pinned") === "1" || params?.get("pinned") === "true";
+      const initialReading =
+        params?.get("read") === "1" || params?.get("read") === "true" || initialPinned;
+      const next: Route = { kind: "note", noteId };
+      if (handoffId) next.handoffId = handoffId;
+      if (initialPinned) next.initialPinned = true;
+      if (initialReading) next.initialReading = true;
+      return next;
     }
   }
   return { kind: "main-dock" };
@@ -178,6 +185,9 @@ export default function App() {
 
   const colorConfig = useMemo(() => parseColorConfig(settings), [settings]);
   const memoryInputHintEnabled = useMemo(() => isInputHintEnabled(settings), [settings]);
+  const expandedKeepTintRaw = readSetting<unknown>(settings, "notes.expanded_keep_tint", false);
+  const expandedKeepTint =
+    expandedKeepTintRaw === true || expandedKeepTintRaw === "true" || expandedKeepTintRaw === 1;
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -226,6 +236,9 @@ export default function App() {
           key={route.noteId}
           noteId={route.noteId}
           initialHandoffId={route.handoffId}
+          initialPinned={route.initialPinned}
+          initialReading={route.initialReading}
+          expandedKeepTint={expandedKeepTint}
           standalone
           reduceMotion={reduceMotion}
           colorConfig={colorConfig}

@@ -12,6 +12,7 @@ import {
 import { InlineNoteEditor } from "../components/InlineNoteEditor";
 import { LongNoteBody } from "../components/LongNoteBody";
 import { MonthCalendarPopover } from "../components/MonthCalendarPopover";
+import { NotesLibraryView } from "../components/NotesLibraryView";
 import { PrivateVaultPanel } from "../components/PrivateVaultModal";
 import { SearchPanel } from "../components/SearchPanel";
 import { ToastBanner } from "../components/ToastBanner";
@@ -448,8 +449,9 @@ export function MainDock({
   const [today, setToday] = useState(() => todayIso());
   const [selectedDay, setSelectedDay] = useState(() => initialDay ?? todayIso());
   const [viewMode, setViewMode] = useState<ViewMode>("main");
-  type DockView = "schedule" | "topics" | "private" | "drafts" | "trash";
+  type DockView = "schedule" | "notes" | "topics" | "private" | "drafts" | "trash";
   const [dockView, setDockView] = useState<DockView>("schedule");
+  const [selectedLibraryTag, setSelectedLibraryTag] = useState<string | null>(null);
   const homeView: "schedule" | "topics" = dockView === "topics" ? "topics" : "schedule";
   const setHomeView = useCallback((next: "schedule" | "topics" | ((cur: "schedule" | "topics") => "schedule" | "topics")) => {
     setDockView((cur) => {
@@ -617,6 +619,11 @@ export function MainDock({
     selectedDay,
   });
 
+  const expandedKeepTint = useMemo(() => {
+    const entry = settingsEntries.find((item) => item.key === "notes.expanded_keep_tint");
+    if (!entry) return false;
+    return entry.valueJson === "true" || entry.valueJson === "\"true\"";
+  }, [settingsEntries]);
   const memoryFlags = useMemo(() => resolveMemoryFlags(settingsEntries), [settingsEntries]);
   const updaterAutoCheckEnabled = useMemo(
     () => isUpdaterAutoCheckEnabled(settingsEntries),
@@ -2608,6 +2615,30 @@ export function MainDock({
                   >
                     在独立窗口打开
                   </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={async () => {
+                      setMoreMenuId(null);
+                      const nextPinned = !note.pinnedToLibrary;
+                      const opId = newOperationId();
+                      try {
+                        await api.updateNote(opId, note.id, note.version, {
+                          pinnedToLibrary: nextPinned,
+                        });
+                        await refresh(true);
+                        show(nextPinned ? "已沉淀为常驻笔记" : "已取消常驻笔记", {
+                          tone: "success",
+                          durationMs: 4000,
+                          action: undoAction(opId),
+                        });
+                      } catch (err) {
+                        show("更新常驻状态失败", { tone: "error", detail: errorText(err) });
+                      }
+                    }}
+                  >
+                    {note.pinnedToLibrary ? "取消常驻笔记" : "沉淀为常驻笔记"}
+                  </button>
                   {!isCompleted && !noteDraft && note.body.trim().length > 0 && checklistStats(note.body).total === 0 ? (
                     <button
                       type="button"
@@ -2717,6 +2748,26 @@ export function MainDock({
                       原 {relativeDayLabel(note.day, today)}
                     </span>
                   ) : null}
+                  {note.pinnedToLibrary ? (
+                    <span className="card-star-badge" title="常驻笔记" aria-label="常驻笔记">
+                      ★
+                    </span>
+                  ) : null}
+                  {(note.tags ?? []).slice(0, 3).map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      className="card-tag-pill"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setSelectedLibraryTag(tag);
+                        setViewMode("main");
+                        void navigateDockView("notes");
+                      }}
+                    >
+                      #{tag}
+                    </button>
+                  ))}
                   {note.localOnly ? <span className="local-only-tag">仅本地</span> : null}
                   {note.legacyResident ? <span className="legacy-tag">原常驻</span> : null}
                 </>
@@ -4037,7 +4088,11 @@ export function MainDock({
         </div>
       ) : null}
       <header className="dock-top bento-top" data-tauri-drag-region>
-        <div className="home-view-switch bento-pill-nav" role="tablist" aria-label="主视图">
+        <div
+          className={`home-view-switch bento-pill-nav ${topicsAvailable ? "has-five-tabs" : ""}`}
+          role="tablist"
+          aria-label="主视图"
+        >
           <button
             type="button"
             role="tab"
@@ -4067,6 +4122,19 @@ export function MainDock({
             }}
           >
             近 7 天
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={dockView === "notes"}
+            className={`view-tab dock-nav-tab ${dockView === "notes" ? "active" : ""}`}
+            onClick={() => {
+              setSelectedLibraryTag(null);
+              setViewMode("main");
+              void navigateDockView("notes");
+            }}
+          >
+            笔记
           </button>
           {topicsAvailable ? (
             <button
@@ -4368,6 +4436,16 @@ export function MainDock({
                 active
                 onBack={() => void navigateDockView("schedule")}
                 onChanged={() => void refresh(true)}
+              />
+            ) : dockView === "notes" ? (
+              <NotesLibraryView
+                colorConfig={colorConfig}
+                initialTag={selectedLibraryTag}
+                expandedKeepTint={expandedKeepTint}
+                onOpenNoteWindow={(id, large) => void openStandalone(id, large)}
+                onOpenExternalUrl={handleOpenExternalUrl}
+                onChanged={() => void refresh(true)}
+                onToast={(msg, tone = "info", detail) => show(msg, { tone, detail })}
               />
             ) : topicsAvailable && dockView === "topics" ? (
               renderTopicsView()

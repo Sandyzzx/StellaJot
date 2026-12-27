@@ -117,11 +117,13 @@ describe("MainDock v1.3 阶段 A", () => {
   it("图片移出预加载区释放原图，滚回时重新读取", async () => {
     const note = makeNote({ day: todayIso(), body: "", coverId: "cover" });
     const { mocks } = setupMocks({ listDayNotes: vi.fn().mockResolvedValue([note]) });
+    let observed = false;
     let notify: (visible: boolean) => void = () => {};
     vi.stubGlobal("IntersectionObserver", class {
       constructor(private callback: (rows: { isIntersecting: boolean }[]) => void) {}
       observe(element: Element) {
         if (element.matches(".note-cover")) {
+          observed = true;
           notify = (visible) => this.callback([{ isIntersecting: visible }]);
         }
       }
@@ -130,6 +132,7 @@ describe("MainDock v1.3 阶段 A", () => {
     try {
       render(<MainDock />);
       await screen.findByRole("button", { name: "查看便签原图" });
+      await waitFor(() => expect(observed).toBe(true));
       expect(mocks.readAttachmentPreview).not.toHaveBeenCalled();
       act(() => notify(true));
       await screen.findByAltText("便签图片", undefined, { timeout: 3000 });

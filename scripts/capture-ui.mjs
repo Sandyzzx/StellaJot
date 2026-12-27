@@ -342,6 +342,7 @@ function buildMockInitScript(scenario) {
         { key: "memory.input_hint_enabled", valueJson: JSON.stringify(false) },
         { key: "updater.auto_check", valueJson: JSON.stringify(Boolean(SCENARIO.updaterAutoCheck)) },
         { key: "updater.mirror_prefix", valueJson: JSON.stringify("") },
+        { key: "notes.expanded_keep_tint", valueJson: JSON.stringify(Boolean(SCENARIO.expandedKeepTint)) },
       ];
 
       const clusterTimeline = (items) => items.map((item, index) => ({
@@ -558,10 +559,113 @@ function buildMockInitScript(scenario) {
             }
             case "list_notes":
               return demoNote ? [demoNote, ...notes] : notes;
+            case "list_library_notes": {
+              const libNotes = SCENARIO.libraryNotes || [
+                {
+                  id: "lib-arch",
+                  title: "星便签 v0.4 融合架构笔记",
+                  body: "## 核心原则\\n- [x] 单一记录源，不做割裂双系统\\n- [x] 零冲突 #标签 自动吸收为胶囊\\n- [ ] 完成鸿蒙双栏宽屏适配\\n\\n> 入口永远只有极速便签，按需生长为长文笔记。",
+                  day: TODAY,
+                  color: "blue",
+                  pinnedToLibrary: true,
+                  tags: ["架构设计", "鸿蒙迁移"],
+                  localOnly: false,
+                  searchable: true,
+                  version: 2,
+                  createdAt: NOW - 7200000,
+                  updatedAt: NOW - 1200000,
+                  deletedAt: null,
+                  completedAt: null,
+                  legacyResident: false,
+                  legacyResidentAt: null,
+                  legacyTitle: null,
+                  coverId: null,
+                },
+                {
+                  id: "lib-ohos",
+                  title: "HarmonyOS NEXT 真机打包备忘",
+                  body: "DevEco 26.0.1.450 + ARM64 N-API 静态库已验证通过。\\n\\u0060\\u0060\\u0060bash\\nscripts/build-ohos-hap.ps1 -BuildMode release\\n\\u0060\\u0060\\u0060",
+                  day: TODAY,
+                  color: "green",
+                  pinnedToLibrary: true,
+                  tags: ["鸿蒙迁移"],
+                  localOnly: false,
+                  searchable: true,
+                  version: 1,
+                  createdAt: NOW - 86400000,
+                  updatedAt: NOW - 3600000,
+                  deletedAt: null,
+                  completedAt: null,
+                  legacyResident: false,
+                  legacyResidentAt: null,
+                  legacyTitle: null,
+                  coverId: null,
+                },
+                {
+                  id: "lib-stream-1",
+                  title: "",
+                  body: "下午测试 320px 侧栏下五个导航标签的紧凑排布，确认不换行、不截断。",
+                  day: TODAY,
+                  color: "amber",
+                  pinnedToLibrary: false,
+                  tags: ["架构设计", "视觉验收"],
+                  localOnly: false,
+                  searchable: true,
+                  version: 1,
+                  createdAt: NOW - 10800000,
+                  updatedAt: NOW - 10800000,
+                  deletedAt: null,
+                  completedAt: null,
+                  legacyResident: false,
+                  legacyResidentAt: null,
+                  legacyTitle: null,
+                  coverId: null,
+                },
+              ];
+              let filtered = libNotes.slice();
+              if (args && args.onlyPinned) {
+                filtered = filtered.filter((n) => n.pinnedToLibrary);
+              }
+              if (args && args.tag) {
+                filtered = filtered.filter((n) => Array.isArray(n.tags) && n.tags.includes(args.tag));
+              }
+              return filtered;
+            }
+            case "list_tags":
+              return [
+                { tag: "架构设计", count: 4 },
+                { tag: "鸿蒙迁移", count: 3 },
+                { tag: "视觉验收", count: 2 },
+              ];
+            case "draft_note_from_selection":
+              return {
+                id: "drafted-1",
+                title: (args && args.title) || "整理笔记",
+                body: "## 整理初稿\\n\\n已汇总所选便签。",
+                day: TODAY,
+                color: "none",
+                pinnedToLibrary: true,
+                tags: ["架构设计"],
+                localOnly: false,
+                searchable: true,
+                version: 1,
+                createdAt: NOW,
+                updatedAt: NOW,
+                deletedAt: null,
+                completedAt: null,
+                legacyResident: false,
+                legacyResidentAt: null,
+                legacyTitle: null,
+                coverId: null,
+              };
             case "list_day_notes":
               return demoNote ? [demoNote, ...notes] : notes;
             case "get_note": {
               if (demoNote && (args.id === demoNote.id || !args.id)) return demoNote;
+              if (SCENARIO.libraryNotes) {
+                const lf = SCENARIO.libraryNotes.find((item) => item.id === args.id);
+                if (lf) return lf;
+              }
               const found = notes.find((item) => item.id === args.id);
               return found || demoNote || notes[0];
             }
@@ -1818,6 +1922,207 @@ async function main() {
       780,
       { platformOverride: "harmonyos-mobile" },
       openDarkSettings,
+    );
+
+    // 26 v0.4.0 桌面置顶贴纸态（有标题放入 29px 顶栏 vs 无标题顶栏留白不重复）
+    const stickyTitledNote = {
+      id: "n-sticky-titled",
+      title: "下午架构评审清单",
+      body: "- [x] 核对 Schema v14 标签索引\n- [ ] 确认桌面贴纸 1px 柔和描边\n- [ ] 检查 720×700 长文笔记居中版心\n\n```rust\nlet schema_version = 14;\n```",
+      day: "2026-12-27",
+      color: "blue",
+      pinnedToLibrary: true,
+      tags: ["架构设计"],
+      localOnly: false,
+      searchable: true,
+      version: 2,
+      createdAt: Date.now() - 3600000,
+      updatedAt: Date.now() - 600000,
+      deletedAt: null,
+      completedAt: null,
+      legacyResident: false,
+      legacyResidentAt: null,
+      legacyTitle: null,
+      coverId: null,
+    };
+    await captureScenario(
+      cdp,
+      url,
+      "26-sticky-titled-300.png",
+      300,
+      260,
+      {
+        hash: "note/n-sticky-titled?pinned=1&read=1",
+        waitSelector: ".note-card.is-minimal-pinned",
+        note: stickyTitledNote,
+      },
+    );
+
+    const stickyUntitledNote = {
+      ...stickyTitledNote,
+      id: "n-sticky-untitled",
+      title: "",
+      color: "amber",
+      body: "下班顺手买牛奶和全麦吐司\n- [ ] 顺路取门口快递\n- [ ] 记得给绿植浇水",
+    };
+    await captureScenario(
+      cdp,
+      url,
+      "26b-sticky-untitled-300.png",
+      300,
+      260,
+      {
+        hash: "note/n-sticky-untitled?pinned=1&read=1",
+        waitSelector: ".note-card.is-minimal-pinned",
+        note: stickyUntitledNote,
+      },
+    );
+
+    // 27 v0.4.0 放大长文笔记态（720×700 浅色纸白 / 暮紫深色 / 向下滚动吸顶标题）
+    const studioLongNote = {
+      id: "n-studio-long",
+      title: "星便签 v0.4 便签与笔记融合设计",
+      body: [
+        "## 一、单一记录源与渐进生长",
+        "保持星便签 **0.5 秒极速记下、按日程流转、100% 本地优先** 的轻盈感，不强迫用户在记录前选择「便签还是笔记」。",
+        "",
+        "> 入口永远只有极速便签；按需打下 `#标签` 进入专题流，点开放大窗或标星 `★` 自然沉淀为常驻长笔记。",
+        "",
+        "## 二、关键验收清单",
+        "- [x] Schema v14 增量迁移（`pinned_to_library` + `note_tags` 索引表）",
+        "- [x] 零冲突 `#标签` 语法：自动跳过 `# 标题`、代码块、URL 与 `#5B62F6` 色值",
+        "- [ ] 桌面贴纸态与放大长文笔记态真机视觉复核",
+        "",
+        "## 三、核心命令参考",
+        "```powershell",
+        "powershell -ExecutionPolicy Bypass -File scripts\\verify-all.ps1",
+        "powershell -ExecutionPolicy Bypass -File scripts\\build-ohos-hap.ps1 -BuildMode release",
+        "```",
+        "",
+        "## 四、跨端形态对照",
+        "| 终端形态 | 主视图 | 笔记编辑态 |",
+        "| --- | --- | --- |",
+        "| Windows 桌面 | 320px 右侧停靠栏 | 720×700 居中白纸 / 300×260 贴纸 |",
+        "| 鸿蒙手机 | 日程 / 笔记 / 私密 | 全屏沉浸式纸面写作台 |",
+        "| 鸿蒙平板 / PC | 宽屏双栏（左专题 + 右长文） | 原生多窗并排 |",
+        "",
+        "## 五、后续演进观察",
+        "继续观察本地 BGE-small-zh-v1.5 语义回捞在时间衰减策略下的精准度，确保跨季度历史碎片自然分簇，不出现黑盒误归类。",
+        "",
+        "补充说明：长文滚过顶部大标题后，42px 吸顶顶栏左侧平滑淡入单行缩略标题，读 3000 字长文也不迷路。",
+      ].join("\n"),
+      day: "2026-12-27",
+      color: "blue",
+      pinnedToLibrary: true,
+      tags: ["架构设计", "鸿蒙迁移", "v0.4"],
+      localOnly: false,
+      searchable: true,
+      version: 3,
+      createdAt: Date.now() - 7200000,
+      updatedAt: Date.now() - 300000,
+      deletedAt: null,
+      completedAt: null,
+      legacyResident: false,
+      legacyResidentAt: null,
+      legacyTitle: null,
+      coverId: null,
+    };
+
+    await captureScenario(
+      cdp,
+      url,
+      "27-note-studio-light-720.png",
+      720,
+      700,
+      {
+        hash: "note/n-studio-long?read=1",
+        waitSelector: ".note-card.is-studio",
+        note: studioLongNote,
+      },
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "27b-note-studio-dark-720.png",
+      720,
+      700,
+      {
+        theme: "dusk",
+        hash: "note/n-studio-long?read=1",
+        waitSelector: ".note-card.is-studio",
+        note: studioLongNote,
+      },
+    );
+    const scrollStudioPastTitle = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const sc = document.querySelector('.note-studio-scroll');
+        if (sc) {
+          sc.scrollTop = 220;
+          sc.dispatchEvent(new Event('scroll'));
+          await new Promise(r => setTimeout(r, 250));
+          const vis = Boolean(document.querySelector('.note-sticky-scroll-title.is-visible'));
+          return "studio-scrolled:stickyTitle=" + vis;
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "studio-scroll-missing";
+    })()`;
+    await captureScenario(
+      cdp,
+      url,
+      "27c-note-studio-scrolled-720.png",
+      720,
+      700,
+      {
+        hash: "note/n-studio-long?read=1",
+        waitSelector: ".note-card.is-studio",
+        note: studioLongNote,
+      },
+      scrollStudioPastTitle,
+    );
+
+    // 28 v0.4.0 主面板「笔记 / 专题流」视图（320px 窄栏 + 960px 鸿蒙平板/PC 双栏）
+    const openNotesTab = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "笔记");
+        if (btn) { btn.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelector('.library-note-card')) {
+          await new Promise(r => setTimeout(r, 220));
+          return "notes-tab-ready";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "notes-tab-missing";
+    })()`;
+    await captureScenario(cdp, url, "28-notes-library-320.png", 320, 780, {}, openNotesTab);
+    const openNotesWide = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "笔记");
+        if (btn) { btn.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const card = document.querySelector('.library-note-card');
+        if (card) {
+          card.click();
+          await new Promise(r => setTimeout(r, 300));
+          return "notes-wide-ready";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "notes-wide-missing";
+    })()`;
+    await captureScenario(
+      cdp,
+      url,
+      "28b-notes-library-wide-960.png",
+      960,
+      720,
+      { note: studioLongNote },
+      openNotesWide,
     );
 
     console.log("ALL_SCREENSHOTS_DONE");
