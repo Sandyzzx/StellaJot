@@ -4,7 +4,7 @@
 
 import { webview } from '@kit.ArkWeb';
 import type common from '@ohos.app.ability.common';
-import { ArkWebBridge, VIRTUAL_ORIGIN } from '../bridge/ArkWebBridge';
+import { ArkWebBridge, type ArkWebBridgeCallbacks, VIRTUAL_ORIGIN } from '../bridge/ArkWebBridge';
 import { coreBridgeService } from '../services/CoreBridgeService';
 
 @Entry
@@ -20,7 +20,7 @@ struct Index {
       coreBridgeService.init(ctx, this.platformTag);
     }
     const setPrivacyModeFn = AppStorage.get<(enabled: boolean) => void>('setPrivacyModeFn');
-    this.bridge = new ArkWebBridge(this.webController, ctx, this.platformTag, {
+    const callbacks: ArkWebBridgeCallbacks = {
       onPrivacyModeChange: (enabled: boolean) => {
         if (setPrivacyModeFn) {
           setPrivacyModeFn(enabled);
@@ -29,7 +29,8 @@ struct Index {
       onCloseSurface: () => {
         this.bridge?.pushEventToWeb('surface:close', null);
       },
-    });
+    };
+    this.bridge = new ArkWebBridge(this.webController, ctx, this.platformTag, callbacks);
   }
 
   aboutToDisappear(): void {

@@ -21,22 +21,17 @@
 
 ---
 
-## 本地编译与真机运行（3 步）
+## 本地一键构建与真机签名运行（已在 DevEco Studio 26.0.1.450 + HarmonyOS NDK 实测通过）
 
-> 说明：Windows 开发机在未安装 DevEco Studio / HarmonyOS NDK 时无法直接签发 `.hap` 包；完成以下步骤即可在安装有 DevEco Studio 5.0+ 的机器上直接编译安装到 ARM64 真机。
-
-1. **同步最新离线前端包**（本仓库已预构建一份至 `entry/src/main/resources/rawfile/webapp/`）：
+1. **一键全量构建 `.hap`**（自动探测本机 DevEco Studio，依次构建离线前端包 → 交叉编译 `aarch64-unknown-linux-ohos` Rust 核心静态库 → CMake 链接 `libstellajot_core.so` → `ohpm` + `hvigorw assembleHap`）：
    ```powershell
-   pnpm run build:ohos
+   powershell -ExecutionPolicy Bypass -File scripts\build-ohos-hap.ps1 -BuildMode release
    ```
-2. **交叉编译 Rust 核心库为 `libstellajot_core.so`**（需要 HarmonyOS NDK 与 `rustup target add aarch64-unknown-linux-ohos`）：
-   ```powershell
-   $env:OHOS_NDK_HOME = "C:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\native"
-   powershell -ExecutionPolicy Bypass -File scripts\build-ohos-core.ps1
-   ```
-3. **在 DevEco Studio 5.0+ 中打开 `ohos-app/`**：
-   - 登录正式 HarmonyOS 开发者账号配置自动签名（**勿混用 OpenHarmony 开源签名**）；
-   - 连接 ARM64 鸿蒙真机（手机 / 平板 / 鸿蒙电脑）点击 **Run** 即可构建安装 `.hap`。
+   输出产物位于：`ohos-app\entry\build\default\outputs\default\entry-default-unsigned.hap`（约 10 MB，内含 `libs/arm64-v8a/libstellajot_core.so`、`ets/modules.abc`、`ets/widgets.abc` 与 `resources/rawfile/webapp/`）。
+2. **真机签名与安装**：
+   - 使用 **DevEco Studio 26.0.1+** 打开 `ohos-app/` 目录；
+   - 在 `File -> Project Structure -> Signing Configs` 登录正式 HarmonyOS 开发者账号配置自动签名（**勿混用 OpenHarmony 开源签名**）；
+   - 连接 ARM64 鸿蒙真机（手机 / 平板 / 鸿蒙电脑）或启动本地模拟器，点击 **Run** 即可自动签发并安装 `.hap`。
 
 ## 真机必测验收清单
 

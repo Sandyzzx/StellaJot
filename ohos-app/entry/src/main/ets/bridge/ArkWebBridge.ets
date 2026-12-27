@@ -1,12 +1,5 @@
 /**
  * ArkWebBridge · 离线 WebSchemeHandler + 双向握手 + requestId 异步 RPC 路由 + 零 Base64 二进制流通道。
- *
- * 严格落实设计文档 §5 的全部防踩坑规范：
- * 1. `https://stellajot.local/` 拦截 rawfile/webapp/，按扩展名返回精确 Content-Type，0 网络启动；
- * 2. `https://stellajot.local/__media/<scope>/<id>?orig=0|1&token=...` 直接回传二进制字节流，
- *    私密图片强加 `Cache-Control: no-store` 且锁定瞬间令牌失效；
- * 3. `bridge:ready` ↔ `bridge:ack` 双向握手 + `requestId` 精准响应，杜绝首屏丢包与并发串响应；
- * 4. 页面销毁成对调用 `dispose()` 清理事件订阅与 JS 代理。
  */
 
 import { webview } from '@kit.ArkWeb';
@@ -25,6 +18,11 @@ const LOG_DOMAIN = 0x534A;
 const LOG_TAG = 'StellaJotBridge';
 export const VIRTUAL_ORIGIN = 'https://stellajot.local';
 
+export interface ArkWebBridgeCallbacks {
+  onPrivacyModeChange: (enabled: boolean) => void;
+  onCloseSurface: () => void;
+}
+
 interface BridgeEnvelope {
   type: 'bridge:ready' | 'rpc:request';
   requestId?: number;
@@ -32,7 +30,71 @@ interface BridgeEnvelope {
   args?: Record<string, Object>;
 }
 
-/** 写操作完成后需要联动刷新桌面卡片与系统代理提醒的命令集合。 */
+interface HostProxyExport {
+  platform: 'harmonyos-mobile' | 'harmonyos-pc';
+  mediaOrigin: string;
+  postRequest: (payloadJson: string) => void;
+}
+
+interface BridgeEventPacket {
+  type: string;
+  name: string;
+  payload: Object | null;
+}
+
+interface BridgeAckPacket {
+  type: string;
+}
+
+interface BridgeRpcResponsePacket {
+  type: string;
+  requestId: number;
+  ok: boolean;
+  data: Object | null;
+  error: Object | null;
+}
+
+interface BridgeErrorShape {
+  code: string;
+  message: string;
+  currentVersion: number | null;
+  details: Object | null;
+}
+
+interface AppVersionPayload {
+  version: string;
+  baseVersion: string;
+  commit: string;
+  commitCount: number;
+  dirty: boolean;
+  display: string;
+}
+
+interface AutostartFallbackPayload {
+  supported: boolean;
+  enabled: boolean;
+  detail: string;
+}
+
+interface LegacyCredFallbackPayload {
+  present: boolean;
+  provider: string | null;
+  detail: string;
+}
+
+interface UpdaterFallbackPayload {
+  state: string;
+  currentVersion: string;
+  detail: string;
+}
+
+interface ShortcutFallbackPayload {
+  registered: boolean;
+  accelerator: string;
+  conflict: boolean;
+  detail: string;
+}
+
 const REMINDER_AND_WIDGET_MUTATORS = new Set<string>([
   'create_note',
   'update_note',
@@ -63,10 +125,7 @@ export class ArkWebBridge {
     controller: webview.WebviewController,
     context: common.UIAbilityContext,
     platformTag: 'harmonyos-mobile' | 'harmonyos-pc',
-    callbacks: {
-      onPrivacyModeChange: (enabled: boolean) => void;
-      onCloseSurface: () => void;
-    },
+    callbacks: ArkWebBridgeCallbacks,
   ) {
     this.controller = controller;
     this.context = context;
@@ -91,17 +150,14 @@ export class ArkWebBridge {
   }
 
   registerHostProxy(): void {
-    this.controller.registerJavaScriptProxy(
-      {
-        platform: this.platformTag,
-        mediaOrigin: VIRTUAL_ORIGIN,
-        postRequest: (payloadJson: string) => {
-          void this.handleIncoming(payloadJson);
-        },
+    const proxyObj: HostProxyExport = {
+      platform: this.platformTag,
+      mediaOrigin: VIRTUAL_ORIGIN,
+      postRequest: (payloadJson: string) => {
+        void this.handleIncoming(payloadJson);
       },
-      '__STELLAJOT_OHOS__',
-      ['postRequest'],
-    );
+    };
+    this.controller.registerJavaScriptProxy(proxyObj, '__STELLAJOT_OHOS__', ['postRequest']);
     this.unsubscribeCore = coreBridgeService.subscribe((event: CoreDomainEvent) => {
       this.pushEventToWeb(event.name, event.payload);
       if (event.name === 'ocr:queued') {
@@ -111,7 +167,8 @@ export class ArkWebBridge {
   }
 
   pushEventToWeb(name: string, payload: Object | null): void {
-    const packet = JSON.stringify({ type: 'event', name, payload });
+    const packetObj: BridgeEventPacket = { type: 'event', name, payload };
+    const packet = JSON.stringify(packetObj);
     const script = `window.__STELLAJOT_OHOS_CALLBACK__ && window.__STELLAJOT_OHOS_CALLBACK__(${JSON.stringify(packet)});`;
     try {
       this.controller.runJavaScript(script);
@@ -141,7 +198,8 @@ export class ArkWebBridge {
     }
 
     if (envelope.type === 'bridge:ready') {
-      const ack = JSON.stringify({ type: 'bridge:ack' });
+      const ackObj: BridgeAckPacket = { type: 'bridge:ack' };
+      const ack = JSON.stringify(ackObj);
       this.controller.runJavaScript(
         `window.__STELLAJOT_OHOS_CALLBACK__ && window.__STELLAJOT_OHOS_CALLBACK__(${JSON.stringify(ack)});`,
       );
@@ -153,7 +211,7 @@ export class ArkWebBridge {
     }
     const requestId = envelope.requestId;
     const cmd = envelope.cmd;
-    const args = envelope.args ?? {};
+    const args: Record<string, Object> = envelope.args ?? {};
 
     try {
       const data = await this.routeCommand(cmd, args);
@@ -163,14 +221,13 @@ export class ArkWebBridge {
         void widgetSyncService.syncAllWidgets(this.context);
       }
     } catch (err) {
-      const errorObj = normalizeBridgeError(err);
+      const errorObj = normalizeBridgeError(err as Object);
       this.sendRpcResponse(requestId, false, null, errorObj);
     }
   }
 
   private async routeCommand(cmd: string, args: Record<string, Object>): Promise<Object | null> {
     switch (cmd) {
-      // B 类：鸿蒙原生移动端 & 系统 Kit 能力
       case 'capture_photo':
         return (await cameraScanService.capturePhoto(this.context, Boolean(args['isPrivate']))) as Object | null;
       case 'voice_start':
@@ -209,8 +266,8 @@ export class ArkWebBridge {
         return true as Object;
       case 'pick_backup_path':
         return (await backupService.pickZipForImport(this.context)) as Object | null;
-      case 'get_app_version':
-        return {
+      case 'get_app_version': {
+        const ver: AppVersionPayload = {
           version: '0.3.1',
           baseVersion: '0.3.1',
           commit: 'ohos',
@@ -218,25 +275,50 @@ export class ArkWebBridge {
           dirty: false,
           display: '星便签 v0.3.1 (HarmonyOS)',
         };
+        return ver;
+      }
 
-      // D 类：Windows 专属命令无害兜底（前端已依据 capabilities 隐藏设置入口）
       case 'get_autostart_status':
-      case 'set_autostart':
-        return { supported: false, enabled: false, detail: '鸿蒙端无需桌面登录自启' };
+      case 'set_autostart': {
+        const autoFallback: AutostartFallbackPayload = {
+          supported: false,
+          enabled: false,
+          detail: '鸿蒙端无需桌面登录自启',
+        };
+        return autoFallback;
+      }
       case 'get_legacy_credential_status':
-      case 'clear_legacy_credentials':
-        return { present: false, provider: null, detail: '鸿蒙端无旧版桌面凭据' };
+      case 'clear_legacy_credentials': {
+        const credFallback: LegacyCredFallbackPayload = {
+          present: false,
+          provider: null,
+          detail: '鸿蒙端无旧版桌面凭据',
+        };
+        return credFallback;
+      }
       case 'updater_get_status':
-      case 'updater_check':
-        return { state: 'unsupported', currentVersion: '0.3.1', detail: '请通过华为应用市场更新' };
+      case 'updater_check': {
+        const updFallback: UpdaterFallbackPayload = {
+          state: 'unsupported',
+          currentVersion: '0.3.1',
+          detail: '请通过华为应用市场更新',
+        };
+        return updFallback;
+      }
       case 'get_dock_collapsed':
         return false as Object;
       case 'get_dock_edge':
         return 'right' as Object;
-      case 'get_shortcut_status':
-        return { registered: false, accelerator: '', conflict: false, detail: '移动端使用桌面万能卡片与小艺语音' };
+      case 'get_shortcut_status': {
+        const scFallback: ShortcutFallbackPayload = {
+          registered: false,
+          accelerator: '',
+          conflict: false,
+          detail: '移动端使用桌面万能卡片与小艺语音',
+        };
+        return scFallback;
+      }
 
-      // A 类：112+ 条纯 Rust 领域核心命令直通 `stellajot-core` dispatch
       default:
         return await coreBridgeService.invoke<Object | null>(cmd, args);
     }
@@ -248,7 +330,8 @@ export class ArkWebBridge {
     data: Object | null,
     error: Object | null,
   ): void {
-    const packet = JSON.stringify({ type: 'rpc:response', requestId, ok, data, error });
+    const packetObj: BridgeRpcResponsePacket = { type: 'rpc:response', requestId, ok, data, error };
+    const packet = JSON.stringify(packetObj);
     const script = `window.__STELLAJOT_OHOS_CALLBACK__ && window.__STELLAJOT_OHOS_CALLBACK__(${JSON.stringify(packet)});`;
     try {
       this.controller.runJavaScript(script);
@@ -281,11 +364,13 @@ export class ArkWebBridge {
 
   private serveMediaStream(relativeUrl: string, handler: webview.WebResourceHandler): boolean {
     try {
-      const [pathPart, queryPart] = relativeUrl.split('?');
+      const splitParts = relativeUrl.split('?');
+      const pathPart = splitParts[0] ?? '';
+      const queryPart = splitParts.length > 1 ? splitParts[1] : '';
       const segments = pathPart.replace(/^\/__media\//, '').split('/');
       const scope = segments[0] === 'vault' ? 'vault' : 'normal';
       const attachmentId = decodeURIComponent(segments[1] ?? '');
-      const params = parseQuery(queryPart ?? '');
+      const params = parseQuery(queryPart);
       const preferOriginal = params['orig'] === '1';
       const token = params['token'] ?? '';
 
@@ -294,7 +379,6 @@ export class ArkWebBridge {
       response.setStatus(200);
       response.setStatusText('OK');
       response.setMimeType(blob.mimeType);
-      // 隐私铁律：私密图片强制禁止 WebView 磁盘/内存缓存。
       response.setHeaderByName(
         'Cache-Control',
         scope === 'vault' ? 'no-store, no-cache, must-revalidate' : 'private, max-age=300',
@@ -342,17 +426,19 @@ function parseQuery(raw: string): Record<string, string> {
   return out;
 }
 
-function normalizeBridgeError(err: Object): Record<string, Object | null> {
+function normalizeBridgeError(err: Object): BridgeErrorShape {
   if (typeof err === 'string') {
     try {
-      const parsed = JSON.parse(err) as Record<string, Object | null>;
-      if (parsed && typeof parsed['code'] === 'string') {
+      const parsed = JSON.parse(err) as BridgeErrorShape;
+      if (parsed && typeof parsed.code === 'string') {
         return parsed;
       }
     } catch {
       // fall through
     }
-    return { code: 'INTERNAL_ERROR', message: err, currentVersion: null, details: null };
+    const strErr: BridgeErrorShape = { code: 'INTERNAL_ERROR', message: err, currentVersion: null, details: null };
+    return strErr;
   }
-  return { code: 'INTERNAL_ERROR', message: `${err}`, currentVersion: null, details: null };
+  const fallbackErr: BridgeErrorShape = { code: 'INTERNAL_ERROR', message: `${err}`, currentVersion: null, details: null };
+  return fallbackErr;
 }

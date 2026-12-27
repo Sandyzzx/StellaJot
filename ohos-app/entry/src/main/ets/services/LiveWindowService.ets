@@ -58,7 +58,6 @@ class LiveWindowServiceImpl {
             status: 1,
             title: payload.kind === 'voice_recording' ? '录音中' : '提醒',
             backgroundColor: '#5B62F6',
-            titleColor: '#FFFFFF',
           },
         },
       };

@@ -260,6 +260,137 @@ pub extern "C" fn stellajot_ohos_free_string(ptr: *mut c_char) {
     }
 }
 
+/// 同步检查核心是否已初始化。
+#[no_mangle]
+pub extern "C" fn stellajot_ohos_is_initialized() -> bool {
+    global_slot()
+        .lock()
+        .ok()
+        .map(|guard| guard.is_some())
+        .unwrap_or(false)
+}
+
+/// 签发当前已解锁私密会话绑定的短时媒体令牌（JSON `{ "ok": true, "data": "<token>" }`）。
+#[no_mangle]
+pub extern "C" fn stellajot_ohos_issue_vault_media_token() -> *mut c_char {
+    let guard = match global_slot().lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return into_c_string(
+                json!({ "ok": false, "error": ApiError::internal("运行时锁已损坏") }).to_string(),
+            );
+        }
+    };
+    let Some(rt) = guard.as_ref() else {
+        return into_c_string(
+            json!({ "ok": false, "error": ApiError::internal("核心尚未初始化") }).to_string(),
+        );
+    };
+    match rt.issue_vault_media_token() {
+        Ok(token) => into_c_string(json!({ "ok": true, "data": token }).to_string()),
+        Err(err) => into_c_string(json!({ "ok": false, "error": err }).to_string()),
+    }
+}
+
+/// 订阅 Rust 领域事件（C 回调，由 C++ N-API 层通过 napi_threadsafe_function 安全投递到 ArkTS 主线程）。
+#[no_mangle]
+pub extern "C" fn stellajot_ohos_subscribe_events(cb: Option<extern "C" fn(*const c_char)>) {
+    if let Ok(guard) = global_slot().lock() {
+        if let Some(rt) = guard.as_ref() {
+            if let Some(func) = cb {
+                rt.subscribe_events(Arc::new(move |event_json: &str| {
+                    if let Ok(cstr) = CString::new(event_json) {
+                        func(cstr.as_ptr());
+                    }
+                }));
+            }
+        }
+    }
+}
+
+/// 零 Base64 二进制媒体流 FFI 结果结构体（由 `stellajot_ohos_free_media_blob` 释放）。
+#[repr(C)]
+pub struct OhosMediaBlobFfi {
+    pub ok: bool,
+    pub mime_type: *mut c_char,
+    pub data: *mut u8,
+    pub data_len: usize,
+    pub data_cap: usize,
+    pub error_json: *mut c_char,
+}
+
+/// 读取普通或已解密私密附件二进制字节流（零 Base64，直接供 C++ `napi_create_arraybuffer` 拷贝）。
+#[no_mangle]
+pub extern "C" fn stellajot_ohos_read_media_blob(
+    scope: *const c_char,
+    attachment_id: *const c_char,
+    prefer_original: bool,
+    session_token: *const c_char,
+) -> *mut OhosMediaBlobFfi {
+    let err_box = |err: ApiError| -> *mut OhosMediaBlobFfi {
+        Box::into_raw(Box::new(OhosMediaBlobFfi {
+            ok: false,
+            mime_type: std::ptr::null_mut(),
+            data: std::ptr::null_mut(),
+            data_len: 0,
+            data_cap: 0,
+            error_json: into_c_string(json!(err).to_string()),
+        }))
+    };
+    let Some(scope_s) = cstr_to_string(scope) else {
+        return err_box(ApiError::validation("scope 不能为空"));
+    };
+    let Some(att_id) = cstr_to_string(attachment_id) else {
+        return err_box(ApiError::validation("attachmentId 不能为空"));
+    };
+    let token_s = cstr_to_string(session_token).unwrap_or_default();
+    let guard = match global_slot().lock() {
+        Ok(g) => g,
+        Err(_) => return err_box(ApiError::internal("运行时锁已损坏")),
+    };
+    let Some(rt) = guard.as_ref() else {
+        return err_box(ApiError::internal("核心尚未初始化"));
+    };
+    match rt.read_media_blob(&scope_s, &att_id, prefer_original, &token_s) {
+        Ok(blob) => {
+            let mut bytes = blob.bytes;
+            let data_ptr = bytes.as_mut_ptr();
+            let data_len = bytes.len();
+            let data_cap = bytes.capacity();
+            std::mem::forget(bytes);
+            Box::into_raw(Box::new(OhosMediaBlobFfi {
+                ok: true,
+                mime_type: into_c_string(blob.mime_type),
+                data: data_ptr,
+                data_len,
+                data_cap,
+                error_json: std::ptr::null_mut(),
+            }))
+        }
+        Err(err) => err_box(err),
+    }
+}
+
+/// 释放 `stellajot_ohos_read_media_blob` 分配的结构体与字节缓冲。
+#[no_mangle]
+pub extern "C" fn stellajot_ohos_free_media_blob(ptr: *mut OhosMediaBlobFfi) {
+    if ptr.is_null() {
+        return;
+    }
+    unsafe {
+        let boxed = Box::from_raw(ptr);
+        if !boxed.mime_type.is_null() {
+            let _ = CString::from_raw(boxed.mime_type);
+        }
+        if !boxed.error_json.is_null() {
+            let _ = CString::from_raw(boxed.error_json);
+        }
+        if !boxed.data.is_null() {
+            let _ = Vec::from_raw_parts(boxed.data, boxed.data_len, boxed.data_cap);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

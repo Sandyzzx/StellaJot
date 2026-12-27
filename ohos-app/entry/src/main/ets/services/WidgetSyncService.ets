@@ -1,17 +1,12 @@
 /**
  * WidgetSyncService · 桌面万能卡片（1×1 / 2×2 / 2×4 / 4×4）事件驱动刷新器。
- *
- * 工程原则（对齐设计文档 §6.5 C）：
- * - 持久化全部已添加 `formId`，进程被回收后重启不丢失；
- * - 纯事件驱动 `formProvider.updateForm`，绝不启用高频后台定时器；
- * - 严格隐私零泄露：快照数据仅来自公开普通便签与今日待办，绝不查询或写入任何私密数据。
  */
 
 import { formBindingData, formProvider } from '@kit.FormKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import type common from '@ohos.app.ability.common';
-import { coreBridgeService } from './CoreBridgeService';
+import { coreBridgeService, EmptyCoreArgs } from './CoreBridgeService';
 
 const LOG_DOMAIN = 0x534A;
 const LOG_TAG = 'StellaJotWidget';
@@ -85,17 +80,21 @@ class WidgetSyncServiceImpl {
 
   private saveFormIds(context: common.Context, ids: string[]): void {
     const path = this.formRegistryPath(context);
-    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     try {
-      fs.writeSync(file.fd, JSON.stringify(ids));
-    } finally {
-      fs.closeSync(file);
+      const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(file.fd, JSON.stringify(ids));
+      } finally {
+        fs.closeSync(file);
+      }
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'saveFormIds failed: %{public}s', `${err}`);
     }
   }
 
   async buildPublicSnapshot(): Promise<WidgetSnapshot> {
     if (!coreBridgeService.isReady()) {
-      return {
+      const fallback: WidgetSnapshot = {
         dayLabel: '今天',
         doneCount: 0,
         totalCount: 0,
@@ -103,42 +102,50 @@ class WidgetSyncServiceImpl {
         latestNotePreview: '轻点随手记一条…',
         updatedAt: Date.now(),
       };
+      return fallback;
     }
 
-    const view = await coreBridgeService.invoke<TodayViewLite>('query_today_view', {});
+    const view = await coreBridgeService.invoke<TodayViewLite>('query_today_view', new EmptyCoreArgs());
     const overdue = view.overdue ?? [];
     const todayOpen = (view.todayItems ?? []).filter((item) => item.status === 'open');
     const done = view.completedItems ?? [];
-    const combined: WidgetTodoRow[] = [
-      ...overdue.map((item) => ({
+    const combined: WidgetTodoRow[] = [];
+
+    for (const item of overdue) {
+      const row: WidgetTodoRow = {
         id: item.id,
         title: item.title,
         timeLabel: '已过期',
         overdue: true,
         version: item.version,
-      })),
-      ...todayOpen.map((item) => ({
+      };
+      combined.push(row);
+    }
+    for (const item of todayOpen) {
+      const row: WidgetTodoRow = {
         id: item.id,
         title: item.title,
         timeLabel: formatTimeHint(item.remindAt),
         overdue: false,
         version: item.version,
-      })),
-    ].slice(0, 4);
+      };
+      combined.push(row);
+    }
 
     const firstNote = (view.notes ?? [])[0]?.body?.trim() ?? '';
     const latestNotePreview = firstNote
       ? firstNote.replace(/\s+/g, ' ').slice(0, 56)
       : '今天还没有便签，轻点记一句';
 
-    return {
+    const snapshot: WidgetSnapshot = {
       dayLabel: view.day || '今天',
       doneCount: done.length,
       totalCount: done.length + overdue.length + todayOpen.length,
-      todos: combined,
+      todos: combined.slice(0, 4),
       latestNotePreview,
       updatedAt: Date.now(),
     };
+    return snapshot;
   }
 
   async syncAllWidgets(context: common.Context): Promise<void> {

@@ -1,11 +1,5 @@
 /**
  * CoreBridgeService · 鸿蒙侧 Rust 核心（libstellajot_core.so）单例管理器。
- *
- * 负责：
- * 1. 使用 Stage Context 的 `filesDir` / `cacheDir` 初始化 `stellajot-core`（零硬编码路径）；
- * 2. 通过 `invokeCoreAsync(cmd, argsJson)` 统一路由 112+ 条纯领域命令（便签/待办/重复/搜索/私密空间/备份）；
- * 3. 将 Rust 侧领域事件分发给 ArkWebBridge、OcrService、ReminderService 与 WidgetSyncService；
- * 4. 暴露零 Base64 的 `readMediaBlob` 与瞬时锁定的 `lockVaultImmediate`。
  */
 
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -15,9 +9,15 @@ import nativeCore, { type MediaBlobResult } from 'libstellajot_core.so';
 const LOG_DOMAIN = 0x534A;
 const LOG_TAG = 'StellaJotCore';
 
+export class EmptyCoreArgs {}
+
+export interface VaultLockedReasonPayload {
+  reason: string;
+}
+
 export interface CoreDomainEvent {
   name: string;
-  payload: Record<string, Object> | Object | null;
+  payload: Object | null;
 }
 
 export type CoreEventListener = (event: CoreDomainEvent) => void;
@@ -59,14 +59,14 @@ class CoreBridgeServiceImpl {
     return this.cacheDir;
   }
 
-  async invokeJson(cmd: string, args: Record<string, Object> = {}): Promise<string> {
+  async invokeJson(cmd: string, args: Object = new EmptyCoreArgs()): Promise<string> {
     if (!this.initialized) {
       throw new Error(`CoreBridgeService not initialized before calling ${cmd}`);
     }
     return nativeCore.invokeCoreAsync(cmd, JSON.stringify(args));
   }
 
-  async invoke<T>(cmd: string, args: Record<string, Object> = {}): Promise<T> {
+  async invoke<T>(cmd: string, args: Object = new EmptyCoreArgs()): Promise<T> {
     const raw = await this.invokeJson(cmd, args);
     return JSON.parse(raw) as T;
   }
@@ -93,7 +93,9 @@ class CoreBridgeServiceImpl {
     } catch (err) {
       hilog.error(LOG_DOMAIN, LOG_TAG, 'lockVaultImmediate failed: %{public}s', `${err}`);
     }
-    this.emitLocal({ name: 'vault:locked', payload: { reason: 'host_lifecycle' } });
+    const reasonPayload: VaultLockedReasonPayload = { reason: 'host_lifecycle' };
+    const event: CoreDomainEvent = { name: 'vault:locked', payload: reasonPayload };
+    this.emitLocal(event);
   }
 
   subscribe(listener: CoreEventListener): () => void {

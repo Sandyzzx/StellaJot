@@ -1,11 +1,5 @@
 /**
  * VoiceService · 鸿蒙端侧离线语音速记与录音转文字（Core Speech Kit + AudioCapturer）。
- *
- * 隐私铁律（对齐设计文档 §6.5 B）：
- * 1. 优先使用 `online: 0`（纯端侧 NPU/CPU 离线引擎），实现断网可用；
- * 2. 私密模式录音严格限定纯端侧离线引擎；若设备未就绪离线模型，仅加密保留原声并提示，
- *    **严禁静默降级至云端在线语音识别**；
- * 3. 实时流式转写结果通过 `voice:transcript` 事件推送至前端输入框，同时可选保留紧凑音频附件。
  */
 
 import { speechRecognizer } from '@kit.CoreSpeechKit';
@@ -14,7 +8,7 @@ import { abilityAccessCtrl, type Permissions } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import type common from '@ohos.app.ability.common';
-import { coreBridgeService } from './CoreBridgeService';
+import { coreBridgeService, type CoreDomainEvent } from './CoreBridgeService';
 import { liveWindowService } from './LiveWindowService';
 
 const LOG_DOMAIN = 0x534A;
@@ -24,6 +18,17 @@ export interface VoiceStartOptions {
   isPrivate: boolean;
   keepAudio: boolean;
   longMode: boolean;
+}
+
+export interface VoiceStartResult {
+  started: boolean;
+  offlineEngine: boolean;
+}
+
+export interface VoiceTranscriptPayload {
+  text: string;
+  isFinal: boolean;
+  durationMs: number;
 }
 
 export interface VoiceStopPayload {
@@ -57,9 +62,10 @@ class VoiceServiceImpl {
   async start(
     context: common.UIAbilityContext,
     options: VoiceStartOptions,
-  ): Promise<{ started: boolean; offlineEngine: boolean }> {
+  ): Promise<VoiceStartResult> {
     if (this.active) {
-      return { started: true, offlineEngine: this.offlineEngineUsed };
+      const already: VoiceStartResult = { started: true, offlineEngine: this.offlineEngineUsed };
+      return already;
     }
     const granted = await this.ensureMicrophonePermission(context);
     if (!granted) {
@@ -75,7 +81,6 @@ class VoiceServiceImpl {
     this.pcmChunks = [];
     this.offlineEngineUsed = true;
 
-    // 尝试初始化端侧纯离线语音引擎（online: 0）。
     try {
       const initParams: speechRecognizer.CreateEngineParams = {
         language: 'zh-CN',
@@ -88,14 +93,13 @@ class VoiceServiceImpl {
         onEvent: () => {},
         onResult: (_sessionId: string, res: speechRecognizer.SpeechRecognitionResult) => {
           this.transcriptText = res.result ?? this.transcriptText;
-          coreBridgeService.emitLocal({
-            name: 'voice:transcript',
-            payload: {
-              text: this.transcriptText,
-              isFinal: res.isFinal,
-              durationMs: Date.now() - this.startedAtMs,
-            },
-          });
+          const payload: VoiceTranscriptPayload = {
+            text: this.transcriptText,
+            isFinal: res.isFinal,
+            durationMs: Date.now() - this.startedAtMs,
+          };
+          const event: CoreDomainEvent = { name: 'voice:transcript', payload };
+          coreBridgeService.emitLocal(event);
         },
         onComplete: () => {},
         onError: (_sessionId: string, code: number, msg: string) => {
@@ -111,14 +115,12 @@ class VoiceServiceImpl {
       this.offlineEngineUsed = false;
       this.engine = null;
       if (options.isPrivate) {
-        // 隐私铁律：私密模式严禁静默回退云端在线语音，仅本地采集 PCM 供加密落盘。
         hilog.info(LOG_DOMAIN, LOG_TAG, 'Private mode offline ASR unavailable; recording encrypted audio only.');
       } else {
         hilog.warn(LOG_DOMAIN, LOG_TAG, 'Offline ASR init failed: %{public}s', `${err}`);
       }
     }
 
-    // 启动 16 kHz / 16-bit 单声道 AudioCapturer，同步喂给离线 ASR 并可选缓存 WAV 录音附件。
     const capturerOptions: audio.AudioCapturerOptions = {
       streamInfo: {
         samplingRate: audio.AudioSamplingRate.SAMPLE_RATE_16000,
@@ -150,7 +152,6 @@ class VoiceServiceImpl {
     });
     await this.capturer.start();
 
-    // 同步挂起系统实况窗（私密录音强制仅显示脱敏通用文案）。
     await liveWindowService.start({
       id: this.sessionId,
       kind: 'voice_recording',
@@ -160,12 +161,13 @@ class VoiceServiceImpl {
       isPrivate: options.isPrivate,
     });
 
-    return { started: true, offlineEngine: this.offlineEngineUsed };
+    const startedRes: VoiceStartResult = { started: true, offlineEngine: this.offlineEngineUsed };
+    return startedRes;
   }
 
   async stop(): Promise<VoiceStopPayload> {
     if (!this.active) {
-      return {
+      const empty: VoiceStopPayload = {
         transcript: '',
         durationMs: 0,
         audioBase64: null,
@@ -173,6 +175,7 @@ class VoiceServiceImpl {
         mimeType: null,
         offlineEngineUsed: this.offlineEngineUsed,
       };
+      return empty;
     }
     this.active = false;
     const durationMs = Math.max(0, Date.now() - this.startedAtMs);
@@ -211,7 +214,7 @@ class VoiceServiceImpl {
     }
     this.pcmChunks = [];
 
-    return {
+    const result: VoiceStopPayload = {
       transcript: this.transcriptText.trim(),
       durationMs,
       audioBase64,
@@ -219,6 +222,7 @@ class VoiceServiceImpl {
       mimeType,
       offlineEngineUsed: this.offlineEngineUsed,
     };
+    return result;
   }
 }
 

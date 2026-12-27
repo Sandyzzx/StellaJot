@@ -45,3 +45,13 @@ coverage/
 
 # Portable distribution contains local notes after first use
 /portable/
+
+# HarmonyOS DevEco Studio build & prebuilt native outputs
+ohos-app/.hvigor/
+ohos-app/build/
+ohos-app/oh_modules/
+ohos-app/local.properties
+ohos-app/entry/.cxx/
+ohos-app/entry/build/
+ohos-app/entry/oh_modules/
+ohos-app/entry/src/main/cpp/prebuilt/

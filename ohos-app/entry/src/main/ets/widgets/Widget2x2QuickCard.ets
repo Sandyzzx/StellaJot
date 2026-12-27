@@ -1,6 +1,6 @@
 /**
  * Widget2x2QuickCard · 2×2 极速记录卡（今日进度 + 写一句/语音/拍照/私密盲写四合一）。
- * 零私密内容泄露；使用 @LocalStorageProp 局部刷新避免闪烁。
+ * 使用纯 FormKit 支持的扁平 Column + Row 布局，零 Grid 限制、零闪烁、零私密内容泄露。
  */
 
 const storage2x2 = new LocalStorage();
@@ -37,24 +37,22 @@ struct Widget2x2QuickCard {
       }
       .width('100%')
 
-      Grid() {
-        GridItem() {
+      Column({ space: 6 }) {
+        Row({ space: 6 }) {
           this.quickCell('✎', '写一句', '#EEF0FF', '#4F46E5', () => this.openAction('quick_note'))
-        }
-        GridItem() {
           this.quickCell('🎙', '语音', '#ECFDF5', '#059669', () => this.openAction('voice_note'))
         }
-        GridItem() {
+        .width('100%')
+        .layoutWeight(1)
+
+        Row({ space: 6 }) {
           this.quickCell('📷', '拍照', '#EFF6FF', '#2563EB', () => this.openAction('camera_note'))
-        }
-        GridItem() {
           this.quickCell('🔒', '私密', '#F5F3FF', '#6D28D9', () => this.openAction('private_blind_write'))
         }
+        .width('100%')
+        .layoutWeight(1)
       }
-      .columnsTemplate('1fr 1fr')
-      .rowsTemplate('1fr 1fr')
-      .columnsGap(6)
-      .rowsGap(6)
+      .width('100%')
       .layoutWeight(1)
     }
     .width('100%')
@@ -73,7 +71,7 @@ struct Widget2x2QuickCard {
         .fontWeight(FontWeight.Medium)
         .fontColor(fg)
     }
-    .width('100%')
+    .layoutWeight(1)
     .height('100%')
     .justifyContent(FlexAlign.Center)
     .backgroundColor(bg)

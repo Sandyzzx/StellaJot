@@ -1,9 +1,5 @@
 /**
  * ReminderService · 基于鸿蒙 BackgroundTasksKit `reminderAgentManager` 的系统代理提醒同步。
- *
- * 替代 Windows 端后台 5 秒轮询线程：
- * 每次待办/重复提醒落盘后，从 `stellajot-core` 拉取未来 24 小时待触发的公开提醒，
- * 通过系统代理登记，即使应用进程被回收仍能准点弹窗并回跳定位到具体待办。
  */
 
 import { reminderAgentManager } from '@kit.BackgroundTasksKit';
@@ -20,6 +16,14 @@ interface ScheduledReminderItem {
   status: string;
 }
 
+interface ListOpenItemsFilter {
+  status: string;
+}
+
+interface ListItemsArgs {
+  filter: ListOpenItemsFilter;
+}
+
 class ReminderServiceImpl {
   private publishedIds: Map<string, number> = new Map();
 
@@ -28,9 +32,9 @@ class ReminderServiceImpl {
       return;
     }
     try {
-      const items = await coreBridgeService.invoke<ScheduledReminderItem[]>('list_items', {
-        filter: { status: 'open' },
-      });
+      const filter: ListOpenItemsFilter = { status: 'open' };
+      const reqArgs: ListItemsArgs = { filter };
+      const items = await coreBridgeService.invoke<ScheduledReminderItem[]>('list_items', reqArgs);
       const now = Date.now();
       const horizon = now + 24 * 60 * 60 * 1000;
       const activeIds = new Set<string>();
@@ -66,7 +70,6 @@ class ReminderServiceImpl {
         this.publishedIds.set(item.id, reminderId);
       }
 
-      // 清理已完成或被删除项的旧代理提醒。
       for (const existingItemId of Array.from(this.publishedIds.keys())) {
         if (!activeIds.has(existingItemId)) {
           await this.cancelSingle(existingItemId);

@@ -9,7 +9,7 @@ rust-version = "1.88"
 
 [lib]
 name = "stellajot_ohos_napi"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 stellajot-core = { path = "../stellajot-core", default-features = false, features = ["mcp"] }

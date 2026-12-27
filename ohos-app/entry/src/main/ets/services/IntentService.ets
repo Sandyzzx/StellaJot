@@ -1,13 +1,9 @@
 /**
  * IntentService · 鸿蒙小艺意图接入（Intents Kit）。
- *
- * 支持两种零点击语音速记意图（对齐设计文档 §6.5 E）：
- * 1. `CreateNoteIntent`：自然语言速记（交由 `stellajot-core` 解析时间、落盘并刷新卡片与代理提醒）；
- * 2. `QuickPrivateCaptureIntent`：免解锁私密盲写（复用 v0.3.0 X25519 封印命令 `vault_quick_create_note`），
- *    全程无需解锁私密空间即可加密落盘，仅向小艺返回固定脱敏确认，绝不暴露任何私密原文或读取接口。
  */
 
 import { InsightIntentExecutor, insightIntent } from '@kit.AbilityKit';
+import type common from '@ohos.app.ability.common';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { coreBridgeService } from './CoreBridgeService';
 import { reminderService } from './ReminderService';
@@ -16,14 +12,38 @@ import { widgetSyncService } from './WidgetSyncService';
 const LOG_DOMAIN = 0x534A;
 const LOG_TAG = 'StellaJotIntent';
 
+interface QuickPrivateWriteArgs {
+  body: string;
+  color: string;
+  attachments: Object[] | null;
+}
+
+interface CreateNoteInputPayload {
+  title: string;
+  body: string;
+  color: string;
+}
+
+interface CreateNoteArgs {
+  operationId: string;
+  input: CreateNoteInputPayload;
+}
+
 export default class IntentService extends InsightIntentExecutor {
   async onExecuteInUIAbilityBackgroundMode(
     intentName: string,
     param: Record<string, Object>,
   ): Promise<insightIntent.ExecuteResult> {
     try {
+      const abilityCtx = AppStorage.get<common.UIAbilityContext>('abilityContext');
+      if (!coreBridgeService.isReady() && abilityCtx) {
+        coreBridgeService.init(abilityCtx, 'harmonyos-mobile');
+      }
       if (!coreBridgeService.isReady()) {
-        coreBridgeService.init(this.context, 'harmonyos-mobile');
+        return {
+          code: 503,
+          result: { message: '星便签尚未初始化，请先打开一次应用' },
+        };
       }
       const rawText = String(param['content'] ?? param['text'] ?? '').trim();
       if (!rawText) {
@@ -34,12 +54,12 @@ export default class IntentService extends InsightIntentExecutor {
       }
 
       if (intentName === 'QuickPrivateCaptureIntent') {
-        // 隐私红线：使用 X25519 免解锁盲写，只返回脱敏确认，绝不向小艺泄露密文或原文。
-        await coreBridgeService.invoke('vault_quick_create_note', {
+        const privArgs: QuickPrivateWriteArgs = {
           body: rawText,
           color: 'none',
           attachments: null,
-        });
+        };
+        await coreBridgeService.invoke<Object>('vault_quick_create_note', privArgs);
         return {
           code: 0,
           result: { message: '已加密存入星便签私密空间' },
@@ -48,16 +68,20 @@ export default class IntentService extends InsightIntentExecutor {
 
       if (intentName === 'CreateNoteIntent') {
         const opId = `intent_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
-        await coreBridgeService.invoke('create_note', {
+        const noteInput: CreateNoteInputPayload = {
+          title: '',
+          body: rawText,
+          color: 'none',
+        };
+        const noteArgs: CreateNoteArgs = {
           operationId: opId,
-          input: {
-            title: '',
-            body: rawText,
-            color: 'none',
-          },
-        });
+          input: noteInput,
+        };
+        await coreBridgeService.invoke<Object>('create_note', noteArgs);
         await reminderService.syncUpcomingReminders();
-        await widgetSyncService.syncAllWidgets(this.context);
+        if (abilityCtx) {
+          await widgetSyncService.syncAllWidgets(abilityCtx);
+        }
         return {
           code: 0,
           result: { message: '已记入星便签今日日程' },
