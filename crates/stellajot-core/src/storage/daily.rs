@@ -19,7 +19,7 @@ impl Database {
     pub fn day_notes(&self, day: &str) -> Result<Vec<Note>> {
         parse_date(day)?;
         self.with_conn(|conn|{
-            let mut query=conn.prepare(&format!("SELECT {NOTE_COLS} FROM notes WHERE day=? AND deleted_at IS NULL ORDER BY created_at DESC,id"))?;
+            let mut query=conn.prepare(&format!("SELECT {NOTE_COLS} FROM notes WHERE day=? AND deleted_at IS NULL AND pinned_to_library = 0 ORDER BY created_at DESC,id"))?;
             let rows=query.query_map([day],note_from_row)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })

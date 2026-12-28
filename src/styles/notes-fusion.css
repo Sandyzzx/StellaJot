@@ -1043,6 +1043,90 @@
   line-height: 1;
 }
 
+.notes-all-panel,
+.notes-topics-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.topics-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.topics-mode-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--track);
+}
+
+.topics-mode-pill {
+  border: 0;
+  background: transparent;
+  color: var(--ink-sub);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.topics-mode-pill.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 18, 34, 0.08);
+}
+
+.notes-auto-topics-pane .topics-view {
+  padding: 0;
+}
+
+.notes-auto-topics-pane .topics-head h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.note-kind-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.library-card-title.is-untitled {
+  color: var(--ink-faint);
+  font-weight: 500;
+}
+
+.library-done-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ok, #059669) 12%, transparent);
+  color: var(--ok, #059669);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.library-note-card.is-sticky-completed {
+  opacity: 0.72;
+}
+
 .notes-studio-placeholder {
   height: 100%;
   display: flex;

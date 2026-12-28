@@ -175,8 +175,8 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
     fireEvent.scroll(scrollBox);
     expect(container.querySelector(".note-sticky-scroll-title")).toHaveClass("is-visible");
 
-    // 点击 ★ 常驻 沉淀到笔记库
-    fireEvent.click(screen.getByRole("button", { name: "沉淀为常驻笔记" }));
+    // 点击 ↗ 转为笔记 将便签正式转入笔记库
+    fireEvent.click(screen.getByRole("button", { name: "转为笔记" }));
     await waitFor(() =>
       expect(updateNote).toHaveBeenCalledWith(
         expect.any(String),
@@ -207,18 +207,25 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
     expect(r2.container.querySelector(".sticky-title-text")).toBeNull();
   });
 
-  it("NotesLibraryView 支持常驻笔记、#标签专题流筛选与多选起草笔记", async () => {
-    const pinnedNote = makeNote({
+  it("NotesLibraryView 严格区分全部笔记与专题便签素材：全部笔记支持 #标签筛选，手动专题仅展示便签素材并支持整理为笔记", async () => {
+    const formalNote = makeNote({
       id: "lib-1",
       title: "鸿蒙架构方案",
       body: "已完成 N-API 封装",
       pinnedToLibrary: true,
       tags: ["鸿蒙迁移"],
     });
-    const streamNote = makeNote({
+    const sticky1 = makeNote({
       id: "lib-2",
       title: "",
       body: "排查 HVIGOR 环境变量",
+      pinnedToLibrary: false,
+      tags: ["鸿蒙迁移"],
+    });
+    const sticky2 = makeNote({
+      id: "lib-3",
+      title: "",
+      body: "验证 ARM64 静态库导出符号",
       pinnedToLibrary: false,
       tags: ["鸿蒙迁移"],
     });
@@ -227,13 +234,13 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
       title: "鸿蒙迁移 · 整理笔记",
       body: "## 2026-12-27\n\n排查 HVIGOR 环境变量",
       pinnedToLibrary: true,
+      day: null,
       tags: ["鸿蒙迁移"],
     });
 
-    const listLibraryNotes = vi.fn(async (tag: string | null, onlyPinned: boolean) => {
-      if (onlyPinned) return [pinnedNote];
-      if (tag === "鸿蒙迁移") return [pinnedNote, streamNote];
-      return [pinnedNote, streamNote];
+    const listLibraryNotes = vi.fn(async (_tag: string | null, onlyPinned: boolean) => {
+      if (onlyPinned) return [formalNote];
+      return [formalNote, sticky1, sticky2];
     });
     const draftNoteFromSelection = vi.fn().mockResolvedValue(draftedNote);
     const onOpenNoteWindow = vi.fn();
@@ -242,8 +249,8 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
       listTags: vi.fn().mockResolvedValue([{ tag: "鸿蒙迁移", count: 2 }]),
       listLibraryNotes,
       draftNoteFromSelection,
-      createNote: vi.fn().mockResolvedValue(pinnedNote),
-      updateNote: vi.fn().mockResolvedValue(pinnedNote),
+      createNote: vi.fn().mockResolvedValue(formalNote),
+      updateNote: vi.fn().mockResolvedValue(formalNote),
     });
 
     const user = userEvent.setup();
@@ -257,19 +264,24 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
       />,
     );
 
+    // 全部笔记展示正式笔记并支持按 #标签 筛选
     expect(await screen.findByText("鸿蒙架构方案")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "按标签筛选笔记" })).toBeInTheDocument();
+
+    // 切换到「专题」：手动专题仅展示便签素材（正式笔记 lib-1 不混入碎片流）
     await user.click(screen.getByRole("tab", { name: "专题" }));
     await waitFor(() => expect(screen.getByText(/排查 HVIGOR 环境变量/)).toBeInTheDocument());
+    expect(screen.queryByText("鸿蒙架构方案")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "多选整理" }));
-    await user.click(screen.getByLabelText("选择便签 鸿蒙架构方案"));
     await user.click(screen.getByLabelText("选择便签 lib-2"));
-    await user.click(screen.getByRole("button", { name: "基于选中起草笔记" }));
+    await user.click(screen.getByLabelText("选择便签 lib-3"));
+    await user.click(screen.getByRole("button", { name: "整理为笔记" }));
 
     await waitFor(() =>
       expect(draftNoteFromSelection).toHaveBeenCalledWith(
         expect.any(String),
-        ["lib-1", "lib-2"],
+        ["lib-2", "lib-3"],
         null,
       ),
     );

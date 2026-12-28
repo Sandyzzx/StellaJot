@@ -50,6 +50,7 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("notes.color_display", "\"dot\""),
     ("notes.sort", "\"time\""),
     ("notes.expanded_keep_tint", "false"),
+    ("notes.complete_sources_on_draft", "true"),
     ("migration.v13_snapshot", "\"\""),
     ("migration.v13_migrated_at", "0"),
     // A.1：提醒音效开关（默认开启，仅播放短提示音，不调整系统音量）

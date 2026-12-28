@@ -123,6 +123,7 @@ fn v14_tags_normalization_library_queries_search_undo_and_zip_roundtrip() {
         .draft_note_from_selection("op-draft-1", &[n1.id.clone(), n2.id.clone(), n3.id.clone()], None)
         .unwrap();
     assert!(drafted.pinned_to_library);
+    assert!(drafted.day.is_none(), "整理出的正式笔记不挂归属日，不混回每日便签流");
     assert!(drafted.title.contains("鸿蒙迁移"));
     assert!(drafted.body.contains("鸿蒙架构方案"));
     assert!(drafted.body.contains("2×4 万能卡片"));
@@ -130,6 +131,39 @@ fn v14_tags_normalization_library_queries_search_undo_and_zip_roundtrip() {
     // 2026-12-27 两条便签只生成 1 个日期标题 `## 2026-12-27`，不重复打印
     assert_eq!(drafted.body.matches("## 2026-12-27").count(), 1);
     assert_eq!(db.get_note(&n1.id).unwrap().body, n1.body);
+    // 默认开关 notes.complete_sources_on_draft=true：来源便签 n2/n3 自动标为已完成，正式笔记 n1 保持未标记完成
+    assert!(db.get_note(&n2.id).unwrap().completed_at.is_some());
+    assert!(db.get_note(&n3.id).unwrap().completed_at.is_some());
+    assert!(db.get_note(&n1.id).unwrap().completed_at.is_none());
+    // 每日便签列表与按日导出不包含正式笔记（pinned_to_library=1）
+    let day_stickies = db.day_notes("2026-12-27").unwrap();
+    assert!(!day_stickies.iter().any(|n| n.id == n1.id));
+    assert!(day_stickies.iter().any(|n| n.id == n3.id));
+    assert!(db.day_notes("2026-12-28").unwrap().iter().any(|n| n.id == n2.id));
+
+    // 关闭开关后再次起草：来源便签保持未完成
+    db.set_setting("op-set-draft-off", "notes.complete_sources_on_draft", "false")
+        .unwrap();
+    let n4 = db
+        .create_note(
+            "op-n4",
+            CreateNoteInput {
+                title: "".into(),
+                body: "关闭自动完成时的来源便签".into(),
+                day: Some("2026-12-28".into()),
+                color: "none".into(),
+                pinned_to_library: false,
+                tags: vec!["鸿蒙迁移".into()],
+                local_only: false,
+                searchable: true,
+            },
+        )
+        .unwrap();
+    let drafted2 = db
+        .draft_note_from_selection("op-draft-2", &[n4.id.clone()], Some("保留未完成测试".into()))
+        .unwrap();
+    assert!(drafted2.pinned_to_library);
+    assert!(db.get_note(&n4.id).unwrap().completed_at.is_none());
 
     // 7. 单文件 ZIP 备份与跨端恢复保留常驻标记、标签与 note_tags 索引
     let backup_root = dir_a.path().join("backups");

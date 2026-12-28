@@ -486,6 +486,7 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
 
     await user.click(notesTab);
     await user.click(await screen.findByRole("tab", { name: "专题" }));
+    await user.click(await screen.findByRole("tab", { name: "◇ 智能脉络" }));
     await waitFor(() => expect(mocks.listMemoryClusters).toHaveBeenCalled());
     const title = await screen.findByText("年度人才工作总结");
     const card = title.closest(".topic-card") as HTMLElement;
@@ -532,6 +533,7 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
     await screen.findByText("今日便签");
     await user.click(await screen.findByRole("tab", { name: "笔记" }));
     await user.click(await screen.findByRole("tab", { name: "专题" }));
+    await user.click(await screen.findByRole("tab", { name: "◇ 智能脉络" }));
     const title = await screen.findByText("年度人才工作总结");
     const card = title.closest(".topic-card") as HTMLElement;
 
@@ -547,8 +549,9 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
       ),
     );
 
-    // 切回专题测试改名与忽略
+    // 切回专题 → 智能脉络测试改名与忽略
     await user.click(await screen.findByRole("tab", { name: "专题" }));
+    await user.click(await screen.findByRole("tab", { name: "◇ 智能脉络" }));
     const card2 = (await screen.findByText("年度人才工作总结")).closest(".topic-card") as HTMLElement;
     await user.click(within(card2).getByRole("button", { name: "更多操作 年度人才工作总结" }));
     await user.click(within(card2).getByRole("menuitem", { name: "重命名主题 年度人才工作总结" }));
@@ -591,6 +594,7 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
     await screen.findByText("今日便签");
     await user.click(await screen.findByRole("tab", { name: "笔记" }));
     await user.click(await screen.findByRole("tab", { name: "专题" }));
+    await user.click(await screen.findByRole("tab", { name: "◇ 智能脉络" }));
     const title = await screen.findByText("年度人才工作总结");
     const card = title.closest(".topic-card") as HTMLElement;
     const moreBtn = within(card).getByRole("button", { name: "更多操作 年度人才工作总结" });
@@ -631,7 +635,7 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
     expect(screen.queryByRole("tab", { name: "脉络" })).toBeNull();
     await user.click(screen.getByRole("tab", { name: "笔记" }));
     await user.click(await screen.findByRole("tab", { name: "专题" }));
-    expect(screen.queryByText(/智能脉络/)).toBeNull();
+    expect(screen.queryByRole("tab", { name: "◇ 智能脉络" })).toBeNull();
 
     cleanup();
     setupMainDockMocks({
@@ -652,7 +656,7 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
     expect(screen.queryByRole("tab", { name: "脉络" })).toBeNull();
     await user.click(screen.getByRole("tab", { name: "笔记" }));
     await user.click(await screen.findByRole("tab", { name: "专题" }));
-    expect(screen.queryByText(/智能脉络/)).toBeNull();
+    expect(screen.queryByRole("tab", { name: "◇ 智能脉络" })).toBeNull();
   });
 });
 

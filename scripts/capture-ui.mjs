@@ -1346,7 +1346,7 @@ async function main() {
     await captureScenario(cdp, url, "07c-settings-mcp-menu-320.png", 320, 780, {}, openMcpLastMoreMenu);
     await captureScenario(cdp, url, "07c-settings-mcp-menu-440.png", 440, 780, {}, openMcpLastMoreMenu);
 
-    // 08 v0.4.1 笔记 → 专题（上方 # 手动专题 + 下方 ◇ 智能脉络，展开含整理为笔记/转为 #标签）
+    // 08 v0.4.1 笔记 → 专题 → ◇ 智能脉络（左右并列切换，无需翻页直达，展开含整理为笔记/转为 #标签）
     const openTopicsExpanded = `(async () => {
       for (let i = 0; i < 40; i++) {
         const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(t => t.textContent && t.textContent.trim() === "笔记");
@@ -1356,6 +1356,11 @@ async function main() {
       for (let i = 0; i < 40; i++) {
         const sub = Array.from(document.querySelectorAll('.notes-subtab')).find(t => t.textContent && t.textContent.trim() === "专题");
         if (sub) { sub.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const autoPill = Array.from(document.querySelectorAll('.topics-mode-pill')).find(t => t.textContent && t.textContent.includes("智能脉络"));
+        if (autoPill) { autoPill.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 40; i++) {
@@ -1381,6 +1386,11 @@ async function main() {
       for (let i = 0; i < 40; i++) {
         const sub = Array.from(document.querySelectorAll('.notes-subtab')).find(t => t.textContent && t.textContent.trim() === "专题");
         if (sub) { sub.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const autoPill = Array.from(document.querySelectorAll('.topics-mode-pill')).find(t => t.textContent && t.textContent.includes("智能脉络"));
+        if (autoPill) { autoPill.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 40; i++) {
@@ -2139,6 +2149,27 @@ async function main() {
       return "notes-tab-missing";
     })()`;
     await captureScenario(cdp, url, "28-notes-library-320.png", 320, 780, {}, openNotesTab);
+    const openManualTopics = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "笔记");
+        if (btn) { btn.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const sub = Array.from(document.querySelectorAll('.notes-subtab')).find(t => t.textContent && t.textContent.trim() === "专题");
+        if (sub) { sub.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelector('.topics-mode-pill')) {
+          await new Promise(r => setTimeout(r, 220));
+          return "manual-topics-ready";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "manual-topics-missing";
+    })()`;
+    await captureScenario(cdp, url, "28c-notes-manual-topics-320.png", 320, 780, { memoryOn: true }, openManualTopics);
     const openNotesWide = `(async () => {
       for (let i = 0; i < 40; i++) {
         const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "笔记");

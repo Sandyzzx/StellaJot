@@ -4,6 +4,7 @@ import { newOperationId, type Note, type TagSummary } from "../ipc/types";
 import { resolveColorDef, type ColorConfig } from "../lib/colors";
 import { checklistStats, toggleChecklistLine } from "../lib/checklist";
 import { errorText } from "../lib/errors";
+import { msToIsoDate } from "../lib/format";
 import { extractNoteHeading } from "../lib/markdown";
 import { LongNoteBody } from "./LongNoteBody";
 import { NoteCard } from "../windows/NoteCard";
@@ -14,22 +15,29 @@ export interface NotesLibraryViewProps {
   initialSubTab?: "pinned" | "stream";
   refreshKey?: number;
   expandedKeepTint?: boolean;
-  /** 当本地 BGE 记忆增强启用时，在「专题」子页签下方同屏展示「◇ 智能脉络（自动发现）」分区。 */
+  completeSourcesOnDraft?: boolean;
+  /** 当本地 BGE 记忆增强启用时，在「专题」内与「# 手动专题」左右并列展示「◇ 智能脉络」。 */
   topicsNode?: ReactNode;
   onSubTabChange?: (tab: "pinned" | "stream") => void;
   onOpenNoteWindow: (noteId: string, large?: boolean) => void;
   onOpenExternalUrl: (url: string) => void;
   onChanged: () => void;
+  onDraftCompleted?: (info: {
+    opId: string;
+    sourceIds: string[];
+    autoCompleted: boolean;
+  }) => void;
   onToast: (message: string, tone?: "success" | "error" | "info", detail?: string) => void;
 }
 
 type LibrarySubTab = "pinned" | "stream";
+type TopicPaneMode = "manual" | "auto";
 
 /**
- * 主面板「笔记」统一沉淀与整理视图：
- * - 「★ 常驻笔记」：脱离单日局限的沉淀长文笔记，一键 `+ 长笔记`；
- * - 「专题」：上下分区同屏展示——上方 `# 手动专题`（显式标签筛选 + 单一真源便签流 + 多选整理为笔记），
- *   下方 `◇ 智能脉络`（本地 BGE 自动发现的关联专题，同样支持「整理为笔记」与「转为 #标签」）；
+ * 主面板「笔记」统一视图（便签归便签，笔记归笔记，去掉「常驻」概念）：
+ * - 「全部笔记」：脱离单日的正式文档库，顶部支持 `#标签` 筛选、无便签完成勾选框，一键 `+ 新建笔记`；
+ * - 「专题」：上方左右并列切换「# 手动专题」（仅聚焦零散便签素材，多选「整理为笔记」）与
+ *   「◇ 智能脉络」（本地 BGE 自动发现，无需长滚动直达，支持「整理为笔记」与「转为 #标签」）；
  * - 宽屏（≥ 760px）自动展开左列表 + 右侧 640px 居中长文笔记双栏。
  */
 export function NotesLibraryView({
@@ -38,19 +46,24 @@ export function NotesLibraryView({
   initialSubTab,
   refreshKey = 0,
   expandedKeepTint = false,
+  completeSourcesOnDraft = true,
   topicsNode,
   onSubTabChange,
   onOpenNoteWindow,
   onOpenExternalUrl,
   onChanged,
+  onDraftCompleted,
   onToast,
 }: NotesLibraryViewProps) {
   const [subTab, setSubTab] = useState<LibrarySubTab>(
     initialTag ? "stream" : initialSubTab ?? "pinned",
   );
-  const [selectedTag, setSelectedTag] = useState<string | null>(initialTag);
+  const [topicMode, setTopicMode] = useState<TopicPaneMode>("manual");
+  const [selectedNoteTag, setSelectedNoteTag] = useState<string | null>(null);
+  const [selectedStreamTag, setSelectedStreamTag] = useState<string | null>(initialTag);
+  const [allFormalNotes, setAllFormalNotes] = useState<Note[]>([]);
+  const [streamStickies, setStreamStickies] = useState<Note[]>([]);
   const [tags, setTags] = useState<TagSummary[]>([]);
-  const [notes, setNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState(true);
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -60,7 +73,8 @@ export function NotesLibraryView({
   useEffect(() => {
     if (initialTag) {
       setSubTab("stream");
-      setSelectedTag(initialTag);
+      setTopicMode("manual");
+      setSelectedStreamTag(initialTag);
     }
   }, [initialTag]);
 
@@ -69,6 +83,12 @@ export function NotesLibraryView({
       setSubTab(initialSubTab);
     }
   }, [initialSubTab]);
+
+  useEffect(() => {
+    if (!topicsNode && topicMode === "auto") {
+      setTopicMode("manual");
+    }
+  }, [topicsNode, topicMode]);
 
   const onSubTabChangeRef = useRef(onSubTabChange);
   onSubTabChangeRef.current = onSubTabChange;
@@ -80,63 +100,87 @@ export function NotesLibraryView({
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const onlyPinned = subTab === "pinned";
-      const tagFilter = subTab === "stream" ? selectedTag : null;
-      const [tagList, noteList] = await Promise.all([
-        typeof api.listTags === "function" ? api.listTags().catch(() => []) : Promise.resolve([]),
-        typeof api.listLibraryNotes === "function"
-          ? api.listLibraryNotes(tagFilter, onlyPinned, 100, 0)
-          : api.listNotes(100, 0, false),
-      ]);
-      setTags(Array.isArray(tagList) ? tagList : []);
-      const validNotes = Array.isArray(noteList) ? noteList : [];
-      setNotes(validNotes);
-      setSelectedIds((prev) => prev.filter((id) => validNotes.some((n) => n.id === id)));
+      if (subTab === "pinned") {
+        const list =
+          typeof api.listLibraryNotes === "function"
+            ? await api.listLibraryNotes(null, true, 200, 0)
+            : await api.listNotes(200, 0, false);
+        const valid = Array.isArray(list) ? list.filter((n) => n.deletedAt == null) : [];
+        setAllFormalNotes(valid);
+      } else {
+        const [tagList, noteList] = await Promise.all([
+          typeof api.listTags === "function" ? api.listTags().catch(() => []) : Promise.resolve([]),
+          typeof api.listLibraryNotes === "function"
+            ? api.listLibraryNotes(selectedStreamTag, false, 200, 0)
+            : api.listNotes(200, 0, false),
+        ]);
+        setTags(Array.isArray(tagList) ? tagList : []);
+        // 「专题 → # 手动专题」只聚焦零散便签素材，不把已生成的正式笔记重复混回待整理碎片流
+        const stickies = (Array.isArray(noteList) ? noteList : []).filter(
+          (n) => !n.pinnedToLibrary && n.deletedAt == null,
+        );
+        setStreamStickies(stickies);
+        setSelectedIds((prev) => prev.filter((id) => stickies.some((n) => n.id === id)));
+      }
     } catch (err) {
-      onToast("载入笔记库失败", "error", errorText(err));
+      onToast("载入笔记失败", "error", errorText(err));
     } finally {
       setLoading(false);
     }
-  }, [onToast, selectedTag, subTab]);
+  }, [onToast, selectedStreamTag, subTab]);
 
   useEffect(() => {
     void loadData();
   }, [loadData, refreshKey]);
 
+  const noteTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const note of allFormalNotes) {
+      for (const tag of note.tags ?? []) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  }, [allFormalNotes]);
+
+  const visibleFormalNotes = useMemo(() => {
+    if (!selectedNoteTag) return allFormalNotes;
+    return allFormalNotes.filter((n) => (n.tags ?? []).includes(selectedNoteTag));
+  }, [allFormalNotes, selectedNoteTag]);
+
+  const activeList = subTab === "pinned" ? visibleFormalNotes : streamStickies;
+
   const handleCreateLongNote = async () => {
     try {
+      const initialTags =
+        subTab === "pinned"
+          ? selectedNoteTag
+            ? [selectedNoteTag]
+            : []
+          : selectedStreamTag
+            ? [selectedStreamTag]
+            : [];
       const created = await api.createNote(newOperationId(), {
         title: "",
         body: "",
         color: "none",
         pinnedToLibrary: true,
-        tags: selectedTag ? [selectedTag] : [],
+        tags: initialTags,
         localOnly: false,
         searchable: true,
       });
+      setSubTab("pinned");
       await loadData();
       onChanged();
       setActiveDesktopNoteId(created.id);
       if (typeof window === "undefined" || window.innerWidth < 760) {
         onOpenNoteWindow(created.id, true);
       }
-      onToast("已新建常驻长笔记", "success");
+      onToast("已新建笔记", "success");
     } catch (err) {
-      onToast("新建长笔记失败", "error", errorText(err));
-    }
-  };
-
-  const handleToggleStar = async (note: Note) => {
-    try {
-      const next = !note.pinnedToLibrary;
-      await api.updateNote(newOperationId(), note.id, note.version, {
-        pinnedToLibrary: next,
-      });
-      await loadData();
-      onChanged();
-      onToast(next ? "已沉淀为常驻笔记" : "已取消常驻笔记", "success");
-    } catch (err) {
-      onToast("更新常驻状态失败", "error", errorText(err));
+      onToast("新建笔记失败", "error", errorText(err));
     }
   };
 
@@ -147,7 +191,11 @@ export function NotesLibraryView({
       const updated = await api.updateNote(newOperationId(), note.id, note.version, {
         body: nextText,
       });
-      setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      if (subTab === "pinned") {
+        setAllFormalNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      } else {
+        setStreamStickies((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      }
       onChanged();
     } catch (err) {
       onToast("更新清单失败", "error", errorText(err));
@@ -164,31 +212,47 @@ export function NotesLibraryView({
     if (selectedIds.length === 0 || drafting) return;
     setDrafting(true);
     try {
-      const defaultTitle = selectedTag ? `${selectedTag} · 整理笔记` : undefined;
+      const opId = newOperationId();
+      const sourceIds = [...selectedIds];
+      const defaultTitle = selectedStreamTag ? `${selectedStreamTag} · 整理笔记` : undefined;
       const drafted = await api.draftNoteFromSelection(
-        newOperationId(),
-        selectedIds,
+        opId,
+        sourceIds,
         defaultTitle ?? null,
       );
       setSelecting(false);
       setSelectedIds([]);
       setSubTab("pinned");
+      setSelectedNoteTag(null);
       await loadData();
       onChanged();
       setActiveDesktopNoteId(drafted.id);
       if (typeof window === "undefined" || window.innerWidth < 760) {
         onOpenNoteWindow(drafted.id, true);
       }
-      onToast(`已基于 ${selectedIds.length} 条便签起草笔记`, "success");
+      if (onDraftCompleted) {
+        onDraftCompleted({
+          opId,
+          sourceIds,
+          autoCompleted: completeSourcesOnDraft,
+        });
+      } else {
+        onToast(
+          completeSourcesOnDraft
+            ? `已整理为笔记，并将原 ${sourceIds.length} 条便签标为已完成`
+            : `已基于 ${sourceIds.length} 条便签整理为笔记`,
+          "success",
+        );
+      }
     } catch (err) {
-      onToast("起草笔记失败", "error", errorText(err));
+      onToast("整理为笔记失败", "error", errorText(err));
     } finally {
       setDrafting(false);
     }
   };
 
   const handleCardOpen = (note: Note) => {
-    if (selecting) {
+    if (subTab === "stream" && selecting) {
       toggleSelectId(note.id);
       return;
     }
@@ -199,40 +263,48 @@ export function NotesLibraryView({
   };
 
   const activeNoteExists = useMemo(
-    () => Boolean(activeDesktopNoteId && notes.some((n) => n.id === activeDesktopNoteId)),
-    [activeDesktopNoteId, notes],
+    () => Boolean(activeDesktopNoteId && activeList.some((n) => n.id === activeDesktopNoteId)),
+    [activeDesktopNoteId, activeList],
   );
 
-  const renderNoteCardList = () => {
+  const renderNoteCardList = (list: Note[], mode: "notes" | "stickies") => {
     if (loading) {
-      return <p className="empty-hint">正在载入笔记…</p>;
+      return <p className="empty-hint">正在载入…</p>;
     }
-    if (notes.length === 0) {
+    if (list.length === 0) {
       return (
         <div className="notes-library-empty">
           <p className="empty-hint">
-            {subTab === "pinned"
-              ? "还没有常驻笔记。点右上角「+ 长笔记」，或在任意便签中点 ★ 沉淀为常驻笔记。"
-              : selectedTag
-                ? `标签 #${selectedTag} 下暂时没有便签。`
-                : "输入时点工具栏 # 按钮，或打下 #标签 + 空格，便签会自动聚拢到手动专题。"}
+            {mode === "notes"
+              ? selectedNoteTag
+                ? `标签 #${selectedNoteTag} 下暂时没有笔记。`
+                : "还没有正式笔记。点右上角「+ 新建笔记」，或在「专题」里把多条便签一键整理为笔记。"
+              : selectedStreamTag
+                ? `标签 #${selectedStreamTag} 下暂时没有便签素材。`
+                : "输入时点工具栏 # 按钮，或打下 #标签 + 空格，零散便签会自动聚拢到这里待整理。"}
           </p>
         </div>
       );
     }
     return (
       <ul className="notes-library-list">
-        {notes.map((note) => {
+        {list.map((note) => {
           const extracted = extractNoteHeading(note.title, note.body);
           const clStats = checklistStats(note.body);
           const colorHex = resolveColorDef(note.color, colorConfig.colors)?.hex;
-          const checked = selectedIds.includes(note.id);
+          const checked = mode === "stickies" && selectedIds.includes(note.id);
+          const dateDisplay =
+            mode === "notes"
+              ? msToIsoDate(note.updatedAt || note.createdAt)
+              : note.day ?? msToIsoDate(note.createdAt);
           return (
             <li
               key={note.id}
               className={`library-note-card ${
                 activeDesktopNoteId === note.id ? "is-selected-pane" : ""
-              } ${checked ? "is-checked-select" : ""}`}
+              } ${checked ? "is-checked-select" : ""} ${
+                mode === "stickies" && note.completedAt != null ? "is-sticky-completed" : ""
+              }`}
               style={
                 colorHex
                   ? ({ "--note-tint": colorHex } as React.CSSProperties)
@@ -241,7 +313,7 @@ export function NotesLibraryView({
               onClick={() => handleCardOpen(note)}
             >
               <div className="library-card-head">
-                {selecting ? (
+                {mode === "stickies" && selecting ? (
                   <input
                     type="checkbox"
                     className="library-select-check"
@@ -254,21 +326,14 @@ export function NotesLibraryView({
                 <div className="library-card-title-wrap">
                   {extracted.heading ? (
                     <h4 className="library-card-title">{extracted.heading}</h4>
+                  ) : mode === "notes" ? (
+                    <h4 className="library-card-title is-untitled">无标题笔记</h4>
                   ) : null}
-                  <span className="library-card-date">{note.day ?? "未定日期"}</span>
+                  <span className="library-card-date">{dateDisplay}</span>
                 </div>
-                <button
-                  type="button"
-                  className={`library-star-btn ${note.pinnedToLibrary ? "active" : ""}`}
-                  aria-label={note.pinnedToLibrary ? "取消常驻笔记" : "沉淀为常驻笔记"}
-                  title={note.pinnedToLibrary ? "取消常驻笔记" : "沉淀为常驻笔记"}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void handleToggleStar(note);
-                  }}
-                >
-                  {note.pinnedToLibrary ? "★" : "☆"}
-                </button>
+                {mode === "stickies" && note.completedAt != null ? (
+                  <span className="library-done-badge">已完成</span>
+                ) : null}
               </div>
 
               <div className="library-card-body">
@@ -276,9 +341,9 @@ export function NotesLibraryView({
                   text={
                     extracted.fromBodyFirstLine
                       ? extracted.bodyWithoutHeading || "（空正文）"
-                      : note.body.trim() || "（空白笔记）"
+                      : note.body.trim() || "（空白内容）"
                   }
-                  interactiveChecklist={!selecting}
+                  interactiveChecklist={!(mode === "stickies" && selecting)}
                   onToggleChecklistLine={(idx) => {
                     const offset = extracted.fromBodyFirstLine
                       ? note.body.replace(/\r\n/g, "\n").split("\n").length -
@@ -286,7 +351,7 @@ export function NotesLibraryView({
                       : 0;
                     void handleToggleChecklist(note, idx + offset);
                   }}
-                  allowUrls={!selecting}
+                  allowUrls={!(mode === "stickies" && selecting)}
                   onOpenUrl={onOpenExternalUrl}
                   showOpenWindow={false}
                 />
@@ -300,8 +365,11 @@ export function NotesLibraryView({
                     className="library-mini-tag"
                     onClick={(event) => {
                       event.stopPropagation();
-                      setSubTab("stream");
-                      setSelectedTag(tag);
+                      if (mode === "notes") {
+                        setSelectedNoteTag((cur) => (cur === tag ? null : tag));
+                      } else {
+                        setSelectedStreamTag((cur) => (cur === tag ? null : tag));
+                      }
                     }}
                   >
                     #{tag}
@@ -336,7 +404,7 @@ export function NotesLibraryView({
                 setSelectedIds([]);
               }}
             >
-              ★ 常驻笔记
+              全部笔记
             </button>
             <button
               type="button"
@@ -352,54 +420,32 @@ export function NotesLibraryView({
             <button
               type="button"
               className="btn tiny primary"
-              aria-label="新建长笔记"
+              aria-label="新建笔记"
               onClick={() => void handleCreateLongNote()}
             >
-              + 长笔记
+              + 新建笔记
             </button>
           </div>
         </header>
 
         {subTab === "pinned" ? (
-          renderNoteCardList()
-        ) : (
-          <div className="notes-topics-split">
-            <section className="notes-topic-section notes-manual-section" aria-label="手动专题">
-              <header className="notes-section-head">
-                <div className="notes-section-title-group">
-                  <h4># 手动专题</h4>
-                  <span className="notes-section-badge">标签</span>
-                </div>
-                {notes.length > 0 ? (
-                  <button
-                    type="button"
-                    className={`btn tiny ${selecting ? "active" : ""}`}
-                    aria-pressed={selecting}
-                    onClick={() => {
-                      setSelecting((v) => !v);
-                      setSelectedIds([]);
-                    }}
-                  >
-                    {selecting ? "取消多选" : "多选整理"}
-                  </button>
-                ) : null}
-              </header>
-
-              <div className="notes-tag-strip" role="group" aria-label="按标签筛选专题流">
+          <div className="notes-all-panel">
+            {noteTags.length > 0 ? (
+              <div className="notes-tag-strip" role="group" aria-label="按标签筛选笔记">
                 <button
                   type="button"
-                  className={`notes-tag-chip ${selectedTag === null ? "active" : ""}`}
-                  onClick={() => setSelectedTag(null)}
+                  className={`notes-tag-chip ${selectedNoteTag === null ? "active" : ""}`}
+                  onClick={() => setSelectedNoteTag(null)}
                 >
                   全部
                 </button>
-                {tags.map((item) => (
+                {noteTags.map((item) => (
                   <button
                     key={item.tag}
                     type="button"
-                    className={`notes-tag-chip ${selectedTag === item.tag ? "active" : ""}`}
+                    className={`notes-tag-chip ${selectedNoteTag === item.tag ? "active" : ""}`}
                     onClick={() =>
-                      setSelectedTag((cur) => (cur === item.tag ? null : item.tag))
+                      setSelectedNoteTag((cur) => (cur === item.tag ? null : item.tag))
                     }
                   >
                     <span>#{item.tag}</span>
@@ -407,29 +453,99 @@ export function NotesLibraryView({
                   </button>
                 ))}
               </div>
-
-              {selecting ? (
-                <div className="notes-selection-bar" role="region" aria-label="多选起草操作栏">
-                  <span>已选 {selectedIds.length} 条便签</span>
+            ) : null}
+            {renderNoteCardList(visibleFormalNotes, "notes")}
+          </div>
+        ) : (
+          <div className="notes-topics-panel">
+            <div className="topics-mode-bar">
+              <div className="topics-mode-pills" role="tablist" aria-label="专题来源切换">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={topicMode === "manual"}
+                  className={`topics-mode-pill ${topicMode === "manual" ? "active" : ""}`}
+                  onClick={() => setTopicMode("manual")}
+                >
+                  # 手动专题
+                </button>
+                {topicsNode ? (
                   <button
                     type="button"
-                    className="btn tiny primary"
-                    disabled={selectedIds.length === 0 || drafting}
-                    onClick={() => void handleDraftFromSelection()}
+                    role="tab"
+                    aria-selected={topicMode === "auto"}
+                    className={`topics-mode-pill ${topicMode === "auto" ? "active" : ""}`}
+                    onClick={() => {
+                      setTopicMode("auto");
+                      setSelecting(false);
+                      setSelectedIds([]);
+                    }}
                   >
-                    {drafting ? "正在起草…" : "基于选中起草笔记"}
+                    ◇ 智能脉络
                   </button>
-                </div>
+                ) : null}
+              </div>
+              {topicMode === "manual" && streamStickies.length > 0 ? (
+                <button
+                  type="button"
+                  className={`btn tiny ${selecting ? "active" : ""}`}
+                  aria-pressed={selecting}
+                  onClick={() => {
+                    setSelecting((v) => !v);
+                    setSelectedIds([]);
+                  }}
+                >
+                  {selecting ? "取消多选" : "多选整理"}
+                </button>
               ) : null}
+            </div>
 
-              {renderNoteCardList()}
-            </section>
+            {topicMode === "manual" ? (
+              <section className="notes-topic-section notes-manual-section" aria-label="手动专题">
+                <div className="notes-tag-strip" role="group" aria-label="按标签筛选便签素材">
+                  <button
+                    type="button"
+                    className={`notes-tag-chip ${selectedStreamTag === null ? "active" : ""}`}
+                    onClick={() => setSelectedStreamTag(null)}
+                  >
+                    全部
+                  </button>
+                  {tags.map((item) => (
+                    <button
+                      key={item.tag}
+                      type="button"
+                      className={`notes-tag-chip ${selectedStreamTag === item.tag ? "active" : ""}`}
+                      onClick={() =>
+                        setSelectedStreamTag((cur) => (cur === item.tag ? null : item.tag))
+                      }
+                    >
+                      <span>#{item.tag}</span>
+                      <span className="notes-tag-chip-count">{item.count}</span>
+                    </button>
+                  ))}
+                </div>
 
-            {topicsNode ? (
-              <div className="notes-auto-topics-divider" aria-label="智能脉络分区">
+                {selecting ? (
+                  <div className="notes-selection-bar" role="region" aria-label="多选起草操作栏">
+                    <span>已选 {selectedIds.length} 条便签</span>
+                    <button
+                      type="button"
+                      className="btn tiny primary"
+                      disabled={selectedIds.length === 0 || drafting}
+                      onClick={() => void handleDraftFromSelection()}
+                    >
+                      {drafting ? "正在整理…" : "整理为笔记"}
+                    </button>
+                  </div>
+                ) : null}
+
+                {renderNoteCardList(streamStickies, "stickies")}
+              </section>
+            ) : (
+              <div className="notes-auto-topics-pane" aria-label="智能脉络视图">
                 {topicsNode}
               </div>
-            ) : null}
+            )}
           </div>
         )}
       </div>
@@ -452,7 +568,7 @@ export function NotesLibraryView({
           />
         ) : (
           <div className="notes-studio-placeholder">
-            <p>在左侧选择一条笔记，或点击「+ 长笔记」开始沉浸式写作</p>
+            <p>在左侧选择一篇笔记，或点击「+ 新建笔记」开始沉浸式写作</p>
           </div>
         )}
       </div>

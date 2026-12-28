@@ -37,6 +37,7 @@ import {
 } from "../lib/errors";
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { defaultColorConfig, resolveColorDef, type ColorConfig } from "../lib/colors";
+import { msToIsoDate, todayIso } from "../lib/format";
 import { ColorPicker } from "../components/ColorPicker";
 import { sortByTimeline, sourceKindLabel } from "../lib/memory";
 import {
@@ -969,10 +970,14 @@ export function NoteCard({
     const current = noteRef.current;
     if (!current) return;
     const nextPinned = !current.pinnedToLibrary;
-    await applyPatch({ pinnedToLibrary: nextPinned });
-    show(nextPinned ? "已沉淀为常驻笔记" : "已取消常驻笔记", {
+    const patch: NotePatch = { pinnedToLibrary: nextPinned };
+    if (!nextPinned && !current.day) {
+      patch.day = msToIsoDate(current.createdAt) || todayIso();
+    }
+    await applyPatch(patch);
+    show(nextPinned ? "已转为笔记（可在「笔记」页查看）" : "已退回便签", {
       tone: "success",
-      durationMs: 2000,
+      durationMs: 2400,
     });
   }, [applyPatch, show]);
 
@@ -2065,15 +2070,26 @@ export function NoteCard({
             </>
           ) : (
             <>
+              {isStudioMode && note.pinnedToLibrary ? (
+                <span className="note-kind-badge" title="正式笔记（脱离单日便签流）">
+                  笔记
+                </span>
+              ) : null}
               <span
                 className={`note-day-tag ${note.day ? "" : "is-resident"}`}
-                title={note.day ? `归属 ${note.day}` : "未定日期"}
+                title={
+                  note.day
+                    ? `归属 ${note.day}`
+                    : `创建于 ${msToIsoDate(note.createdAt)}`
+                }
               >
                 {note.day
                   ? isStudioMode && /^\d{4}-\d{2}-\d{2}$/.test(note.day)
                     ? note.day.slice(5)
                     : `归属 ${note.day}`
-                  : "未定日期"}
+                  : isStudioMode
+                    ? msToIsoDate(note.createdAt).slice(5)
+                    : "未定日期"}
               </span>
               <span className={`save-indicator save-${saveState}`} role="status" aria-live="polite">
                 {statusText}
@@ -2113,18 +2129,19 @@ export function NoteCard({
         <div className={`note-topbar-actions ${isMinimalPinned ? "sticky-hover-actions" : ""}`}>
           {isStudioMode ? (
             <>
-              <button
-                type="button"
-                className={`btn tiny note-star-btn ${note.pinnedToLibrary ? "active" : ""}`}
-                aria-label={note.pinnedToLibrary ? "取消常驻笔记" : "沉淀为常驻笔记"}
-                aria-pressed={Boolean(note.pinnedToLibrary)}
-                title={note.pinnedToLibrary ? "已常驻笔记库（点击取消）" : "沉淀为常驻笔记"}
-                disabled={busyAction || saveState === "conflict"}
-                onClick={() => void handleTogglePinToLibrary()}
-              >
-                <span aria-hidden="true">{note.pinnedToLibrary ? "★" : "☆"}</span>
-                <span className="studio-btn-label">常驻</span>
-              </button>
+              {!note.pinnedToLibrary ? (
+                <button
+                  type="button"
+                  className="btn tiny note-star-btn"
+                  aria-label="转为笔记"
+                  title="转为正式笔记（从每日便签流移入「笔记」库）"
+                  disabled={busyAction || saveState === "conflict"}
+                  onClick={() => void handleTogglePinToLibrary()}
+                >
+                  <span aria-hidden="true">↗</span>
+                  <span className="studio-btn-label">转为笔记</span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 className={`btn tiny note-mode-toggle ${reading ? "active" : ""}`}
@@ -2215,6 +2232,19 @@ export function NoteCard({
                   >
                     窗口透明度：{Math.round(stickerOpacity * 100)}%
                   </button>
+                  {note.pinnedToLibrary ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={busyAction || saveState === "conflict"}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleTogglePinToLibrary();
+                      }}
+                    >
+                      退回便签
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     role="menuitem"

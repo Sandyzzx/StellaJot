@@ -710,11 +710,8 @@ impl Database {
             }
             let body = day_sections.join("\n\n---\n\n");
             let ts = now_ms();
-            let tz_name = crate::storage::app_tz(tx)?;
-            let tz = crate::util::parse_tz(&tz_name).unwrap_or(chrono_tz::Asia::Shanghai);
-            let today = crate::util::local_date(ts, tz);
             let tags_json = serde_json::to_string(&normalized_tags)?;
-
+            // 便签归便签，笔记归笔记：整理出的正式笔记不挂归属日（与 `+ 新建笔记` 一致），绝不混回每日便签流。
             let note = Note {
                 completed_at: None,
                 legacy_resident: false,
@@ -726,7 +723,7 @@ impl Database {
                 id: new_id(),
                 title: final_title,
                 body,
-                day: Some(today),
+                day: None,
                 color: "none".to_string(),
                 local_only: any_local_only,
                 searchable: true,
@@ -764,7 +761,54 @@ impl Database {
                 None,
                 Some(note_value(&note)),
             )?;
-            let events = vec![DomainEvent::new(DomainEventName::Note, &note.id, 1)];
+            let mut events = vec![DomainEvent::new(DomainEventName::Note, &note.id, 1)];
+
+            // 根据 `notes.complete_sources_on_draft`（默认 true），同事务将尚未完成的来源便签标为已完成，单次撤销可整体回退。
+            let complete_sources: bool = tx
+                .query_row(
+                    "SELECT value_json FROM settings WHERE key='notes.complete_sources_on_draft'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .map(|raw| {
+                    let trimmed = raw.trim();
+                    !(trimmed == "false" || trimmed == "\"false\"" || trimmed == "0")
+                })
+                .unwrap_or(true);
+
+            if complete_sources {
+                for src in &sources {
+                    if src.completed_at.is_some() || src.pinned_to_library {
+                        continue;
+                    }
+                    let mut after_src = src.clone();
+                    after_src.completed_at = Some(ts);
+                    after_src.version = next_version(src.version);
+                    after_src.updated_at = ts;
+                    tx.execute(
+                        "UPDATE notes SET completed_at=?1, version=?2, updated_at=?3 WHERE id=?4",
+                        params![after_src.completed_at, after_src.version, after_src.updated_at, after_src.id],
+                    )?;
+                    record_history(
+                        tx,
+                        op,
+                        batch,
+                        "user",
+                        "note",
+                        &after_src.id,
+                        Some(src.version),
+                        Some(after_src.version),
+                        Some(note_value(src)),
+                        Some(note_value(&after_src)),
+                    )?;
+                    events.push(DomainEvent::new(
+                        DomainEventName::Note,
+                        &after_src.id,
+                        after_src.version,
+                    ));
+                }
+            }
             Ok((note, events))
         })
     }

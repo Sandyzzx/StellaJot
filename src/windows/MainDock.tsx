@@ -141,7 +141,7 @@ export function summarizeDay(
 ): DaySummary {
   const afterRollover = view ? view.isAfterRollover : true;
   const notesForDay = notes.filter((note) => {
-    if (note.deletedAt != null) return false;
+    if (note.deletedAt != null || note.pinnedToLibrary) return false;
     if (note.day === selectedDay) return true;
     if (
       carryOverNotesEnabled &&
@@ -629,6 +629,12 @@ export function MainDock({
     const entry = settingsEntries.find((item) => item.key === "notes.expanded_keep_tint");
     if (!entry) return false;
     return entry.valueJson === "true" || entry.valueJson === "\"true\"";
+  }, [settingsEntries]);
+  const completeSourcesOnDraft = useMemo(() => {
+    const entry = settingsEntries.find((item) => item.key === "notes.complete_sources_on_draft");
+    if (!entry) return true;
+    const raw = entry.valueJson.trim();
+    return !(raw === "false" || raw === "\"false\"" || raw === "0");
   }, [settingsEntries]);
   const memoryFlags = useMemo(() => resolveMemoryFlags(settingsEntries), [settingsEntries]);
   const updaterAutoCheckEnabled = useMemo(
@@ -1655,7 +1661,7 @@ export function MainDock({
   const notesForDay = useMemo(() => {
     const afterRollover = todayView ? todayView.isAfterRollover : true;
     return notes.filter((note) => {
-      if (note.deletedAt != null) return false;
+      if (note.deletedAt != null || note.pinnedToLibrary) return false;
       if (note.day === selectedDay) return true;
       if (
         carryOverNotesEnabled &&
@@ -2644,24 +2650,24 @@ export function MainDock({
                     role="menuitem"
                     onClick={async () => {
                       setMoreMenuId(null);
-                      const nextPinned = !note.pinnedToLibrary;
                       const opId = newOperationId();
                       try {
                         await api.updateNote(opId, note.id, note.version, {
-                          pinnedToLibrary: nextPinned,
+                          pinnedToLibrary: true,
                         });
                         await refresh(true);
-                        show(nextPinned ? "已沉淀为常驻笔记" : "已取消常驻笔记", {
+                        setNotesRefreshKey((k) => k + 1);
+                        show("已转为笔记（可在「笔记」页查看）", {
                           tone: "success",
-                          durationMs: 4000,
+                          durationMs: 4500,
                           action: undoAction(opId),
                         });
                       } catch (err) {
-                        show("更新常驻状态失败", { tone: "error", detail: errorText(err) });
+                        show("转为笔记失败", { tone: "error", detail: errorText(err) });
                       }
                     }}
                   >
-                    {note.pinnedToLibrary ? "取消常驻笔记" : "沉淀为常驻笔记"}
+                    转为笔记
                   </button>
                   {!isCompleted && !noteDraft && note.body.trim().length > 0 && checklistStats(note.body).total === 0 ? (
                     <button
@@ -3302,6 +3308,64 @@ export function MainDock({
     return ids;
   };
 
+  const markNotesCompleted = useCallback(
+    async (ids: string[]) => {
+      let doneCount = 0;
+      for (const id of ids) {
+        try {
+          const current = await api.getNote(id);
+          if (current.completedAt != null || current.pinnedToLibrary) continue;
+          await api.updateNote(newOperationId(), current.id, current.version, { done: true });
+          doneCount += 1;
+        } catch {
+          // 跳过已删除或冲突单条
+        }
+      }
+      await refresh(true);
+      setNotesRefreshKey((k) => k + 1);
+      if (doneCount > 0) {
+        show(`已将原 ${doneCount} 条便签标为已完成`, { tone: "success", durationMs: 2600 });
+      }
+    },
+    [refresh, show],
+  );
+
+  const showDraftCompletedToast = useCallback(
+    (info: { opId: string; sourceIds: string[]; autoCompleted: boolean; label?: string }) => {
+      const count = info.sourceIds.length;
+      if (info.autoCompleted) {
+        show(
+          info.label
+            ? `已基于「${info.label}」整理为笔记，并将原 ${count} 条便签标为已完成`
+            : `已整理为笔记，并将原 ${count} 条便签标为已完成`,
+          {
+            tone: "success",
+            durationMs: 5000,
+            action: undoAction(info.opId),
+          },
+        );
+      } else {
+        show(
+          info.label
+            ? `已基于「${info.label}」整理为笔记`
+            : `已基于 ${count} 条便签整理为笔记`,
+          {
+            tone: "success",
+            durationMs: 5000,
+            action: {
+              label: `将原 ${count} 条标为已完成`,
+              onClick: () => {
+                dismiss();
+                void markNotesCompleted(info.sourceIds);
+              },
+            },
+          },
+        );
+      }
+    },
+    [dismiss, markNotesCompleted, show, undoAction],
+  );
+
   const draftClusterToNote = async (cluster: MemoryCluster) => {
     setOpenClusterMenuKey(null);
     const noteIds = clusterNoteIds(cluster);
@@ -3310,8 +3374,9 @@ export function MainDock({
       return;
     }
     try {
+      const opId = newOperationId();
       const drafted = await api.draftNoteFromSelection(
-        newOperationId(),
+        opId,
         noteIds,
         `${cluster.title} · 整理笔记`,
       );
@@ -3319,7 +3384,12 @@ export function MainDock({
       setNotesRefreshKey((k) => k + 1);
       await refresh(true);
       void openStandalone(drafted.id, true);
-      show(`已基于「${cluster.title}」起草常驻笔记`, { tone: "success", durationMs: 3500 });
+      showDraftCompletedToast({
+        opId,
+        sourceIds: noteIds,
+        autoCompleted: completeSourcesOnDraft,
+        label: cluster.title,
+      });
     } catch (err) {
       show("整理为笔记失败", { tone: "error", detail: errorText(err) });
     }
@@ -4590,6 +4660,7 @@ export function MainDock({
                 initialSubTab={notesSubTab}
                 refreshKey={notesRefreshKey}
                 expandedKeepTint={expandedKeepTint}
+                completeSourcesOnDraft={completeSourcesOnDraft}
                 topicsNode={topicsAvailable ? renderTopicsView() : undefined}
                 onSubTabChange={(next) => {
                   setNotesSubTab(next);
@@ -4600,6 +4671,7 @@ export function MainDock({
                 onOpenNoteWindow={(id, large) => void openStandalone(id, large)}
                 onOpenExternalUrl={handleOpenExternalUrl}
                 onChanged={() => void refresh(true)}
+                onDraftCompleted={(info) => showDraftCompletedToast(info)}
                 onToast={(msg, tone = "info", detail) => show(msg, { tone, detail })}
               />
             ) : topicsAvailable && dockView === "topics" ? (
