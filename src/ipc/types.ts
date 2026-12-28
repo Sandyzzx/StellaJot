@@ -61,6 +61,25 @@ export interface ApiErrorShape {
 export interface TagSummary {
   tag: string;
   count: number;
+  latestUpdatedAt?: number;
+}
+
+export interface NoteSourceRef {
+  id: string;
+  title: string;
+  snippet: string;
+  day: string | null;
+  pinnedToLibrary: boolean;
+  createdAt: number;
+  updatedAt: number;
+  linkedAt: number;
+}
+
+export interface NoteSourceLink {
+  noteId: string;
+  noteTitle: string;
+  sourceNoteId: string;
+  createdAt: number;
 }
 
 export interface Note {

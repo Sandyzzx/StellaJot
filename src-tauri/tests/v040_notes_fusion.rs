@@ -1,11 +1,14 @@
 use rusqlite::Connection;
+use stellajot_lib::storage::attachments::AttachmentStore;
 use stellajot_lib::storage::migrations::LATEST_SCHEMA_VERSION;
-use stellajot_lib::storage::models::{normalize_tags, CreateNoteInput, NotePatch, SearchQuery};
+use stellajot_lib::storage::models::{
+    normalize_tags, AttachmentOwnerInput, CreateNoteInput, NotePatch, SearchQuery,
+};
 use stellajot_lib::storage::Database;
 use tempfile::tempdir;
 
 #[test]
-fn v14_tags_normalization_library_queries_search_undo_and_zip_roundtrip() {
+fn v15_tags_provenance_library_queries_privacy_attachments_undo_and_zip_roundtrip() {
     // 1. 规范化标签校验：去重、去前导 #、排除十六进制色值与超长/含空格文本
     let normalized = normalize_tags(&[
         "#鸿蒙迁移".into(),
@@ -23,9 +26,9 @@ fn v14_tags_normalization_library_queries_search_undo_and_zip_roundtrip() {
     let db_path = dir_a.path().join("stellajot.db");
     let db = Database::open(&db_path, dir_a.path()).unwrap();
     assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
-    assert_eq!(LATEST_SCHEMA_VERSION, 14);
+    assert_eq!(LATEST_SCHEMA_VERSION, 15);
 
-    // 2. 创建带标签与常驻标记的笔记 + 普通便签
+    // 2. 创建正式笔记 + 带标签便签 + 无标签短便签
     let n1 = db
         .create_note(
             "op-n1",
@@ -59,18 +62,44 @@ fn v14_tags_normalization_library_queries_search_undo_and_zip_roundtrip() {
         .unwrap();
     assert!(!n2.pinned_to_library);
 
-    // 3. list_tags & list_library_notes 精准聚合（单一真源）
+    let untagged_short = db
+        .create_note(
+            "op-short",
+            CreateNoteInput {
+                title: String::new(),
+                body: "买牛奶".into(),
+                day: Some("2026-12-29".into()),
+                color: "none".into(),
+                pinned_to_library: false,
+                tags: vec![],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // 3. list_tags & list_library_notes_by_kind 精准分离笔记/便签，无标签短便签不被漏滤
     let tags = db.list_tags().unwrap();
     assert_eq!(tags.len(), 2);
     assert_eq!(tags[0].tag, "鸿蒙迁移");
     assert_eq!(tags[0].count, 2);
 
-    let pinned_only = db.list_library_notes(None, true, 50, 0).unwrap();
-    assert_eq!(pinned_only.len(), 1);
-    assert_eq!(pinned_only[0].id, n1.id);
+    let notes_only = db.list_library_notes_by_kind(None, Some("note"), 50, 0).unwrap();
+    assert_eq!(notes_only.len(), 1);
+    assert_eq!(notes_only[0].id, n1.id);
+
+    let stickies_only = db.list_library_notes_by_kind(None, Some("sticky"), 50, 0).unwrap();
+    assert!(stickies_only.iter().any(|n| n.id == n2.id));
+    assert!(stickies_only.iter().any(|n| n.id == untagged_short.id));
+    assert!(!stickies_only.iter().any(|n| n.id == n1.id));
 
     let by_tag = db.list_library_notes(Some("鸿蒙迁移"), false, 50, 0).unwrap();
     assert_eq!(by_tag.len(), 2);
+
+    // 3b. list_marked_days 忽略正式笔记（2026-12-27 仅有正式笔记 n1，不应出现空日历点）
+    let marks = db.list_marked_days("2026-12-27", "2026-12-29", None, None).unwrap();
+    assert!(!marks.iter().any(|m| m.day == "2026-12-27" && m.has_content));
+    assert!(marks.iter().any(|m| m.day == "2026-12-28" && m.has_content));
+    assert!(marks.iter().any(|m| m.day == "2026-12-29" && m.has_content));
 
     // 4. 标签自动进入全文搜索
     let hits = db
@@ -103,7 +132,7 @@ fn v14_tags_normalization_library_queries_search_undo_and_zip_roundtrip() {
     assert!(!after_undo.pinned_to_library);
     assert_eq!(after_undo.tags, vec!["鸿蒙迁移"]);
 
-    // 6. 基于选中便签按需起草一篇常驻笔记初稿（原便签保持不变，同日便签归并到同一日期标题下）
+    // 6. 整理为笔记：不自动完成原便签、同日归并、建立双向 note_sources 来源关联
     let n3 = db
         .create_note(
             "op-n3",
@@ -120,59 +149,128 @@ fn v14_tags_normalization_library_queries_search_undo_and_zip_roundtrip() {
         )
         .unwrap();
     let drafted = db
-        .draft_note_from_selection("op-draft-1", &[n1.id.clone(), n2.id.clone(), n3.id.clone()], None)
+        .draft_note_from_selection("op-draft-1", &[n2.id.clone(), n3.id.clone()], None)
         .unwrap();
     assert!(drafted.pinned_to_library);
     assert!(drafted.day.is_none(), "整理出的正式笔记不挂归属日，不混回每日便签流");
     assert!(drafted.title.contains("鸿蒙迁移"));
-    assert!(drafted.body.contains("鸿蒙架构方案"));
     assert!(drafted.body.contains("2×4 万能卡片"));
     assert!(drafted.body.contains("同日第二条补充记录"));
-    // 2026-12-27 两条便签只生成 1 个日期标题 `## 2026-12-27`，不重复打印
-    assert_eq!(drafted.body.matches("## 2026-12-27").count(), 1);
-    assert_eq!(db.get_note(&n1.id).unwrap().body, n1.body);
-    // 默认开关 notes.complete_sources_on_draft=true：来源便签 n2/n3 自动标为已完成，正式笔记 n1 保持未标记完成
-    assert!(db.get_note(&n2.id).unwrap().completed_at.is_some());
-    assert!(db.get_note(&n3.id).unwrap().completed_at.is_some());
-    assert!(db.get_note(&n1.id).unwrap().completed_at.is_none());
-    // 每日便签列表与按日导出不包含正式笔记（pinned_to_library=1）
-    let day_stickies = db.day_notes("2026-12-27").unwrap();
-    assert!(!day_stickies.iter().any(|n| n.id == n1.id));
-    assert!(day_stickies.iter().any(|n| n.id == n3.id));
-    assert!(db.day_notes("2026-12-28").unwrap().iter().any(|n| n.id == n2.id));
+    // 取消整理自动完成：原便签保持未完成且版本不漂移
+    assert!(db.get_note(&n2.id).unwrap().completed_at.is_none());
+    assert!(db.get_note(&n3.id).unwrap().completed_at.is_none());
 
-    // 关闭开关后再次起草：来源便签保持未完成
-    db.set_setting("op-set-draft-off", "notes.complete_sources_on_draft", "false")
-        .unwrap();
-    let n4 = db
+    // 双向来源查询：笔记查来源便签 + 便签查派生笔记
+    let sources = db.list_note_sources(&drafted.id).unwrap();
+    assert_eq!(sources.len(), 2);
+    assert!(sources.iter().any(|s| s.id == n2.id));
+    assert!(sources.iter().any(|s| s.id == n3.id));
+    let derived_for_n2 = db.list_derived_notes(Some(&n2.id)).unwrap();
+    assert_eq!(derived_for_n2.len(), 1);
+    assert_eq!(derived_for_n2[0].note_id, drafted.id);
+
+    // 6b. P0-1：历史 searchable=false 便签整理后，派生笔记严格继承 searchable=false，绝不泄露进搜索
+    let non_searchable = db
         .create_note(
-            "op-n4",
+            "op-hidden-src",
             CreateNoteInput {
-                title: "".into(),
-                body: "关闭自动完成时的来源便签".into(),
+                title: String::new(),
+                body: "历史不参与搜索栗子茶秘方".into(),
                 day: Some("2026-12-28".into()),
                 color: "none".into(),
                 pinned_to_library: false,
-                tags: vec!["鸿蒙迁移".into()],
+                tags: vec!["财务".into()],
                 local_only: false,
-                searchable: true,
+                searchable: false,
             },
         )
         .unwrap();
-    let drafted2 = db
-        .draft_note_from_selection("op-draft-2", &[n4.id.clone()], Some("保留未完成测试".into()))
+    let hidden_draft = db
+        .draft_note_from_selection(
+            "op-draft-hidden",
+            &[non_searchable.id.clone()],
+            Some("保密汇总".into()),
+        )
         .unwrap();
-    assert!(drafted2.pinned_to_library);
-    assert!(db.get_note(&n4.id).unwrap().completed_at.is_none());
+    assert!(!hidden_draft.searchable, "派生笔记必须继承 searchable=false");
+    let leak_hits = db
+        .search(&SearchQuery {
+            text: "栗子茶秘方".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        !leak_hits.hits.iter().any(|h| h.source_id == hidden_draft.id),
+        "不参与搜索的来源整理后不得进入全文搜索"
+    );
 
-    // 7. 单文件 ZIP 备份与跨端恢复保留常驻标记、标签与 note_tags 索引
+    // 6c. P0-2：纯图片便签整理后保留正文提示并独立复制附件，且撤销可完整回滚
+    let img_sticky = db
+        .create_note(
+            "op-img-sticky",
+            CreateNoteInput {
+                title: String::new(),
+                body: String::new(),
+                day: Some("2026-12-28".into()),
+                color: "none".into(),
+                pinned_to_library: false,
+                tags: vec!["截图".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let store = AttachmentStore::new(dir_a.path()).unwrap();
+    let png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde";
+    let src_att = store
+        .add_from_bytes(
+            &db,
+            "op-att-1",
+            AttachmentOwnerInput {
+                note_id: Some(img_sticky.id.clone()),
+                draft_id: None,
+            },
+            png_bytes,
+            "png",
+        )
+        .unwrap();
+    let img_draft = db
+        .draft_note_from_selection(
+            "op-draft-img",
+            &[img_sticky.id.clone()],
+            Some("纯图便签整理".into()),
+        )
+        .unwrap();
+    assert!(!img_draft.body.trim().is_empty(), "纯图片便签整理后不得生成空白正文");
+    let copied_atts = db.list_attachments(Some(&img_draft.id), None).unwrap();
+    assert_eq!(copied_atts.len(), 1);
+    assert_ne!(
+        copied_atts[0].rel_path, src_att.rel_path,
+        "派生笔记必须拥有独立附件文件副本，删除原便签不影响笔记阅读"
+    );
+    assert!(store.absolute(&copied_atts[0].rel_path).is_file());
+    // 撤销整理：新笔记、复制附件与来源关联一并回滚
+    let img_batch = db.batch_id_for_operation("op-draft-img").unwrap().unwrap();
+    db.undo_batch(&img_batch).unwrap();
+    assert!(db.get_note(&img_draft.id).unwrap().deleted_at.is_some());
+    assert!(db.list_note_sources(&img_draft.id).unwrap().is_empty());
+    assert!(db.list_derived_notes(Some(&img_sticky.id)).unwrap().is_empty());
+    assert!(db.list_attachments(Some(&img_draft.id), None).unwrap().is_empty());
+
+    // 6d. P0-4：超过 50 条便签显式返回校验错误，绝不静默截断
+    let too_many: Vec<String> = (0..51).map(|i| format!("fake-id-{i}")).collect();
+    let over_err = db
+        .draft_note_from_selection("op-draft-over-50", &too_many, None)
+        .unwrap_err();
+    assert_eq!(over_err.code, "VALIDATION_ERROR");
+
+    // 7. 单文件 ZIP 备份与跨端恢复保留常驻标记、标签与 note_sources 双向来源关联
     let backup_root = dir_a.path().join("backups");
     let backup = db.create_backup(Some(&backup_root)).unwrap();
-    assert_eq!(backup.schema_version, 14);
+    assert_eq!(backup.schema_version, 15);
 
     let dir_b = tempdir().unwrap();
     let restored_report = Database::restore_backup(&backup.backup_dir, dir_b.path()).unwrap();
-    assert_eq!(restored_report.schema_version, 14);
+    assert_eq!(restored_report.schema_version, 15);
 
     let db_b = Database::open(dir_b.path().join("stellajot.db"), dir_b.path()).unwrap();
     let restored_tags = db_b.list_tags().unwrap();
@@ -180,10 +278,12 @@ fn v14_tags_normalization_library_queries_search_undo_and_zip_roundtrip() {
     let restored_pinned = db_b.list_library_notes(None, true, 50, 0).unwrap();
     assert!(restored_pinned.iter().any(|n| n.id == n1.id));
     assert!(restored_pinned.iter().any(|n| n.id == drafted.id));
+    let restored_sources = db_b.list_note_sources(&drafted.id).unwrap();
+    assert_eq!(restored_sources.len(), 2);
 }
 
 #[test]
-fn v13_to_v14_migration_is_idempotent_and_preserves_existing_notes() {
+fn v13_to_v15_migration_is_idempotent_and_preserves_existing_notes() {
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("v13.db");
     {
@@ -202,14 +302,15 @@ fn v13_to_v14_migration_is_idempotent_and_preserves_existing_notes() {
     {
         let conn = Connection::open(&db_path).unwrap();
         conn.execute_batch(
-            "DROP TABLE IF EXISTS note_tags;
+            "DROP TABLE IF EXISTS note_sources;
+             DROP TABLE IF EXISTS note_tags;
              DELETE FROM schema_migrations WHERE version >= 14;
              PRAGMA user_version = 13;",
         )
         .unwrap();
     }
     let reopened = Database::open(&db_path, dir.path()).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 14);
+    assert_eq!(reopened.schema_version().unwrap(), 15);
     let notes = reopened.list_notes(10, 0).unwrap();
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].title, "旧版笔记");

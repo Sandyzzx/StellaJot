@@ -1718,27 +1718,6 @@ export function SettingsDrawer({
 
                 <label className="sj-row">
                   <span className="sj-row-left">
-                    <span className="sj-row-title">整理为笔记后自动完成原便签</span>
-                    <span className="sj-row-sub">默认开启；将多条便签整理成笔记时，顺手把原便签标为已完成</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    className="sj-switch"
-                    aria-label="整理为笔记后自动完成原便签"
-                    checked={
-                      !(
-                        map["notes.complete_sources_on_draft"] === false ||
-                        map["notes.complete_sources_on_draft"] === "false"
-                      )
-                    }
-                    onChange={(event) =>
-                      void updateSetting("notes.complete_sources_on_draft", event.target.checked)
-                    }
-                  />
-                </label>
-
-                <label className="sj-row">
-                  <span className="sj-row-left">
                     <span className="sj-row-title">关闭纸屑礼花与界面过渡动画</span>
                   </span>
                   <select

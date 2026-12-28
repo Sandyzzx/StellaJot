@@ -175,10 +175,18 @@ impl Database {
                 match row.target_kind.as_str() {
                     "note" => {
                         if before.is_null() {
-                            // 撤销“新建”：软删除，保留可能已经派生的对象关系。
+                            // 撤销“新建”：软删除，并清理该新建笔记的标签与来源关联（若为整理起草的笔记，原便签立即解除“已整理至”指向）。
                             tx.execute(
                                 "UPDATE notes SET deleted_at=?1, version=version+1, updated_at=?1 WHERE id=?2",
                                 params![ts, row.target_id],
+                            )?;
+                            tx.execute(
+                                "DELETE FROM note_tags WHERE note_id=?1",
+                                params![row.target_id],
+                            )?;
+                            tx.execute(
+                                "DELETE FROM note_sources WHERE note_id=?1",
+                                params![row.target_id],
                             )?;
                             delete_search_doc(tx, "note", &row.target_id)?;
                             sync_attachment_docs_for_note(tx, &row.target_id)?;

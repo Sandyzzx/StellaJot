@@ -623,14 +623,51 @@ function buildMockInitScript(scenario) {
                 },
               ];
               let filtered = libNotes.slice();
-              if (args && args.onlyPinned) {
+              const kind = args && args.kind;
+              if (kind === "note" || (!kind && args && args.onlyPinned)) {
                 filtered = filtered.filter((n) => n.pinnedToLibrary);
+              } else if (kind === "sticky") {
+                filtered = filtered.filter((n) => !n.pinnedToLibrary);
               }
               if (args && args.tag) {
                 filtered = filtered.filter((n) => Array.isArray(n.tags) && n.tags.includes(args.tag));
               }
-              return filtered;
+              const offset = (args && args.offset) || 0;
+              const limit = (args && args.limit) || 100;
+              return filtered.slice(offset, offset + limit);
             }
+            case "list_note_sources":
+              return [
+                {
+                  id: "src-demo-1",
+                  title: "",
+                  snippet: "私密截图双击后偶发卡顿排查记录",
+                  day: TODAY,
+                  pinnedToLibrary: false,
+                  createdAt: NOW - 7200_000,
+                  updatedAt: NOW - 7200_000,
+                  linkedAt: NOW - 1800_000,
+                },
+                {
+                  id: "src-demo-2",
+                  title: "",
+                  snippet: "OCR 首次加载内存占用优化思路",
+                  day: TODAY,
+                  pinnedToLibrary: false,
+                  createdAt: NOW - 5400_000,
+                  updatedAt: NOW - 5400_000,
+                  linkedAt: NOW - 1800_000,
+                },
+              ];
+            case "list_derived_notes":
+              return [
+                {
+                  noteId: "lib-arch",
+                  noteTitle: "星便签 v0.4 融合架构笔记",
+                  sourceNoteId: "lib-stream-1",
+                  createdAt: NOW - 1800_000,
+                },
+              ];
             case "list_tags":
               return [
                 { tag: "架构设计", count: 4 },
@@ -1346,7 +1383,7 @@ async function main() {
     await captureScenario(cdp, url, "07c-settings-mcp-menu-320.png", 320, 780, {}, openMcpLastMoreMenu);
     await captureScenario(cdp, url, "07c-settings-mcp-menu-440.png", 440, 780, {}, openMcpLastMoreMenu);
 
-    // 08 v0.4.1 笔记 → 专题 → ◇ 智能脉络（左右并列切换，无需翻页直达，展开含整理为笔记/转为 #标签）
+    // 08 v0.4.3 笔记 → ✦ 脉络（三平级直达，展开含整理为笔记/转为 #标签）
     const openTopicsExpanded = `(async () => {
       for (let i = 0; i < 40; i++) {
         const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(t => t.textContent && t.textContent.trim() === "笔记");
@@ -1354,13 +1391,8 @@ async function main() {
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 40; i++) {
-        const sub = Array.from(document.querySelectorAll('.notes-subtab')).find(t => t.textContent && t.textContent.trim() === "专题");
+        const sub = Array.from(document.querySelectorAll('.notes-subtab')).find(t => t.textContent && t.textContent.includes("脉络"));
         if (sub) { sub.click(); break; }
-        await new Promise(r => setTimeout(r, 100));
-      }
-      for (let i = 0; i < 40; i++) {
-        const autoPill = Array.from(document.querySelectorAll('.topics-mode-pill')).find(t => t.textContent && t.textContent.includes("智能脉络"));
-        if (autoPill) { autoPill.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 40; i++) {
@@ -1384,13 +1416,8 @@ async function main() {
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 40; i++) {
-        const sub = Array.from(document.querySelectorAll('.notes-subtab')).find(t => t.textContent && t.textContent.trim() === "专题");
+        const sub = Array.from(document.querySelectorAll('.notes-subtab')).find(t => t.textContent && t.textContent.includes("脉络"));
         if (sub) { sub.click(); break; }
-        await new Promise(r => setTimeout(r, 100));
-      }
-      for (let i = 0; i < 40; i++) {
-        const autoPill = Array.from(document.querySelectorAll('.topics-mode-pill')).find(t => t.textContent && t.textContent.includes("智能脉络"));
-        if (autoPill) { autoPill.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 40; i++) {
@@ -2131,6 +2158,35 @@ async function main() {
         note: studioLongNote,
       },
     );
+    const openStudioSources = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const toggle = document.querySelector('.note-sources-toggle');
+        const sc = document.querySelector('.note-studio-scroll');
+        if (toggle && sc) {
+          toggle.click();
+          await new Promise(r => setTimeout(r, 150));
+          sc.scrollTop = sc.scrollHeight;
+          sc.dispatchEvent(new Event('scroll'));
+          await new Promise(r => setTimeout(r, 200));
+          return "studio-sources-open:" + document.querySelectorAll('.note-source-item').length;
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "studio-sources-missing";
+    })()`;
+    await captureScenario(
+      cdp,
+      url,
+      "27e-note-studio-sources-720.png",
+      720,
+      700,
+      {
+        hash: "note/n-studio-long?read=1",
+        waitSelector: ".note-card.is-studio",
+        note: studioLongNote,
+      },
+      openStudioSources,
+    );
 
     // 28 v0.4.0 主面板「笔记 / 专题流」视图（320px 窄栏 + 960px 鸿蒙平板/PC 双栏）
     const openNotesTab = `(async () => {
@@ -2156,18 +2212,23 @@ async function main() {
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 40; i++) {
-        const sub = Array.from(document.querySelectorAll('.notes-subtab')).find(t => t.textContent && t.textContent.trim() === "专题");
+        const sub = Array.from(document.querySelectorAll('.notes-subtab')).find(t => t.textContent && t.textContent.includes("标签"));
         if (sub) { sub.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 40; i++) {
-        if (document.querySelector('.topics-mode-pill')) {
+        const chip = Array.from(document.querySelectorAll('.notes-tag-chip')).find(c => c.textContent && c.textContent.includes("#架构设计"));
+        if (chip) { chip.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelector('.sticky-provenance-link')) {
           await new Promise(r => setTimeout(r, 220));
-          return "manual-topics-ready";
+          return "tags-cross-ready";
         }
         await new Promise(r => setTimeout(r, 100));
       }
-      return "manual-topics-missing";
+      return "tags-cross-missing";
     })()`;
     await captureScenario(cdp, url, "28c-notes-manual-topics-320.png", 320, 780, { memoryOn: true }, openManualTopics);
     const openNotesWide = `(async () => {

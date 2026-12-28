@@ -138,6 +138,30 @@ pub struct TagSummary {
     pub latest_updated_at: i64,
 }
 
+/// 笔记底部的来源便签条目（单向快照来源追溯，不含已删除记录）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteSourceRef {
+    pub id: String,
+    pub title: String,
+    pub snippet: String,
+    pub day: Option<String>,
+    pub pinned_to_library: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub linked_at: i64,
+}
+
+/// 便签与派生正式笔记之间的轻量来源关联（供便签底部展示 `↗ 已整理至《...》`）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteSourceLink {
+    pub note_id: String,
+    pub note_title: String,
+    pub source_note_id: String,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Note {

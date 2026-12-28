@@ -2149,12 +2149,23 @@ pub fn list_library_notes(
     state: SharedState<'_>,
     tag: Option<String>,
     only_pinned: Option<bool>,
+    kind: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> Result<Vec<Note>> {
-    state.db.list_library_notes(
+    let resolved_kind = match kind.as_deref() {
+        Some(k) if !k.trim().is_empty() => Some(k.trim()),
+        _ => {
+            if only_pinned.unwrap_or(false) {
+                Some("note")
+            } else {
+                Some("all")
+            }
+        }
+    };
+    state.db.list_library_notes_by_kind(
         tag.as_deref(),
-        only_pinned.unwrap_or(false),
+        resolved_kind,
         limit.unwrap_or(100),
         offset.unwrap_or(0),
     )
@@ -2163,6 +2174,22 @@ pub fn list_library_notes(
 #[tauri::command]
 pub fn list_tags(state: SharedState<'_>) -> Result<Vec<crate::storage::models::TagSummary>> {
     state.db.list_tags()
+}
+
+#[tauri::command]
+pub fn list_note_sources(
+    state: SharedState<'_>,
+    note_id: String,
+) -> Result<Vec<crate::storage::models::NoteSourceRef>> {
+    state.db.list_note_sources(&note_id)
+}
+
+#[tauri::command]
+pub fn list_derived_notes(
+    state: SharedState<'_>,
+    source_note_id: Option<String>,
+) -> Result<Vec<crate::storage::models::NoteSourceLink>> {
+    state.db.list_derived_notes(source_note_id.as_deref())
 }
 
 #[tauri::command]

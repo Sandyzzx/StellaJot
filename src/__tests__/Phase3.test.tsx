@@ -485,8 +485,7 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
     expect(mocks.listMemoryClusters).not.toHaveBeenCalled();
 
     await user.click(notesTab);
-    await user.click(await screen.findByRole("tab", { name: "专题" }));
-    await user.click(await screen.findByRole("tab", { name: "◇ 智能脉络" }));
+    await user.click(await screen.findByRole("tab", { name: "✦ 脉络" }));
     await waitFor(() => expect(mocks.listMemoryClusters).toHaveBeenCalled());
     const title = await screen.findByText("年度人才工作总结");
     const card = title.closest(".topic-card") as HTMLElement;
@@ -532,8 +531,7 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
     render(<MainDock />);
     await screen.findByText("今日便签");
     await user.click(await screen.findByRole("tab", { name: "笔记" }));
-    await user.click(await screen.findByRole("tab", { name: "专题" }));
-    await user.click(await screen.findByRole("tab", { name: "◇ 智能脉络" }));
+    await user.click(await screen.findByRole("tab", { name: "✦ 脉络" }));
     const title = await screen.findByText("年度人才工作总结");
     const card = title.closest(".topic-card") as HTMLElement;
 
@@ -549,9 +547,8 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
       ),
     );
 
-    // 切回专题 → 智能脉络测试改名与忽略
-    await user.click(await screen.findByRole("tab", { name: "专题" }));
-    await user.click(await screen.findByRole("tab", { name: "◇ 智能脉络" }));
+    // 切回 ✦ 脉络测试改名与忽略
+    await user.click(await screen.findByRole("tab", { name: "✦ 脉络" }));
     const card2 = (await screen.findByText("年度人才工作总结")).closest(".topic-card") as HTMLElement;
     await user.click(within(card2).getByRole("button", { name: "更多操作 年度人才工作总结" }));
     await user.click(within(card2).getByRole("menuitem", { name: "重命名主题 年度人才工作总结" }));
@@ -593,8 +590,7 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
     render(<MainDock />);
     await screen.findByText("今日便签");
     await user.click(await screen.findByRole("tab", { name: "笔记" }));
-    await user.click(await screen.findByRole("tab", { name: "专题" }));
-    await user.click(await screen.findByRole("tab", { name: "◇ 智能脉络" }));
+    await user.click(await screen.findByRole("tab", { name: "✦ 脉络" }));
     const title = await screen.findByText("年度人才工作总结");
     const card = title.closest(".topic-card") as HTMLElement;
     const moreBtn = within(card).getByRole("button", { name: "更多操作 年度人才工作总结" });
@@ -634,8 +630,8 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
     await screen.findByText("今日便签");
     expect(screen.queryByRole("tab", { name: "脉络" })).toBeNull();
     await user.click(screen.getByRole("tab", { name: "笔记" }));
-    await user.click(await screen.findByRole("tab", { name: "专题" }));
-    expect(screen.queryByRole("tab", { name: "◇ 智能脉络" })).toBeNull();
+    expect(await screen.findByRole("tab", { name: "# 标签" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "✦ 脉络" })).toBeNull();
 
     cleanup();
     setupMainDockMocks({
@@ -655,8 +651,54 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
     await screen.findByText("今日便签");
     expect(screen.queryByRole("tab", { name: "脉络" })).toBeNull();
     await user.click(screen.getByRole("tab", { name: "笔记" }));
-    await user.click(await screen.findByRole("tab", { name: "专题" }));
-    expect(screen.queryByRole("tab", { name: "◇ 智能脉络" })).toBeNull();
+    expect(await screen.findByRole("tab", { name: "# 标签" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "✦ 脉络" })).toBeNull();
+  });
+
+  it("搜索命中正式笔记后点击直接切至笔记库并打开独立长文窗口", async () => {
+    const formal = makeNote({
+      id: "formal-hit-1",
+      title: "蓝鹭项目计划",
+      body: "跨端架构设计文档",
+      day: null,
+      pinnedToLibrary: true,
+    });
+    const mocks = setupMainDockMocks({
+      getNote: vi.fn().mockResolvedValue(formal),
+      listLibraryNotes: vi.fn().mockResolvedValue([formal]),
+      listTags: vi.fn().mockResolvedValue([]),
+      openNoteWindow: vi.fn().mockResolvedValue("win-formal-hit-1"),
+      search: vi.fn().mockResolvedValue({
+        query: "蓝鹭",
+        normalizedTerms: ["蓝鹭"],
+        tookMs: 3,
+        hits: [
+          {
+            sourceKind: "note",
+            sourceId: formal.id,
+            noteId: formal.id,
+            title: formal.title,
+            snippet: "跨端架构设计文档",
+            date: null,
+            rank: 1,
+            matchOrigin: "lexical",
+          },
+        ],
+        mode: "lexical",
+        notice: null,
+        total: 1,
+      }),
+    });
+    const user = userEvent.setup();
+    render(<MainDock />);
+    await screen.findByText("今日便签");
+    await user.click(screen.getByRole("button", { name: "中文搜索" }));
+    const input = await screen.findByLabelText("搜索便签、待办与截图文字");
+    await user.type(input, "蓝鹭{Enter}");
+    const hitBtn = await screen.findByRole("button", { name: /蓝鹭项目计划/ });
+    await user.click(hitBtn);
+    await waitFor(() => expect(mocks.openNoteWindow).toHaveBeenCalledWith(formal.id, false, true));
+    expect(await screen.findByRole("tab", { name: "全部笔记" })).toBeInTheDocument();
   });
 });
 

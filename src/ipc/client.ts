@@ -44,6 +44,8 @@ import type {
   NoteHandoffAckPayload,
   NoteHandoffPayload,
   NotePatch,
+  NoteSourceLink,
+  NoteSourceRef,
   QuickBarScreenshotPayload,
   RelatedRecord,
   RelatedRecordsResponse,
@@ -159,9 +161,25 @@ const tauriApi = {
   getNote: (id: string) => call<Note>("get_note", { id }),
   listNotes: (limit = 50, offset = 0, includeLegacy = false) =>
     call<Note[]>("list_notes", { limit, offset, includeLegacy }),
-  listLibraryNotes: (tag?: string | null, onlyPinned = false, limit = 100, offset = 0) =>
-    call<Note[]>("list_library_notes", { tag: tag ?? null, onlyPinned, limit, offset }),
+  listLibraryNotes: (
+    tag?: string | null,
+    onlyPinned = false,
+    limit = 100,
+    offset = 0,
+    kind?: "note" | "sticky" | "all",
+  ) =>
+    call<Note[]>("list_library_notes", {
+      tag: tag ?? null,
+      onlyPinned,
+      kind: kind ?? (onlyPinned ? "note" : "all"),
+      limit,
+      offset,
+    }),
   listTags: () => call<TagSummary[]>("list_tags"),
+  listNoteSources: (noteId: string) =>
+    call<NoteSourceRef[]>("list_note_sources", { noteId }),
+  listDerivedNotes: (sourceNoteId?: string | null) =>
+    call<NoteSourceLink[]>("list_derived_notes", { sourceNoteId: sourceNoteId ?? null }),
   draftNoteFromSelection: (operationId: string, sourceNoteIds: string[], title?: string | null) =>
     call<Note>("draft_note_from_selection", { operationId, sourceNoteIds, title: title ?? null }),
   updateNote: (operationId: string, id: string, baseVersion: number, patch: NotePatch) =>

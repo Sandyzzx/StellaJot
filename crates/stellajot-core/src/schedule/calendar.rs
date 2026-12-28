@@ -264,11 +264,11 @@ impl Database {
             }
         };
 
-        // 1) 普通便签（不受前端 500 条缓存限制）
+        // 1) 普通便签（不受前端 500 条缓存限制；正式笔记 pinned_to_library=1 不占每日日历标记）
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT DISTINCT day FROM notes
-                 WHERE deleted_at IS NULL AND day IS NOT NULL AND day >= ?1 AND day <= ?2",
+                 WHERE deleted_at IS NULL AND pinned_to_library = 0 AND day IS NOT NULL AND day >= ?1 AND day <= ?2",
             )?;
             let rows = stmt.query_map(params![from_day, to_day], |row| row.get::<_, String>(0))?;
             for row in rows {
@@ -278,7 +278,7 @@ impl Database {
                 let today_start = local_ms(&today, None, zone)?;
                 let carried_count: i64 = conn.query_row(
                     "SELECT COUNT(*) FROM notes
-                     WHERE deleted_at IS NULL AND day IS NOT NULL AND day < ?1
+                     WHERE deleted_at IS NULL AND pinned_to_library = 0 AND day IS NOT NULL AND day < ?1
                        AND (completed_at IS NULL OR completed_at >= ?2)",
                     params![today, today_start],
                     |row| row.get(0),

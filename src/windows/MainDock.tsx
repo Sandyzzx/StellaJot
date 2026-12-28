@@ -12,7 +12,7 @@ import {
 import { InlineNoteEditor } from "../components/InlineNoteEditor";
 import { LongNoteBody } from "../components/LongNoteBody";
 import { MonthCalendarPopover } from "../components/MonthCalendarPopover";
-import { NotesLibraryView } from "../components/NotesLibraryView";
+import { NotesLibraryView, type NotesLibrarySubTab } from "../components/NotesLibraryView";
 import { TagBar } from "../components/TagBar";
 import { PrivateVaultPanel } from "../components/PrivateVaultModal";
 import { SearchPanel } from "../components/SearchPanel";
@@ -34,6 +34,7 @@ import {
   type MemoryStatus,
   type MemoryTimelineEntry,
   type Note,
+  type NoteSourceLink,
   type RecurringSeriesPreview,
   type ReminderView,
   type SearchHit,
@@ -454,7 +455,9 @@ export function MainDock({
   type DockView = "schedule" | "notes" | "topics" | "private" | "drafts" | "trash";
   const [dockView, setDockView] = useState<DockView>("schedule");
   const [selectedLibraryTag, setSelectedLibraryTag] = useState<string | null>(null);
-  const [notesSubTab, setNotesSubTab] = useState<"pinned" | "stream">("pinned");
+  const [notesSubTab, setNotesSubTab] = useState<NotesLibrarySubTab>("notes");
+  const [focusedLibraryNoteId, setFocusedLibraryNoteId] = useState<string | null>(null);
+  const [derivedLinks, setDerivedLinks] = useState<NoteSourceLink[]>([]);
   const [notesRefreshKey, setNotesRefreshKey] = useState(0);
   const [tagEditingNoteId, setTagEditingNoteId] = useState<string | null>(null);
   const [cardTagSuggestions, setCardTagSuggestions] = useState<TagSummary[]>([]);
@@ -629,12 +632,6 @@ export function MainDock({
     const entry = settingsEntries.find((item) => item.key === "notes.expanded_keep_tint");
     if (!entry) return false;
     return entry.valueJson === "true" || entry.valueJson === "\"true\"";
-  }, [settingsEntries]);
-  const completeSourcesOnDraft = useMemo(() => {
-    const entry = settingsEntries.find((item) => item.key === "notes.complete_sources_on_draft");
-    if (!entry) return true;
-    const raw = entry.valueJson.trim();
-    return !(raw === "false" || raw === "\"false\"" || raw === "0");
   }, [settingsEntries]);
   const memoryFlags = useMemo(() => resolveMemoryFlags(settingsEntries), [settingsEntries]);
   const updaterAutoCheckEnabled = useMemo(
@@ -1363,11 +1360,14 @@ export function MainDock({
       void refreshDrafts();
       void refreshMemoryStatus();
       try {
-        const [noteList, itemList, view, exactDay] = await Promise.all([
+        const [noteList, itemList, view, exactDay, derived] = await Promise.all([
           api.listNotes(500, 0, true),
           loadScheduleItems(),
           api.todayView(),
           api.listDayNotes(dayAtFetch).catch(() => null),
+          typeof api.listDerivedNotes === "function"
+            ? api.listDerivedNotes(null).catch(() => [])
+            : Promise.resolve([]),
         ]);
         const mergedNotes = exactDay
           ? [...exactDay, ...noteList.filter((note) => note.day !== dayAtFetch)]
@@ -1389,6 +1389,7 @@ export function MainDock({
         setItems(itemList);
         setTodayView(view);
         setToday(todayNow);
+        setDerivedLinks(Array.isArray(derived) ? derived : []);
         setMarkedDaysTick((t) => t + 1);
         setError(null);
         return { ...summary, selectedDay: dayAtFetch };
@@ -2229,9 +2230,33 @@ export function MainDock({
     }
   };
 
+  const derivedBySourceId = useMemo(() => {
+    const map = new Map<string, NoteSourceLink[]>();
+    for (const link of derivedLinks) {
+      const list = map.get(link.sourceNoteId);
+      if (list) {
+        if (!list.some((item) => item.noteId === link.noteId)) {
+          list.push(link);
+        }
+      } else {
+        map.set(link.sourceNoteId, [link]);
+      }
+    }
+    return map;
+  }, [derivedLinks]);
+
   const openNoteById = useCallback(async (noteId: string) => {
     try {
       const note = await api.getNote(noteId);
+      if (note.pinnedToLibrary) {
+        setViewMode("main");
+        setDockView("notes");
+        setNotesSubTab("notes");
+        setSelectedLibraryTag(null);
+        setFocusedLibraryNoteId(note.id);
+        await openStandalone(note.id, true);
+        return;
+      }
       if (note.day && note.day !== selectedDay) setSelectedDay(note.day);
       setViewMode("main");
       setHomeView("schedule");
@@ -2791,6 +2816,7 @@ export function MainDock({
                       onClick={(event) => {
                         event.stopPropagation();
                         setSelectedLibraryTag(tag);
+                        setNotesSubTab("tags");
                         setViewMode("main");
                         void navigateDockView("notes");
                       }}
@@ -2803,6 +2829,21 @@ export function MainDock({
                 </>
               )}
             </div>
+          </div>
+        ) : null}
+        {!editing && !note.pinnedToLibrary && (derivedBySourceId.get(note.id)?.length ?? 0) > 0 ? (
+          <div className="sticky-provenance-row is-day-card" onClick={(event) => event.stopPropagation()}>
+            {(derivedBySourceId.get(note.id) ?? []).slice(0, 2).map((link) => (
+              <button
+                key={link.noteId}
+                type="button"
+                className="sticky-provenance-link"
+                title={`打开整理笔记《${link.noteTitle}》`}
+                onClick={() => void openStandalone(link.noteId, true)}
+              >
+                ↗ 已整理至《{link.noteTitle}》
+              </button>
+            ))}
           </div>
         ) : null}
         {!editing && tagEditingNoteId === note.id && !ghost ? (
@@ -3308,62 +3349,28 @@ export function MainDock({
     return ids;
   };
 
-  const markNotesCompleted = useCallback(
-    async (ids: string[]) => {
-      let doneCount = 0;
-      for (const id of ids) {
-        try {
-          const current = await api.getNote(id);
-          if (current.completedAt != null || current.pinnedToLibrary) continue;
-          await api.updateNote(newOperationId(), current.id, current.version, { done: true });
-          doneCount += 1;
-        } catch {
-          // 跳过已删除或冲突单条
-        }
-      }
-      await refresh(true);
-      setNotesRefreshKey((k) => k + 1);
-      if (doneCount > 0) {
-        show(`已将原 ${doneCount} 条便签标为已完成`, { tone: "success", durationMs: 2600 });
-      }
-    },
-    [refresh, show],
-  );
-
   const showDraftCompletedToast = useCallback(
-    (info: { opId: string; sourceIds: string[]; autoCompleted: boolean; label?: string }) => {
+    (info: {
+      opId: string;
+      draftedNoteId?: string;
+      draftedTitle?: string;
+      sourceIds: string[];
+      label?: string;
+    }) => {
       const count = info.sourceIds.length;
-      if (info.autoCompleted) {
-        show(
-          info.label
-            ? `已基于「${info.label}」整理为笔记，并将原 ${count} 条便签标为已完成`
-            : `已整理为笔记，并将原 ${count} 条便签标为已完成`,
-          {
-            tone: "success",
-            durationMs: 5000,
-            action: undoAction(info.opId),
-          },
-        );
-      } else {
-        show(
-          info.label
-            ? `已基于「${info.label}」整理为笔记`
-            : `已基于 ${count} 条便签整理为笔记`,
-          {
-            tone: "success",
-            durationMs: 5000,
-            action: {
-              label: `将原 ${count} 条标为已完成`,
-              onClick: () => {
-                dismiss();
-                void markNotesCompleted(info.sourceIds);
-              },
-            },
-          },
-        );
-      }
+      const titleLabel = info.draftedTitle || info.label;
+      show(
+        titleLabel
+          ? `已基于 ${count} 条便签整理为笔记《${titleLabel}》`
+          : `已基于 ${count} 条便签整理为笔记`,
+        {
+          tone: "success",
+          durationMs: 5000,
+          action: undoAction(info.opId),
+        },
+      );
     },
-    [dismiss, markNotesCompleted, show, undoAction],
+    [show, undoAction],
   );
 
   const draftClusterToNote = async (cluster: MemoryCluster) => {
@@ -3380,14 +3387,16 @@ export function MainDock({
         noteIds,
         `${cluster.title} · 整理笔记`,
       );
-      setNotesSubTab("pinned");
+      setNotesSubTab("notes");
+      setFocusedLibraryNoteId(drafted.id);
       setNotesRefreshKey((k) => k + 1);
       await refresh(true);
       void openStandalone(drafted.id, true);
       showDraftCompletedToast({
         opId,
+        draftedNoteId: drafted.id,
+        draftedTitle: drafted.title,
         sourceIds: noteIds,
-        autoCompleted: completeSourcesOnDraft,
         label: cluster.title,
       });
     } catch (err) {
@@ -3406,7 +3415,7 @@ export function MainDock({
       .replace(/[·•\s/\\]+/g, "-")
       .replace(/^-+|-+$/g, "")
       .slice(0, 20);
-    const tagName = rawTag || "智能专题";
+    const tagName = rawTag || "主题标签";
     try {
       let updatedCount = 0;
       for (const id of noteIds) {
@@ -3424,12 +3433,12 @@ export function MainDock({
         }
       }
       setSelectedLibraryTag(tagName);
-      setNotesSubTab("stream");
+      setNotesSubTab("tags");
       setNotesRefreshKey((k) => k + 1);
       await refresh(true);
       show(
         updatedCount > 0
-          ? `已将 ${updatedCount} 条便签归入 #${tagName} 手动专题`
+          ? `已为 ${updatedCount} 条便签添加 #${tagName} 标签`
           : `相关便签均已包含 #${tagName}`,
         { tone: "success", durationMs: 3500 },
       );
@@ -3442,7 +3451,7 @@ export function MainDock({
     <section className="topics-view" aria-label="主题脉络">
       <header className="notes-head topics-head">
         <h3>
-          ◇ 智能脉络
+          ✦ 脉络
           <span className="notes-section-badge is-auto">自动</span>
           <span className="count">{clusters.length} 个主题</span>
         </h3>
@@ -4658,13 +4667,14 @@ export function MainDock({
                 colorConfig={colorConfig}
                 initialTag={selectedLibraryTag}
                 initialSubTab={notesSubTab}
+                focusedNoteId={focusedLibraryNoteId}
                 refreshKey={notesRefreshKey}
                 expandedKeepTint={expandedKeepTint}
-                completeSourcesOnDraft={completeSourcesOnDraft}
+                derivedLinks={derivedLinks}
                 topicsNode={topicsAvailable ? renderTopicsView() : undefined}
                 onSubTabChange={(next) => {
                   setNotesSubTab(next);
-                  if (next === "stream" && topicsAvailable) {
+                  if (next === "topics" && topicsAvailable) {
                     void loadClusters();
                   }
                 }}

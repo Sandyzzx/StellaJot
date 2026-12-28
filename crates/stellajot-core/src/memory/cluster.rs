@@ -1012,13 +1012,15 @@ pub fn list_memory_clusters(
         });
     }
     let (records, dismissed, overrides) = db.with_conn(|conn| {
-        let records = load_live_vector_records(
+        let mut records = load_live_vector_records(
             conn,
             &model_id,
             dim,
             "activity_at DESC, d.id DESC",
             Some(CLUSTER_CANDIDATE_LIMIT),
         )?;
+        // 智能脉络只聚合零散便签素材，不将已整理完成的正式笔记重复吸收为待整理素材。
+        records.retain(|record| !record.pinned_to_library);
         let dismissed = load_dismissed_pairs(conn)?;
         let mut overrides: HashMap<String, (Option<String>, bool)> = HashMap::new();
         let mut stmt =
@@ -1171,6 +1173,7 @@ mod tests {
             source_version: 1,
             status: None,
             item_kind: None,
+            pinned_to_library: false,
             vector,
         }
     }

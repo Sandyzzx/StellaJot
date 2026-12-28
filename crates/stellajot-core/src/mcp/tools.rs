@@ -131,12 +131,13 @@ pub fn read_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "get_notes".to_string(),
-            description: "只读读取指定日期或日期范围内的公开便签列表（支持 YYYY-MM-DD 与 today/yesterday/tomorrow/+Nd/-Nd）。".to_string(),
+            description: "只读读取公开便签或正式笔记列表（支持 YYYY-MM-DD 与 today/yesterday/tomorrow/+Nd/-Nd；按日期筛选时默认仅返回每日便签，可通过 kind 显式切换 sticky/note/all）。".to_string(),
             input_schema: schema_object(
                 json!({
                     "day": { "type": "string", "description": "精确日期或相对日期" },
                     "dateFrom": { "type": "string", "description": "起始日期或相对日期" },
                     "dateTo": { "type": "string", "description": "结束日期或相对日期" },
+                    "kind": { "type": "string", "enum": ["sticky", "note", "all"], "description": "记录身份筛选：sticky=仅便签，note=仅正式笔记，all=全部（传日期参数时默认 sticky，未传日期时默认 all）" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 }
                 }),
                 &[],
@@ -987,11 +988,34 @@ fn read_get_notes(db: &Database, args: &Value, today: &str) -> Result<Value> {
     let day = opt_day_resolved(args, "day", today)?;
     let date_from = opt_day_resolved(args, "dateFrom", today)?;
     let date_to = opt_day_resolved(args, "dateTo", today)?;
+    let has_day_filter = day.is_some() || date_from.is_some() || date_to.is_some();
+    let kind = match args.get("kind").and_then(Value::as_str).map(str::trim) {
+        Some("sticky") => "sticky",
+        Some("note") => "note",
+        Some("all") => "all",
+        Some(other) if !other.is_empty() => {
+            return Err(ApiError::validation(format!(
+                "kind 参数仅支持 sticky / note / all，收到：{other}"
+            )));
+        }
+        _ => {
+            if has_day_filter {
+                "sticky"
+            } else {
+                "all"
+            }
+        }
+    };
     let limit = opt_limit(args, 20, 50)?;
     let notes = db.with_conn(|conn| {
         let mut sql = format!(
             "SELECT {NOTE_COLS} FROM notes WHERE deleted_at IS NULL AND local_only = 0 AND searchable = 1"
         );
+        match kind {
+            "sticky" => sql.push_str(" AND pinned_to_library = 0"),
+            "note" => sql.push_str(" AND pinned_to_library = 1"),
+            _ => {}
+        }
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
         if let Some(day) = &day {
             sql.push_str(" AND day = ?");
@@ -1019,6 +1043,7 @@ fn read_get_notes(db: &Database, args: &Value, today: &str) -> Result<Value> {
         "day": day,
         "dateFrom": date_from,
         "dateTo": date_to,
+        "kind": kind,
         "count": items.len(),
         "notes": items,
     });
@@ -1616,7 +1641,7 @@ fn read_get_today_briefing(
     let day_notes: Vec<Note> = db.with_conn(|conn| {
         let sql = format!(
             "SELECT {NOTE_COLS} FROM notes
-             WHERE deleted_at IS NULL AND local_only = 0 AND searchable = 1 AND day = ?1
+             WHERE deleted_at IS NULL AND local_only = 0 AND searchable = 1 AND pinned_to_library = 0 AND day = ?1
              ORDER BY created_at DESC, id LIMIT ?2"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -1653,6 +1678,7 @@ fn read_get_today_briefing(
             let sql = format!(
                 "SELECT {NOTE_COLS} FROM notes
                  WHERE deleted_at IS NULL AND local_only = 0 AND searchable = 1
+                   AND pinned_to_library = 0
                    AND completed_at IS NULL AND day IS NOT NULL AND day < ?1
                  ORDER BY day DESC, created_at DESC, id LIMIT ?2"
             );

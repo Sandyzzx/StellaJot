@@ -22,6 +22,52 @@ fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// 单次「整理为笔记」允许合并的来源便签上限（超限时显式报错，绝不静默截断）。
+pub const MAX_DRAFT_SOURCE_NOTES: usize = 50;
+
+fn copy_attachment_blob_if_exists(data_dir: &Path, rel_path: &str) -> Result<String> {
+    let root = data_dir.join("attachments");
+    let src_abs = root.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+    if !src_abs.is_file() {
+        return Ok(rel_path.to_string());
+    }
+    let ext = rel_path
+        .rsplit_once('.')
+        .map(|(_, e)| e)
+        .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or("bin");
+    let now = chrono::Utc::now();
+    let rel_dir = format!("{}/{:02}", now.format("%Y"), now.format("%m"));
+    let target_dir = root.join(rel_dir.replace('/', std::path::MAIN_SEPARATOR_STR));
+    std::fs::create_dir_all(&target_dir)?;
+    let tmp_dir = root.join(".tmp");
+    std::fs::create_dir_all(&tmp_dir)?;
+    let file_name = format!("{}.{}", uuid::Uuid::new_v4(), ext);
+    let new_rel = format!("{rel_dir}/{file_name}");
+    let target = target_dir.join(&file_name);
+    let tmp = tmp_dir.join(format!("{}.part", uuid::Uuid::new_v4()));
+    std::fs::copy(&src_abs, &tmp)?;
+    if let Err(err) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(ApiError::storage(err));
+    }
+    Ok(new_rel)
+}
+
+fn first_preview_line(title: &str, body: &str, fallback: &str) -> String {
+    let t = title.trim();
+    if !t.is_empty() {
+        return t.chars().take(60).collect();
+    }
+    for line in body.lines() {
+        let trimmed = line.trim().trim_start_matches('#').trim();
+        if !trimmed.is_empty() {
+            return trimmed.chars().take(80).collect();
+        }
+    }
+    fallback.to_string()
+}
+
 fn validate_day(day: &Option<String>) -> Result<()> {
     if let Some(value) = day {
         parse_date(value)?;
@@ -548,11 +594,24 @@ impl Database {
         })
     }
 
-    /// v0.4.0：按「常驻笔记库」与「结构化标签专题」查询便签/笔记流（单一真源）。
+    /// v0.4.0：按「常驻笔记库」与「结构化标签专题」查询便签/笔记流（兼容旧调用方）。
     pub fn list_library_notes(
         &self,
         tag: Option<&str>,
         only_pinned: bool,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Note>> {
+        let kind = if only_pinned { Some("note") } else { Some("all") };
+        self.list_library_notes_by_kind(tag, kind, limit, offset)
+    }
+
+    /// v0.4.3：按记录身份（`note` / `sticky` / `all`）与可选 `#标签` 精准分页查询。
+    /// 取消正文长度/标题过滤阈值，确保无标签短便签同样可完整出现在「全部」素材流中。
+    pub fn list_library_notes_by_kind(
+        &self,
+        tag: Option<&str>,
+        kind: Option<&str>,
         limit: i64,
         offset: i64,
     ) -> Result<Vec<Note>> {
@@ -561,61 +620,50 @@ impl Database {
         let tag_clean = tag
             .map(|t| t.trim().trim_start_matches('#').trim().to_string())
             .filter(|t| !t.is_empty());
+        let resolved_kind = match kind.map(str::trim) {
+            Some("note") => "note",
+            Some("sticky") => "sticky",
+            _ => "all",
+        };
+        let kind_clause = match resolved_kind {
+            "note" => " AND notes.pinned_to_library = 1",
+            "sticky" => " AND notes.pinned_to_library = 0",
+            _ => "",
+        };
+        let order_clause = match resolved_kind {
+            "note" => "ORDER BY notes.updated_at DESC, notes.id",
+            "sticky" => "ORDER BY COALESCE(notes.day, '') DESC, notes.updated_at DESC, notes.id",
+            _ => "ORDER BY notes.pinned_to_library DESC, notes.updated_at DESC, notes.id",
+        };
         self.with_conn(|conn| {
             let mut out = Vec::new();
-            match (tag_clean.as_deref(), only_pinned) {
-                (Some(t), true) => {
-                    let sql = format!(
-                        "SELECT {NOTE_COLS} FROM notes
-                         JOIN note_tags nt ON nt.note_id = notes.id
-                         WHERE notes.deleted_at IS NULL AND notes.pinned_to_library = 1 AND lower(nt.tag) = lower(?1)
-                         ORDER BY notes.updated_at DESC, notes.id LIMIT ?2 OFFSET ?3"
-                    );
-                    let mut stmt = conn.prepare(&sql)?;
-                    for row in stmt.query_map(params![t, limit, offset], note_from_row)? {
-                        out.push(row?);
-                    }
+            if let Some(t) = tag_clean.as_deref() {
+                let sql = format!(
+                    "SELECT {NOTE_COLS} FROM notes
+                     JOIN note_tags nt ON nt.note_id = notes.id
+                     WHERE notes.deleted_at IS NULL{kind_clause} AND lower(nt.tag) = lower(?1)
+                     {order_clause} LIMIT ?2 OFFSET ?3"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                for row in stmt.query_map(params![t, limit, offset], note_from_row)? {
+                    out.push(row?);
                 }
-                (Some(t), false) => {
-                    let sql = format!(
-                        "SELECT {NOTE_COLS} FROM notes
-                         JOIN note_tags nt ON nt.note_id = notes.id
-                         WHERE notes.deleted_at IS NULL AND lower(nt.tag) = lower(?1)
-                         ORDER BY notes.pinned_to_library DESC, notes.updated_at DESC, notes.id LIMIT ?2 OFFSET ?3"
-                    );
-                    let mut stmt = conn.prepare(&sql)?;
-                    for row in stmt.query_map(params![t, limit, offset], note_from_row)? {
-                        out.push(row?);
-                    }
-                }
-                (None, true) => {
-                    let sql = format!(
-                        "SELECT {NOTE_COLS} FROM notes
-                         WHERE deleted_at IS NULL AND pinned_to_library = 1
-                         ORDER BY updated_at DESC, id LIMIT ?1 OFFSET ?2"
-                    );
-                    let mut stmt = conn.prepare(&sql)?;
-                    for row in stmt.query_map(params![limit, offset], note_from_row)? {
-                        out.push(row?);
-                    }
-                }
-                (None, false) => {
-                    let sql = format!(
-                        "SELECT {NOTE_COLS} FROM notes
-                         WHERE deleted_at IS NULL AND (pinned_to_library = 1 OR tags_json <> '[]' OR title <> '' OR length(body) >= 120)
-                         ORDER BY pinned_to_library DESC, updated_at DESC, id LIMIT ?1 OFFSET ?2"
-                    );
-                    let mut stmt = conn.prepare(&sql)?;
-                    for row in stmt.query_map(params![limit, offset], note_from_row)? {
-                        out.push(row?);
-                    }
+            } else {
+                let sql = format!(
+                    "SELECT {NOTE_COLS} FROM notes
+                     WHERE notes.deleted_at IS NULL{kind_clause}
+                     {order_clause} LIMIT ?1 OFFSET ?2"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                for row in stmt.query_map(params![limit, offset], note_from_row)? {
+                    out.push(row?);
                 }
             }
             Ok(out)
         })
     }
 
-    /// v0.4.0：列出全部活跃标签及其关联便签数量与最近更新时间（供标签补全与专题导航）。
+    /// v0.4.0：列出全部活跃标签及其关联便签/笔记数量与最近更新时间（供标签补全与标签视图）。
     pub fn list_tags(&self) -> Result<Vec<crate::storage::models::TagSummary>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
@@ -638,35 +686,145 @@ impl Database {
         })
     }
 
-    /// v0.4.0：按需基于多条选中便签起草一篇结构化常驻笔记初稿（原便签保持不变，单一真源不删除）。
+    /// v0.4.3：查询某篇正式笔记的来源便签列表（仅返回未删除记录，单向快照追溯）。
+    pub fn list_note_sources(&self, note_id: &str) -> Result<Vec<NoteSourceRef>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT n.id, n.title, n.body, n.day, n.pinned_to_library, n.created_at, n.updated_at, ns.created_at
+                 FROM note_sources ns
+                 JOIN notes n ON n.id = ns.source_note_id
+                 WHERE ns.note_id = ?1 AND n.deleted_at IS NULL
+                 ORDER BY COALESCE(n.day, '') ASC, n.created_at ASC, n.id ASC",
+            )?;
+            let rows = stmt.query_map(params![note_id], |row| {
+                let title: String = row.get(1)?;
+                let body: String = row.get(2)?;
+                let snippet = first_preview_line(&title, &body, "（图片或空白便签）");
+                Ok(NoteSourceRef {
+                    id: row.get(0)?,
+                    title,
+                    snippet,
+                    day: row.get(3)?,
+                    pinned_to_library: row.get::<_, i64>(4)? != 0,
+                    created_at: row.get(5)?,
+                    updated_at: row.get(6)?,
+                    linked_at: row.get(7)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// v0.4.3：查询便签派生出的正式笔记关联（`source_note_id = Some(id)` 查单条，`None` 查全部活跃关联）。
+    pub fn list_derived_notes(&self, source_note_id: Option<&str>) -> Result<Vec<NoteSourceLink>> {
+        self.with_conn(|conn| {
+            let mut out = Vec::new();
+            if let Some(src_id) = source_note_id {
+                let mut stmt = conn.prepare(
+                    "SELECT n.id, n.title, n.body, ns.source_note_id, ns.created_at
+                     FROM note_sources ns
+                     JOIN notes n ON n.id = ns.note_id
+                     WHERE ns.source_note_id = ?1 AND n.deleted_at IS NULL AND n.pinned_to_library = 1
+                     ORDER BY ns.created_at DESC, n.updated_at DESC",
+                )?;
+                for row in stmt.query_map(params![src_id], |row| {
+                    let title: String = row.get(1)?;
+                    let body: String = row.get(2)?;
+                    Ok(NoteSourceLink {
+                        note_id: row.get(0)?,
+                        note_title: first_preview_line(&title, &body, "无标题笔记"),
+                        source_note_id: row.get(3)?,
+                        created_at: row.get(4)?,
+                    })
+                })? {
+                    out.push(row?);
+                }
+            } else {
+                let mut stmt = conn.prepare(
+                    "SELECT n.id, n.title, n.body, ns.source_note_id, ns.created_at
+                     FROM note_sources ns
+                     JOIN notes n ON n.id = ns.note_id
+                     JOIN notes s ON s.id = ns.source_note_id
+                     WHERE n.deleted_at IS NULL AND n.pinned_to_library = 1 AND s.deleted_at IS NULL
+                     ORDER BY ns.created_at DESC, n.updated_at DESC
+                     LIMIT 1000",
+                )?;
+                for row in stmt.query_map([], |row| {
+                    let title: String = row.get(1)?;
+                    let body: String = row.get(2)?;
+                    Ok(NoteSourceLink {
+                        note_id: row.get(0)?,
+                        note_title: first_preview_line(&title, &body, "无标题笔记"),
+                        source_note_id: row.get(3)?,
+                        created_at: row.get(4)?,
+                    })
+                })? {
+                    out.push(row?);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// v0.4.3：基于多条选中便签整理并起草一篇独立正式笔记：
+    /// - 超过 50 条显式返回校验错误，绝不静默截断；
+    /// - 严格继承来源的 `local_only` 与 `searchable` 限制；
+    /// - 来源便签中的图片/音频附件独立复制到新笔记（原便签与新笔记完全解耦，纯图片便签不再丢内容）；
+    /// - 写入 `note_sources` 双向来源关联，不再自动修改原便签的完成状态。
     pub fn draft_note_from_selection(
         &self,
         operation_id: &str,
         source_note_ids: &[String],
         title: Option<&str>,
     ) -> Result<Note> {
-        if source_note_ids.is_empty() {
+        let mut unique_ids = Vec::new();
+        let mut seen_ids = HashSet::new();
+        for id in source_note_ids {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && seen_ids.insert(trimmed.to_string()) {
+                unique_ids.push(trimmed.to_string());
+            }
+        }
+        if unique_ids.is_empty() {
             return Err(ApiError::validation("请至少选择 1 条便签以起草笔记"));
         }
-        let ids: Vec<String> = source_note_ids.iter().take(50).cloned().collect();
+        if unique_ids.len() > MAX_DRAFT_SOURCE_NOTES {
+            return Err(ApiError::validation(format!(
+                "单次最多整理 {MAX_DRAFT_SOURCE_NOTES} 条便签（当前已选 {} 条），请分批选择",
+                unique_ids.len()
+            )));
+        }
         let explicit_title = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_dir = self.data_dir.clone();
         self.execute_idempotent(operation_id, "user", move |tx, op, batch| {
-            let mut sources = Vec::new();
+            let mut sources: Vec<(Note, Vec<Attachment>)> = Vec::new();
             let mut merged_tags = Vec::new();
             let mut any_local_only = false;
-            for id in &ids {
+            let mut all_searchable = true;
+            for id in &unique_ids {
                 if let Some(note) = fetch_note(tx, id)? {
                     if note.deleted_at.is_none() {
                         any_local_only |= note.local_only;
+                        all_searchable &= note.searchable;
                         merged_tags.extend(note.tags.iter().cloned());
-                        sources.push(note);
+                        let sql = format!(
+                            "SELECT {ATTACHMENT_COLS} FROM attachments
+                             WHERE note_id = ?1 AND deleted_at IS NULL
+                             ORDER BY created_at ASC, id ASC"
+                        );
+                        let atts = {
+                            let mut stmt = tx.prepare(&sql)?;
+                            let rows = stmt.query_map(params![note.id], attachment_from_row)?;
+                            rows.collect::<rusqlite::Result<Vec<_>>>()?
+                        };
+                        sources.push((note, atts));
                     }
                 }
             }
             if sources.is_empty() {
                 return Err(ApiError::not_found("未找到可用于起草的有效便签"));
             }
-            sources.sort_by_key(|n| (n.day.clone(), n.created_at));
+            sources.sort_by_key(|(n, _)| (n.day.clone(), n.created_at));
             let normalized_tags = crate::storage::models::normalize_tags(&merged_tags);
             let final_title = explicit_title.clone().unwrap_or_else(|| {
                 if let Some(first_tag) = normalized_tags.first() {
@@ -677,31 +835,40 @@ impl Database {
             });
 
             // 按日期归并同日便签，避免同一天的多条便签重复生成多个 `## YYYY-MM-DD` 标题与分割线。
-            let mut day_groups: Vec<(String, Vec<&Note>)> = Vec::new();
-            for src in &sources {
-                let day_label = src.day.as_deref().unwrap_or("未定日期").to_string();
+            let mut day_groups: Vec<(String, Vec<&(Note, Vec<Attachment>)>)> = Vec::new();
+            for pair in &sources {
+                let day_label = pair.0.day.as_deref().unwrap_or("未定日期").to_string();
                 if let Some(last) = day_groups.last_mut() {
                     if last.0 == day_label {
-                        last.1.push(src);
+                        last.1.push(pair);
                         continue;
                     }
                 }
-                day_groups.push((day_label, vec![src]));
+                day_groups.push((day_label, vec![pair]));
             }
             let mut day_sections = Vec::new();
             for (day_label, group) in day_groups {
                 let mut entries = Vec::new();
-                for src in group {
+                for (src, atts) in group {
                     let trimmed_title = src.title.trim();
                     let trimmed_body = src.body.trim();
+                    let att_count = atts.len();
                     if !trimmed_title.is_empty() {
                         if trimmed_body.is_empty() {
-                            entries.push(format!("### {trimmed_title}"));
+                            if att_count > 0 {
+                                entries.push(format!(
+                                    "### {trimmed_title}\n\n> [附图 {att_count} 张，已随笔记保存]"
+                                ));
+                            } else {
+                                entries.push(format!("### {trimmed_title}"));
+                            }
                         } else {
                             entries.push(format!("### {trimmed_title}\n\n{trimmed_body}"));
                         }
                     } else if !trimmed_body.is_empty() {
                         entries.push(trimmed_body.to_string());
+                    } else if att_count > 0 {
+                        entries.push(format!("> [原便签附图 {att_count} 张，已随笔记保存]"));
                     }
                 }
                 if !entries.is_empty() {
@@ -726,7 +893,7 @@ impl Database {
                 day: None,
                 color: "none".to_string(),
                 local_only: any_local_only,
-                searchable: true,
+                searchable: all_searchable,
                 version: 1,
                 created_at: ts,
                 updated_at: ts,
@@ -763,50 +930,81 @@ impl Database {
             )?;
             let mut events = vec![DomainEvent::new(DomainEventName::Note, &note.id, 1)];
 
-            // 根据 `notes.complete_sources_on_draft`（默认 true），同事务将尚未完成的来源便签标为已完成，单次撤销可整体回退。
-            let complete_sources: bool = tx
-                .query_row(
-                    "SELECT value_json FROM settings WHERE key='notes.complete_sources_on_draft'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
-                .map(|raw| {
-                    let trimmed = raw.trim();
-                    !(trimmed == "false" || trimmed == "\"false\"" || trimmed == "0")
-                })
-                .unwrap_or(true);
-
-            if complete_sources {
-                for src in &sources {
-                    if src.completed_at.is_some() || src.pinned_to_library {
-                        continue;
-                    }
-                    let mut after_src = src.clone();
-                    after_src.completed_at = Some(ts);
-                    after_src.version = next_version(src.version);
-                    after_src.updated_at = ts;
+            // 写入双向来源关联并独立复制来源附件，确保原便签与新笔记彻底解耦。
+            for (src, atts) in &sources {
+                tx.execute(
+                    "INSERT OR IGNORE INTO note_sources(note_id, source_note_id, created_at)
+                     VALUES(?1, ?2, ?3)",
+                    params![note.id, src.id, ts],
+                )?;
+                for src_att in atts {
+                    let cloned_rel = copy_attachment_blob_if_exists(&data_dir, &src_att.rel_path)?;
+                    let cloned_ann_rel = match src_att.annotated_rel_path.as_deref() {
+                        Some(rel) if !rel.trim().is_empty() => {
+                            Some(copy_attachment_blob_if_exists(&data_dir, rel)?)
+                        }
+                        _ => None,
+                    };
+                    let cloned = Attachment {
+                        id: new_id(),
+                        note_id: Some(note.id.clone()),
+                        draft_id: None,
+                        rel_path: cloned_rel,
+                        digest: src_att.digest.clone(),
+                        ocr_status: src_att.ocr_status.clone(),
+                        ocr_raw: src_att.ocr_raw.clone(),
+                        ocr_edited: src_att.ocr_edited.clone(),
+                        lines_json: src_att.lines_json.clone(),
+                        model_version: src_att.model_version.clone(),
+                        annotated_rel_path: cloned_ann_rel,
+                        annotations_json: src_att.annotations_json.clone(),
+                        annotation_digest: src_att.annotation_digest.clone(),
+                        ocr_external_blocked: src_att.ocr_external_blocked,
+                        media_kind: src_att.media_kind.clone(),
+                        duration_ms: src_att.duration_ms,
+                        version: 1,
+                        created_at: ts,
+                        deleted_at: None,
+                    };
                     tx.execute(
-                        "UPDATE notes SET completed_at=?1, version=?2, updated_at=?3 WHERE id=?4",
-                        params![after_src.completed_at, after_src.version, after_src.updated_at, after_src.id],
+                        "INSERT INTO attachments(
+                           id,note_id,draft_id,rel_path,digest,ocr_status,ocr_raw,ocr_edited,lines_json,model_version,
+                           version,created_at,deleted_at,annotated_rel_path,annotations_json,annotation_digest,
+                           ocr_external_blocked,media_kind,duration_ms
+                         ) VALUES(?1,?2,NULL,?3,?4,?5,?6,?7,?8,?9,1,?10,NULL,?11,?12,?13,?14,?15,?16)",
+                        params![
+                            cloned.id,
+                            cloned.note_id,
+                            cloned.rel_path,
+                            cloned.digest,
+                            cloned.ocr_status,
+                            cloned.ocr_raw,
+                            cloned.ocr_edited,
+                            cloned.lines_json,
+                            cloned.model_version,
+                            cloned.created_at,
+                            cloned.annotated_rel_path,
+                            cloned.annotations_json,
+                            cloned.annotation_digest,
+                            bool_int(cloned.ocr_external_blocked),
+                            cloned.media_kind,
+                            cloned.duration_ms,
+                        ],
                     )?;
+                    sync_attachment_doc(tx, &cloned)?;
                     record_history(
                         tx,
                         op,
                         batch,
                         "user",
-                        "note",
-                        &after_src.id,
-                        Some(src.version),
-                        Some(after_src.version),
-                        Some(note_value(src)),
-                        Some(note_value(&after_src)),
+                        "attachment",
+                        &cloned.id,
+                        None,
+                        Some(1),
+                        None,
+                        Some(attachment_value(&cloned)),
                     )?;
-                    events.push(DomainEvent::new(
-                        DomainEventName::Note,
-                        &after_src.id,
-                        after_src.version,
-                    ));
+                    events.push(DomainEvent::new(DomainEventName::Ocr, &cloned.id, 1));
                 }
             }
             Ok((note, events))

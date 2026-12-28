@@ -207,7 +207,7 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
     expect(r2.container.querySelector(".sticky-title-text")).toBeNull();
   });
 
-  it("NotesLibraryView 严格区分全部笔记与专题便签素材：全部笔记支持 #标签筛选，手动专题仅展示便签素材并支持整理为笔记", async () => {
+  it("NotesLibraryView 三平级视图：全部笔记与跨实体 # 标签分区展示，仅便签可多选整理并展示双向来源关联", async () => {
     const formalNote = makeNote({
       id: "lib-1",
       title: "鸿蒙架构方案",
@@ -238,16 +238,33 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
       tags: ["鸿蒙迁移"],
     });
 
-    const listLibraryNotes = vi.fn(async (_tag: string | null, onlyPinned: boolean) => {
-      if (onlyPinned) return [formalNote];
-      return [formalNote, sticky1, sticky2];
-    });
+    const listLibraryNotes = vi.fn(
+      async (
+        _tag: string | null,
+        onlyPinned: boolean,
+        _limit?: number,
+        _offset?: number,
+        kind?: "note" | "sticky" | "all",
+      ) => {
+        if (kind === "note" || onlyPinned) return [formalNote];
+        if (kind === "sticky") return [sticky1, sticky2];
+        return [formalNote, sticky1, sticky2];
+      },
+    );
     const draftNoteFromSelection = vi.fn().mockResolvedValue(draftedNote);
     const onOpenNoteWindow = vi.fn();
 
     installApi({
-      listTags: vi.fn().mockResolvedValue([{ tag: "鸿蒙迁移", count: 2 }]),
+      listTags: vi.fn().mockResolvedValue([{ tag: "鸿蒙迁移", count: 3 }]),
       listLibraryNotes,
+      listDerivedNotes: vi.fn().mockResolvedValue([
+        {
+          noteId: "lib-1",
+          noteTitle: "鸿蒙架构方案",
+          sourceNoteId: "lib-2",
+          createdAt: 1700000000000,
+        },
+      ]),
       draftNoteFromSelection,
       createNote: vi.fn().mockResolvedValue(formalNote),
       updateNote: vi.fn().mockResolvedValue(formalNote),
@@ -268,12 +285,15 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
     expect(await screen.findByText("鸿蒙架构方案")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "按标签筛选笔记" })).toBeInTheDocument();
 
-    // 切换到「专题」：手动专题仅展示便签素材（正式笔记 lib-1 不混入碎片流）
-    await user.click(screen.getByRole("tab", { name: "专题" }));
+    // 切换到「# 标签」：同屏分区展示「笔记」与「便签」，已整理便签显示来源跳转链接
+    await user.click(screen.getByRole("tab", { name: "# 标签" }));
     await waitFor(() => expect(screen.getByText(/排查 HVIGOR 环境变量/)).toBeInTheDocument());
-    expect(screen.queryByText("鸿蒙架构方案")).toBeNull();
+    expect(screen.getByText("鸿蒙架构方案")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /已整理至《鸿蒙架构方案》/ })).toBeInTheDocument();
 
+    // 多选整理仅勾选便签分区，不包含正式笔记 lib-1
     await user.click(screen.getByRole("button", { name: "多选整理" }));
+    expect(screen.queryByLabelText(/选择便签 鸿蒙架构方案/)).toBeNull();
     await user.click(screen.getByLabelText("选择便签 lib-2"));
     await user.click(screen.getByLabelText("选择便签 lib-3"));
     await user.click(screen.getByRole("button", { name: "整理为笔记" }));
@@ -285,6 +305,56 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
         null,
       ),
     );
+  });
+
+  it("正式笔记底部默认折叠展示「来自 N 条便签」，展开可点击打开来源；转为便签失败时不误报成功", async () => {
+    const formal = makeNote({
+      id: "formal-prov-1",
+      title: "性能优化方案",
+      body: "核心结论",
+      pinnedToLibrary: true,
+      day: null,
+    });
+    const openNoteWindow = vi.fn().mockResolvedValue("win-src-1");
+    installApi({
+      getNote: vi.fn().mockResolvedValue(formal),
+      getDraft: vi.fn().mockResolvedValue(null),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([]),
+      listNoteSources: vi.fn().mockResolvedValue([
+        {
+          id: "src-1",
+          title: "",
+          snippet: "私密截图双击卡死",
+          day: "2026-12-26",
+          pinnedToLibrary: false,
+          createdAt: 1700000000000,
+          updatedAt: 1700000000000,
+          linkedAt: 1700000000000,
+        },
+      ]),
+      getRelatedRecords: vi.fn().mockResolvedValue({ enabled: false, items: [] }),
+      updateNote: vi.fn().mockRejectedValue(new Error("网络或磁盘故障")),
+      openNoteWindow,
+    });
+
+    const user = userEvent.setup();
+    render(<NoteCard noteId={formal.id} standalone initialReading />);
+    const toggle = await screen.findByRole("button", { name: /来自 1 条便签/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("私密截图双击卡死")).toBeNull();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const srcBtn = await screen.findByRole("button", { name: /私密截图双击卡死/ });
+    await user.click(srcBtn);
+    await waitFor(() => expect(openNoteWindow).toHaveBeenCalledWith("src-1", false));
+
+    // 打开更多菜单点击「转为便签」，updateNote 失败时不得弹出「已转为便签」成功提示
+    await user.click(screen.getByRole("button", { name: "更多操作" }));
+    await user.click(screen.getByRole("menuitem", { name: "转为便签" }));
+    expect(await screen.findByText("属性保存失败")).toBeInTheDocument();
+    expect(screen.queryByText("已转为便签")).toBeNull();
   });
 
   it("桌面置顶贴纸态静音 OCR 条：保留纯净缩略图，不渲染已提取文字/重新识别操作条", async () => {

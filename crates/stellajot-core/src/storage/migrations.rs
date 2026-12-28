@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 14;
+pub const LATEST_SCHEMA_VERSION: i64 = 15;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -50,7 +50,6 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("notes.color_display", "\"dot\""),
     ("notes.sort", "\"time\""),
     ("notes.expanded_keep_tint", "false"),
-    ("notes.complete_sources_on_draft", "true"),
     ("migration.v13_snapshot", "\"\""),
     ("migration.v13_migrated_at", "0"),
     // A.1：提醒音效开关（默认开启，仅播放短提示音，不调整系统音量）
@@ -94,6 +93,7 @@ pub const MAIN_TABLES: &[&str] = &[
     "mcp_write_requests",
     "mcp_audit_log",
     "note_tags",
+    "note_sources",
 ];
 
 const MIGRATION_V1: &str = r#"
@@ -773,6 +773,25 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             params![now_ms()],
         )?;
         tx.pragma_update(None, "user_version", 14)?;
+        tx.commit()?;
+    }
+
+    if current < 15 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS note_sources (
+               note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+               source_note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+               created_at INTEGER NOT NULL,
+               PRIMARY KEY (note_id, source_note_id)
+             );
+             CREATE INDEX IF NOT EXISTS note_sources_source ON note_sources(source_note_id, created_at DESC);",
+        )?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(15, ?1, 'v0.4.3 笔记与便签双向来源关联表 note_sources')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 15)?;
         tx.commit()?;
     }
 

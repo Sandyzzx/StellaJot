@@ -128,11 +128,14 @@ pub fn dispatch_json(ctx: &CoreContext, cmd: &str, args_json: &str) -> Result<St
         "list_library_notes" => {
             let tag = opt_str(&args, "tag");
             let only_pinned = opt_bool(&args, "onlyPinned").unwrap_or(false);
+            let kind = opt_str(&args, "kind").or(if only_pinned { Some("note") } else { Some("all") });
             let limit = opt_i64(&args, "limit").unwrap_or(100);
             let offset = opt_i64(&args, "offset").unwrap_or(0);
-            ok_json(&db.list_library_notes(tag, only_pinned, limit, offset)?)
+            ok_json(&db.list_library_notes_by_kind(tag, kind, limit, offset)?)
         }
         "list_tags" => ok_json(&db.list_tags()?),
+        "list_note_sources" => ok_json(&db.list_note_sources(req_str(&args, "noteId")?)?),
+        "list_derived_notes" => ok_json(&db.list_derived_notes(opt_str(&args, "sourceNoteId"))?),
         "draft_note_from_selection" => {
             let op = req_str(&args, "operationId")?;
             let source_ids: Vec<String> = req_typed(&args, "sourceNoteIds")?;

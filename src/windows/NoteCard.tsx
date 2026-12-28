@@ -24,6 +24,8 @@ import {
   type Draft,
   type Note,
   type NotePatch,
+  type NoteSourceLink,
+  type NoteSourceRef,
   type RelatedRecord,
   type TagSummary,
 } from "../ipc/types";
@@ -138,6 +140,9 @@ export function NoteCard({
   const [lastSavedOpId, setLastSavedOpId] = useState<string | null>(null);
   const [relatedRecords, setRelatedRecords] = useState<RelatedRecord[]>([]);
   const [relatedOpen, setRelatedOpen] = useState(false);
+  const [noteSources, setNoteSources] = useState<NoteSourceRef[]>([]);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [derivedNotes, setDerivedNotes] = useState<NoteSourceLink[]>([]);
   const [allTags, setAllTags] = useState<TagSummary[]>([]);
   const [scrolledPastTitle, setScrolledPastTitle] = useState(false);
   const [formatMenuOpen, setFormatMenuOpen] = useState(false);
@@ -208,6 +213,34 @@ export function NoteCard({
       setAttachments(list);
     } catch {
       // 附件刷新失败不覆盖正文
+    }
+  }, []);
+
+  const refreshProvenance = useCallback(async (target: Note) => {
+    try {
+      if (target.pinnedToLibrary) {
+        setDerivedNotes([]);
+        if (typeof api.listNoteSources === "function") {
+          const list = await api.listNoteSources(target.id);
+          if (activeIdRef.current === target.id && Array.isArray(list)) {
+            setNoteSources(list);
+          }
+        } else {
+          setNoteSources([]);
+        }
+      } else {
+        setNoteSources([]);
+        if (typeof api.listDerivedNotes === "function") {
+          const list = await api.listDerivedNotes(target.id);
+          if (activeIdRef.current === target.id && Array.isArray(list)) {
+            setDerivedNotes(list);
+          }
+        } else {
+          setDerivedNotes([]);
+        }
+      }
+    } catch {
+      // 来源查询失败不影响正文编辑
     }
   }, []);
 
@@ -419,6 +452,7 @@ export function NoteCard({
           // 草稿读取失败时使用已保存正文
         }
         await refreshAttachments();
+        void refreshProvenance(loaded);
         if (initialHandoffId && initialHandoffDoneRef.current !== initialHandoffId) {
           initialHandoffDoneRef.current = initialHandoffId;
           if (loadedDraft) {
@@ -895,13 +929,13 @@ export function NoteCard({
   }, [clearTimers, runSaveTask]);
 
   const applyPatch = useCallback(
-    async (patch: NotePatch) => {
-      if (busyAction) return;
+    async (patch: NotePatch): Promise<boolean> => {
+      if (busyAction) return false;
       setBusyAction(true);
       try {
         await saveChainRef.current.catch(() => undefined);
         const current = noteRef.current;
-        if (!current) return;
+        if (!current) return false;
         const updated = await api.updateNote(newOperationId(), current.id, current.version, patch);
         noteRef.current = updated;
         setNote(updated);
@@ -923,7 +957,11 @@ export function NoteCard({
         if (patch.tags !== undefined) {
           refreshTagsCatalog();
         }
+        if (patch.pinnedToLibrary !== undefined) {
+          void refreshProvenance(updated);
+        }
         setSaveError(null);
+        return true;
       } catch (err) {
         if (err instanceof IpcError && err.code === "VERSION_CONFLICT") {
           const current = noteRef.current;
@@ -951,11 +989,12 @@ export function NoteCard({
           setSaveError(errorText(err));
           show("属性保存失败", { tone: "error", detail: errorText(err) });
         }
+        return false;
       } finally {
         setBusyAction(false);
       }
     },
-    [busyAction, refreshTagsCatalog, setConflictState, show],
+    [busyAction, refreshProvenance, refreshTagsCatalog, setConflictState, show],
   );
 
   const handleTagsChange = useCallback(
@@ -974,8 +1013,9 @@ export function NoteCard({
     if (!nextPinned && !current.day) {
       patch.day = msToIsoDate(current.createdAt) || todayIso();
     }
-    await applyPatch(patch);
-    show(nextPinned ? "已转为笔记（可在「笔记」页查看）" : "已退回便签", {
+    const ok = await applyPatch(patch);
+    if (!ok) return;
+    show(nextPinned ? "已转为笔记（可在「笔记」页查看）" : "已转为便签", {
       tone: "success",
       durationMs: 2400,
     });
@@ -1953,6 +1993,67 @@ export function NoteCard({
         minimal={isMinimalPinned}
       />
 
+      {!conflict && !isMinimalPinned && note.pinnedToLibrary && noteSources.length > 0 ? (
+        <section className="note-sources-footer" aria-label="整理来源便签">
+          <button
+            type="button"
+            className="note-sources-toggle"
+            aria-expanded={sourcesOpen}
+            onClick={() => setSourcesOpen((open) => !open)}
+          >
+            <span>来自 {noteSources.length} 条便签</span>
+            <span className="note-sources-caret" aria-hidden="true">
+              {sourcesOpen ? "▾" : "▸"}
+            </span>
+          </button>
+          {sourcesOpen ? (
+            <ul className="note-sources-list">
+              {noteSources.map((src) => {
+                const shortDay =
+                  src.day && /^\d{4}-\d{2}-\d{2}$/.test(src.day)
+                    ? src.day.slice(5)
+                    : msToIsoDate(src.createdAt).slice(5);
+                return (
+                  <li key={src.id} className="note-source-item">
+                    <button
+                      type="button"
+                      className="note-source-btn"
+                      onClick={() => {
+                        void api.openNoteWindow(src.id, false).catch((err) => {
+                          show("打开来源便签失败", { tone: "error", detail: errorText(err) });
+                        });
+                      }}
+                    >
+                      <span className="note-source-day">{shortDay}</span>
+                      <span className="note-source-snippet">{src.snippet}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
+
+      {!conflict && !isMinimalPinned && !note.pinnedToLibrary && derivedNotes.length > 0 ? (
+        <section className="note-derived-footer" aria-label="已整理至笔记">
+          {derivedNotes.map((link) => (
+            <button
+              key={link.noteId}
+              type="button"
+              className="sticky-provenance-link"
+              onClick={() => {
+                void api.openNoteWindow(link.noteId, false, true).catch((err) => {
+                  show("打开笔记失败", { tone: "error", detail: errorText(err) });
+                });
+              }}
+            >
+              ↗ 已整理至《{link.noteTitle}》
+            </button>
+          ))}
+        </section>
+      ) : null}
+
       {!conflict && !isMinimalPinned && relatedRecords.length > 0 ? (
         <section className="related-records" aria-label="相关记录">
           <button
@@ -2242,7 +2343,7 @@ export function NoteCard({
                         void handleTogglePinToLibrary();
                       }}
                     >
-                      退回便签
+                      转为便签
                     </button>
                   ) : null}
                   <button

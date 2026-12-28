@@ -1044,10 +1044,224 @@
 }
 
 .notes-all-panel,
+.notes-tags-panel,
 .notes-topics-panel {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.tag-cross-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tag-group-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tag-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 2px 0;
+}
+
+.tag-group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.tag-group-toggle:hover {
+  background: var(--track);
+}
+
+.tag-group-caret {
+  font-size: 11px;
+  color: var(--ink-faint);
+  width: 10px;
+  text-align: center;
+}
+
+.tag-group-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-faint);
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--track);
+}
+
+.library-organized-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  color: var(--primary);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sticky-provenance-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+}
+
+.sticky-provenance-row.is-day-card {
+  margin-top: 2px;
+  padding: 4px 2px 0;
+}
+
+.sticky-provenance-link {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--link, var(--primary));
+  font-size: 11px;
+  font-weight: 500;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sticky-provenance-link:hover {
+  text-decoration: underline;
+}
+
+.sticky-provenance-more {
+  font-size: 10.5px;
+  color: var(--ink-faint);
+}
+
+.notes-load-more-btn {
+  align-self: center;
+  margin-top: 4px;
+}
+
+/* 正式笔记底部折叠来源栏（默认收起，不打扰阅读） */
+.note-sources-footer,
+.note-derived-footer {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.note-sources-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink-sub);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 2px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.note-sources-toggle:hover {
+  color: var(--ink);
+  background: var(--track);
+}
+
+.note-sources-caret {
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+.note-sources-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.note-source-btn {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--track) 55%, transparent);
+  color: var(--ink);
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.note-source-btn:hover {
+  background: var(--track);
+  border-color: var(--line);
+}
+
+.note-source-day {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+}
+
+.note-source-snippet {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 320px 窄栏三平级子标签与新建按钮防拥挤适配 */
+@media (max-width: 360px) {
+  .notes-library-head {
+    gap: 4px;
+  }
+  .notes-subtabs {
+    gap: 1px;
+    padding: 2px;
+  }
+  .notes-subtab {
+    padding: 4px 6px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .notes-library-actions .btn.tiny {
+    padding: 4px 7px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
 }
 
 .topics-mode-bar {

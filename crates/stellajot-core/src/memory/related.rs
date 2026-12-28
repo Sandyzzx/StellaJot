@@ -78,6 +78,7 @@ pub(crate) struct LiveVectorRecord {
     pub source_version: i64,
     pub status: Option<String>,
     pub item_kind: Option<String>,
+    pub pinned_to_library: bool,
     pub vector: Vec<f32>,
 }
 
@@ -98,6 +99,7 @@ struct RawLiveRow {
     item_kind: Option<String>,
     host_title: String,
     host_body: String,
+    pinned_to_library: bool,
 }
 
 /// 向量候选池的统一实时校验：模型、维度、版本、可搜索性与宿主便签可见性。
@@ -141,11 +143,18 @@ SELECT v.source_kind, v.source_id, d.normalized, v.source_version,
        CASE v.source_kind WHEN 'item' THEN i.status ELSE NULL END AS status,
        CASE v.source_kind WHEN 'item' THEN i.kind ELSE NULL END AS item_kind,
        CASE v.source_kind WHEN 'attachment' THEN COALESCE(an.title, '') ELSE '' END AS host_title,
-       CASE v.source_kind WHEN 'attachment' THEN COALESCE(an.body, '') ELSE '' END AS host_body
+       CASE v.source_kind WHEN 'attachment' THEN COALESCE(an.body, '') ELSE '' END AS host_body,
+       CASE v.source_kind
+         WHEN 'note' THEN COALESCE(n.pinned_to_library, 0)
+         WHEN 'attachment' THEN COALESCE(an.pinned_to_library, 0)
+         WHEN 'item' THEN COALESCE(inote.pinned_to_library, 0)
+         ELSE 0
+       END AS pinned_to_library
 FROM memory_vectors v
 JOIN search_docs d ON d.source_kind = v.source_kind AND d.source_id = v.source_id
 LEFT JOIN notes n ON v.source_kind = 'note' AND n.id = v.source_id
 LEFT JOIN items i ON v.source_kind = 'item' AND i.id = v.source_id
+LEFT JOIN notes inote ON v.source_kind = 'item' AND inote.id = i.note_id
 LEFT JOIN attachments a ON v.source_kind = 'attachment' AND a.id = v.source_id
 LEFT JOIN notes an ON an.id = a.note_id
 WHERE v.model_id = ?1 AND v.dim = ?2
@@ -175,6 +184,7 @@ fn raw_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawLiveRow> {
         item_kind: row.get(13)?,
         host_title: row.get::<_, Option<String>>(14)?.unwrap_or_default(),
         host_body: row.get::<_, Option<String>>(15)?.unwrap_or_default(),
+        pinned_to_library: row.get::<_, Option<i64>>(16)?.unwrap_or(0) != 0,
     })
 }
 
@@ -280,6 +290,7 @@ fn validated_record(raw: RawLiveRow, dim: usize) -> Result<Option<LiveVectorReco
         source_version: raw.source_version,
         status: raw.status,
         item_kind: raw.item_kind,
+        pinned_to_library: raw.pinned_to_library,
         vector,
     }))
 }
