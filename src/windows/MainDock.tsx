@@ -13,6 +13,7 @@ import { InlineNoteEditor } from "../components/InlineNoteEditor";
 import { LongNoteBody } from "../components/LongNoteBody";
 import { MonthCalendarPopover } from "../components/MonthCalendarPopover";
 import { NotesLibraryView } from "../components/NotesLibraryView";
+import { TagBar } from "../components/TagBar";
 import { PrivateVaultPanel } from "../components/PrivateVaultModal";
 import { SearchPanel } from "../components/SearchPanel";
 import { ToastBanner } from "../components/ToastBanner";
@@ -38,6 +39,7 @@ import {
   type SearchHit,
   type SettingEntry,
   type ShortcutStatus,
+  type TagSummary,
   type TodayItem,
   type TodayView,
 } from "../ipc/types";
@@ -452,6 +454,10 @@ export function MainDock({
   type DockView = "schedule" | "notes" | "topics" | "private" | "drafts" | "trash";
   const [dockView, setDockView] = useState<DockView>("schedule");
   const [selectedLibraryTag, setSelectedLibraryTag] = useState<string | null>(null);
+  const [notesSubTab, setNotesSubTab] = useState<"pinned" | "stream">("pinned");
+  const [notesRefreshKey, setNotesRefreshKey] = useState(0);
+  const [tagEditingNoteId, setTagEditingNoteId] = useState<string | null>(null);
+  const [cardTagSuggestions, setCardTagSuggestions] = useState<TagSummary[]>([]);
   const homeView: "schedule" | "topics" = dockView === "topics" ? "topics" : "schedule";
   const setHomeView = useCallback((next: "schedule" | "topics" | ((cur: "schedule" | "topics") => "schedule" | "topics")) => {
     setDockView((cur) => {
@@ -1439,9 +1445,9 @@ export function MainDock({
   }, [topicsAvailable]);
 
   useEffect(() => {
-    if (!topicsAvailable || homeView !== "topics") return;
+    if (!topicsAvailable || (dockView !== "notes" && homeView !== "topics")) return;
     void loadClusters();
-  }, [topicsAvailable, homeView, loadClusters, notes, items]);
+  }, [topicsAvailable, dockView, homeView, loadClusters, notes, items]);
 
   const refreshUnhandled = useCallback(async () => {
     try {
@@ -2618,6 +2624,24 @@ export function MainDock({
                   <button
                     type="button"
                     role="menuitem"
+                    onClick={() => {
+                      setMoreMenuId(null);
+                      setTagEditingNoteId((cur) => (cur === note.id ? null : note.id));
+                      if (typeof api.listTags === "function") {
+                        api
+                          .listTags()
+                          .then((list) => {
+                            if (Array.isArray(list)) setCardTagSuggestions(list);
+                          })
+                          .catch(() => undefined);
+                      }
+                    }}
+                  >
+                    管理标签
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
                     onClick={async () => {
                       setMoreMenuId(null);
                       const nextPinned = !note.pinnedToLibrary;
@@ -2773,6 +2797,34 @@ export function MainDock({
                 </>
               )}
             </div>
+          </div>
+        ) : null}
+        {!editing && tagEditingNoteId === note.id && !ghost ? (
+          <div className="card-inline-tag-editor" onClick={(event) => event.stopPropagation()}>
+            <TagBar
+              tags={note.tags ?? []}
+              suggestions={cardTagSuggestions}
+              editable
+              compact
+              onChange={async (nextTags) => {
+                try {
+                  await api.updateNote(newOperationId(), note.id, note.version, {
+                    tags: nextTags,
+                  });
+                  await refresh(true);
+                  setNotesRefreshKey((k) => k + 1);
+                } catch (err) {
+                  show("更新标签失败", { tone: "error", detail: errorText(err) });
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="link-btn card-tag-done-btn"
+              onClick={() => setTagEditingNoteId(null)}
+            >
+              完成
+            </button>
           </div>
         ) : null}
         {!editing && noteDraft && !ghost ? (
@@ -3241,11 +3293,87 @@ export function MainDock({
     show(`原文：${entry.snippet || entry.title}`, { tone: "info" });
   };
 
+  const clusterNoteIds = (cluster: MemoryCluster): string[] => {
+    const ids: string[] = [];
+    for (const entry of cluster.timeline) {
+      const targetId = entry.sourceKind === "note" ? entry.sourceId : entry.noteId;
+      if (targetId && !ids.includes(targetId)) ids.push(targetId);
+    }
+    return ids;
+  };
+
+  const draftClusterToNote = async (cluster: MemoryCluster) => {
+    setOpenClusterMenuKey(null);
+    const noteIds = clusterNoteIds(cluster);
+    if (noteIds.length === 0) {
+      show("该脉络中暂无可整理的便签记录", { tone: "info" });
+      return;
+    }
+    try {
+      const drafted = await api.draftNoteFromSelection(
+        newOperationId(),
+        noteIds,
+        `${cluster.title} · 整理笔记`,
+      );
+      setNotesSubTab("pinned");
+      setNotesRefreshKey((k) => k + 1);
+      await refresh(true);
+      void openStandalone(drafted.id, true);
+      show(`已基于「${cluster.title}」起草常驻笔记`, { tone: "success", durationMs: 3500 });
+    } catch (err) {
+      show("整理为笔记失败", { tone: "error", detail: errorText(err) });
+    }
+  };
+
+  const convertClusterToTag = async (cluster: MemoryCluster) => {
+    setOpenClusterMenuKey(null);
+    const noteIds = clusterNoteIds(cluster);
+    if (noteIds.length === 0) {
+      show("该脉络中暂无可打标签的便签", { tone: "info" });
+      return;
+    }
+    const rawTag = cluster.title
+      .replace(/[·•\s/\\]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 20);
+    const tagName = rawTag || "智能专题";
+    try {
+      let updatedCount = 0;
+      for (const id of noteIds) {
+        try {
+          const current = await api.getNote(id);
+          const existing = current.tags ?? [];
+          if (existing.some((t) => t.toLowerCase() === tagName.toLowerCase())) continue;
+          const nextTags = [...existing, tagName].slice(0, 12);
+          await api.updateNote(newOperationId(), current.id, current.version, {
+            tags: nextTags,
+          });
+          updatedCount += 1;
+        } catch {
+          // 跳过已删除或冲突单条，尽量完成其余记录
+        }
+      }
+      setSelectedLibraryTag(tagName);
+      setNotesSubTab("stream");
+      setNotesRefreshKey((k) => k + 1);
+      await refresh(true);
+      show(
+        updatedCount > 0
+          ? `已将 ${updatedCount} 条便签归入 #${tagName} 手动专题`
+          : `相关便签均已包含 #${tagName}`,
+        { tone: "success", durationMs: 3500 },
+      );
+    } catch (err) {
+      show("转为 #标签 失败", { tone: "error", detail: errorText(err) });
+    }
+  };
+
   const renderTopicsView = () => (
     <section className="topics-view" aria-label="主题脉络">
       <header className="notes-head topics-head">
         <h3>
-          主题脉络
+          ◇ 智能脉络
+          <span className="notes-section-badge is-auto">自动</span>
           <span className="count">{clusters.length} 个主题</span>
         </h3>
       </header>
@@ -3315,6 +3443,24 @@ export function MainDock({
                   </button>
                   {menuOpen ? (
                     <div className="topic-menu" role="menu" aria-label={`主题操作 ${cluster.title}`}>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="topic-menu-item"
+                        aria-label={`整理为笔记 ${cluster.title}`}
+                        onClick={() => void draftClusterToNote(cluster)}
+                      >
+                        整理为笔记
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="topic-menu-item"
+                        aria-label={`转为标签 ${cluster.title}`}
+                        onClick={() => void convertClusterToTag(cluster)}
+                      >
+                        转为 #标签
+                      </button>
                       <button
                         type="button"
                         role="menuitem"
@@ -3410,6 +3556,24 @@ export function MainDock({
                     </li>
                   ))}
                 </ol>
+              ) : null}
+              {expanded ? (
+                <div className="topic-organize-bar">
+                  <button
+                    type="button"
+                    className="btn tiny primary"
+                    onClick={() => void draftClusterToNote(cluster)}
+                  >
+                    整理为笔记
+                  </button>
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    onClick={() => void convertClusterToTag(cluster)}
+                  >
+                    转为 #标签
+                  </button>
+                </div>
               ) : null}
             </li>
           );
@@ -4088,11 +4252,7 @@ export function MainDock({
         </div>
       ) : null}
       <header className="dock-top bento-top" data-tauri-drag-region>
-        <div
-          className={`home-view-switch bento-pill-nav ${topicsAvailable ? "has-five-tabs" : ""}`}
-          role="tablist"
-          aria-label="主视图"
-        >
+        <div className="home-view-switch bento-pill-nav" role="tablist" aria-label="主视图">
           <button
             type="button"
             role="tab"
@@ -4106,7 +4266,7 @@ export function MainDock({
               void navigateDockView("schedule");
             }}
           >
-            日程
+            便签
           </button>
           <button
             type="button"
@@ -4121,7 +4281,7 @@ export function MainDock({
               void navigateDockView("schedule");
             }}
           >
-            近 7 天
+            提醒
           </button>
           <button
             type="button"
@@ -4136,20 +4296,6 @@ export function MainDock({
           >
             笔记
           </button>
-          {topicsAvailable ? (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={dockView === "topics"}
-              className={`view-tab dock-nav-tab ${dockView === "topics" ? "active" : ""}`}
-              onClick={() => {
-                setViewMode("main");
-                void navigateDockView("topics");
-              }}
-            >
-              脉络
-            </button>
-          ) : null}
           <button
             type="button"
             role="tab"
@@ -4441,7 +4587,16 @@ export function MainDock({
               <NotesLibraryView
                 colorConfig={colorConfig}
                 initialTag={selectedLibraryTag}
+                initialSubTab={notesSubTab}
+                refreshKey={notesRefreshKey}
                 expandedKeepTint={expandedKeepTint}
+                topicsNode={topicsAvailable ? renderTopicsView() : undefined}
+                onSubTabChange={(next) => {
+                  setNotesSubTab(next);
+                  if (next === "stream" && topicsAvailable) {
+                    void loadClusters();
+                  }
+                }}
                 onOpenNoteWindow={(id, large) => void openStandalone(id, large)}
                 onOpenExternalUrl={handleOpenExternalUrl}
                 onChanged={() => void refresh(true)}

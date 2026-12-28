@@ -676,17 +676,39 @@ impl Database {
                 }
             });
 
-            let mut sections = Vec::new();
+            // 按日期归并同日便签，避免同一天的多条便签重复生成多个 `## YYYY-MM-DD` 标题与分割线。
+            let mut day_groups: Vec<(String, Vec<&Note>)> = Vec::new();
             for src in &sources {
-                let day_label = src.day.as_deref().unwrap_or("未定日期");
-                let heading = if !src.title.trim().is_empty() {
-                    format!("## {day_label} · {}", src.title.trim())
-                } else {
-                    format!("## {day_label}")
-                };
-                sections.push(format!("{heading}\n\n{}", src.body.trim()));
+                let day_label = src.day.as_deref().unwrap_or("未定日期").to_string();
+                if let Some(last) = day_groups.last_mut() {
+                    if last.0 == day_label {
+                        last.1.push(src);
+                        continue;
+                    }
+                }
+                day_groups.push((day_label, vec![src]));
             }
-            let body = sections.join("\n\n---\n\n");
+            let mut day_sections = Vec::new();
+            for (day_label, group) in day_groups {
+                let mut entries = Vec::new();
+                for src in group {
+                    let trimmed_title = src.title.trim();
+                    let trimmed_body = src.body.trim();
+                    if !trimmed_title.is_empty() {
+                        if trimmed_body.is_empty() {
+                            entries.push(format!("### {trimmed_title}"));
+                        } else {
+                            entries.push(format!("### {trimmed_title}\n\n{trimmed_body}"));
+                        }
+                    } else if !trimmed_body.is_empty() {
+                        entries.push(trimmed_body.to_string());
+                    }
+                }
+                if !entries.is_empty() {
+                    day_sections.push(format!("## {day_label}\n\n{}", entries.join("\n\n")));
+                }
+            }
+            let body = day_sections.join("\n\n---\n\n");
             let ts = now_ms();
             let tz_name = crate::storage::app_tz(tx)?;
             let tz = crate::util::parse_tz(&tz_name).unwrap_or(chrono_tz::Asia::Shanghai);

@@ -103,14 +103,32 @@ fn v14_tags_normalization_library_queries_search_undo_and_zip_roundtrip() {
     assert!(!after_undo.pinned_to_library);
     assert_eq!(after_undo.tags, vec!["鸿蒙迁移"]);
 
-    // 6. 基于选中便签按需起草一篇常驻笔记初稿（原便签保持不变）
+    // 6. 基于选中便签按需起草一篇常驻笔记初稿（原便签保持不变，同日便签归并到同一日期标题下）
+    let n3 = db
+        .create_note(
+            "op-n3",
+            CreateNoteInput {
+                title: "".into(),
+                body: "同日第二条补充记录".into(),
+                day: Some("2026-12-27".into()),
+                color: "none".into(),
+                pinned_to_library: false,
+                tags: vec!["鸿蒙迁移".into()],
+                local_only: false,
+                searchable: true,
+            },
+        )
+        .unwrap();
     let drafted = db
-        .draft_note_from_selection("op-draft-1", &[n1.id.clone(), n2.id.clone()], None)
+        .draft_note_from_selection("op-draft-1", &[n1.id.clone(), n2.id.clone(), n3.id.clone()], None)
         .unwrap();
     assert!(drafted.pinned_to_library);
     assert!(drafted.title.contains("鸿蒙迁移"));
     assert!(drafted.body.contains("鸿蒙架构方案"));
     assert!(drafted.body.contains("2×4 万能卡片"));
+    assert!(drafted.body.contains("同日第二条补充记录"));
+    // 2026-12-27 两条便签只生成 1 个日期标题 `## 2026-12-27`，不重复打印
+    assert_eq!(drafted.body.matches("## 2026-12-27").count(), 1);
     assert_eq!(db.get_note(&n1.id).unwrap().body, n1.body);
 
     // 7. 单文件 ZIP 备份与跨端恢复保留常驻标记、标签与 note_tags 索引

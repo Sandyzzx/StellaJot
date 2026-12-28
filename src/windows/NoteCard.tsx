@@ -140,6 +140,8 @@ export function NoteCard({
   const [allTags, setAllTags] = useState<TagSummary[]>([]);
   const [scrolledPastTitle, setScrolledPastTitle] = useState(false);
   const [formatMenuOpen, setFormatMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const { toast, show, dismiss } = useToast(4000);
 
   const draftRef = useRef<Draft | null>(null);
@@ -221,6 +223,27 @@ export function NoteCard({
   useEffect(() => {
     refreshTagsCatalog();
   }, [refreshTagsCatalog]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && moreMenuRef.current?.contains(target)) return;
+      setMoreMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMoreMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [moreMenuOpen]);
 
   // 查看便签时静默回捞相关记录：功能关闭/无结果/冲突态时留白，不抢焦点、不自动展开。
   useEffect(() => {
@@ -1919,7 +1942,11 @@ export function NoteCard({
         </div>
       ) : null}
 
-      <AttachmentStrip attachments={attachments} onRefresh={refreshAttachments} />
+      <AttachmentStrip
+        attachments={attachments}
+        onRefresh={refreshAttachments}
+        minimal={isMinimalPinned}
+      />
 
       {!conflict && !isMinimalPinned && relatedRecords.length > 0 ? (
         <section className="related-records" aria-label="相关记录">
@@ -2038,8 +2065,15 @@ export function NoteCard({
             </>
           ) : (
             <>
-              <span className={`note-day-tag ${note.day ? "" : "is-resident"}`}>
-                {note.day ? `归属 ${note.day}` : "未定日期"}
+              <span
+                className={`note-day-tag ${note.day ? "" : "is-resident"}`}
+                title={note.day ? `归属 ${note.day}` : "未定日期"}
+              >
+                {note.day
+                  ? isStudioMode && /^\d{4}-\d{2}-\d{2}$/.test(note.day)
+                    ? note.day.slice(5)
+                    : `归属 ${note.day}`
+                  : "未定日期"}
               </span>
               <span className={`save-indicator save-${saveState}`} role="status" aria-live="polite">
                 {statusText}
@@ -2088,7 +2122,8 @@ export function NoteCard({
                 disabled={busyAction || saveState === "conflict"}
                 onClick={() => void handleTogglePinToLibrary()}
               >
-                {note.pinnedToLibrary ? "★ 常驻" : "☆ 常驻"}
+                <span aria-hidden="true">{note.pinnedToLibrary ? "★" : "☆"}</span>
+                <span className="studio-btn-label">常驻</span>
               </button>
               <button
                 type="button"
@@ -2104,7 +2139,8 @@ export function NoteCard({
                   }
                 }}
               >
-                {reading ? "✎ 编辑" : "👁 预览"}
+                <span aria-hidden="true">{reading ? "✎" : "👁"}</span>
+                <span className="studio-btn-label">{reading ? "编辑" : "预览"}</span>
               </button>
             </>
           ) : null}
@@ -2119,18 +2155,6 @@ export function NoteCard({
               onClick={() => void saveNowRef.current(false)}
             >
               保存
-            </button>
-          ) : null}
-
-          {!isMinimalPinned && standalone ? (
-            <button
-              type="button"
-              className="btn tiny note-opacity-btn"
-              aria-label={`贴纸透明度 ${Math.round(stickerOpacity * 100)}%`}
-              title="切换窗口透明度（100% / 88% / 75%）"
-              onClick={handleCycleOpacity}
-            >
-              {Math.round(stickerOpacity * 100)}%
             </button>
           ) : null}
 
@@ -2169,6 +2193,46 @@ export function NoteCard({
             </button>
           ) : null}
 
+          {isStudioMode ? (
+            <div ref={moreMenuRef} className="studio-more-wrap">
+              <button
+                type="button"
+                className="btn tiny"
+                aria-label="更多操作"
+                aria-haspopup="menu"
+                aria-expanded={moreMenuOpen}
+                title="更多操作（透明度、删除）"
+                onClick={() => setMoreMenuOpen((open) => !open)}
+              >
+                ⋯
+              </button>
+              {moreMenuOpen ? (
+                <div className="studio-more-menu" role="menu" aria-label="笔记更多操作">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleCycleOpacity()}
+                  >
+                    窗口透明度：{Math.round(stickerOpacity * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="danger"
+                    disabled={busyAction}
+                    aria-label="删除到回收站"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void handleDelete();
+                    }}
+                  >
+                    移入回收站
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           {onClose || standalone ? (
             <button
               type="button"
@@ -2181,7 +2245,7 @@ export function NoteCard({
             </button>
           ) : null}
 
-          {!isMinimalPinned ? (
+          {!isMinimalPinned && !isStudioMode ? (
             <button
               type="button"
               className="btn tiny danger"

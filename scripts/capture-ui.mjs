@@ -1346,11 +1346,16 @@ async function main() {
     await captureScenario(cdp, url, "07c-settings-mcp-menu-320.png", 320, 780, {}, openMcpLastMoreMenu);
     await captureScenario(cdp, url, "07c-settings-mcp-menu-440.png", 440, 780, {}, openMcpLastMoreMenu);
 
-    // 08 v0.2.2 脉络新卡片（标题主视觉 + 单行浅灰副标 + 更多菜单 + 展开时间线）
+    // 08 v0.4.1 笔记 → 专题（上方 # 手动专题 + 下方 ◇ 智能脉络，展开含整理为笔记/转为 #标签）
     const openTopicsExpanded = `(async () => {
       for (let i = 0; i < 40; i++) {
-        const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(t => t.textContent && t.textContent.trim().startsWith("脉络"));
+        const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(t => t.textContent && t.textContent.trim() === "笔记");
         if (tab) { tab.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const sub = Array.from(document.querySelectorAll('.notes-subtab')).find(t => t.textContent && t.textContent.trim() === "专题");
+        if (sub) { sub.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 40; i++) {
@@ -1358,7 +1363,7 @@ async function main() {
         if (card) {
           const toggle = card.querySelector('.topic-toggle');
           if (toggle) toggle.click();
-          await new Promise(r => setTimeout(r, 150));
+          await new Promise(r => setTimeout(r, 180));
           return "topics-expanded:" + (document.querySelectorAll('.topic-card').length);
         }
         await new Promise(r => setTimeout(r, 100));
@@ -1369,8 +1374,13 @@ async function main() {
     await captureScenario(cdp, url, "08-topics-440.png", 440, 780, { memoryOn: true }, openTopicsExpanded);
     const openTopicsMenu = `(async () => {
       for (let i = 0; i < 40; i++) {
-        const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(t => t.textContent && t.textContent.trim().startsWith("脉络"));
+        const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(t => t.textContent && t.textContent.trim() === "笔记");
         if (tab) { tab.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const sub = Array.from(document.querySelectorAll('.notes-subtab')).find(t => t.textContent && t.textContent.trim() === "专题");
+        if (sub) { sub.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 40; i++) {
@@ -1764,10 +1774,10 @@ async function main() {
     })()`;
     await captureScenario(cdp, url, "17-v030-link-context-menu-320.png", 320, 780, { v030Samples: true }, openLinkCtxMenu);
 
-    // 18 接下来 7 天汇总视图（320 & 440）
+    // 18 提醒汇总视图（320 & 440）
     const openUpcoming7 = `(async () => {
       for (let i = 0; i < 40; i++) {
-        const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "近 7 天");
+        const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "提醒");
         if (btn) { btn.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
@@ -1955,6 +1965,25 @@ async function main() {
         hash: "note/n-sticky-titled?pinned=1&read=1",
         waitSelector: ".note-card.is-minimal-pinned",
         note: stickyTitledNote,
+        attachments: [
+          {
+            id: "att-sticky-demo",
+            noteId: "n-sticky-titled",
+            draftId: null,
+            relPath: "sticky-demo.png",
+            mimeType: "image/png",
+            sizeBytes: 2048,
+            ocrStatus: "done",
+            ocrRaw: "不应显示在桌面贴纸上的识别文字",
+            ocrEdited: null,
+            linesJson: null,
+            modelVersion: "PP-OCRv6Tiny",
+            annotatedRelPath: "attachments/sticky-demo.ann.png",
+            ocrExternalBlocked: false,
+            version: 1,
+            createdAt: Date.now() - 10000,
+          },
+        ],
       },
     );
 
@@ -2079,6 +2108,18 @@ async function main() {
         note: studioLongNote,
       },
       scrollStudioPastTitle,
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "27d-note-studio-narrow-420.png",
+      420,
+      620,
+      {
+        hash: "note/n-studio-long?read=1",
+        waitSelector: ".note-card.is-studio",
+        note: studioLongNote,
+      },
     );
 
     // 28 v0.4.0 主面板「笔记 / 专题流」视图（320px 窄栏 + 960px 鸿蒙平板/PC 双栏）

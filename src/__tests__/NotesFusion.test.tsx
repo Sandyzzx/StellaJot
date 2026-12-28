@@ -14,7 +14,7 @@ import {
 } from "../lib/markdown";
 import { defaultColorConfig } from "../lib/colors";
 import { NoteCard } from "../windows/NoteCard";
-import { installApi, makeNote } from "./helpers";
+import { installApi, makeAttachment, makeNote } from "./helpers";
 
 describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、双态窗口、笔记库与专题流）", () => {
   it("零冲突 #标签语法：区分 Markdown 标题、代码、URL 锚点与十六进制色值", () => {
@@ -258,7 +258,7 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
     );
 
     expect(await screen.findByText("鸿蒙架构方案")).toBeInTheDocument();
-    await user.click(screen.getByRole("tab", { name: "# 专题流" }));
+    await user.click(screen.getByRole("tab", { name: "专题" }));
     await waitFor(() => expect(screen.getByText(/排查 HVIGOR 环境变量/)).toBeInTheDocument());
 
     await user.click(screen.getByRole("button", { name: "多选整理" }));
@@ -273,5 +273,40 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
         null,
       ),
     );
+  });
+
+  it("桌面置顶贴纸态静音 OCR 条：保留纯净缩略图，不渲染已提取文字/重新识别操作条", async () => {
+    const noteWithImg = makeNote({
+      id: "n-sticky-img",
+      title: "贴纸带图",
+      body: "确认设计稿",
+      color: "blue",
+    });
+    const att = makeAttachment({
+      id: "att-sticky-1",
+      noteId: "n-sticky-img",
+      ocrStatus: "done",
+      ocrRaw: "应该隐藏的 OCR 文本",
+      annotatedRelPath: "attachments/att-sticky-1.ann.png",
+    });
+    installApi({
+      getNote: vi.fn().mockResolvedValue(noteWithImg),
+      getDraft: vi.fn().mockResolvedValue(null),
+      listAttachments: vi.fn().mockResolvedValue([att]),
+      readAttachmentPreview: vi.fn().mockResolvedValue({
+        id: att.id,
+        mimeType: "image/png",
+        dataUrl: "data:image/png;base64,QUJD",
+        relPath: att.relPath,
+      }),
+      listTags: vi.fn().mockResolvedValue([]),
+      getRelatedRecords: vi.fn().mockResolvedValue({ enabled: false, items: [] }),
+    });
+    render(<NoteCard noteId={noteWithImg.id} standalone initialPinned initialReading />);
+    expect(await screen.findByRole("img")).toHaveAttribute("src", "data:image/png;base64,QUJD");
+    expect(screen.getByText("已标注")).toBeInTheDocument();
+    expect(screen.queryByText("已提取文字")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重新识别" })).toBeNull();
+    expect(screen.queryByText("已识别")).toBeNull();
   });
 });

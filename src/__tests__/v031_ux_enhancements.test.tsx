@@ -140,7 +140,7 @@ describe("v0.3.1 用户体验增强回归", () => {
 
     const user = userEvent.setup();
     render(<MainDock />);
-    const weekTab = await screen.findByRole("tab", { name: "近 7 天" });
+    const weekTab = await screen.findByRole("tab", { name: "提醒" });
     await user.click(weekTab);
 
     expect(await screen.findByText("过期报销单")).toBeInTheDocument();
@@ -150,7 +150,7 @@ describe("v0.3.1 用户体验增强回归", () => {
 
     // 点击跳转到明天
     await user.click(screen.getByRole("button", { name: `跳转到 ${tomorrow}` }));
-    await waitFor(() => expect(screen.getByRole("tab", { name: "日程" })).toHaveAttribute("aria-selected", "true"));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "便签" })).toHaveAttribute("aria-selected", "true"));
   });
 
   it("回收站支持单条直接彻底删除（无需二次确认）", async () => {
@@ -231,10 +231,11 @@ describe("v0.3.1 用户体验增强回归", () => {
     expect(within(actions).getByRole("button", { name: "关闭便签" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "删除到回收站" })).toBeNull();
 
-    // 点击正文恢复完整编辑态
+    // 点击正文恢复完整编辑态（透明度与删除收纳于更多菜单，防止窄窗挤压左上角状态）
     await user.click(screen.getByRole("button", { name: "继续编辑便签" }));
     await waitFor(() => expect(article).toHaveAttribute("data-minimal-pinned", "false"));
-    expect(screen.getByRole("button", { name: "删除到回收站" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "更多操作" }));
+    expect(screen.getByRole("menuitem", { name: "删除到回收站" })).toBeInTheDocument();
   });
 
   it("日历标记采用圆形点，未完成待办使用温润星光琥珀金圆点与柔光环区分（移除菱形旋转）", () => {

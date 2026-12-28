@@ -8,6 +8,8 @@ export interface AttachmentStripProps {
   attachments: Attachment[];
   onRefresh: () => void | Promise<void>;
   onError?: (message: string) => void;
+  /** 桌面置顶贴纸态等极简容器：仅展示纯净缩略图与已标注角标，不显示 OCR 状态与识别操作条。 */
+  minimal?: boolean;
 }
 
 interface PreviewState {
@@ -83,6 +85,7 @@ export function AttachmentStrip({
   attachments,
   onRefresh,
   onError,
+  minimal = false,
 }: AttachmentStripProps) {
   const [previews, setPreviews] = useState<Record<string, PreviewState | "error">>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -248,6 +251,64 @@ export function AttachmentStrip({
   );
 
   if (attachments.length === 0) return null;
+
+  if (minimal) {
+    return (
+      <section className="attachment-strip is-minimal" aria-label="截图附件">
+        {attachments.map((attachment) => {
+          const preview = previews[`${attachment.id}:${attachment.version}`];
+          const audio = isAudioAttachment(attachment);
+          const ohosMediaSrc = resolveOhosMediaUrl("normal", attachment.id);
+          const mediaSrc = ohosMediaSrc ?? (preview && preview !== "error" ? preview.dataUrl : null);
+          return (
+            <article
+              key={attachment.id}
+              className={`attachment-item is-minimal${audio ? " is-audio" : ""}`}
+            >
+              {audio ? (
+                <div className="attachment-audio-box" aria-label={`语音附件 ${attachment.relPath}`}>
+                  <span className="attachment-audio-badge">
+                    🎙 {formatAudioDuration(attachment.durationMs)}
+                  </span>
+                  {mediaSrc ? (
+                    <audio
+                      className="attachment-audio-player"
+                      controls
+                      preload="metadata"
+                      src={mediaSrc}
+                    />
+                  ) : null}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="attachment-thumb is-minimal-thumb"
+                  aria-label={`查看原图 ${attachment.relPath}`}
+                  title="双击放大查看与标注"
+                  onClick={(event) => event.stopPropagation()}
+                  onDoubleClick={(event) => {
+                    event.stopPropagation();
+                    openLargePreview(attachment.id);
+                  }}
+                >
+                  {mediaSrc ? (
+                    <img src={mediaSrc} alt={`截图 ${attachment.relPath}`} />
+                  ) : (
+                    <span className="thumb-fallback">
+                      {preview === "error" ? "原图不可用" : "加载中…"}
+                    </span>
+                  )}
+                  {attachment.annotatedRelPath ? (
+                    <span className="sticky-annotated-badge">已标注</span>
+                  ) : null}
+                </button>
+              )}
+            </article>
+          );
+        })}
+      </section>
+    );
+  }
 
   return (
     <section className="attachment-strip" aria-label="截图附件">

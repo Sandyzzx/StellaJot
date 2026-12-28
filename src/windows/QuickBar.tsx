@@ -31,6 +31,7 @@ import {
   type RelatedRecord,
   type RepeatRule,
   type SaveDraftInput,
+  type TagSummary,
 } from "../ipc/types";
 import {
   clipboardImageName,
@@ -57,7 +58,13 @@ import {
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
 } from "../lib/editorKeys";
-import { absorbTrailingTagToken, normalizeTags } from "../lib/markdown";
+import {
+  absorbTrailingTagToken,
+  cleanTagToken,
+  detectActiveTagQuery,
+  isValidTagName,
+  normalizeTags,
+} from "../lib/markdown";
 import {
   autoConvertChecklistShorthand,
   insertSmartNewline,
@@ -266,6 +273,10 @@ export function QuickBar({
   const [pendingTags, setPendingTags] = useState<string[]>([]);
   const pendingTagsRef = useRef<string[]>([]);
   pendingTagsRef.current = pendingTags;
+  const [allTags, setAllTags] = useState<TagSummary[]>([]);
+  const [tagPickerOpen, setTagPickerOpen] = useState(false);
+  const [tagInput, setTagInput] = useState("");
+  const [activeTagQuery, setActiveTagQuery] = useState<{ query: string; start: number; end: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [restoredLocalOnly, setRestoredLocalOnly] = useState(false);
@@ -901,6 +912,9 @@ export function QuickBar({
       setText("");
       pendingTagsRef.current = [];
       setPendingTags([]);
+      setTagPickerOpen(false);
+      setTagInput("");
+      setActiveTagQuery(null);
       lastCheckedValueRef.current = "";
       lastCursorRef.current = { start: 0, end: 0 };
       setTodo(false);
@@ -1665,6 +1679,9 @@ export function QuickBar({
       setText("");
       pendingTagsRef.current = [];
       setPendingTags([]);
+      setTagPickerOpen(false);
+      setTagInput("");
+      setActiveTagQuery(null);
       lastCheckedValueRef.current = "";
       colorRef.current = NONE_COLOR;
       setColor(NONE_COLOR);
@@ -1824,11 +1841,73 @@ export function QuickBar({
     setComposeTick((tick) => tick + 1);
   };
 
+  const refreshTagCatalog = useCallback(() => {
+    if (typeof api.listTags !== "function") return;
+    api
+      .listTags()
+      .then((list) => {
+        if (Array.isArray(list)) setAllTags(list);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    refreshTagCatalog();
+  }, [refreshTagCatalog]);
+
+  const togglePendingTag = useCallback((tag: string) => {
+    const cleaned = cleanTagToken(tag);
+    if (!isValidTagName(cleaned)) return;
+    setPendingTags((prev) => {
+      const exists = prev.some((t) => t.toLowerCase() === cleaned.toLowerCase());
+      const next = exists
+        ? prev.filter((t) => t.toLowerCase() !== cleaned.toLowerCase())
+        : normalizeTags([...prev, cleaned]);
+      pendingTagsRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const applyTagSuggestion = useCallback(
+    (tag: string) => {
+      const q = activeTagQuery;
+      if (!q) {
+        togglePendingTag(tag);
+        return;
+      }
+      const before = textRef.current.slice(0, q.start).replace(/[ \u3000]$/, "");
+      const after = textRef.current.slice(q.end);
+      const spacer = before.length > 0 && after.length > 0 && !/^\s/.test(after) ? " " : "";
+      const nextText = `${before}${spacer}${after}`;
+      const nextCaret = before.length + spacer.length;
+      const nextTags = normalizeTags([...pendingTagsRef.current, tag]);
+      pendingTagsRef.current = nextTags;
+      setPendingTags(nextTags);
+      setActiveTagQuery(null);
+      lastCheckedValueRef.current = nextText;
+      textRef.current = nextText;
+      setText(nextText);
+      lastCursorRef.current = { start: nextCaret, end: nextCaret };
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.selectionStart = nextCaret;
+        el.selectionEnd = nextCaret;
+      });
+    },
+    [activeTagQuery, togglePendingTag],
+  );
+
   const rememberCursor = (element: HTMLTextAreaElement) => {
-    lastCursorRef.current = {
-      start: element.selectionStart ?? 0,
-      end: element.selectionEnd ?? 0,
-    };
+    const start = element.selectionStart ?? 0;
+    const end = element.selectionEnd ?? 0;
+    lastCursorRef.current = { start, end };
+    if (!privateMode && !todo && start === end) {
+      setActiveTagQuery(detectActiveTagQuery(element.value, start));
+    } else {
+      setActiveTagQuery(null);
+    }
   };
 
   // Esc 逐层退出：先收起二级弹层（日期/提醒/确认条），无弹层时刷盘正文与 OCR 修订后隐藏浮窗。
@@ -1841,11 +1920,13 @@ export function QuickBar({
     }
     if (
       dateOpen ||
+      tagPickerOpen ||
       todoCustomOpen ||
       quickLateConfirm !== null ||
       timeBoundary !== null
     ) {
       setDateOpen(false);
+      setTagPickerOpen(false);
       setTodoCustomOpen(false);
       setQuickLateConfirm(null);
       setTimeBoundary(null);
@@ -2384,6 +2465,7 @@ export function QuickBar({
       }
 
       finishReset();
+      refreshTagCatalog();
       onDraftChangedRef.current?.();
       onSavedRef.current?.(note);
       showSavedFeedback({
@@ -2834,6 +2916,33 @@ export function QuickBar({
               void flushRef.current();
             }}
           />
+          {!privateMode && !todo && activeTagQuery ? (() => {
+            const qLower = activeTagQuery.query.toLowerCase();
+            const currentSet = new Set(pendingTags.map((t) => t.toLowerCase()));
+            const matched = allTags
+              .filter((item) => !currentSet.has(item.tag.toLowerCase()))
+              .filter((item) => item.tag.toLowerCase().includes(qLower))
+              .slice(0, 5);
+            if (matched.length === 0) return null;
+            return (
+              <div className="quickbar-tag-suggest" role="listbox" aria-label="已有标签补全">
+                <span className="quickbar-tag-suggest-label">标签补全</span>
+                {matched.map((item) => (
+                  <button
+                    key={item.tag}
+                    type="button"
+                    className="quickbar-tag-suggest-chip"
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      applyTagSuggestion(item.tag);
+                    }}
+                  >
+                    #{item.tag}
+                  </button>
+                ))}
+              </div>
+            );
+          })() : null}
           {!privateMode && pendingTags.length > 0 ? (
             <div className="tag-bar is-compact quickbar-tag-bar" aria-label="已吸收标签">
               {pendingTags.map((tag) => (
@@ -3051,6 +3160,24 @@ export function QuickBar({
               </button>
             </Tip>
           ) : null}
+          {!privateMode && !todo ? (
+            <Tip text="添加标签（也可直接输入 #标签 + 空格）">
+              <button
+                type="button"
+                className={`tool quick-tag-btn ${tagPickerOpen || pendingTags.length > 0 ? "is-active" : ""}`}
+                aria-label="添加标签"
+                aria-expanded={tagPickerOpen}
+                disabled={entryBusy || !hydrated}
+                onClick={() => {
+                  setTagPickerOpen((open) => !open);
+                  setDateOpen(false);
+                  refreshTagCatalog();
+                }}
+              >
+                <span className="quick-tag-glyph" aria-hidden="true">#</span>
+              </button>
+            </Tip>
+          ) : null}
           <ColorPicker
             color={color}
             colors={colors.colors}
@@ -3226,6 +3353,73 @@ export function QuickBar({
               onChange={handleTodoReminderChange}
               onClose={() => setTodoCustomOpen(false)}
             />
+          </div>
+        ) : null}
+        {!privateMode && !todo && tagPickerOpen ? (
+          <div className="popover-row quick-tag-popover" role="dialog" aria-label="选择或新建标签">
+            <div className="quick-tag-input-row">
+              <input
+                type="text"
+                className="quick-tag-input"
+                aria-label="新建标签名"
+                placeholder="输入标签名，回车添加…"
+                value={tagInput}
+                maxLength={24}
+                onChange={(event) => setTagInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    if (isValidTagName(tagInput)) {
+                      const next = normalizeTags([...pendingTagsRef.current, tagInput]);
+                      pendingTagsRef.current = next;
+                      setPendingTags(next);
+                      setTagInput("");
+                    }
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    setTagPickerOpen(false);
+                    textareaRef.current?.focus();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn tiny primary"
+                disabled={!isValidTagName(tagInput)}
+                onClick={() => {
+                  if (!isValidTagName(tagInput)) return;
+                  const next = normalizeTags([...pendingTagsRef.current, tagInput]);
+                  pendingTagsRef.current = next;
+                  setPendingTags(next);
+                  setTagInput("");
+                }}
+              >
+                添加
+              </button>
+            </div>
+            {allTags.length > 0 ? (
+              <div className="quick-tag-list">
+                {allTags.slice(0, 12).map((item) => {
+                  const selected = pendingTags.some(
+                    (t) => t.toLowerCase() === item.tag.toLowerCase(),
+                  );
+                  return (
+                    <button
+                      key={item.tag}
+                      type="button"
+                      className={`quick-tag-option ${selected ? "is-selected" : ""}`}
+                      aria-pressed={selected}
+                      onClick={() => togglePendingTag(item.tag)}
+                    >
+                      <span>{selected ? "✓ " : ""}#{item.tag}</span>
+                      <span className="quick-tag-count">{item.count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="muted small">输入新标签名回车，或正文输入 #标签 + 空格自动生成。</p>
+            )}
           </div>
         ) : null}
         {dateOpen ? (

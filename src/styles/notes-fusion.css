@@ -438,6 +438,42 @@
   max-height: 80px;
 }
 
+.attachment-strip.is-minimal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.attachment-item.is-minimal {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.attachment-thumb.is-minimal-thumb {
+  position: relative;
+  display: inline-flex;
+  padding: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+.sticky-annotated-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 10px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
 /* ---------------- 4. 放大长文笔记态（Expanded Note Studio · is-studio） ---------------- */
 
 .note-card.is-studio,
@@ -518,12 +554,21 @@
 }
 
 .note-topbar.is-studio-topbar .note-topbar-left {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 6px !important;
   min-width: 0;
   flex: 1 1 auto;
   overflow: hidden;
+}
+
+.note-topbar.is-studio-topbar .note-day-tag,
+.note-topbar.is-studio-topbar .save-indicator,
+.note-topbar.is-studio-topbar .draft-tag {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .note-topbar.is-studio-topbar .note-topbar-actions {
@@ -536,6 +581,56 @@
 
 .note-topbar.is-studio-topbar .note-topbar-actions .btn.tiny {
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.studio-more-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.studio-more-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  z-index: 80;
+  min-width: 152px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated, var(--surface));
+  box-shadow: 0 10px 26px rgba(15, 18, 34, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.studio-more-menu [role="menuitem"] {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.studio-more-menu [role="menuitem"]:hover {
+  background: var(--track);
+}
+
+.studio-more-menu [role="menuitem"].danger {
+  color: var(--danger, #dc2626);
+}
+
+@media (max-width: 520px) {
+  .note-topbar.is-studio-topbar .studio-btn-label {
+    display: none;
+  }
 }
 
 .note-sticky-scroll-title {
@@ -798,9 +893,9 @@
 
 .notes-tag-strip {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  overflow-x: auto;
   padding-bottom: 2px;
 }
 
@@ -957,6 +1052,189 @@
   font-size: 13px;
   text-align: center;
   padding: 24px;
+}
+
+/* ---------------- 6. 专题上下分区、智能脉络整理条与快捷标签弹层 ---------------- */
+
+.notes-topics-split {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.notes-topic-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notes-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.notes-section-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notes-section-title-group h4 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.notes-section-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+}
+
+.notes-section-badge.is-auto {
+  background: color-mix(in srgb, var(--ok, #059669) 13%, transparent);
+  color: var(--ok, #059669);
+}
+
+.notes-auto-topics-divider {
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+
+.notes-auto-topics-divider .topics-view {
+  padding: 0;
+}
+
+.notes-auto-topics-divider .topics-head h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.topic-organize-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--line);
+}
+
+.quick-tag-glyph {
+  font-weight: 700;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.quick-tag-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+.quick-tag-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quick-tag-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  outline: none;
+}
+
+.quick-tag-input:focus {
+  border-color: var(--primary);
+}
+
+.quick-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.quick-tag-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-sub);
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.quick-tag-option.is-selected {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.quick-tag-count {
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.quickbar-tag-suggest {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 2px 2px;
+  font-size: 11px;
+}
+
+.quickbar-tag-suggest-label {
+  color: var(--ink-faint);
+  margin-right: 2px;
+}
+
+.quickbar-tag-suggest-chip {
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+  color: var(--primary);
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.quickbar-tag-suggest-chip:hover {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
+.card-inline-tag-editor {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px 4px;
+  border-top: 1px dashed var(--line);
+}
+
+.card-tag-done-btn {
+  flex: 0 0 auto;
+  font-size: 11.5px;
 }
 
 /* 320px 窄栏顶栏导航紧凑适配（容纳 日程 / 近 7 天 / 笔记 / 脉络 / 私密，零重叠） */

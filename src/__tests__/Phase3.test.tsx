@@ -465,34 +465,42 @@ function setupMainDockMocks(overrides: Record<string, unknown> = {}) {
   return mocks as typeof mocks & Record<string, ReturnType<typeof vi.fn>>;
 }
 
-describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
-  it("默认保持日程视图；启用推荐时提供切换，展示主题时间线且点击跳回原便签", async () => {
-    const mocks = setupMainDockMocks();
+describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔记 → 专题下方）", () => {
+  it("默认保持便签视图；启用推荐时在「笔记 → 专题」下方展示智能脉络，支持展开时间线、点击跳回原便签与整理为笔记", async () => {
+    const mocks = setupMainDockMocks({
+      listLibraryNotes: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([]),
+      draftNoteFromSelection: vi.fn().mockResolvedValue(
+        makeNote({ id: "drafted-topic-1", title: "年度人才工作总结 · 整理笔记", pinnedToLibrary: true }),
+      ),
+    });
     const user = userEvent.setup();
     render(<MainDock />);
     expect(await screen.findByText("今日便签")).toBeInTheDocument();
-    const scheduleTab = await screen.findByRole("tab", { name: "日程" });
-    const topicsTab = screen.getByRole("tab", { name: "脉络" });
+    const scheduleTab = await screen.findByRole("tab", { name: "便签" });
+    const notesTab = screen.getByRole("tab", { name: "笔记" });
     expect(scheduleTab).toHaveAttribute("aria-selected", "true");
-    expect(topicsTab).toHaveAttribute("aria-selected", "false");
+    expect(notesTab).toHaveAttribute("aria-selected", "false");
+    expect(screen.queryByRole("tab", { name: "脉络" })).toBeNull();
     expect(mocks.listMemoryClusters).not.toHaveBeenCalled();
 
-    await user.click(topicsTab);
-    await waitFor(() => expect(mocks.listMemoryClusters).toHaveBeenCalledTimes(1));
+    await user.click(notesTab);
+    await user.click(await screen.findByRole("tab", { name: "专题" }));
+    await waitFor(() => expect(mocks.listMemoryClusters).toHaveBeenCalled());
     const title = await screen.findByText("年度人才工作总结");
     const card = title.closest(".topic-card") as HTMLElement;
     expect(card).not.toBeNull();
     expect(within(card).getByText("2 条")).toBeInTheDocument();
     expect(within(card).getByText("12月3日–5日")).toBeInTheDocument();
     expect(within(card).getByText("待办 1")).toBeInTheDocument();
-    // 标题主视觉单行、副标单行浅灰，改名/忽略收纳进 ⋯ 更多菜单。
+    // 标题主视觉单行、副标单行浅灰，改名/忽略/整理收纳进 ⋯ 更多菜单。
     expect(card.querySelector(".topic-title")).toHaveTextContent("年度人才工作总结");
     expect(card.querySelector(".topic-meta")).not.toBeNull();
     expect(within(card).queryByText("改名")).toBeNull();
     expect(within(card).queryByText("忽略此主题")).toBeNull();
     expect(within(card).getByRole("button", { name: "更多操作 年度人才工作总结" })).toBeInTheDocument();
 
-    // 默认折叠时间线；展开后按时间线显示日期、原文片段与待办状态。
+    // 默认折叠时间线；展开后按时间线显示日期、原文片段、待办状态与整理操作条。
     expect(within(card).queryByText("各部门年度数据与激励机制")).toBeNull();
     await user.click(within(card).getByRole("button", { name: /12月3日–5日/ }));
     expect(within(card).getByText("各部门年度数据")).toBeInTheDocument();
@@ -500,31 +508,54 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
     expect(within(card).getByText("整理年度总结")).toBeInTheDocument();
     expect(within(card).getByText("12月3日")).toHaveAttribute("title", "2026-12-03");
     expect(within(card).getByText("未完成")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "整理为笔记" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "转为 #标签" })).toBeInTheDocument();
 
     // 点击时间线条目跳回原便签与日期。
     await user.click(within(card).getByRole("button", { name: /各部门年度数据与激励机制/ }));
     await waitFor(() => expect(mocks.getNote).toHaveBeenCalledWith("note-target"));
     await screen.findByText(/当日便签|今日便签/);
-    expect(screen.queryByText("主题脉络")).toBeNull();
+    expect(screen.queryByText(/智能脉络/)).toBeNull();
   });
 
-  it("支持内联改名与忽略此主题，并保持日程/脉络切换", async () => {
-    const mocks = setupMainDockMocks();
+  it("支持内联改名、忽略此主题，并可一键将智能脉络整理为笔记或转为 #标签", async () => {
+    const mocks = setupMainDockMocks({
+      listLibraryNotes: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([]),
+      draftNoteFromSelection: vi.fn().mockResolvedValue(
+        makeNote({ id: "drafted-topic-2", title: "年度人才工作总结 · 整理笔记", pinnedToLibrary: true }),
+      ),
+      openNoteWindow: vi.fn().mockResolvedValue("note-win-drafted-topic-2"),
+    });
     const user = userEvent.setup();
     render(<MainDock />);
     await screen.findByText("今日便签");
-    await user.click(await screen.findByRole("tab", { name: "脉络" }));
+    await user.click(await screen.findByRole("tab", { name: "笔记" }));
+    await user.click(await screen.findByRole("tab", { name: "专题" }));
     const title = await screen.findByText("年度人才工作总结");
     const card = title.closest(".topic-card") as HTMLElement;
 
-    // 更多菜单收纳「改名 / 忽略此主题」，无障碍标签保留完整主题名称。
+    // 整理为笔记
     await user.click(within(card).getByRole("button", { name: "更多操作 年度人才工作总结" }));
     expect(within(card).getByRole("menu", { name: "主题操作 年度人才工作总结" })).toBeInTheDocument();
-    await user.click(within(card).getByRole("menuitem", { name: "重命名主题 年度人才工作总结" }));
-    const renameInput = within(card).getByLabelText("主题名称") as HTMLInputElement;
+    await user.click(within(card).getByRole("menuitem", { name: "整理为笔记 年度人才工作总结" }));
+    await waitFor(() =>
+      expect(mocks.draftNoteFromSelection).toHaveBeenCalledWith(
+        expect.any(String),
+        ["note-target"],
+        "年度人才工作总结 · 整理笔记",
+      ),
+    );
+
+    // 切回专题测试改名与忽略
+    await user.click(await screen.findByRole("tab", { name: "专题" }));
+    const card2 = (await screen.findByText("年度人才工作总结")).closest(".topic-card") as HTMLElement;
+    await user.click(within(card2).getByRole("button", { name: "更多操作 年度人才工作总结" }));
+    await user.click(within(card2).getByRole("menuitem", { name: "重命名主题 年度人才工作总结" }));
+    const renameInput = within(card2).getByLabelText("主题名称") as HTMLInputElement;
     expect(renameInput.value).toBe("年度人才工作总结");
     fireEvent.change(renameInput, { target: { value: "我的年度总结" } });
-    await user.click(within(card).getByRole("button", { name: "保存" }));
+    await user.click(within(card2).getByRole("button", { name: "保存" }));
     await waitFor(() =>
       expect(mocks.updateMemoryCluster).toHaveBeenCalledWith(
         expect.any(String),
@@ -533,10 +564,10 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
         undefined,
       ),
     );
-    expect(await within(card).findByText("我的年度总结")).toBeInTheDocument();
+    expect(await within(card2).findByText("我的年度总结")).toBeInTheDocument();
 
-    await user.click(within(card).getByRole("button", { name: "更多操作 我的年度总结" }));
-    await user.click(within(card).getByRole("menuitem", { name: "忽略主题 我的年度总结" }));
+    await user.click(within(card2).getByRole("button", { name: "更多操作 我的年度总结" }));
+    await user.click(within(card2).getByRole("menuitem", { name: "忽略主题 我的年度总结" }));
     await waitFor(() =>
       expect(mocks.updateMemoryCluster).toHaveBeenCalledWith(
         expect.any(String),
@@ -551,11 +582,15 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
   });
 
   it("脉络卡片更多菜单可用 Esc 收起且不挤压标题", async () => {
-    setupMainDockMocks();
+    setupMainDockMocks({
+      listLibraryNotes: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([]),
+    });
     const user = userEvent.setup();
     render(<MainDock />);
     await screen.findByText("今日便签");
-    await user.click(await screen.findByRole("tab", { name: "脉络" }));
+    await user.click(await screen.findByRole("tab", { name: "笔记" }));
+    await user.click(await screen.findByRole("tab", { name: "专题" }));
     const title = await screen.findByText("年度人才工作总结");
     const card = title.closest(".topic-card") as HTMLElement;
     const moreBtn = within(card).getByRole("button", { name: "更多操作 年度人才工作总结" });
@@ -567,8 +602,10 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
     expect(moreBtn).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("未安装增强包或关闭推荐开关时不渲染「脉络」入口，首页零变化", async () => {
+  it("未安装增强包或关闭推荐开关时不渲染「智能脉络」分区", async () => {
     setupMainDockMocks({
+      listLibraryNotes: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([]),
       getMemoryStatus: vi.fn().mockResolvedValue(
         makeMemoryStatus({
           installed: true,
@@ -588,13 +625,18 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
         }),
       ),
     });
+    const user = userEvent.setup();
     render(<MainDock />);
     await screen.findByText("今日便签");
-    await waitFor(() => expect(screen.queryByRole("tab", { name: "脉络" })).toBeNull());
-    expect(screen.queryByText("脉络")).toBeNull();
+    expect(screen.queryByRole("tab", { name: "脉络" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "笔记" }));
+    await user.click(await screen.findByRole("tab", { name: "专题" }));
+    expect(screen.queryByText(/智能脉络/)).toBeNull();
 
     cleanup();
     setupMainDockMocks({
+      listLibraryNotes: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([]),
       getMemoryStatus: vi.fn().mockResolvedValue(
         makeMemoryStatus({
           installed: false,
@@ -607,8 +649,10 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图", () => {
     });
     render(<MainDock />);
     await screen.findByText("今日便签");
-    await waitFor(() => expect(screen.queryByRole("tab", { name: "脉络" })).toBeNull());
-    expect(screen.queryByText("脉络")).toBeNull();
+    expect(screen.queryByRole("tab", { name: "脉络" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "笔记" }));
+    await user.click(await screen.findByRole("tab", { name: "专题" }));
+    expect(screen.queryByText(/智能脉络/)).toBeNull();
   });
 });
 

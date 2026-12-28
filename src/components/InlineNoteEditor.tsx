@@ -7,6 +7,7 @@ import {
   type Draft,
   type Note,
   type NotePatch,
+  type TagSummary,
 } from "../ipc/types";
 import {
   NONE_COLOR,
@@ -28,6 +29,8 @@ import {
   parseChecklistLine,
   toggleSelectionChecklist,
 } from "../lib/checklist";
+import { absorbTrailingTagToken, normalizeTags } from "../lib/markdown";
+import { TagBar } from "./TagBar";
 import { Icon } from "./Tools";
 import { relativeDayLabel, todayIso } from "../lib/format";
 import { toolbarDensity, useElementWidth } from "../lib/useContainerWidth";
@@ -111,6 +114,10 @@ export function InlineNoteEditor({
   const [body, setBody] = useState(note.body);
   const [color, setColor] = useState(note.color || NONE_COLOR);
   const [day, setDay] = useState(note.day ?? "");
+  const [tags, setTags] = useState<string[]>(() => note.tags ?? []);
+  const [allTags, setAllTags] = useState<TagSummary[]>([]);
+  const tagsRef = useRef<string[]>(note.tags ?? []);
+  tagsRef.current = tags;
   const [hydrated, setHydrated] = useState(false);
   const [, setDraft] = useState<Draft | null>(null);
   const [existingAttachments, setExistingAttachments] = useState<Attachment[]>([]);
@@ -764,6 +771,16 @@ export function InlineNoteEditor({
     });
   };
 
+  useEffect(() => {
+    if (typeof api.listTags !== "function") return;
+    api
+      .listTags()
+      .then((list) => {
+        if (Array.isArray(list)) setAllTags(list);
+      })
+      .catch(() => undefined);
+  }, []);
+
   const rememberCursor = (element: HTMLTextAreaElement) => {
     lastCursorRef.current = {
       start: element.selectionStart ?? 0,
@@ -793,21 +810,27 @@ export function InlineNoteEditor({
     try {
       await chainRef.current.catch(() => undefined);
       let currentDraft = draftRef.current;
+      const baseTags = normalizeTags(baseNoteRef.current.tags ?? []);
+      const nextTags = normalizeTags(tagsRef.current);
+      const tagsChanged =
+        baseTags.length !== nextTags.length ||
+        baseTags.some((t, idx) => t !== nextTags[idx]);
       const dirty =
         bodyRef.current !== baseNoteRef.current.body ||
         colorRef.current !== (baseNoteRef.current.color || NONE_COLOR) ||
-        dayRef.current !== (baseNoteRef.current.day ?? "");
+        dayRef.current !== (baseNoteRef.current.day ?? "") ||
+        tagsChanged;
       if (!currentDraft && !dirty) {
         savedRef.current = true;
         onClose();
         return;
       }
-      if (!currentDraft) {
+      if (!currentDraft && !tagsChanged) {
         currentDraft = await flushDraft(true);
-      } else {
+      } else if (currentDraft) {
         currentDraft = await flushDraft(false);
       }
-      if (!currentDraft) {
+      if (!currentDraft && !tagsChanged) {
         savedRef.current = true;
         onClose();
         return;
@@ -817,7 +840,20 @@ export function InlineNoteEditor({
         color: colorRef.current || NONE_COLOR,
       };
       if (dayRef.current) patch.day = dayRef.current;
+      if (tagsChanged) patch.tags = nextTags;
       const opId = newOperationId();
+      if (!currentDraft) {
+        const updated = await api.updateNote(
+          opId,
+          baseNoteRef.current.id,
+          baseNoteRef.current.version,
+          patch,
+        );
+        savedRef.current = true;
+        clearEmergencyDraft(ownerKey);
+        onSaved(updated, opId);
+        return;
+      }
       const updated = await api.commitDraftToNoteUpdate(
         opId,
         currentDraft.id,
@@ -1068,6 +1104,31 @@ export function InlineNoteEditor({
       void collapseKeepingDraft();
       return;
     }
+    if (event.key === " " && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const target = event.currentTarget;
+      const caret = target.selectionStart ?? bodyRef.current.length;
+      if (caret === (target.selectionEnd ?? caret)) {
+        const absorbed = absorbTrailingTagToken(bodyRef.current, caret);
+        if (absorbed) {
+          event.preventDefault();
+          editRevisionRef.current += 1;
+          bodyRef.current = absorbed.nextText;
+          setBody(absorbed.nextText);
+          const nextTags = normalizeTags([...tagsRef.current, absorbed.tag]);
+          tagsRef.current = nextTags;
+          setTags(nextTags);
+          lastCursorRef.current = { start: absorbed.nextCaret, end: absorbed.nextCaret };
+          requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (!el) return;
+            el.selectionStart = absorbed.nextCaret;
+            el.selectionEnd = absorbed.nextCaret;
+            syncTextareaHeight();
+          });
+          return;
+        }
+      }
+    }
     if (isShiftNewlineKey(event) || isCtrlNewlineKey(event)) {
       const target = event.currentTarget;
       const start = target.selectionStart ?? bodyRef.current.length;
@@ -1304,6 +1365,17 @@ export function InlineNoteEditor({
           compositionDeferRef.current?.end();
           compositionDeferRef.current = null;
           void flushDraft(false);
+        }}
+      />
+
+      <TagBar
+        tags={tags}
+        suggestions={allTags}
+        editable={!saving}
+        compact
+        onChange={(next) => {
+          tagsRef.current = next;
+          setTags(next);
         }}
       />
 
