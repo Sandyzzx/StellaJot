@@ -76,6 +76,7 @@ import type {
   SearchResponse,
   SettingEntry,
   ShortcutStatus,
+  TagBatchResult,
   TagSummary,
   TodayView,
   MarkedDay,
@@ -182,6 +183,12 @@ const tauriApi = {
     call<NoteSourceLink[]>("list_derived_notes", { sourceNoteId: sourceNoteId ?? null }),
   draftNoteFromSelection: (operationId: string, sourceNoteIds: string[], title?: string | null) =>
     call<Note>("draft_note_from_selection", { operationId, sourceNoteIds, title: title ?? null }),
+  reorderNotes: (operationId: string, orderedIds: string[]) =>
+    call<Note[]>("reorder_notes", { operationId, orderedIds }),
+  deleteTags: (operationId: string, tags: string[]) =>
+    call<TagBatchResult>("delete_tags", { operationId, tags }),
+  renameTag: (operationId: string, oldTag: string, newTag: string) =>
+    call<TagBatchResult>("rename_tag", { operationId, oldTag, newTag }),
   updateNote: (operationId: string, id: string, baseVersion: number, patch: NotePatch) =>
     call<Note>("update_note", { operationId, id, baseVersion, patch }),
   deleteNote: (operationId: string, id: string, baseVersion: number) =>

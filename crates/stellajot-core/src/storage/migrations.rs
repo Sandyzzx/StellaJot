@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 15;
+pub const LATEST_SCHEMA_VERSION: i64 = 16;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -49,6 +49,7 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("notes.colors", "[{\"id\":\"coral\",\"name\":\"珊瑚红\"},{\"id\":\"mint\",\"name\":\"薄荷绿\"},{\"id\":\"blue\",\"name\":\"雾蓝\"},{\"id\":\"amber\",\"name\":\"杏黄\"}]"),
     ("notes.color_display", "\"dot\""),
     ("notes.sort", "\"time\""),
+    ("notes.library_sort", "\"time\""),
     ("notes.expanded_keep_tint", "false"),
     ("migration.v13_snapshot", "\"\""),
     ("migration.v13_migrated_at", "0"),
@@ -795,6 +796,27 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
         tx.commit()?;
     }
 
+    if current < 16 {
+        let tx = conn.transaction()?;
+        let mut note_cols: Vec<String> = Vec::new();
+        {
+            let mut stmt = tx.prepare("PRAGMA table_info(notes)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for row in rows {
+                note_cols.push(row?);
+            }
+        }
+        if !note_cols.iter().any(|c| c == "sort_order") {
+            tx.execute("ALTER TABLE notes ADD COLUMN sort_order REAL", [])?;
+        }
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(16, ?1, 'v0.4.4 便签与笔记手动拖拽排序列 sort_order')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 16)?;
+        tx.commit()?;
+    }
+
     // 可重复执行：即使 schema 已是 v4，仍有未迁移标记的旧行时安全补做（每条只处理一次）。
     let pending: i64 = conn
         .query_row(
@@ -1032,6 +1054,9 @@ fn ensure_v14_note_columns(conn: &Connection) -> Result<()> {
             "ALTER TABLE notes ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
             [],
         )?;
+    }
+    if !note_cols.iter().any(|c| c == "sort_order") {
+        conn.execute("ALTER TABLE notes ADD COLUMN sort_order REAL", [])?;
     }
     Ok(())
 }

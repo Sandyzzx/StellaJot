@@ -142,6 +142,22 @@ pub fn dispatch_json(ctx: &CoreContext, cmd: &str, args_json: &str) -> Result<St
             let title = opt_str(&args, "title");
             ok_json(&db.draft_note_from_selection(op, &source_ids, title)?)
         }
+        "reorder_notes" => {
+            let op = req_str(&args, "operationId")?;
+            let ordered_ids: Vec<String> = req_typed(&args, "orderedIds")?;
+            ok_json(&db.reorder_notes(op, &ordered_ids)?)
+        }
+        "delete_tags" => {
+            let op = req_str(&args, "operationId")?;
+            let tags: Vec<String> = req_typed(&args, "tags")?;
+            ok_json(&db.delete_tags(op, &tags)?)
+        }
+        "rename_tag" => {
+            let op = req_str(&args, "operationId")?;
+            let old_tag = req_str(&args, "oldTag")?;
+            let new_tag = req_str(&args, "newTag")?;
+            ok_json(&db.rename_tag(op, old_tag, new_tag)?)
+        }
         "update_note" => {
             let op = req_str(&args, "operationId")?;
             let id = req_str(&args, "id")?;

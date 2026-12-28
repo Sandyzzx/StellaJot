@@ -668,6 +668,12 @@ function buildMockInitScript(scenario) {
                   createdAt: NOW - 1800_000,
                 },
               ];
+            case "reorder_notes":
+              return [];
+            case "delete_tags":
+              return { updatedNotes: 2, affectedTags: (args && args.tags) || [] };
+            case "rename_tag":
+              return { updatedNotes: 2, affectedTags: [(args && args.oldTag) || "", (args && args.newTag) || ""] };
             case "list_tags":
               return [
                 { tag: "架构设计", count: 4 },
@@ -2231,6 +2237,32 @@ async function main() {
       return "tags-cross-missing";
     })()`;
     await captureScenario(cdp, url, "28c-notes-manual-topics-320.png", 320, 780, { memoryOn: true }, openManualTopics);
+    const openTagManage = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "笔记");
+        if (btn) { btn.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const sub = Array.from(document.querySelectorAll('.notes-subtab')).find(t => t.textContent && t.textContent.includes("标签"));
+        if (sub) { sub.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const manageBtn = document.querySelector('.tag-manage-toggle');
+        if (manageBtn) {
+          manageBtn.click();
+          await new Promise(r => setTimeout(r, 200));
+          const cb = document.querySelector('.tag-manage-panel input[type="checkbox"]');
+          if (cb) cb.click();
+          await new Promise(r => setTimeout(r, 150));
+          return "tag-manage-ready:" + document.querySelectorAll('.tag-manage-row').length;
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "tag-manage-missing";
+    })()`;
+    await captureScenario(cdp, url, "28d-tag-manage-320.png", 320, 780, { memoryOn: true }, openTagManage);
     const openNotesWide = `(async () => {
       for (let i = 0; i < 40; i++) {
         const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "笔记");

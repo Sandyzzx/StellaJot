@@ -138,6 +138,13 @@ pub struct TagSummary {
     pub latest_updated_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TagBatchResult {
+    pub updated_notes: i64,
+    pub affected_tags: Vec<String>,
+}
+
 /// 笔记底部的来源便签条目（单向快照来源追溯，不含已删除记录）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -179,6 +186,8 @@ pub struct Note {
     pub pinned_to_library: bool,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_order: Option<f64>,
     pub id: String,
     pub title: String,
     pub body: String,
@@ -195,7 +204,7 @@ pub struct Note {
 pub const NOTE_COLS: &str =
     "id,title,body,day,color,local_only,searchable,version,created_at,updated_at,deleted_at,completed_at,legacy_resident,legacy_resident_at,legacy_title,
      (SELECT a.id FROM attachments a WHERE a.note_id=notes.id AND a.deleted_at IS NULL ORDER BY a.created_at,a.id LIMIT 1) AS cover_id,
-     pinned_to_library,tags_json";
+     pinned_to_library,tags_json,sort_order";
 
 pub fn note_from_row(row: &Row<'_>) -> rusqlite::Result<Note> {
     let tags_raw: String = row.get::<_, Option<String>>(17)?.unwrap_or_else(|| "[]".to_string());
@@ -207,6 +216,7 @@ pub fn note_from_row(row: &Row<'_>) -> rusqlite::Result<Note> {
         cover_id: row.get(15)?,
         pinned_to_library: row.get::<_, Option<i64>>(16)?.unwrap_or(0) != 0,
         tags: parse_tags_json(&tags_raw),
+        sort_order: row.get(18)?,
         id: row.get(0)?,
         title: row.get(1)?,
         body: row.get(2)?,

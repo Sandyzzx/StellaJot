@@ -990,12 +990,15 @@ pub fn run() {
             commands::delete_recurring_item,
             commands::purge_trash_entry,
             commands::get_dock_edge,
-            // v0.4.0 / v0.4.3：便签与笔记融合（正式笔记库、结构化标签、整理起草与双向来源关联）
+            // v0.4.0 / v0.4.4：便签与笔记融合（正式笔记库、标签管理、整理起草、来源关联与手动拖拽排序）
             commands::list_library_notes,
             commands::list_tags,
             commands::list_note_sources,
             commands::list_derived_notes,
             commands::draft_note_from_selection,
+            commands::reorder_notes,
+            commands::delete_tags,
+            commands::rename_tag,
         ])
         .build(tauri::generate_context!())
         .expect("构建 StellaJot 失败")

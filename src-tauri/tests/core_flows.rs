@@ -931,7 +931,7 @@ fn r01_backup_and_restore_into_empty_dir_preserves_truth() {
         "[R01] backup dir={} attachments={} bytes={} retained={}",
         report.backup_dir, report.attachment_count, report.total_bytes, report.retained
     );
-    assert_eq!(report.schema_version, 15);
+    assert_eq!(report.schema_version, 16);
     assert_eq!(report.attachment_count, 3);
     assert_eq!(report.retained, 1);
     assert_eq!(report.format, "zip");
@@ -956,7 +956,7 @@ fn r01_backup_and_restore_into_empty_dir_preserves_truth() {
         "[R01] restore empty: attachments={} snapshot={}",
         restore.attachment_count, restore.snapshot_dir
     );
-    assert_eq!(restore.schema_version, 15);
+    assert_eq!(restore.schema_version, 16);
     assert_eq!(restore.attachment_count, 3);
     assert!(Path::new(&restore.snapshot_dir).is_dir());
 

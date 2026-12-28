@@ -226,7 +226,7 @@ fn v6_to_v7_migration_keeps_data_and_defaults_mcp_off() {
     let (note_id, item_id, attachment_id, draft_id) = {
         let db = Database::open(&db_path, &data_dir).unwrap();
         assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
-        assert_eq!(LATEST_SCHEMA_VERSION, 15);
+        assert_eq!(LATEST_SCHEMA_VERSION, 16);
         for key in [
             "mcp.enabled",
             "mcp.read_enabled",
@@ -297,7 +297,7 @@ fn v6_to_v7_migration_keeps_data_and_defaults_mcp_off() {
     };
 
     let db = Database::open(&db_path, &data_dir).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 15);
+    assert_eq!(db.schema_version().unwrap(), 16);
     let conn = Connection::open(&db_path).unwrap();
     for table in [
         "mcp_clients",
@@ -320,7 +320,7 @@ fn v6_to_v7_migration_keeps_data_and_defaults_mcp_off() {
     let user_version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(user_version, 15);
+    assert_eq!(user_version, 16);
     assert_eq!(db.get_setting_json("mcp.enabled").unwrap(), Some(json!(false)));
     assert_eq!(
         db.get_setting_json("mcp.read_enabled").unwrap(),

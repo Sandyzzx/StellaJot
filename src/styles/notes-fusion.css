@@ -1162,6 +1162,227 @@
   margin-top: 4px;
 }
 
+/* ---------------- 7. 便签与笔记手动拖拽排序 + 标签批量管理 ---------------- */
+
+body.is-pointer-reordering {
+  user-select: none;
+  cursor: grabbing !important;
+}
+
+.drag-reorder-handle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 20px;
+  margin-left: -4px;
+  margin-right: 1px;
+  border-radius: 4px;
+  color: var(--ink-faint);
+  font-size: 11px;
+  letter-spacing: -1px;
+  line-height: 1;
+  cursor: grab;
+  opacity: 0.34;
+  transition: opacity 140ms ease, background 140ms ease, color 140ms ease;
+  touch-action: none;
+}
+
+.note-card:hover .drag-reorder-handle,
+.library-note-card:hover .drag-reorder-handle,
+.drag-reorder-handle:focus-visible,
+.drag-reorder-handle:hover {
+  opacity: 0.92;
+  color: var(--ink-sub);
+  background: var(--track);
+}
+
+.drag-reorder-handle:active {
+  cursor: grabbing;
+}
+
+.drag-reorder-handle.is-sticky-handle {
+  margin-top: 1px;
+}
+
+.note-card.is-dragging-source,
+.library-note-card.is-dragging-source {
+  opacity: 0.5;
+  box-shadow: 0 4px 14px rgba(15, 18, 34, 0.14);
+}
+
+.note-card.is-drop-before,
+.note-card.is-drop-after,
+.library-note-card.is-drop-before,
+.library-note-card.is-drop-after {
+  position: relative;
+}
+
+.note-card.is-drop-before::before,
+.library-note-card.is-drop-before::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: -5px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--primary);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.note-card.is-drop-after::after,
+.library-note-card.is-drop-after::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: -5px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--primary);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.notes-library-toolbar,
+.notes-tag-bar-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.notes-library-toolbar .notes-tag-strip,
+.notes-tag-bar-row .notes-tag-strip {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.notes-sort-pill {
+  flex: 0 0 auto;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-sub);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.notes-sort-pill.active {
+  border-color: color-mix(in srgb, var(--primary) 40%, transparent);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.tag-manage-toggle {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.tag-manage-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.tag-manage-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.tag-manage-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+}
+
+.tag-manage-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-manage-count {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--ink-faint);
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--track);
+}
+
+.tag-rename-btn {
+  flex: 0 0 auto;
+}
+
+.tag-rename-inline {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tag-rename-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 7px;
+  border: 1px solid var(--primary);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 12px;
+  outline: none;
+}
+
+.tag-manage-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.tag-manage-hint {
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+.tag-manage-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tag-manage-selected {
+  font-size: 11.5px;
+  color: var(--ink-sub);
+}
+
 /* 正式笔记底部折叠来源栏（默认收起，不打扰阅读） */
 .note-sources-footer,
 .note-derived-footer {

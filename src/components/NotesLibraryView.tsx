@@ -6,10 +6,13 @@ import { checklistStats, toggleChecklistLine } from "../lib/checklist";
 import { errorText } from "../lib/errors";
 import { msToIsoDate } from "../lib/format";
 import { extractNoteHeading } from "../lib/markdown";
+import { usePointerReorder } from "../hooks/usePointerReorder";
 import { LongNoteBody } from "./LongNoteBody";
 import { NoteCard } from "../windows/NoteCard";
 
 export type NotesLibrarySubTab = "notes" | "tags" | "topics";
+export type LibrarySortMode = "time" | "manual";
+
 const PAGE_SIZE = 50;
 const MAX_SELECT_FOR_DRAFT = 50;
 
@@ -20,6 +23,8 @@ export interface NotesLibraryViewProps {
   focusedNoteId?: string | null;
   refreshKey?: number;
   expandedKeepTint?: boolean;
+  librarySort?: LibrarySortMode;
+  onLibrarySortChange?: (next: LibrarySortMode) => void;
   /** 当本地 BGE 记忆增强启用时，作为第三个平级子标签「✦ 脉络」直接展示。 */
   topicsNode?: ReactNode;
   /** 可选外部传入的便签 → 派生笔记关联表，减少重复 IPC 查询。 */
@@ -34,6 +39,7 @@ export interface NotesLibraryViewProps {
     draftedTitle: string;
     sourceIds: string[];
   }) => void;
+  onUndoableToast?: (message: string, opId: string) => void;
   onToast: (message: string, tone?: "success" | "error" | "info", detail?: string) => void;
 }
 
@@ -44,12 +50,12 @@ function normalizeSubTab(raw?: NotesLibrarySubTab | "pinned" | "stream"): NotesL
 }
 
 /**
- * 主面板「笔记」统一视图（v0.4.3 三平级架构）：
- * - 「全部笔记」：脱离单日的正式文档库，后端精准分页加载，一键 `+ 新建笔记`；
+ * 主面板「笔记」统一视图（v0.4.4 三平级架构）：
+ * - 「全部笔记」：脱离单日的正式文档库，支持最近编辑 / 手动拖拽排序、后端分页加载与一键 `+ 新建笔记`；
  * - 「# 标签」：跨便签与笔记的统一主题视图，同屏可折叠展示「笔记 (N)」与「便签 (M)」，
- *   多选「整理为笔记」仅勾选便签素材并建立双向来源关联；
+ *   支持按需展开「管理」态进行单标签重命名与批量移除标签（单事务可撤销），多选「整理为笔记」仅勾选便签素材；
  * - 「✦ 脉络」：本地 BGE 记忆增强开启时直达，关闭时自动隐藏；
- * - 宽屏（≥ 760px）自动展开左列表 + 右侧 640px 居中长文笔记双栏。
+ * - 宽屏（≥ 760px）自动展开左列表 + 右侧 640px 居中长文笔记双栏（内嵌模式绝不销毁主窗）。
  */
 export function NotesLibraryView({
   colorConfig,
@@ -58,6 +64,8 @@ export function NotesLibraryView({
   focusedNoteId = null,
   refreshKey = 0,
   expandedKeepTint = false,
+  librarySort = "time",
+  onLibrarySortChange,
   topicsNode,
   derivedLinks: externalDerivedLinks,
   onSubTabChange,
@@ -65,6 +73,7 @@ export function NotesLibraryView({
   onOpenExternalUrl,
   onChanged,
   onDraftCompleted,
+  onUndoableToast,
   onToast,
 }: NotesLibraryViewProps) {
   const [subTab, setSubTab] = useState<NotesLibrarySubTab>(
@@ -73,7 +82,7 @@ export function NotesLibraryView({
   const [selectedNoteTag, setSelectedNoteTag] = useState<string | null>(null);
   const [selectedTag, setSelectedTag] = useState<string | null>(initialTag);
 
-  // 全部笔记（后端精准过滤 kind="note" + 分页）
+  // 全部笔记（后端精准过滤 kind="note" + 分页 + 手动拖拽排序）
   const [allFormalNotes, setAllFormalNotes] = useState<Note[]>([]);
   const [notesHasMore, setNotesHasMore] = useState(false);
   const [loadingMoreNotes, setLoadingMoreNotes] = useState(false);
@@ -87,6 +96,13 @@ export function NotesLibraryView({
   const [loadingMoreTagStickies, setLoadingMoreTagStickies] = useState(false);
   const [notesSectionOpen, setNotesSectionOpen] = useState(true);
   const [stickiesSectionOpen, setStickiesSectionOpen] = useState(true);
+
+  // 标签管理态（单标签重命名 + 批量移除标签）
+  const [managingTags, setManagingTags] = useState(false);
+  const [selectedManageTags, setSelectedManageTags] = useState<string[]>([]);
+  const [renamingTag, setRenamingTag] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [tagMutating, setTagMutating] = useState(false);
 
   const [tags, setTags] = useState<TagSummary[]>([]);
   const [localDerivedLinks, setLocalDerivedLinks] = useState<NoteSourceLink[]>([]);
@@ -179,7 +195,15 @@ export function NotesLibraryView({
           fetchByKind(selectedTag, "sticky", PAGE_SIZE, 0),
           derivedPromise,
         ]);
-        setTags(Array.isArray(tagList) ? tagList : []);
+        const validTags = Array.isArray(tagList) ? tagList : [];
+        setTags(validTags);
+        setSelectedManageTags((prev) =>
+          prev.filter((tag) => validTags.some((item) => item.tag === tag)),
+        );
+        if (validTags.length === 0) {
+          setManagingTags(false);
+          setRenamingTag(null);
+        }
         setTagFormalNotes(formalList);
         setTagNotesHasMore(formalList.length === PAGE_SIZE);
         setTagStickies(stickyList);
@@ -196,7 +220,7 @@ export function NotesLibraryView({
 
   useEffect(() => {
     void loadData();
-  }, [loadData, refreshKey]);
+  }, [loadData, refreshKey, librarySort]);
 
   const effectiveDerivedLinks = externalDerivedLinks ?? localDerivedLinks;
 
@@ -214,6 +238,62 @@ export function NotesLibraryView({
     }
     return map;
   }, [effectiveDerivedLinks]);
+
+  const orderedFormalNotes = useMemo(() => {
+    const copy = [...allFormalNotes];
+    if (librarySort === "manual") {
+      copy.sort((a, b) => {
+        const ao = a.sortOrder ?? Number.POSITIVE_INFINITY;
+        const bo = b.sortOrder ?? Number.POSITIVE_INFINITY;
+        if (ao !== bo) return ao - bo;
+        return (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt) || b.id.localeCompare(a.id);
+      });
+    } else {
+      copy.sort(
+        (a, b) =>
+          (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt) || b.id.localeCompare(a.id),
+      );
+    }
+    return copy;
+  }, [allFormalNotes, librarySort]);
+
+  const canReorderFormalNotes =
+    subTab === "notes" && selectedNoteTag === null && orderedFormalNotes.length > 1;
+
+  const handleReorderFormalNotes = useCallback(
+    async (orderedIds: string[]) => {
+      if (typeof api.reorderNotes !== "function") return;
+      const opId = newOperationId();
+      const switchedToManual = librarySort !== "manual";
+      // 乐观更新本地顺序，消除拖拽落点闪烁
+      const orderRank = new Map(orderedIds.map((id, idx) => [id, (idx + 1) * 1000]));
+      setAllFormalNotes((prev) =>
+        prev.map((n) => (orderRank.has(n.id) ? { ...n, sortOrder: orderRank.get(n.id)! } : n)),
+      );
+      try {
+        await api.reorderNotes(opId, orderedIds);
+        if (switchedToManual) {
+          onLibrarySortChange?.("manual");
+        }
+        await loadData();
+        onChanged();
+        const msg = switchedToManual ? "已切换为手动排序" : "已更新笔记顺序";
+        if (onUndoableToast) onUndoableToast(msg, opId);
+        else onToast(msg, "success");
+      } catch (err) {
+        await loadData();
+        onToast("保存笔记排序失败", "error", errorText(err));
+      }
+    },
+    [librarySort, loadData, onChanged, onLibrarySortChange, onToast, onUndoableToast],
+  );
+
+  const notesReorder = usePointerReorder({
+    items: orderedFormalNotes,
+    getId: (n) => n.id,
+    disabled: !canReorderFormalNotes,
+    onCommit: handleReorderFormalNotes,
+  });
 
   const handleLoadMoreAllNotes = async () => {
     if (loadingMoreNotes) return;
@@ -282,10 +362,10 @@ export function NotesLibraryView({
   }, [allFormalNotes, selectedNoteTag]);
 
   const activeList = useMemo(() => {
-    if (subTab === "notes") return allFormalNotes;
+    if (subTab === "notes") return orderedFormalNotes;
     if (subTab === "tags") return [...tagFormalNotes, ...tagStickies];
     return [];
-  }, [allFormalNotes, subTab, tagFormalNotes, tagStickies]);
+  }, [orderedFormalNotes, subTab, tagFormalNotes, tagStickies]);
 
   const handleCreateLongNote = async () => {
     try {
@@ -392,6 +472,75 @@ export function NotesLibraryView({
     }
   };
 
+  const toggleManageTag = (tag: string) => {
+    setSelectedManageTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag],
+    );
+  };
+
+  const handleRenameTagSubmit = async (oldTag: string) => {
+    const trimmed = renameDraft.trim().replace(/^#+/, "").trim();
+    if (!trimmed) {
+      onToast("新标签名不能为空", "error");
+      return;
+    }
+    if (trimmed === oldTag) {
+      setRenamingTag(null);
+      return;
+    }
+    if (tagMutating) return;
+    setTagMutating(true);
+    try {
+      const opId = newOperationId();
+      const result = await api.renameTag(opId, oldTag, trimmed);
+      setRenamingTag(null);
+      setRenameDraft("");
+      if (selectedTag && selectedTag.toLowerCase() === oldTag.toLowerCase()) {
+        setSelectedTag(trimmed);
+      }
+      if (selectedNoteTag && selectedNoteTag.toLowerCase() === oldTag.toLowerCase()) {
+        setSelectedNoteTag(trimmed);
+      }
+      await loadData();
+      onChanged();
+      const msg = `已将 #${oldTag} 重命名为 #${trimmed}（更新 ${result.updatedNotes} 条记录）`;
+      if (onUndoableToast && result.updatedNotes > 0) onUndoableToast(msg, opId);
+      else onToast(msg, "success");
+    } catch (err) {
+      onToast("重命名标签失败", "error", errorText(err));
+    } finally {
+      setTagMutating(false);
+    }
+  };
+
+  const handleBatchDeleteTags = async () => {
+    if (selectedManageTags.length === 0 || tagMutating) return;
+    setTagMutating(true);
+    try {
+      const targets = [...selectedManageTags];
+      const opId = newOperationId();
+      const result = await api.deleteTags(opId, targets);
+      setSelectedManageTags([]);
+      setRenamingTag(null);
+      const removedLowers = new Set(targets.map((t) => t.toLowerCase()));
+      if (selectedTag && removedLowers.has(selectedTag.toLowerCase())) {
+        setSelectedTag(null);
+      }
+      if (selectedNoteTag && removedLowers.has(selectedNoteTag.toLowerCase())) {
+        setSelectedNoteTag(null);
+      }
+      await loadData();
+      onChanged();
+      const msg = `已从 ${result.updatedNotes} 条记录移除 ${targets.length} 个标签`;
+      if (onUndoableToast && result.updatedNotes > 0) onUndoableToast(msg, opId);
+      else onToast(msg, "success");
+    } catch (err) {
+      onToast("移除标签失败", "error", errorText(err));
+    } finally {
+      setTagMutating(false);
+    }
+  };
+
   const handleOpenDerivedNote = (noteId: string) => {
     setActiveDesktopNoteId(noteId);
     if (typeof window === "undefined" || window.innerWidth < 760) {
@@ -415,7 +564,12 @@ export function NotesLibraryView({
     [activeDesktopNoteId, activeList],
   );
 
-  const renderNoteCardList = (list: Note[], mode: "notes" | "stickies", emptyText: string) => {
+  const renderNoteCardList = (
+    list: Note[],
+    mode: "notes" | "stickies",
+    emptyText: string,
+    enableDrag = false,
+  ) => {
     if (list.length === 0) {
       return (
         <div className="notes-library-empty">
@@ -435,14 +589,26 @@ export function NotesLibraryView({
             mode === "notes"
               ? msToIsoDate(note.updatedAt || note.createdAt)
               : note.day ?? msToIsoDate(note.createdAt);
+          const isDraggingThis = enableDrag && notesReorder.draggingId === note.id;
+          const isDropBefore =
+            enableDrag &&
+            notesReorder.dropTarget?.id === note.id &&
+            notesReorder.dropTarget.position === "before";
+          const isDropAfter =
+            enableDrag &&
+            notesReorder.dropTarget?.id === note.id &&
+            notesReorder.dropTarget.position === "after";
           return (
             <li
               key={note.id}
+              ref={enableDrag ? notesReorder.registerItemRef(note.id) : undefined}
               className={`library-note-card ${
                 activeDesktopNoteId === note.id ? "is-selected-pane" : ""
               } ${checked ? "is-checked-select" : ""} ${
                 mode === "stickies" && note.completedAt != null ? "is-sticky-completed" : ""
-              }`}
+              } ${isDraggingThis ? "is-dragging-source" : ""} ${
+                isDropBefore ? "is-drop-before" : ""
+              } ${isDropAfter ? "is-drop-after" : ""}`}
               style={
                 colorHex
                   ? ({ "--note-tint": colorHex } as React.CSSProperties)
@@ -451,6 +617,14 @@ export function NotesLibraryView({
               onClick={() => handleCardOpen(note, mode)}
             >
               <div className="library-card-head">
+                {enableDrag ? (
+                  <span
+                    className="drag-reorder-handle"
+                    {...notesReorder.getHandleProps(note.id, extracted.heading || "无标题笔记")}
+                  >
+                    ⋮⋮
+                  </span>
+                ) : null}
                 {mode === "stickies" && selecting ? (
                   <input
                     type="checkbox"
@@ -565,6 +739,7 @@ export function NotesLibraryView({
                 setSubTab("notes");
                 setSelecting(false);
                 setSelectedIds([]);
+                setManagingTags(false);
               }}
             >
               全部笔记
@@ -588,6 +763,7 @@ export function NotesLibraryView({
                   setSubTab("topics");
                   setSelecting(false);
                   setSelectedIds([]);
+                  setManagingTags(false);
                 }}
               >
                 ✦ 脉络
@@ -608,28 +784,47 @@ export function NotesLibraryView({
 
         {subTab === "notes" ? (
           <div className="notes-all-panel">
-            {noteTags.length > 0 ? (
-              <div className="notes-tag-strip" role="group" aria-label="按标签筛选笔记">
-                <button
-                  type="button"
-                  className={`notes-tag-chip ${selectedNoteTag === null ? "active" : ""}`}
-                  onClick={() => setSelectedNoteTag(null)}
-                >
-                  全部
-                </button>
-                {noteTags.map((item) => (
+            {noteTags.length > 0 || orderedFormalNotes.length > 1 ? (
+              <div className="notes-library-toolbar">
+                {noteTags.length > 0 ? (
+                  <div className="notes-tag-strip" role="group" aria-label="按标签筛选笔记">
+                    <button
+                      type="button"
+                      className={`notes-tag-chip ${selectedNoteTag === null ? "active" : ""}`}
+                      onClick={() => setSelectedNoteTag(null)}
+                    >
+                      全部
+                    </button>
+                    {noteTags.map((item) => (
+                      <button
+                        key={item.tag}
+                        type="button"
+                        className={`notes-tag-chip ${selectedNoteTag === item.tag ? "active" : ""}`}
+                        onClick={() =>
+                          setSelectedNoteTag((cur) => (cur === item.tag ? null : item.tag))
+                        }
+                      >
+                        <span>#{item.tag}</span>
+                        <span className="notes-tag-chip-count">{item.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <span />
+                )}
+                {orderedFormalNotes.length > 1 && !selectedNoteTag && onLibrarySortChange ? (
                   <button
-                    key={item.tag}
                     type="button"
-                    className={`notes-tag-chip ${selectedNoteTag === item.tag ? "active" : ""}`}
+                    className={`notes-sort-pill ${librarySort === "manual" ? "active" : ""}`}
+                    aria-label="切换笔记排序方式"
+                    title="拖动左侧手柄可直接手动排序，点击切换排序模式"
                     onClick={() =>
-                      setSelectedNoteTag((cur) => (cur === item.tag ? null : item.tag))
+                      onLibrarySortChange(librarySort === "manual" ? "time" : "manual")
                     }
                   >
-                    <span>#{item.tag}</span>
-                    <span className="notes-tag-chip-count">{item.count}</span>
+                    {librarySort === "manual" ? "手动排序" : "最近编辑"}
                   </button>
-                ))}
+                ) : null}
               </div>
             ) : null}
             {loading ? (
@@ -637,11 +832,12 @@ export function NotesLibraryView({
             ) : (
               <>
                 {renderNoteCardList(
-                  allFormalNotes,
+                  orderedFormalNotes,
                   "notes",
                   selectedNoteTag
                     ? `标签 #${selectedNoteTag} 下暂时没有笔记。`
                     : "还没有正式笔记。点右上角「+ 新建笔记」，或在「# 标签」里把多条便签一键整理为笔记。",
+                  canReorderFormalNotes,
                 )}
                 {notesHasMore ? (
                   <button
@@ -658,28 +854,136 @@ export function NotesLibraryView({
           </div>
         ) : subTab === "tags" ? (
           <div className="notes-tags-panel">
-            <div className="notes-tag-strip" role="group" aria-label="按标签查看笔记与便签">
-              <button
-                type="button"
-                className={`notes-tag-chip ${selectedTag === null ? "active" : ""}`}
-                onClick={() => setSelectedTag(null)}
-              >
-                全部
-              </button>
-              {tags.map((item) => (
+            <div className="notes-tag-bar-row">
+              <div className="notes-tag-strip" role="group" aria-label="按标签查看笔记与便签">
                 <button
-                  key={item.tag}
                   type="button"
-                  className={`notes-tag-chip ${selectedTag === item.tag ? "active" : ""}`}
-                  onClick={() =>
-                    setSelectedTag((cur) => (cur === item.tag ? null : item.tag))
-                  }
+                  className={`notes-tag-chip ${selectedTag === null ? "active" : ""}`}
+                  onClick={() => setSelectedTag(null)}
                 >
-                  <span>#{item.tag}</span>
-                  <span className="notes-tag-chip-count">{item.count}</span>
+                  全部
                 </button>
-              ))}
+                {tags.map((item) => (
+                  <button
+                    key={item.tag}
+                    type="button"
+                    className={`notes-tag-chip ${selectedTag === item.tag ? "active" : ""}`}
+                    onClick={() =>
+                      setSelectedTag((cur) => (cur === item.tag ? null : item.tag))
+                    }
+                  >
+                    <span>#{item.tag}</span>
+                    <span className="notes-tag-chip-count">{item.count}</span>
+                  </button>
+                ))}
+              </div>
+              {tags.length > 0 ? (
+                <button
+                  type="button"
+                  className={`btn tiny tag-manage-toggle ${managingTags ? "active" : ""}`}
+                  aria-pressed={managingTags}
+                  onClick={() => {
+                    setManagingTags((v) => !v);
+                    setSelectedManageTags([]);
+                    setRenamingTag(null);
+                  }}
+                >
+                  {managingTags ? "完成" : "管理"}
+                </button>
+              ) : null}
             </div>
+
+            {managingTags && tags.length > 0 ? (
+              <section className="tag-manage-panel" aria-label="标签管理">
+                <ul className="tag-manage-list">
+                  {tags.map((item) => {
+                    const checked = selectedManageTags.includes(item.tag);
+                    const isRenaming = renamingTag === item.tag;
+                    return (
+                      <li key={item.tag} className="tag-manage-row">
+                        <input
+                          type="checkbox"
+                          className="library-select-check"
+                          checked={checked}
+                          disabled={tagMutating}
+                          aria-label={`选择标签 #${item.tag}`}
+                          onChange={() => toggleManageTag(item.tag)}
+                        />
+                        {isRenaming ? (
+                          <div className="tag-rename-inline">
+                            <input
+                              type="text"
+                              className="tag-rename-input"
+                              aria-label={`重命名标签 #${item.tag}`}
+                              value={renameDraft}
+                              maxLength={24}
+                              autoFocus
+                              onChange={(event) => setRenameDraft(event.target.value)}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter") {
+                                  event.preventDefault();
+                                  void handleRenameTagSubmit(item.tag);
+                                } else if (event.key === "Escape") {
+                                  event.preventDefault();
+                                  setRenamingTag(null);
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="btn tiny primary"
+                              disabled={tagMutating}
+                              onClick={() => void handleRenameTagSubmit(item.tag)}
+                            >
+                              保存
+                            </button>
+                            <button
+                              type="button"
+                              className="btn tiny"
+                              disabled={tagMutating}
+                              onClick={() => setRenamingTag(null)}
+                            >
+                              取消
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <span className="tag-manage-name">#{item.tag}</span>
+                            <span className="tag-manage-count">{item.count}</span>
+                            <button
+                              type="button"
+                              className="btn tiny tag-rename-btn"
+                              disabled={tagMutating}
+                              aria-label={`改名 #${item.tag}`}
+                              onClick={() => {
+                                setRenamingTag(item.tag);
+                                setRenameDraft(item.tag);
+                              }}
+                            >
+                              改名
+                            </button>
+                          </>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="tag-manage-foot">
+                  <span className="tag-manage-hint">仅移除标签，不删便签或笔记正文</span>
+                  <div className="tag-manage-actions">
+                    <span className="tag-manage-selected">已选 {selectedManageTags.length} 个</span>
+                    <button
+                      type="button"
+                      className="btn tiny danger"
+                      disabled={selectedManageTags.length === 0 || tagMutating}
+                      onClick={() => void handleBatchDeleteTags()}
+                    >
+                      {tagMutating ? "处理中…" : "批量移除标签"}
+                    </button>
+                  </div>
+                </div>
+              </section>
+            ) : null}
 
             {loading ? (
               <p className="empty-hint">正在载入…</p>
@@ -803,16 +1107,18 @@ export function NotesLibraryView({
         )}
       </div>
 
-      {/* 宽屏（≥ 760px）右侧直接承载 640px 居中长文笔记台 */}
+      {/* 宽屏（≥ 760px）右侧直接承载 640px 居中长文笔记台（embedded=true 绝不销毁宿主主窗） */}
       <div className="notes-library-pane-studio" aria-label="笔记预览与编辑台">
         {activeNoteExists && activeDesktopNoteId ? (
           <NoteCard
             key={activeDesktopNoteId}
             noteId={activeDesktopNoteId}
             standalone
+            embedded
             initialReading
             expandedKeepTint={expandedKeepTint}
             colorConfig={colorConfig}
+            onClose={() => setActiveDesktopNoteId(null)}
             onDeleted={() => {
               setActiveDesktopNoteId(null);
               void loadData();

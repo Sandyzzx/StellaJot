@@ -54,6 +54,31 @@ fn copy_attachment_blob_if_exists(data_dir: &Path, rel_path: &str) -> Result<Str
     Ok(new_rel)
 }
 
+fn next_top_sort_order(
+    tx: &Transaction<'_>,
+    pinned_to_library: bool,
+    day: Option<&str>,
+) -> Result<Option<f64>> {
+    let min_order: Option<f64> = if pinned_to_library {
+        tx.query_row(
+            "SELECT MIN(sort_order) FROM notes
+             WHERE deleted_at IS NULL AND pinned_to_library = 1 AND sort_order IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )?
+    } else if let Some(d) = day {
+        tx.query_row(
+            "SELECT MIN(sort_order) FROM notes
+             WHERE deleted_at IS NULL AND pinned_to_library = 0 AND day = ?1 AND sort_order IS NOT NULL",
+            params![d],
+            |row| row.get(0),
+        )?
+    } else {
+        None
+    };
+    Ok(min_order.map(|min| min - 1000.0))
+}
+
 fn first_preview_line(title: &str, body: &str, fallback: &str) -> String {
     let t = title.trim();
     if !t.is_empty() {
@@ -504,6 +529,7 @@ impl Database {
             let ts = now_ms();
             let normalized_tags = crate::storage::models::normalize_tags(&input.tags);
             let tags_json = serde_json::to_string(&normalized_tags)?;
+            let sort_order = next_top_sort_order(tx, input.pinned_to_library, input.day.as_deref())?;
             let note = Note {
                 completed_at: None,
                 legacy_resident: false,
@@ -512,6 +538,7 @@ impl Database {
                 cover_id: None,
                 pinned_to_library: input.pinned_to_library,
                 tags: normalized_tags,
+                sort_order,
                 id: new_id(),
                 title: input.title,
                 body: input.body,
@@ -525,8 +552,8 @@ impl Database {
                 deleted_at: None,
             };
             tx.execute(
-                "INSERT INTO notes(id,title,body,day,color,local_only,searchable,version,created_at,updated_at,deleted_at,v13_migrated,pinned_to_library,tags_json)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULL,1,?11,?12)",
+                "INSERT INTO notes(id,title,body,day,color,local_only,searchable,version,created_at,updated_at,deleted_at,v13_migrated,pinned_to_library,tags_json,sort_order)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULL,1,?11,?12,?13)",
                 params![
                     note.id,
                     note.title,
@@ -539,7 +566,8 @@ impl Database {
                     note.created_at,
                     note.updated_at,
                     bool_int(note.pinned_to_library),
-                    tags_json
+                    tags_json,
+                    note.sort_order
                 ],
             )?;
             sync_note_tags(tx, &note.id, &note.tags, false)?;
@@ -630,12 +658,25 @@ impl Database {
             "sticky" => " AND notes.pinned_to_library = 0",
             _ => "",
         };
-        let order_clause = match resolved_kind {
-            "note" => "ORDER BY notes.updated_at DESC, notes.id",
-            "sticky" => "ORDER BY COALESCE(notes.day, '') DESC, notes.updated_at DESC, notes.id",
-            _ => "ORDER BY notes.pinned_to_library DESC, notes.updated_at DESC, notes.id",
-        };
         self.with_conn(|conn| {
+            let library_manual = resolved_kind == "note"
+                && conn
+                    .query_row(
+                        "SELECT value_json FROM settings WHERE key='notes.library_sort'",
+                        [],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?
+                    .map(|raw| raw.trim().trim_matches('"') == "manual")
+                    .unwrap_or(false);
+            let order_clause = match resolved_kind {
+                "note" if library_manual => {
+                    "ORDER BY CASE WHEN notes.sort_order IS NULL THEN 1 ELSE 0 END ASC, notes.sort_order ASC, notes.updated_at DESC, notes.id"
+                }
+                "note" => "ORDER BY notes.updated_at DESC, notes.id",
+                "sticky" => "ORDER BY COALESCE(notes.day, '') DESC, notes.updated_at DESC, notes.id",
+                _ => "ORDER BY notes.pinned_to_library DESC, notes.updated_at DESC, notes.id",
+            };
             let mut out = Vec::new();
             if let Some(t) = tag_clean.as_deref() {
                 let sql = format!(
@@ -878,6 +919,7 @@ impl Database {
             let body = day_sections.join("\n\n---\n\n");
             let ts = now_ms();
             let tags_json = serde_json::to_string(&normalized_tags)?;
+            let sort_order = next_top_sort_order(tx, true, None)?;
             // 便签归便签，笔记归笔记：整理出的正式笔记不挂归属日（与 `+ 新建笔记` 一致），绝不混回每日便签流。
             let note = Note {
                 completed_at: None,
@@ -887,6 +929,7 @@ impl Database {
                 cover_id: None,
                 pinned_to_library: true,
                 tags: normalized_tags,
+                sort_order,
                 id: new_id(),
                 title: final_title,
                 body,
@@ -900,8 +943,8 @@ impl Database {
                 deleted_at: None,
             };
             tx.execute(
-                "INSERT INTO notes(id,title,body,day,color,local_only,searchable,version,created_at,updated_at,deleted_at,v13_migrated,pinned_to_library,tags_json)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?8,NULL,1,1,?9)",
+                "INSERT INTO notes(id,title,body,day,color,local_only,searchable,version,created_at,updated_at,deleted_at,v13_migrated,pinned_to_library,tags_json,sort_order)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?8,NULL,1,1,?9,?10)",
                 params![
                     note.id,
                     note.title,
@@ -911,7 +954,8 @@ impl Database {
                     bool_int(note.local_only),
                     bool_int(note.searchable),
                     ts,
-                    tags_json
+                    tags_json,
+                    note.sort_order
                 ],
             )?;
             sync_note_tags(tx, &note.id, &note.tags, false)?;
@@ -1008,6 +1052,247 @@ impl Database {
                 }
             }
             Ok((note, events))
+        })
+    }
+
+    /// v0.4.4：批量保存便签或正式笔记的手动拖拽顺序（单事务 + 幂等 + 支持整批撤销，不改写正文与编辑时间）。
+    pub fn reorder_notes(&self, operation_id: &str, ordered_ids: &[String]) -> Result<Vec<Note>> {
+        let mut unique_ids = Vec::new();
+        let mut seen = HashSet::new();
+        for id in ordered_ids {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                unique_ids.push(trimmed.to_string());
+            }
+        }
+        if unique_ids.is_empty() {
+            return Err(ApiError::validation("排序列表不能为空"));
+        }
+        if unique_ids.len() > 500 {
+            return Err(ApiError::validation("单次最多重排 500 条记录"));
+        }
+        self.execute_idempotent(operation_id, "user", move |tx, op, batch| {
+            let mut updated_notes = Vec::new();
+            let mut events = Vec::new();
+            for (index, id) in unique_ids.iter().enumerate() {
+                let Some(before) = fetch_note(tx, id)? else {
+                    continue;
+                };
+                if before.deleted_at.is_some() {
+                    continue;
+                }
+                let next_order = ((index + 1) as f64) * 1000.0;
+                if before.sort_order == Some(next_order) {
+                    updated_notes.push(before);
+                    continue;
+                }
+                let mut next = before.clone();
+                next.sort_order = Some(next_order);
+                next.version = next_version(before.version);
+                tx.execute(
+                    "UPDATE notes SET sort_order=?1, version=?2 WHERE id=?3",
+                    params![next.sort_order, next.version, next.id],
+                )?;
+                sync_note_doc(tx, &next)?;
+                record_history(
+                    tx,
+                    op,
+                    batch,
+                    "user",
+                    "note",
+                    &next.id,
+                    Some(before.version),
+                    Some(next.version),
+                    Some(note_value(&before)),
+                    Some(note_value(&next)),
+                )?;
+                events.push(DomainEvent::new(
+                    DomainEventName::Note,
+                    &next.id,
+                    next.version,
+                ));
+                updated_notes.push(next);
+            }
+            Ok((updated_notes, events))
+        })
+    }
+
+    /// v0.4.4：批量从所有未删除便签/笔记中移除指定标签（仅删标签，不删任何正文；单事务可一键撤销）。
+    pub fn delete_tags(&self, operation_id: &str, tags: &[String]) -> Result<TagBatchResult> {
+        let normalized = crate::storage::models::normalize_tags(tags);
+        if normalized.is_empty() {
+            return Err(ApiError::validation("请至少选择一个要移除的有效标签"));
+        }
+        let target_lowers: HashSet<String> = normalized.iter().map(|t| t.to_lowercase()).collect();
+        self.execute_idempotent(operation_id, "user", move |tx, op, batch| {
+            let note_ids: Vec<String> = {
+                let placeholders = vec!["?"; target_lowers.len()].join(",");
+                let sql = format!(
+                    "SELECT DISTINCT nt.note_id
+                     FROM note_tags nt
+                     JOIN notes n ON n.id = nt.note_id
+                     WHERE n.deleted_at IS NULL AND lower(nt.tag) IN ({placeholders})"
+                );
+                let values: Vec<rusqlite::types::Value> =
+                    target_lowers.iter().cloned().map(Into::into).collect();
+                let mut stmt = tx.prepare(&sql)?;
+                let rows = stmt.query_map(params_from_iter(values.iter()), |row| row.get(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let ts = now_ms();
+            let mut updated_notes = 0i64;
+            let mut events = Vec::new();
+            for note_id in note_ids {
+                let Some(before) = fetch_note(tx, &note_id)? else {
+                    continue;
+                };
+                if before.deleted_at.is_some() {
+                    continue;
+                }
+                let next_tags: Vec<String> = before
+                    .tags
+                    .iter()
+                    .filter(|t| !target_lowers.contains(&t.to_lowercase()))
+                    .cloned()
+                    .collect();
+                if next_tags == before.tags {
+                    continue;
+                }
+                let mut next = before.clone();
+                next.tags = next_tags;
+                next.version = next_version(before.version);
+                next.updated_at = ts;
+                let tags_json = serde_json::to_string(&next.tags)?;
+                tx.execute(
+                    "UPDATE notes SET tags_json=?1, version=?2, updated_at=?3 WHERE id=?4",
+                    params![tags_json, next.version, next.updated_at, next.id],
+                )?;
+                sync_note_tags(tx, &next.id, &next.tags, false)?;
+                sync_note_doc(tx, &next)?;
+                record_history(
+                    tx,
+                    op,
+                    batch,
+                    "user",
+                    "note",
+                    &next.id,
+                    Some(before.version),
+                    Some(next.version),
+                    Some(note_value(&before)),
+                    Some(note_value(&next)),
+                )?;
+                events.push(DomainEvent::new(
+                    DomainEventName::Note,
+                    &next.id,
+                    next.version,
+                ));
+                updated_notes += 1;
+            }
+            Ok((
+                TagBatchResult {
+                    updated_notes,
+                    affected_tags: normalized,
+                },
+                events,
+            ))
+        })
+    }
+
+    /// v0.4.4：单标签全局重命名（若目标标签已存在于同一记录，自动去重合并；单事务可一键撤销）。
+    pub fn rename_tag(
+        &self,
+        operation_id: &str,
+        old_tag: &str,
+        new_tag: &str,
+    ) -> Result<TagBatchResult> {
+        let old_clean = crate::storage::models::normalize_tags(&[old_tag.to_string()])
+            .into_iter()
+            .next()
+            .ok_or_else(|| ApiError::validation("原标签不能为空或格式非法"))?;
+        let new_clean = crate::storage::models::normalize_tags(&[new_tag.to_string()])
+            .into_iter()
+            .next()
+            .ok_or_else(|| ApiError::validation("新标签不能为空、含空格或为十六进制色值"))?;
+        if old_clean == new_clean {
+            return Ok(TagBatchResult {
+                updated_notes: 0,
+                affected_tags: vec![new_clean],
+            });
+        }
+        let old_lower = old_clean.to_lowercase();
+        self.execute_idempotent(operation_id, "user", move |tx, op, batch| {
+            let note_ids: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT DISTINCT nt.note_id
+                     FROM note_tags nt
+                     JOIN notes n ON n.id = nt.note_id
+                     WHERE n.deleted_at IS NULL AND lower(nt.tag) = ?1",
+                )?;
+                let rows = stmt.query_map(params![old_lower], |row| row.get(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let ts = now_ms();
+            let mut updated_notes = 0i64;
+            let mut events = Vec::new();
+            for note_id in note_ids {
+                let Some(before) = fetch_note(tx, &note_id)? else {
+                    continue;
+                };
+                if before.deleted_at.is_some() {
+                    continue;
+                }
+                let replaced: Vec<String> = before
+                    .tags
+                    .iter()
+                    .map(|t| {
+                        if t.to_lowercase() == old_lower {
+                            new_clean.clone()
+                        } else {
+                            t.clone()
+                        }
+                    })
+                    .collect();
+                let next_tags = crate::storage::models::normalize_tags(&replaced);
+                if next_tags == before.tags {
+                    continue;
+                }
+                let mut next = before.clone();
+                next.tags = next_tags;
+                next.version = next_version(before.version);
+                next.updated_at = ts;
+                let tags_json = serde_json::to_string(&next.tags)?;
+                tx.execute(
+                    "UPDATE notes SET tags_json=?1, version=?2, updated_at=?3 WHERE id=?4",
+                    params![tags_json, next.version, next.updated_at, next.id],
+                )?;
+                sync_note_tags(tx, &next.id, &next.tags, false)?;
+                sync_note_doc(tx, &next)?;
+                record_history(
+                    tx,
+                    op,
+                    batch,
+                    "user",
+                    "note",
+                    &next.id,
+                    Some(before.version),
+                    Some(next.version),
+                    Some(note_value(&before)),
+                    Some(note_value(&next)),
+                )?;
+                events.push(DomainEvent::new(
+                    DomainEventName::Note,
+                    &next.id,
+                    next.version,
+                ));
+                updated_notes += 1;
+            }
+            Ok((
+                TagBatchResult {
+                    updated_notes,
+                    affected_tags: vec![old_clean, new_clean],
+                },
+                events,
+            ))
         })
     }
 
@@ -2271,6 +2556,7 @@ impl Database {
             };
             let normalized_tags = crate::storage::models::normalize_tags(&input.tags);
             let tags_json = serde_json::to_string(&normalized_tags)?;
+            let sort_order = next_top_sort_order(tx, input.pinned_to_library, input.day.as_deref())?;
             let note = Note {
                 completed_at: None,
                 legacy_resident: false,
@@ -2279,6 +2565,7 @@ impl Database {
                 cover_id: None,
                 pinned_to_library: input.pinned_to_library,
                 tags: normalized_tags,
+                sort_order,
                 id: new_id(),
                 title: input.title,
                 body,
@@ -2293,8 +2580,8 @@ impl Database {
             };
             validate_day(&note.day)?;
             tx.execute(
-                "INSERT INTO notes(id,title,body,day,color,local_only,searchable,version,created_at,updated_at,deleted_at,v13_migrated,pinned_to_library,tags_json)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?8,NULL,1,?9,?10)",
+                "INSERT INTO notes(id,title,body,day,color,local_only,searchable,version,created_at,updated_at,deleted_at,v13_migrated,pinned_to_library,tags_json,sort_order)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?8,NULL,1,?9,?10,?11)",
                 params![
                     note.id,
                     note.title,
@@ -2305,7 +2592,8 @@ impl Database {
                     bool_int(note.searchable),
                     ts,
                     bool_int(note.pinned_to_library),
-                    tags_json
+                    tags_json,
+                    note.sort_order
                 ],
             )?;
             sync_note_tags(tx, &note.id, &note.tags, false)?;

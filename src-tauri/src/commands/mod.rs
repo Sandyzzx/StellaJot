@@ -2203,3 +2203,31 @@ pub fn draft_note_from_selection(
         .db
         .draft_note_from_selection(&operation_id, &source_note_ids, title.as_deref())
 }
+
+#[tauri::command]
+pub fn reorder_notes(
+    state: SharedState<'_>,
+    operation_id: String,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<Note>> {
+    state.db.reorder_notes(&operation_id, &ordered_ids)
+}
+
+#[tauri::command]
+pub fn delete_tags(
+    state: SharedState<'_>,
+    operation_id: String,
+    tags: Vec<String>,
+) -> Result<crate::storage::models::TagBatchResult> {
+    state.db.delete_tags(&operation_id, &tags)
+}
+
+#[tauri::command]
+pub fn rename_tag(
+    state: SharedState<'_>,
+    operation_id: String,
+    old_tag: String,
+    new_tag: String,
+) -> Result<crate::storage::models::TagBatchResult> {
+    state.db.rename_tag(&operation_id, &old_tag, &new_tag)
+}

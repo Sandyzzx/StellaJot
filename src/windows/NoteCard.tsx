@@ -70,6 +70,8 @@ export interface NoteCardProps {
   initialReading?: boolean;
   expandedKeepTint?: boolean;
   standalone?: boolean;
+  /** 宽屏双栏内嵌于主窗内的长文工作台：保持 Studio 视觉，但绝不销毁宿主主窗口。 */
+  embedded?: boolean;
   reduceMotion?: boolean;
   colorConfig?: ColorConfig;
   windowLabel?: string;
@@ -113,6 +115,7 @@ export function NoteCard({
   initialReading = false,
   expandedKeepTint = false,
   standalone = false,
+  embedded = false,
   windowLabel,
   colorConfig,
   onClose,
@@ -390,26 +393,31 @@ export function NoteCard({
     });
   };
 
+  const isRealWindow = standalone && !embedded;
   const deleting = useRef(false);
   const closedDeleted = useRef(false);
-  const closeHost = useRef({ standalone, onClose, onDeleted });
-  closeHost.current = { standalone, onClose, onDeleted };
+  const closeHost = useRef({ isRealWindow, onClose, onDeleted });
+  closeHost.current = { isRealWindow, onClose, onDeleted };
   const closeDeleted = useCallback(
     async (opId?: string) => {
       const host = closeHost.current;
-      if (closedDeleted.current || (!host.standalone && !host.onClose && !host.onDeleted)) return;
+      if (closedDeleted.current || (!host.isRealWindow && !host.onClose && !host.onDeleted)) return;
       closedDeleted.current = true;
       clearTimers();
       dirtyRef.current = false;
       noteRef.current = null;
-      if (host.standalone) {
-        try {
-          await closeCurrentSurface();
-        } catch {
-          setLoadError("便签已移入回收站，请关闭此窗口");
-        }
-      } else if (opId && host.onDeleted) host.onDeleted(opId);
-      else host.onClose?.();
+      if (host.isRealWindow) {
+        // 让出当前事件循环一拍后再销毁当前独立窗口，避免与刚返回的 delete_note IPC 抢占主线程。
+        window.setTimeout(() => {
+          void closeCurrentSurface().catch(() => {
+            setLoadError("便签已移入回收站，请关闭此窗口");
+          });
+        }, 0);
+      } else if (host.onDeleted) {
+        host.onDeleted(opId ?? "");
+      } else {
+        host.onClose?.();
+      }
     },
     [clearTimers],
   );
@@ -1068,19 +1076,19 @@ export function NoteCard({
     if (composingRef.current) return;
     await saveNowRef.current(false);
     if (dirtyRef.current || conflictRef.current) return;
-    if (standalone) await closeCurrentSurface();
+    if (isRealWindow) await closeCurrentSurface();
     else onClose?.();
-  }, [standalone, onClose]);
+  }, [isRealWindow, onClose]);
 
   useEffect(() => {
-    if (!standalone) return;
+    if (!isRealWindow) return;
     const listener = onSurfaceCloseRequested(() => {
       void closeCard();
     });
     return () => {
       void listener.then((off) => off());
     };
-  }, [standalone, closeCard]);
+  }, [isRealWindow, closeCard]);
 
   const flushOnBlur = () => {
     composingRef.current = false;

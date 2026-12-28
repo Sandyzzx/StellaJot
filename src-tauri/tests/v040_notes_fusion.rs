@@ -1,4 +1,7 @@
 use rusqlite::Connection;
+use serde_json::json;
+use stellajot_lib::mcp::tools::call_tool;
+use stellajot_lib::mcp::{create_mcp_client, set_mcp_policy};
 use stellajot_lib::storage::attachments::AttachmentStore;
 use stellajot_lib::storage::migrations::LATEST_SCHEMA_VERSION;
 use stellajot_lib::storage::models::{
@@ -26,7 +29,7 @@ fn v15_tags_provenance_library_queries_privacy_attachments_undo_and_zip_roundtri
     let db_path = dir_a.path().join("stellajot.db");
     let db = Database::open(&db_path, dir_a.path()).unwrap();
     assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
-    assert_eq!(LATEST_SCHEMA_VERSION, 15);
+    assert_eq!(LATEST_SCHEMA_VERSION, 16);
 
     // 2. 创建正式笔记 + 带标签便签 + 无标签短便签
     let n1 = db
@@ -266,11 +269,11 @@ fn v15_tags_provenance_library_queries_privacy_attachments_undo_and_zip_roundtri
     // 7. 单文件 ZIP 备份与跨端恢复保留常驻标记、标签与 note_sources 双向来源关联
     let backup_root = dir_a.path().join("backups");
     let backup = db.create_backup(Some(&backup_root)).unwrap();
-    assert_eq!(backup.schema_version, 15);
+    assert_eq!(backup.schema_version, 16);
 
     let dir_b = tempdir().unwrap();
     let restored_report = Database::restore_backup(&backup.backup_dir, dir_b.path()).unwrap();
-    assert_eq!(restored_report.schema_version, 15);
+    assert_eq!(restored_report.schema_version, 16);
 
     let db_b = Database::open(dir_b.path().join("stellajot.db"), dir_b.path()).unwrap();
     let restored_tags = db_b.list_tags().unwrap();
@@ -283,7 +286,159 @@ fn v15_tags_provenance_library_queries_privacy_attachments_undo_and_zip_roundtri
 }
 
 #[test]
-fn v13_to_v15_migration_is_idempotent_and_preserves_existing_notes() {
+fn v16_manual_reorder_tag_batch_ops_and_mcp_notes_tags_provenance() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path().join("v16.db"), dir.path()).unwrap();
+    assert_eq!(db.schema_version().unwrap(), 16);
+
+    // 1. 便签与正式笔记手动排序 + 新建置顶 + 单事务撤销
+    let s1 = db
+        .create_note(
+            "op-s1",
+            CreateNoteInput {
+                body: "第一条便签".into(),
+                day: Some("2026-12-28".into()),
+                tags: vec!["待清理".into(), "保留".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let s2 = db
+        .create_note(
+            "op-s2",
+            CreateNoteInput {
+                body: "第二条便签".into(),
+                day: Some("2026-12-28".into()),
+                tags: vec!["待清理".into(), "旧名".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let reordered = db
+        .reorder_notes("op-reorder-stickies", &[s2.id.clone(), s1.id.clone()])
+        .unwrap();
+    assert_eq!(reordered.len(), 2);
+    assert_eq!(db.get_note(&s2.id).unwrap().sort_order, Some(1000.0));
+    assert_eq!(db.get_note(&s1.id).unwrap().sort_order, Some(2000.0));
+    // 新建便签在已手动排序的日期下自动获得 min - 1000（置顶）
+    let s3 = db
+        .create_note(
+            "op-s3",
+            CreateNoteInput {
+                body: "新建置顶便签".into(),
+                day: Some("2026-12-28".into()),
+                tags: vec!["旧名".into(), "新名".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(s3.sort_order, Some(0.0));
+    // 撤销排序恢复原 sort_order
+    let reorder_batch = db.batch_id_for_operation("op-reorder-stickies").unwrap().unwrap();
+    db.undo_batch(&reorder_batch).unwrap();
+    assert_eq!(db.get_note(&s2.id).unwrap().sort_order, None);
+    assert_eq!(db.get_note(&s1.id).unwrap().sort_order, None);
+
+    // 2. 单标签重命名（自动去重合并）与批量移除标签（不删正文，且可一键撤销）
+    let renamed = db.rename_tag("op-rename-tag", "旧名", "新名").unwrap();
+    assert_eq!(renamed.updated_notes, 2);
+    assert_eq!(db.get_note(&s2.id).unwrap().tags, vec!["待清理", "新名"]);
+    // s3 原有 ["旧名", "新名"]，重命名后自动合并去重为 ["新名"]
+    assert_eq!(db.get_note(&s3.id).unwrap().tags, vec!["新名"]);
+
+    let deleted = db
+        .delete_tags("op-del-tags", &["待清理".into(), "新名".into()])
+        .unwrap();
+    assert_eq!(deleted.updated_notes, 3);
+    assert_eq!(db.get_note(&s1.id).unwrap().tags, vec!["保留"]);
+    assert!(db.get_note(&s2.id).unwrap().tags.is_empty());
+    assert_eq!(db.get_note(&s2.id).unwrap().body, "第二条便签", "批量删标签绝不删除便签正文");
+    let del_batch = db.batch_id_for_operation("op-del-tags").unwrap().unwrap();
+    db.undo_batch(&del_batch).unwrap();
+    assert!(db.get_note(&s2.id).unwrap().tags.contains(&"待清理".to_string()));
+
+    // 3. MCP 升级：list_tags 排除非公开记录、create/update/get_notes/get_note 标签与正式笔记、draft_note_from_selection 严守公开边界
+    set_mcp_policy(&db, "op-mcp-on", true, true, true, None).unwrap();
+    let rw = create_mcp_client(&db, "op-mcp-rw", "读写测试端", "read_write").unwrap();
+    let hidden = db
+        .create_note(
+            "op-hidden-tag",
+            CreateNoteInput {
+                body: "仅本地记录".into(),
+                day: Some("2026-12-28".into()),
+                tags: vec!["绝密标签".into()],
+                local_only: true,
+                searchable: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mcp_tags = call_tool(&db, None, Some(&rw.token), "list_tags", &json!({})).unwrap();
+    let tag_names: Vec<String> = mcp_tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["tag"].as_str().unwrap().to_string())
+        .collect();
+    assert!(tag_names.contains(&"保留".to_string()));
+    assert!(!tag_names.contains(&"绝密标签".to_string()), "MCP list_tags 严禁泄露仅本地标签");
+
+    let created_note = call_tool(
+        &db,
+        None,
+        Some(&rw.token),
+        "create_note",
+        &json!({
+            "title": "MCP 正式笔记",
+            "body": "通过 MCP 创建的正式笔记",
+            "pinnedToLibrary": true,
+            "tags": ["产品规划", "MCP"]
+        }),
+    )
+    .unwrap();
+    let formal_id = created_note["note"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created_note["note"]["pinnedToLibrary"], json!(true));
+    assert_eq!(created_note["note"]["tags"], json!(["产品规划", "MCP"]));
+
+    let by_tag = call_tool(
+        &db,
+        None,
+        Some(&rw.token),
+        "get_notes",
+        &json!({ "tag": "产品规划", "kind": "note" }),
+    )
+    .unwrap();
+    assert_eq!(by_tag["count"], json!(1));
+    assert_eq!(by_tag["notes"][0]["id"], json!(formal_id));
+
+    // MCP draft_note_from_selection：公开便签成功整理并可双向查询，包含非公开便签返回 NOT_FOUND
+    let drafted_mcp = call_tool(
+        &db,
+        None,
+        Some(&rw.token),
+        "draft_note_from_selection",
+        &json!({ "sourceNoteIds": [s1.id, s2.id], "title": "MCP 整理文档" }),
+    )
+    .unwrap();
+    let drafted_id = drafted_mcp["note"]["id"].as_str().unwrap().to_string();
+    let detail = call_tool(&db, None, Some(&rw.token), "get_note", &json!({ "noteId": drafted_id })).unwrap();
+    assert_eq!(detail["sources"].as_array().unwrap().len(), 2);
+    let src_detail = call_tool(&db, None, Some(&rw.token), "get_note", &json!({ "noteId": s1.id })).unwrap();
+    assert_eq!(src_detail["derivedNotes"][0]["noteId"], json!(drafted_id));
+
+    let forbidden = call_tool(
+        &db,
+        None,
+        Some(&rw.token),
+        "draft_note_from_selection",
+        &json!({ "sourceNoteIds": [s1.id, hidden.id] }),
+    )
+    .unwrap_err();
+    assert_eq!(forbidden.error.code, "NOT_FOUND");
+}
+
+#[test]
+fn v13_to_v16_migration_is_idempotent_and_preserves_existing_notes() {
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("v13.db");
     {
@@ -310,7 +465,7 @@ fn v13_to_v15_migration_is_idempotent_and_preserves_existing_notes() {
         .unwrap();
     }
     let reopened = Database::open(&db_path, dir.path()).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 15);
+    assert_eq!(reopened.schema_version().unwrap(), 16);
     let notes = reopened.list_notes(10, 0).unwrap();
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].title, "旧版笔记");

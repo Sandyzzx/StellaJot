@@ -212,7 +212,7 @@ impl Database {
                             let version = current.version + 1;
                             let tags_json = serde_json::to_string(&before_note.tags)?;
                             tx.execute(
-                                "UPDATE notes SET title=?1,body=?2,day=?3,color=?4,local_only=?5,searchable=?6,version=?7,updated_at=?8,deleted_at=?9,completed_at=?11,pinned_to_library=?12,tags_json=?13 WHERE id=?10",
+                                "UPDATE notes SET title=?1,body=?2,day=?3,color=?4,local_only=?5,searchable=?6,version=?7,updated_at=?8,deleted_at=?9,completed_at=?11,pinned_to_library=?12,tags_json=?13,sort_order=?14 WHERE id=?10",
                                 params![
                                     before_note.title,
                                     before_note.body,
@@ -226,7 +226,8 @@ impl Database {
                                     row.target_id,
                                     before_note.completed_at,
                                     before_note.pinned_to_library as i64,
-                                    tags_json
+                                    tags_json,
+                                    before_note.sort_order
                                 ],
                             )?;
                             let restored_note = fetch_note(tx, &row.target_id)?.expect("便签必须存在");

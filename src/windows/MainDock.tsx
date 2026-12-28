@@ -12,7 +12,11 @@ import {
 import { InlineNoteEditor } from "../components/InlineNoteEditor";
 import { LongNoteBody } from "../components/LongNoteBody";
 import { MonthCalendarPopover } from "../components/MonthCalendarPopover";
-import { NotesLibraryView, type NotesLibrarySubTab } from "../components/NotesLibraryView";
+import {
+  NotesLibraryView,
+  type LibrarySortMode,
+  type NotesLibrarySubTab,
+} from "../components/NotesLibraryView";
 import { TagBar } from "../components/TagBar";
 import { PrivateVaultPanel } from "../components/PrivateVaultModal";
 import { SearchPanel } from "../components/SearchPanel";
@@ -20,6 +24,7 @@ import { ToastBanner } from "../components/ToastBanner";
 import { TrashPanel } from "../components/TrashModal";
 import { hideActiveTooltip } from "../components/Tooltip";
 import { useToast } from "../hooks/useToast";
+import { usePointerReorder } from "../hooks/usePointerReorder";
 import { api, events, IpcError } from "../ipc/client";
 import {
   newOperationId,
@@ -632,6 +637,11 @@ export function MainDock({
     const entry = settingsEntries.find((item) => item.key === "notes.expanded_keep_tint");
     if (!entry) return false;
     return entry.valueJson === "true" || entry.valueJson === "\"true\"";
+  }, [settingsEntries]);
+  const librarySort = useMemo<LibrarySortMode>(() => {
+    const entry = settingsEntries.find((item) => item.key === "notes.library_sort");
+    if (!entry) return "time";
+    return entry.valueJson.trim().replace(/^"|"$/g, "") === "manual" ? "manual" : "time";
   }, [settingsEntries]);
   const memoryFlags = useMemo(() => resolveMemoryFlags(settingsEntries), [settingsEntries]);
   const updaterAutoCheckEnabled = useMemo(
@@ -2423,7 +2433,12 @@ export function MainDock({
   };
 
   const toggleSort = async () => {
-    const next = colorConfig.sort === "time" ? "color" : "time";
+    const next =
+      colorConfig.sort === "time"
+        ? "color"
+        : colorConfig.sort === "color"
+          ? "manual"
+          : "time";
     setColorConfig((previous) => ({ ...previous, sort: next }));
     try {
       await api.setSetting(newOperationId(), "notes.sort", JSON.stringify(next));
@@ -2432,6 +2447,56 @@ export function MainDock({
       await refreshSettings();
     }
   };
+
+  const handleLibrarySortChange = useCallback(
+    async (next: LibrarySortMode) => {
+      try {
+        await api.setSetting(newOperationId(), "notes.library_sort", JSON.stringify(next));
+        await refreshSettings();
+      } catch (err) {
+        show("保存笔记排序偏好失败", { tone: "error", detail: errorText(err) });
+      }
+    },
+    [refreshSettings, show],
+  );
+
+  const handleReorderStickies = useCallback(
+    async (orderedIds: string[]) => {
+      if (typeof api.reorderNotes !== "function") return;
+      const opId = newOperationId();
+      const switchedToManual = colorConfig.sort !== "manual";
+      const orderRank = new Map(orderedIds.map((id, idx) => [id, (idx + 1) * 1000]));
+      setNotes((prev) =>
+        prev.map((n) => (orderRank.has(n.id) ? { ...n, sortOrder: orderRank.get(n.id)! } : n)),
+      );
+      if (switchedToManual) {
+        setColorConfig((previous) => ({ ...previous, sort: "manual" }));
+      }
+      try {
+        await api.reorderNotes(opId, orderedIds);
+        if (switchedToManual) {
+          await api.setSetting(newOperationId(), "notes.sort", JSON.stringify("manual"));
+        }
+        await refresh(true);
+        show(switchedToManual ? "已切换为手动排序" : "已更新便签顺序", {
+          tone: "success",
+          durationMs: 4200,
+          action: undoAction(opId),
+        });
+      } catch (err) {
+        await refresh(true);
+        show("保存便签排序失败", { tone: "error", detail: errorText(err) });
+      }
+    },
+    [colorConfig.sort, refresh, show, undoAction],
+  );
+
+  const stickyReorder = usePointerReorder({
+    items: activeNotes,
+    getId: (n) => n.id,
+    disabled: Boolean(editingNoteId) || activeNotes.length < 2,
+    onCommit: handleReorderStickies,
+  });
 
   const showInlineSaved = (noteId: string, message: string, opId: string) => {
     if (inlineSavedTimerRef.current !== null) window.clearTimeout(inlineSavedTimerRef.current);
@@ -2504,18 +2569,41 @@ export function MainDock({
       : note.coverId
         ? "图片便签"
         : "（空白便签）";
+    const canDragSticky = !ghost && !isCompleted && !editing && activeNotes.length > 1;
+    const isDraggingSticky = canDragSticky && stickyReorder.draggingId === note.id;
+    const isStickyDropBefore =
+      canDragSticky &&
+      stickyReorder.dropTarget?.id === note.id &&
+      stickyReorder.dropTarget.position === "before";
+    const isStickyDropAfter =
+      canDragSticky &&
+      stickyReorder.dropTarget?.id === note.id &&
+      stickyReorder.dropTarget.position === "after";
     return (
       <li
         key={ghost ? ghost.key : note.id}
+        ref={canDragSticky ? stickyReorder.registerItemRef(note.id) : undefined}
         className={`note-card a3-card paper-${note.color} ${editing ? "is-editing" : ""} ${
           isCompleted ? "is-completed" : ""
-        } ${ghost ? `is-completing phase-${ghost.phase}` : ""}`}
+        } ${ghost ? `is-completing phase-${ghost.phase}` : ""} ${
+          isDraggingSticky ? "is-dragging-source" : ""
+        } ${isStickyDropBefore ? "is-drop-before" : ""} ${
+          isStickyDropAfter ? "is-drop-after" : ""
+        }`}
         data-paper={note.color}
         data-note-id={note.id}
         data-completing={ghost ? ghost.phase : undefined}
         style={{ "--note-tint": resolveColorDef(note.color, colorConfig.colors)?.hex ?? "transparent" } as React.CSSProperties}
       >
         <div className="a3-card-head note-card-row">
+          {canDragSticky ? (
+            <span
+              className="drag-reorder-handle is-sticky-handle"
+              {...stickyReorder.getHandleProps(note.id, title)}
+            >
+              ⋮⋮
+            </span>
+          ) : null}
           <input
             type="checkbox"
             className="item-check note-check a3-check"
@@ -4006,7 +4094,12 @@ export function MainDock({
                         void toggleSort();
                       }}
                     >
-                      排序：{colorConfig.sort === "time" ? "按时间（切为按颜色）" : "按颜色（切为按时间）"}
+                      排序：
+                      {colorConfig.sort === "time"
+                        ? "按时间（切为按颜色）"
+                        : colorConfig.sort === "color"
+                          ? "按颜色（切为手动排序）"
+                          : "手动排序（切为按时间）"}
                     </button>
                     <button
                       type="button"
@@ -4670,6 +4763,8 @@ export function MainDock({
                 focusedNoteId={focusedLibraryNoteId}
                 refreshKey={notesRefreshKey}
                 expandedKeepTint={expandedKeepTint}
+                librarySort={librarySort}
+                onLibrarySortChange={(next) => void handleLibrarySortChange(next)}
                 derivedLinks={derivedLinks}
                 topicsNode={topicsAvailable ? renderTopicsView() : undefined}
                 onSubTabChange={(next) => {
@@ -4682,6 +4777,9 @@ export function MainDock({
                 onOpenExternalUrl={handleOpenExternalUrl}
                 onChanged={() => void refresh(true)}
                 onDraftCompleted={(info) => showDraftCompletedToast(info)}
+                onUndoableToast={(msg, opId) =>
+                  show(msg, { tone: "success", durationMs: 5000, action: undoAction(opId) })
+                }
                 onToast={(msg, tone = "info", detail) => show(msg, { tone, detail })}
               />
             ) : topicsAvailable && dockView === "topics" ? (

@@ -391,4 +391,107 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
     expect(screen.queryByRole("button", { name: "重新识别" })).toBeNull();
     expect(screen.queryByText("已识别")).toBeNull();
   });
+
+  it("标签管理支持单标签重命名与批量移除标签，且正式笔记列表支持拖拽手柄键盘重排", async () => {
+    const noteA = makeNote({
+      id: "lib-a",
+      title: "第一篇笔记",
+      body: "内容 A",
+      pinnedToLibrary: true,
+      tags: ["旧标签"],
+      updatedAt: 2000,
+    });
+    const noteB = makeNote({
+      id: "lib-b",
+      title: "第二篇笔记",
+      body: "内容 B",
+      pinnedToLibrary: true,
+      tags: ["待清理"],
+      updatedAt: 1000,
+    });
+    const reorderNotes = vi.fn().mockResolvedValue([noteB, noteA]);
+    const renameTag = vi.fn().mockResolvedValue({ updatedNotes: 1, affectedTags: ["旧标签", "新标签"] });
+    const deleteTags = vi.fn().mockResolvedValue({ updatedNotes: 1, affectedTags: ["待清理"] });
+    const onLibrarySortChange = vi.fn();
+
+    installApi({
+      listTags: vi.fn().mockResolvedValue([
+        { tag: "旧标签", count: 1 },
+        { tag: "待清理", count: 1 },
+      ]),
+      listLibraryNotes: vi.fn(async (_tag: string | null, onlyPinned: boolean, _l?: number, _o?: number, kind?: string) =>
+        kind === "note" || onlyPinned ? [noteA, noteB] : [],
+      ),
+      listDerivedNotes: vi.fn().mockResolvedValue([]),
+      reorderNotes,
+      renameTag,
+      deleteTags,
+    });
+
+    const user = userEvent.setup();
+    render(
+      <NotesLibraryView
+        colorConfig={defaultColorConfig()}
+        librarySort="time"
+        onLibrarySortChange={onLibrarySortChange}
+        onOpenNoteWindow={vi.fn()}
+        onOpenExternalUrl={vi.fn()}
+        onChanged={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    // 1. 全部笔记手柄键盘 ArrowDown 触发 reorderNotes 并自动切入手动排序
+    const handleA = await screen.findByRole("button", { name: "拖动排序 第一篇笔记" });
+    handleA.focus();
+    fireEvent.keyDown(handleA, { key: "ArrowDown" });
+    await waitFor(() =>
+      expect(reorderNotes).toHaveBeenCalledWith(expect.any(String), ["lib-b", "lib-a"]),
+    );
+    expect(onLibrarySortChange).toHaveBeenCalledWith("manual");
+
+    // 2. 切到 # 标签 → 管理：重命名与批量移除标签
+    await user.click(screen.getByRole("tab", { name: "# 标签" }));
+    await user.click(await screen.findByRole("button", { name: "管理" }));
+    await user.click(screen.getByRole("button", { name: "改名 #旧标签" }));
+    const renameInput = screen.getByLabelText("重命名标签 #旧标签");
+    await user.clear(renameInput);
+    await user.type(renameInput, "新标签{Enter}");
+    await waitFor(() =>
+      expect(renameTag).toHaveBeenCalledWith(expect.any(String), "旧标签", "新标签"),
+    );
+
+    await user.click(screen.getByLabelText("选择标签 #待清理"));
+    await user.click(screen.getByRole("button", { name: "批量移除标签" }));
+    await waitFor(() =>
+      expect(deleteTags).toHaveBeenCalledWith(expect.any(String), ["待清理"]),
+    );
+  });
+
+  it("宽屏内嵌工作台（embedded）移入回收站时回调 onDeleted，绝不销毁宿主主窗", async () => {
+    const formal = makeNote({
+      id: "embed-del-1",
+      title: "待删内嵌笔记",
+      body: "测试安全移入回收站",
+      pinnedToLibrary: true,
+    });
+    const deleteNote = vi.fn().mockResolvedValue(undefined);
+    const onDeleted = vi.fn();
+    installApi({
+      getNote: vi.fn().mockResolvedValue(formal),
+      getDraft: vi.fn().mockResolvedValue(null),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([]),
+      listNoteSources: vi.fn().mockResolvedValue([]),
+      getRelatedRecords: vi.fn().mockResolvedValue({ enabled: false, items: [] }),
+      deleteNote,
+    });
+    const user = userEvent.setup();
+    render(<NoteCard noteId={formal.id} standalone embedded initialReading onDeleted={onDeleted} />);
+    await screen.findByText("待删内嵌笔记");
+    await user.click(screen.getByRole("button", { name: "更多操作" }));
+    await user.click(screen.getByRole("menuitem", { name: "删除到回收站" }));
+    await waitFor(() => expect(deleteNote).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1));
+  });
 });

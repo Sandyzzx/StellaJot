@@ -64,6 +64,11 @@ export interface TagSummary {
   latestUpdatedAt?: number;
 }
 
+export interface TagBatchResult {
+  updatedNotes: number;
+  affectedTags: string[];
+}
+
 export interface NoteSourceRef {
   id: string;
   title: string;
@@ -90,6 +95,7 @@ export interface Note {
   coverId?: string | null;
   pinnedToLibrary?: boolean;
   tags?: string[];
+  sortOrder?: number | null;
   id: string;
   title: string;
   body: string;
@@ -232,6 +238,7 @@ export interface CreateNoteInput {
   color?: string;
   pinnedToLibrary?: boolean;
   tags?: string[];
+  sortOrder?: number | null;
   localOnly?: boolean;
   searchable?: boolean;
 }
@@ -991,6 +998,7 @@ export interface PrivateNote {
   title?: string;
   pinnedToLibrary?: boolean;
   tags?: string[];
+  sortOrder?: number | null;
   id: string;
   body: string;
   color: string;

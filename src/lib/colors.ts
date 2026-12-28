@@ -28,7 +28,7 @@ export const LEGACY_COLORS: ColorDef[] = [
 ];
 
 export type ColorDisplayMode = "dot" | "tag";
-export type NoteSortMode = "time" | "color";
+export type NoteSortMode = "time" | "color" | "manual";
 
 export interface ColorConfig {
   colors: ColorDef[];
@@ -70,7 +70,8 @@ export function parseColorConfig(entries: SettingEntry[]): ColorConfig {
   const display: ColorDisplayMode = displayValue === "tag" ? "tag" : "dot";
   const sortRaw = map.get("notes.sort");
   const sortValue = sortRaw ? parseJsonSafe<unknown>(sortRaw, "time") : "time";
-  const sort: NoteSortMode = sortValue === "color" ? "color" : "time";
+  const sort: NoteSortMode =
+    sortValue === "color" ? "color" : sortValue === "manual" ? "manual" : "time";
   return { colors, display, sort };
 }
 
@@ -106,11 +107,18 @@ function colorRank(colorId: string, colors: ColorDef[]): number {
   return 900;
 }
 
-/** 默认按记录时间从新到旧；按颜色时按设置顺序，同色内仍按时间从新到旧，无色最后。 */
+/** 默认按记录时间从新到旧；按颜色时按设置顺序；手动排序时按 sortOrder 升序优先（无值按时间从新到旧）。 */
 export function sortNotesForDisplay(notes: Note[], mode: NoteSortMode, colors: ColorDef[]): Note[] {
   const copy = [...notes];
   const byTime = (a: Note, b: Note) => b.createdAt - a.createdAt || b.id.localeCompare(a.id);
-  if (mode === "color") {
+  if (mode === "manual") {
+    copy.sort((a, b) => {
+      const ao = a.sortOrder ?? Number.POSITIVE_INFINITY;
+      const bo = b.sortOrder ?? Number.POSITIVE_INFINITY;
+      if (ao !== bo) return ao - bo;
+      return byTime(a, b);
+    });
+  } else if (mode === "color") {
     copy.sort(
       (a, b) =>
         colorRank(a.color, colors) - colorRank(b.color, colors) || byTime(a, b),

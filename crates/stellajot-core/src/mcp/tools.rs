@@ -38,6 +38,7 @@ pub const READ_TOOL_NAMES: &[&str] = &[
     "search_notes",
     "get_notes",
     "get_note",
+    "list_tags",
     "get_related_records",
     "get_tasks",
     "list_topics",
@@ -50,6 +51,7 @@ pub const WRITE_TOOL_NAMES: &[&str] = &[
     "create_note",
     "update_note",
     "delete_note",
+    "draft_note_from_selection",
     "create_task",
     "update_task",
     "complete_task",
@@ -131,12 +133,13 @@ pub fn read_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "get_notes".to_string(),
-            description: "只读读取公开便签或正式笔记列表（支持 YYYY-MM-DD 与 today/yesterday/tomorrow/+Nd/-Nd；按日期筛选时默认仅返回每日便签，可通过 kind 显式切换 sticky/note/all）。".to_string(),
+            description: "只读读取公开便签或正式笔记列表（支持 YYYY-MM-DD 与相对日期、按 tag 筛选；按日期筛选时默认仅返回每日便签，可通过 kind 显式切换 sticky/note/all）。".to_string(),
             input_schema: schema_object(
                 json!({
                     "day": { "type": "string", "description": "精确日期或相对日期" },
                     "dateFrom": { "type": "string", "description": "起始日期或相对日期" },
                     "dateTo": { "type": "string", "description": "结束日期或相对日期" },
+                    "tag": { "type": "string", "description": "可选 #标签 筛选（无需带 #）" },
                     "kind": { "type": "string", "enum": ["sticky", "note", "all"], "description": "记录身份筛选：sticky=仅便签，note=仅正式笔记，all=全部（传日期参数时默认 sticky，未传日期时默认 all）" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 }
                 }),
@@ -145,13 +148,18 @@ pub fn read_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "get_note".to_string(),
-            description: "只读读取单条公开便签详情、未遮挡附件的 OCR 文本与关联公开待办。目标不存在或无权访问统一返回 NOT_FOUND。".to_string(),
+            description: "只读读取单条公开便签或正式笔记详情、标签、双向整理来源关联、未遮挡附件的 OCR 文本与关联公开待办。目标不存在或无权访问统一返回 NOT_FOUND。".to_string(),
             input_schema: schema_object(
                 json!({
-                    "noteId": { "type": "string", "description": "便签 ID" }
+                    "noteId": { "type": "string", "description": "便签或笔记 ID" }
                 }),
                 &["noteId"],
             ),
+        },
+        ToolDefinition {
+            name: "list_tags".to_string(),
+            description: "只读列出公开便签与正式笔记中的 #标签 列表及对应数量（严格排除回收站、仅本地、不可搜索与私密空间记录）。".to_string(),
+            input_schema: schema_object(json!({}), &[]),
         },
         ToolDefinition {
             name: "get_related_records".to_string(),
@@ -232,13 +240,20 @@ pub fn write_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "create_note".to_string(),
-            description: "直接新建一条公开便签（支持相对日期 day 与幂等去重 requestId）。".to_string(),
+            description: "直接新建一条公开便签或正式笔记（支持相对日期 day、结构化 tags、pinnedToLibrary 身份标记与幂等去重 requestId）。".to_string(),
             input_schema: schema_object(
                 json!({
-                    "body": { "type": "string", "description": "便签正文（必填）" },
+                    "body": { "type": "string", "description": "正文（必填）" },
                     "title": { "type": "string", "description": "可选标题" },
-                    "day": { "type": "string", "description": "可选归属日 YYYY-MM-DD 或 today/yesterday/tomorrow/+Nd/-Nd" },
+                    "day": { "type": "string", "description": "可选归属日 YYYY-MM-DD 或 today/yesterday/tomorrow/+Nd/-Nd（pinnedToLibrary=true 时通常留空）" },
                     "color": { "type": "string", "description": "可选颜色 ID" },
+                    "pinnedToLibrary": { "type": "boolean", "default": false, "description": "true 表示创建正式笔记，false 表示每日便签" },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": 16,
+                        "description": "可选 #标签 列表（无需带 #）"
+                    },
                     "requestId": { "type": "string", "description": "可选幂等请求 ID（跨午夜重试不重复创建）" }
                 }),
                 &["body"],
@@ -246,7 +261,7 @@ pub fn write_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "update_note".to_string(),
-            description: "直接更新一条公开便签（需提供 baseVersion；不可修改私密、仅本地、不可搜索或已删除便签）。".to_string(),
+            description: "直接更新一条公开便签或正式笔记（需提供 baseVersion；支持更新正文、标签、归属日与转为笔记/便签；不可修改私密、仅本地、不可搜索或已删除记录）。".to_string(),
             input_schema: schema_object(
                 json!({
                     "noteId": { "type": "string" },
@@ -257,6 +272,13 @@ pub fn write_tool_definitions() -> Vec<ToolDefinition> {
                     "clearDay": { "type": "boolean" },
                     "color": { "type": "string" },
                     "done": { "type": "boolean" },
+                    "pinnedToLibrary": { "type": "boolean", "description": "true=转为正式笔记，false=转为便签" },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": 16,
+                        "description": "替换记录的 #标签 列表"
+                    },
                     "requestId": { "type": "string" }
                 }),
                 &["noteId", "baseVersion"],
@@ -264,7 +286,7 @@ pub fn write_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "delete_note".to_string(),
-            description: "将公开便签软删除移入桌面回收站（立即退出 MCP 可见范围，桌面回收站可恢复；不回显已删除正文）。".to_string(),
+            description: "将公开便签或正式笔记软删除移入桌面回收站（立即退出 MCP 可见范围，桌面回收站可恢复；不回显已删除正文）。".to_string(),
             input_schema: schema_object(
                 json!({
                     "noteId": { "type": "string" },
@@ -272,6 +294,24 @@ pub fn write_tool_definitions() -> Vec<ToolDefinition> {
                     "requestId": { "type": "string" }
                 }),
                 &["noteId", "baseVersion"],
+            ),
+        },
+        ToolDefinition {
+            name: "draft_note_from_selection".to_string(),
+            description: "基于多条公开便签 ID（1..=50）整理起草一篇新的正式笔记并建立双向来源关联；不修改原便签的完成状态。若包含不可访问或不存在的 ID 统一返回 NOT_FOUND。".to_string(),
+            input_schema: schema_object(
+                json!({
+                    "sourceNoteIds": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "maxItems": 50,
+                        "description": "要整理汇总的公开便签 ID 列表"
+                    },
+                    "title": { "type": "string", "description": "可选整理笔记标题" },
+                    "requestId": { "type": "string" }
+                }),
+                &["sourceNoteIds"],
             ),
         },
         ToolDefinition {
@@ -453,6 +493,28 @@ fn opt_bool(args: &Value, key: &str) -> Result<Option<bool>> {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(value)) => Ok(Some(*value)),
         Some(_) => Err(ApiError::validation(format!("参数 {key} 必须是布尔值"))),
+    }
+}
+
+fn opt_string_array(args: &Value, key: &str, max_items: usize) -> Result<Option<Vec<String>>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => {
+            if items.len() > max_items {
+                return Err(ApiError::validation(format!(
+                    "参数 {key} 最多允许 {max_items} 项"
+                )));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let text = item
+                    .as_str()
+                    .ok_or_else(|| ApiError::validation(format!("参数 {key} 的元素必须是字符串")))?;
+                out.push(text.to_string());
+            }
+            Ok(Some(out))
+        }
+        Some(_) => Err(ApiError::validation(format!("参数 {key} 必须是字符串数组"))),
     }
 }
 
@@ -670,6 +732,7 @@ pub fn call_tool_at(
             "create_note" => write_create_note(db, &client, args, &today),
             "update_note" => write_update_note(db, &client, args, &today),
             "delete_note" => write_delete_note(db, &client, args),
+            "draft_note_from_selection" => write_draft_note_from_selection(db, &client, args),
             "create_task" => write_create_task(db, &client, args, &today, observed_now_ms),
             "update_task" => write_update_task(db, &client, args, &today, observed_now_ms),
             "complete_task" => write_complete_task(db, &client, args),
@@ -717,6 +780,7 @@ pub fn call_tool_at(
         "search_notes" => read_search_notes(db, memory, args, &today),
         "get_notes" => read_get_notes(db, args, &today),
         "get_note" => read_get_note(db, args),
+        "list_tags" => read_list_tags(db),
         "get_related_records" => read_get_related_records(db, memory, args),
         "get_tasks" => read_get_tasks(db, args, &today),
         "list_topics" => read_list_topics(db, memory, args),
@@ -785,6 +849,10 @@ fn summarize_read_result(name: &str, payload: &Value) -> String {
         ),
         "get_notes" => format!(
             "返回 {} 条便签",
+            payload.get("count").and_then(Value::as_u64).unwrap_or(0)
+        ),
+        "list_tags" => format!(
+            "返回 {} 个标签",
             payload.get("count").and_then(Value::as_u64).unwrap_or(0)
         ),
         "get_note" => format!(
@@ -988,6 +1056,9 @@ fn read_get_notes(db: &Database, args: &Value, today: &str) -> Result<Value> {
     let day = opt_day_resolved(args, "day", today)?;
     let date_from = opt_day_resolved(args, "dateFrom", today)?;
     let date_to = opt_day_resolved(args, "dateTo", today)?;
+    let tag = opt_string(args, "tag")?
+        .map(|t| t.trim().trim_start_matches('#').trim().to_string())
+        .filter(|t| !t.is_empty());
     let has_day_filter = day.is_some() || date_from.is_some() || date_to.is_some();
     let kind = match args.get("kind").and_then(Value::as_str).map(str::trim) {
         Some("sticky") => "sticky",
@@ -1008,28 +1079,40 @@ fn read_get_notes(db: &Database, args: &Value, today: &str) -> Result<Value> {
     };
     let limit = opt_limit(args, 20, 50)?;
     let notes = db.with_conn(|conn| {
-        let mut sql = format!(
-            "SELECT {NOTE_COLS} FROM notes WHERE deleted_at IS NULL AND local_only = 0 AND searchable = 1"
-        );
+        let mut sql = if tag.is_some() {
+            format!(
+                "SELECT {NOTE_COLS} FROM notes
+                 JOIN note_tags nt ON nt.note_id = notes.id
+                 WHERE notes.deleted_at IS NULL AND notes.local_only = 0 AND notes.searchable = 1"
+            )
+        } else {
+            format!(
+                "SELECT {NOTE_COLS} FROM notes WHERE deleted_at IS NULL AND local_only = 0 AND searchable = 1"
+            )
+        };
         match kind {
-            "sticky" => sql.push_str(" AND pinned_to_library = 0"),
-            "note" => sql.push_str(" AND pinned_to_library = 1"),
+            "sticky" => sql.push_str(" AND notes.pinned_to_library = 0"),
+            "note" => sql.push_str(" AND notes.pinned_to_library = 1"),
             _ => {}
         }
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(tag_val) = &tag {
+            sql.push_str(" AND lower(nt.tag) = lower(?)");
+            values.push(tag_val.clone().into());
+        }
         if let Some(day) = &day {
-            sql.push_str(" AND day = ?");
+            sql.push_str(" AND notes.day = ?");
             values.push(day.clone().into());
         }
         if let Some(from) = &date_from {
-            sql.push_str(" AND day IS NOT NULL AND day >= ?");
+            sql.push_str(" AND notes.day IS NOT NULL AND notes.day >= ?");
             values.push(from.clone().into());
         }
         if let Some(to) = &date_to {
-            sql.push_str(" AND day IS NOT NULL AND day <= ?");
+            sql.push_str(" AND notes.day IS NOT NULL AND notes.day <= ?");
             values.push(to.clone().into());
         }
-        sql.push_str(" ORDER BY COALESCE(day,'') DESC, created_at DESC, id LIMIT ?");
+        sql.push_str(" ORDER BY COALESCE(notes.day,'') DESC, notes.created_at DESC, notes.id LIMIT ?");
         values.push((limit as i64).into());
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values.iter()), note_from_row)?;
@@ -1043,9 +1126,38 @@ fn read_get_notes(db: &Database, args: &Value, today: &str) -> Result<Value> {
         "day": day,
         "dateFrom": date_from,
         "dateTo": date_to,
+        "tag": tag,
         "kind": kind,
         "count": items.len(),
         "notes": items,
+    });
+    apply_marker(&mut payload);
+    Ok(payload)
+}
+
+fn read_list_tags(db: &Database) -> Result<Value> {
+    let tags = db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT nt.tag, COUNT(*) AS cnt, MAX(n.updated_at) AS latest
+             FROM note_tags nt
+             JOIN notes n ON n.id = nt.note_id
+             WHERE n.deleted_at IS NULL AND n.local_only = 0 AND n.searchable = 1
+             GROUP BY lower(nt.tag)
+             ORDER BY cnt DESC, latest DESC, nt.tag ASC
+             LIMIT 200",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(json!({
+                "tag": row.get::<_, String>(0)?,
+                "count": row.get::<_, i64>(1)?,
+                "latestUpdatedAt": row.get::<_, i64>(2)?,
+            }))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })?;
+    let mut payload = json!({
+        "count": tags.len(),
+        "tags": tags,
     });
     apply_marker(&mut payload);
     Ok(payload)
@@ -1120,6 +1232,50 @@ fn read_get_note(db: &Database, args: &Value) -> Result<Value> {
         .iter()
         .map(|item| task_entry(item, false, 0))
         .collect();
+    // 严格仅返回公开未删除的双向来源关联，绝不暴露非公开记录
+    let sources: Vec<Value> = db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT n.id, n.title, n.body, n.day, ns.created_at
+             FROM note_sources ns
+             JOIN notes n ON n.id = ns.source_note_id
+             WHERE ns.note_id = ?1 AND n.deleted_at IS NULL AND n.local_only = 0 AND n.searchable = 1
+             ORDER BY COALESCE(n.day,'') ASC, n.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![note.id], |row| {
+            let title: String = row.get(1)?;
+            let body: String = row.get(2)?;
+            let snippet = if !title.trim().is_empty() {
+                truncate_chars(title.trim(), 80)
+            } else {
+                truncate_chars(body.trim(), 80)
+            };
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "title": title,
+                "snippet": snippet,
+                "day": row.get::<_, Option<String>>(3)?,
+                "linkedAt": row.get::<_, i64>(4)?,
+            }))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })?;
+    let derived_notes: Vec<Value> = db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT n.id, n.title, ns.created_at
+             FROM note_sources ns
+             JOIN notes n ON n.id = ns.note_id
+             WHERE ns.source_note_id = ?1 AND n.deleted_at IS NULL AND n.local_only = 0 AND n.searchable = 1 AND n.pinned_to_library = 1
+             ORDER BY ns.created_at DESC",
+        )?;
+        let rows = stmt.query_map(params![note.id], |row| {
+            Ok(json!({
+                "noteId": row.get::<_, String>(0)?,
+                "noteTitle": row.get::<_, String>(1)?,
+                "createdAt": row.get::<_, i64>(2)?,
+            }))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })?;
     let attachment_count = attachments.len();
     let mut payload = json!({
         "note": {
@@ -1128,6 +1284,8 @@ fn read_get_note(db: &Database, args: &Value) -> Result<Value> {
             "body": note.body,
             "color": note.color,
             "day": note.day,
+            "pinnedToLibrary": note.pinned_to_library,
+            "tags": note.tags,
             "version": note.version,
             "completed": note.completed_at.is_some(),
             "completedAt": note.completed_at,
@@ -1137,6 +1295,8 @@ fn read_get_note(db: &Database, args: &Value) -> Result<Value> {
         },
         "attachments": attachment_entries,
         "tasks": tasks,
+        "sources": sources,
+        "derivedNotes": derived_notes,
     });
     apply_marker(&mut payload);
     Ok(payload)
@@ -2165,6 +2325,8 @@ fn write_create_note(
     let body = req_text(args, "body", 50_000)?;
     let title = opt_string(args, "title")?.unwrap_or_default();
     let resolved_day = opt_day_resolved(args, "day", today)?;
+    let pinned_to_library = opt_bool(args, "pinnedToLibrary")?.unwrap_or(false);
+    let tags = opt_string_array(args, "tags", 16)?.unwrap_or_default();
     let color = match opt_string(args, "color")? {
         Some(value) if !value.trim().is_empty() => validate_color(&value)?,
         _ => "none".to_string(),
@@ -2177,14 +2339,15 @@ fn write_create_note(
             body,
             day: resolved_day,
             color,
-            pinned_to_library: false,
-            tags: Vec::new(),
+            pinned_to_library,
+            tags,
             local_only: false,
             searchable: true,
         },
     )?;
     let summary = format!(
-        "直接新建便签 {}（日期 {}）",
+        "直接新建{} {}（日期 {}）",
+        if note.pinned_to_library { "正式笔记" } else { "便签" },
         note.id,
         note.day.as_deref().unwrap_or("未定")
     );
@@ -2197,6 +2360,8 @@ fn write_create_note(
             "body": note.body,
             "day": note.day,
             "color": note.color,
+            "pinnedToLibrary": note.pinned_to_library,
+            "tags": note.tags,
             "version": note.version,
             "createdAt": note.created_at,
             "updatedAt": note.updated_at,
@@ -2234,12 +2399,16 @@ fn write_update_note(
         None => None,
     };
     let done = opt_bool(args, "done")?;
+    let pinned_to_library = opt_bool(args, "pinnedToLibrary")?;
+    let tags = opt_string_array(args, "tags", 16)?;
     if title.is_none()
         && body.is_none()
         && day.is_none()
         && !clear_day
         && color.is_none()
         && done.is_none()
+        && pinned_to_library.is_none()
+        && tags.is_none()
     {
         return Err(ApiError::validation("至少需要提供一个可更新字段"));
     }
@@ -2255,8 +2424,8 @@ fn write_update_note(
             day,
             clear_day,
             color,
-            pinned_to_library: None,
-            tags: None,
+            pinned_to_library,
+            tags,
             // 严禁 MCP 绕过或篡改访问标志
             local_only: None,
             searchable: None,
@@ -2272,12 +2441,64 @@ fn write_update_note(
             "body": updated.body,
             "day": updated.day,
             "color": updated.color,
+            "pinnedToLibrary": updated.pinned_to_library,
+            "tags": updated.tags,
             "completed": updated.completed_at.is_some(),
             "version": updated.version,
             "updatedAt": updated.updated_at,
         }
     });
     Ok((payload, Some("note"), Some(updated.id), summary))
+}
+
+fn write_draft_note_from_selection(
+    db: &Database,
+    client: &AuthClient,
+    args: &Value,
+) -> Result<WriteOutcome> {
+    let source_ids = opt_string_array(args, "sourceNoteIds", crate::storage::writer::MAX_DRAFT_SOURCE_NOTES)?
+        .ok_or_else(|| ApiError::validation("缺少必填参数 sourceNoteIds"))?;
+    let mut cleaned_ids = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in source_ids {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            cleaned_ids.push(trimmed.to_string());
+        }
+    }
+    if cleaned_ids.is_empty() {
+        return Err(ApiError::validation("sourceNoteIds 至少需要 1 条有效便签 ID"));
+    }
+    // 严格校验每一条来源均属于 MCP 可见公开记录；任意一条无权或不存在均返回一致 NOT_FOUND。
+    for id in &cleaned_ids {
+        if public_note(db, id)?.is_none() {
+            return Err(ApiError::not_found("来源便签不存在或无权访问"));
+        }
+    }
+    let title = opt_string(args, "title")?;
+    let op_id = resolve_operation_id(client, "draft_note_from_selection", args)?;
+    let drafted = db.draft_note_from_selection(&op_id, &cleaned_ids, title.as_deref())?;
+    let summary = format!(
+        "基于 {} 条公开便签整理为正式笔记 {}",
+        cleaned_ids.len(),
+        drafted.id
+    );
+    let payload = json!({
+        "applied": true,
+        "sourceCount": cleaned_ids.len(),
+        "note": {
+            "id": drafted.id,
+            "title": drafted.title,
+            "body": drafted.body,
+            "day": drafted.day,
+            "pinnedToLibrary": drafted.pinned_to_library,
+            "tags": drafted.tags,
+            "version": drafted.version,
+            "createdAt": drafted.created_at,
+            "updatedAt": drafted.updated_at,
+        }
+    });
+    Ok((payload, Some("note"), Some(drafted.id), summary))
 }
 
 fn write_delete_note(db: &Database, client: &AuthClient, args: &Value) -> Result<WriteOutcome> {

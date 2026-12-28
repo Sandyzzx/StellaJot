@@ -3571,23 +3571,37 @@ pub fn open_vault_image_preview_window(app: &AppHandle, attachment_id: &str) -> 
     Ok(label)
 }
 
-/// 私密空间锁定/超时/收边/重置时立即销毁加密原图预览窗口，防止明文停留桌面。
-pub fn close_vault_image_preview_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("img-preview-vault") {
-        let _ = window.destroy().or_else(|_| window.close());
+/// 安全异步关闭指定 WebView2 窗口：
+/// 严禁在同步 `#[tauri::command]` 中直接对发起调用的同一窗口执行 `window.destroy()`，
+/// 否则 Windows WebView2 COM/STA 会出现 IPC 等待与窗口销毁互相阻塞的死锁。
+fn schedule_safe_window_destroy(app: &AppHandle, label: &str) -> bool {
+    if app.get_webview_window(label).is_none() {
+        return false;
     }
+    let app_handle = app.clone();
+    let target_label = label.to_string();
+    std::thread::spawn(move || {
+        // 让当前 IPC 调用栈先完成返回，再回到主线程安全销毁窗口。
+        std::thread::sleep(Duration::from_millis(24));
+        let app_for_main = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if let Some(window) = app_for_main.get_webview_window(&target_label) {
+                let _ = window.destroy().or_else(|_| window.close());
+            }
+        });
+    });
+    true
 }
 
-/// 删除便签时同步关闭所有独立副本窗口（label = `note-win-<id>`）。
+/// 私密空间锁定/超时/收边/重置时立即销毁加密原图预览窗口，防止明文停留桌面。
+pub fn close_vault_image_preview_window(app: &AppHandle) {
+    let _ = schedule_safe_window_destroy(app, "img-preview-vault");
+}
+
+/// 删除便签/笔记时安全异步关闭所有独立副本窗口（label = `note-win-<id>`），避免同步 IPC 自毁死锁。
 pub fn close_note_windows(app: &AppHandle, note_id: &str) -> usize {
     let label = format!("note-win-{note_id}");
-    let mut closed = 0;
-    if let Some(window) = app.get_webview_window(&label) {
-        if window.destroy().is_ok() || window.close().is_ok() {
-            closed += 1;
-        }
-    }
-    closed
+    usize::from(schedule_safe_window_destroy(app, &label))
 }
 
 pub fn set_always_on_top(app: &AppHandle, label: &str, on_top: bool) -> Result<bool> {
