@@ -232,8 +232,17 @@ function buildMockInitScript(scenario) {
       const trash = [
         {
           targetKind: "note",
+          id: "t-formal-1",
+          title: "星便签架构重构笔记（已删正式笔记示例）",
+          pinnedToLibrary: true,
+          deletedAt: NOW - 1800000,
+          expiresAt: NOW + 30 * 86400000,
+        },
+        {
+          targetKind: "note",
           id: "t-1",
           title: "已删除的临时会议记录：确认下周排期与设计验收顺序，保留 30 天内可随时恢复。",
+          pinnedToLibrary: false,
           deletedAt: NOW - 86400000,
           expiresAt: NOW + 29 * 86400000,
         },

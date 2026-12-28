@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { MarkdownView } from "../components/MarkdownView";
 import { NotesLibraryView } from "../components/NotesLibraryView";
+import { LongNoteBody } from "../components/LongNoteBody";
+import { TrashPanel } from "../components/TrashModal";
 import { TagBar } from "../components/TagBar";
 import {
   absorbTrailingTagToken,
@@ -493,5 +495,44 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
     await user.click(screen.getByRole("menuitem", { name: "删除到回收站" }));
     await waitFor(() => expect(deleteNote).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1));
+  });
+
+  it("回收站精准区分「笔记」与「便签」徽章，且 LongNoteBody 将 Markdown 空行压缩为轻间距", async () => {
+    installApi({
+      listTrashPage: vi.fn().mockResolvedValue({
+        entries: [
+          {
+            targetKind: "note",
+            id: "tr-formal",
+            title: "新建正式笔记",
+            pinnedToLibrary: true,
+            deletedAt: Date.now() - 1000,
+            expiresAt: Date.now() + 30 * 86400_000,
+          },
+          {
+            targetKind: "note",
+            id: "tr-sticky",
+            title: "随手便签",
+            pinnedToLibrary: false,
+            deletedAt: Date.now() - 2000,
+            expiresAt: Date.now() + 30 * 86400_000,
+          },
+        ],
+        total: 2,
+        nextCursor: null,
+        listVersion: "v1",
+      }),
+    });
+    render(<TrashPanel active />);
+    expect(await screen.findByText("新建正式笔记")).toBeInTheDocument();
+    expect(screen.getByText("笔记")).toBeInTheDocument();
+    expect(screen.getByText("便签")).toBeInTheDocument();
+
+    const { container } = render(
+      <LongNoteBody text={"## 2026-12-28\n\n\n第一段正文\n\n第二段正文"} showOpenWindow={false} />,
+    );
+    expect(container.querySelectorAll(".note-rich-spacer").length).toBe(2);
+    expect(container.textContent).toContain("第一段正文");
+    expect(container.textContent).toContain("第二段正文");
   });
 });

@@ -3831,14 +3831,14 @@ impl Database {
 
             let fetch_limit = page_size + 1;
             let sql = "
-                SELECT target_kind, id, title, body, deleted_at FROM (
-                    SELECT 'note' AS target_kind, id, title, body, deleted_at
+                SELECT target_kind, id, title, body, deleted_at, pinned_to_library FROM (
+                    SELECT 'note' AS target_kind, id, title, body, deleted_at, pinned_to_library
                     FROM notes WHERE deleted_at IS NOT NULL
                     UNION ALL
-                    SELECT 'item' AS target_kind, id, title, '' AS body, deleted_at
+                    SELECT 'item' AS target_kind, id, title, '' AS body, deleted_at, 0 AS pinned_to_library
                     FROM items WHERE deleted_at IS NOT NULL
                     UNION ALL
-                    SELECT 'attachment' AS target_kind, id, rel_path AS title, '' AS body, deleted_at
+                    SELECT 'attachment' AS target_kind, id, rel_path AS title, '' AS body, deleted_at, 0 AS pinned_to_library
                     FROM attachments WHERE deleted_at IS NOT NULL
                 )
                 WHERE (?1 IS NULL OR deleted_at < ?1 OR (deleted_at = ?1 AND (target_kind > ?2 OR (target_kind = ?2 AND id > ?3))))
@@ -3856,8 +3856,13 @@ impl Database {
                 let title: String = row.get(2)?;
                 let body: String = row.get(3)?;
                 let deleted_at: i64 = row.get(4)?;
+                let pinned_to_library: bool = row.get::<_, i64>(5).unwrap_or(0) != 0;
                 let display_title = if target_kind == "note" && title.is_empty() {
-                    body.lines().next().unwrap_or("").to_string()
+                    body.lines()
+                        .map(|line| line.trim().trim_start_matches('#').trim())
+                        .find(|line| !line.is_empty())
+                        .unwrap_or("")
+                        .to_string()
                 } else {
                     title
                 };
@@ -3865,6 +3870,7 @@ impl Database {
                     target_kind,
                     id,
                     title: display_title,
+                    pinned_to_library,
                     deleted_at,
                     expires_at: deleted_at + ttl,
                 })

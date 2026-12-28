@@ -428,6 +428,7 @@ export interface TrashEntry {
   targetKind: TrashKind;
   id: string;
   title: string;
+  pinnedToLibrary?: boolean;
   deletedAt: number;
   expiresAt: number;
 }

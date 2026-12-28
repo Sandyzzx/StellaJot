@@ -14,25 +14,30 @@
 
 .long-note-wrap.is-clamped .note-body-text.note-body-clamp,
 .long-note-wrap.is-clamped .note-rich-body.note-rich-clamp {
-  -webkit-mask-image: linear-gradient(180deg, #000 62%, rgba(0, 0, 0, 0.16) 100%);
-  mask-image: linear-gradient(180deg, #000 62%, rgba(0, 0, 0, 0.16) 100%);
+  -webkit-mask-image: linear-gradient(180deg, #000 76%, rgba(0, 0, 0, 0.2) 100%);
+  mask-image: linear-gradient(180deg, #000 76%, rgba(0, 0, 0, 0.2) 100%);
 }
 
 /* v0.3.0 §4.3 含清单/网址正文：块级行高 5 行折叠，不对交互复选框套 -webkit-line-clamp */
 .note-rich-body {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .note-rich-body.note-rich-clamp {
-  max-height: calc(5 * 1.62em);
+  max-height: calc(5.4 * 1.5em);
   overflow: hidden;
 }
 
 .note-rich-line {
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.note-rich-spacer {
+  height: 4px;
+  flex: 0 0 auto;
 }
 
 .checklist-row {
@@ -115,9 +120,9 @@
   display: inline-flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 5px;
-  margin-top: 4px;
-  font-size: 11.5px;
+  gap: 4px;
+  margin-top: 2px;
+  font-size: 11px;
   color: var(--ink-sub);
   user-select: none;
 }

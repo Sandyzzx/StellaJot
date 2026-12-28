@@ -435,6 +435,17 @@ fn v16_manual_reorder_tag_batch_ops_and_mcp_notes_tags_provenance() {
     )
     .unwrap_err();
     assert_eq!(forbidden.error.code, "NOT_FOUND");
+
+    // 4. 正式笔记与普通便签移入回收站后，list_trash_page 精准区分 pinned_to_library
+    let formal_ver = db.get_note(&formal_id).unwrap().version;
+    let sticky_ver = db.get_note(&s1.id).unwrap().version;
+    db.delete_note("op-del-formal-trash", &formal_id, formal_ver).unwrap();
+    db.delete_note("op-del-sticky-trash", &s1.id, sticky_ver).unwrap();
+    let trash = db.list_trash_page(20, None).unwrap();
+    let formal_entry = trash.entries.iter().find(|e| e.id == formal_id).unwrap();
+    let sticky_entry = trash.entries.iter().find(|e| e.id == s1.id).unwrap();
+    assert!(formal_entry.pinned_to_library, "回收站必须区分正式笔记标识");
+    assert!(!sticky_entry.pinned_to_library, "回收站必须保持普通便签标识");
 }
 
 #[test]

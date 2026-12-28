@@ -843,6 +843,8 @@ pub struct TrashEntry {
     pub target_kind: String,
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub pinned_to_library: bool,
     pub deleted_at: i64,
     pub expires_at: i64,
 }

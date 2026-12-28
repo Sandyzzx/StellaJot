@@ -367,8 +367,16 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
                       className="dock-entry-meta trash-entry-meta"
                       title={`删除于 ${formatDateTime(entry.deletedAt)} · 到期 ${formatDateTime(entry.expiresAt)}`}
                     >
-                      <span className={`kind-badge kind-${entry.targetKind}`}>
-                        {KIND_LABEL[entry.targetKind] ?? entry.targetKind}
+                      <span
+                        className={`kind-badge ${
+                          entry.targetKind === "note" && entry.pinnedToLibrary
+                            ? "kind-library-note"
+                            : `kind-${entry.targetKind}`
+                        }`}
+                      >
+                        {entry.targetKind === "note" && entry.pinnedToLibrary
+                          ? "笔记"
+                          : (KIND_LABEL[entry.targetKind] ?? entry.targetKind)}
                       </span>
                       <span>{deletedRelative}删除</span>
                       <span aria-hidden="true">·</span>

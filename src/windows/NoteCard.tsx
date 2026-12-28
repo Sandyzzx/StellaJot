@@ -1998,7 +1998,7 @@ export function NoteCard({
       <AttachmentStrip
         attachments={attachments}
         onRefresh={refreshAttachments}
-        minimal={isMinimalPinned}
+        minimal={isMinimalPinned || (standalone && pinned)}
       />
 
       {!conflict && !isMinimalPinned && note.pinnedToLibrary && noteSources.length > 0 ? (

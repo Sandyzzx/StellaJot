@@ -433,6 +433,30 @@ export function LongNoteBody({
                 idx += 1;
                 continue;
               }
+              if (line.content.trim().length === 0) {
+                // 折叠预览态去掉首行/连续空行，并用 4px 轻间距代替整行 23px 空白，显著提升卡片有效内容占比
+                if (rendered.length === 0) {
+                  idx += 1;
+                  continue;
+                }
+                const prevLine = idx > 0 ? parsedLines[idx - 1] : null;
+                if (prevLine && prevLine.content.trim().length === 0) {
+                  idx += 1;
+                  continue;
+                }
+                rendered.push(
+                  <div
+                    key={line.lineIndex}
+                    className="note-rich-spacer"
+                    data-raw-start={line.rawStart}
+                    data-raw-end={line.rawEnd}
+                    data-line-index={line.lineIndex}
+                    aria-hidden="true"
+                  />,
+                );
+                idx += 1;
+                continue;
+              }
               rendered.push(
                 <div
                   key={line.lineIndex}
@@ -441,7 +465,7 @@ export function LongNoteBody({
                   data-raw-end={line.rawEnd}
                   data-line-index={line.lineIndex}
                 >
-                  {line.content.length > 0 ? renderSegments(line.segments) : "\u200B"}
+                  {renderSegments(line.segments)}
                 </div>,
               );
               idx += 1;
