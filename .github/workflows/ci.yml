@@ -147,7 +147,7 @@ jobs:
       - name: Cache Rust target and registry
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "src-tauri -> target"
+          workspaces: ". -> target"
 
       - name: Download frontend dist artifact
         uses: actions/download-artifact@v4

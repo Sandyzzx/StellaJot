@@ -2,7 +2,7 @@
 
 All notable changes to **StellaJot (星便签)** are documented in this file.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-29
 
 ### 便签与笔记自然融合（Schema v13–v16）
 - **跨平台核心抽离（`crates/stellajot-core`）**：将 SQLite 存储、私密空间、日程重复引擎、语义混合检索、MCP 协议与单文件 ZIP 备份统一抽离为纯 Rust 核心库，同步推进 HarmonyOS 跨端基础工程（`ohos-app/`）。
@@ -16,9 +16,10 @@ All notable changes to **StellaJot (星便签)** are documented in this file.
   - `# 标签 → 管理` 内联面板支持**单标签重命名**（支持同名自动合并去重）与**批量移除标签**（全量便签 + 笔记原子事务、单步可撤销）。
 - **本地 MCP 工具升级（10 只读 + 11 写入）**：新增只读工具 `list_tags` 与写入工具 `draft_note_from_selection`（严格公开记录校验，上限 50 条）；`get_notes` 支持 `tag` / `kind` 筛选，`get_note` 返回 `tags` / `pinnedToLibrary` / `sources` / `derivedNotes`，`create_note` / `update_note` 支持 `tags` 与 `pinnedToLibrary`。
 
-### 稳定性、界面密度与工程治理
+### 全新「白瓷」主题、稳定性与工程治理
+- **新增「白瓷（极简白瓷流）」纯白主题**：替换与星夜相近的「雾蓝」主题（旧配置自动平滑迁移）；全画布纯白 + 墨黑强调色，彻底去掉卡片外框，以 3 px 左侧实色竖条、极细发丝线与留白分层；底部输入栏默认折叠为单行，聚焦或有输入时丝滑展开工具栏。
 - **修复笔记移入回收站窗口卡死**：将独立窗口关闭/销毁移出 Tauri IPC 同步调用链，改用 `schedule_safe_window_destroy` 延迟异步安全销毁，并区分宽屏嵌入式编辑态防止误关主窗。
-- **便签信息密度与回收站徽章精修**：压缩卡片空行与元信息留白，回收站正式笔记改为独立紫色「笔记」徽章与琥珀色「便签」清晰区分，修复桌面置顶贴纸意外显示 OCR 识别条的问题。
+- **便签信息密度、回收站徽章与设置精简**：压缩卡片空行与元信息留白，回收站正式笔记改为独立紫色「笔记」徽章与琥珀色「便签」清晰区分，修复桌面置顶贴纸意外显示 OCR 识别条的问题；移除设置页已退役的「包含仅本地记录」导出复选框并精简 MCP / 关于页措辞。
 - **文档治理与无用代码清理**：新增 `docs/README.md` 文档总览索引，同步更新 `docs/MCP.md`、`README.md` 与 `docs/StellaJot-notes-fusion-design.md`；清理验证确认无引用的前端/Rust 死代码、历史遗留 CSS 与过期截图资产。
 
 ## [0.3.1] - 2026-12-26
