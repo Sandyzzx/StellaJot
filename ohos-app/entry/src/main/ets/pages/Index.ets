@@ -66,6 +66,14 @@ struct Index {
           this.bridge?.registerHostProxy();
         })
         .onPageEnd(() => {
+          const lastViewport = AppStorage.get<string>('lastViewport');
+          if (lastViewport) {
+            try {
+              this.bridge?.pushEventToWeb('ohos:viewport-changed', JSON.parse(lastViewport) as Object);
+            } catch {
+              // ignore malformed viewport state
+            }
+          }
           const pending = AppStorage.get<string>('pendingLaunchAction');
           if (pending) {
             AppStorage.delete('pendingLaunchAction');

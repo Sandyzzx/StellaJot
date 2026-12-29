@@ -3,7 +3,7 @@
  */
 
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
+import { display, window } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { coreBridgeService, type CoreDomainEvent } from '../services/CoreBridgeService';
@@ -18,9 +18,31 @@ interface LaunchActionPayload {
   targetId: string;
 }
 
+interface ViewportChangedPayload {
+  foldStatus: string;
+  isFoldable: boolean;
+  widthVp: number;
+  heightVp: number;
+}
+
+function foldStatusName(status: display.FoldStatus): string {
+  switch (status) {
+    case display.FoldStatus.FOLD_STATUS_EXPANDED:
+      return 'expanded';
+    case display.FoldStatus.FOLD_STATUS_FOLDED:
+      return 'folded';
+    case display.FoldStatus.FOLD_STATUS_HALF_FOLDED:
+      return 'half_folded';
+    default:
+      return 'unknown';
+  }
+}
+
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
   private platformTag: 'harmonyos-mobile' | 'harmonyos-pc' = 'harmonyos-mobile';
+  private foldListenerBound: boolean = false;
+  private foldChangeCallback: ((status: display.FoldStatus) => void) | null = null;
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     this.platformTag = deviceInfo.deviceType === '2in1' ? 'harmonyos-pc' : 'harmonyos-mobile';
@@ -47,6 +69,7 @@ export default class EntryAbility extends UIAbility {
         AppStorage.setOrCreate('setPrivacyModeFn', (enabled: boolean) => {
           void this.setPrivacyMode(enabled);
         });
+        this.bindFoldAndViewportListeners(win);
       }
     });
   }
@@ -62,7 +85,70 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    this.unbindFoldListeners();
     coreBridgeService.shutdown();
+  }
+
+  private bindFoldAndViewportListeners(win: window.Window): void {
+    const emitViewport = (widthPx?: number, heightPx?: number): void => {
+      try {
+        const isFoldable = display.isFoldable();
+        const status = isFoldable ? foldStatusName(display.getFoldStatus()) : 'none';
+        const defaultDisp = display.getDefaultDisplaySync();
+        const density = defaultDisp.densityPixels > 0 ? defaultDisp.densityPixels : 3;
+        const props = win.getWindowProperties();
+        const wPx = widthPx ?? props.windowRect.width;
+        const hPx = heightPx ?? props.windowRect.height;
+        const payload: ViewportChangedPayload = {
+          foldStatus: status,
+          isFoldable,
+          widthVp: Math.round(wPx / density),
+          heightVp: Math.round(hPx / density),
+        };
+        AppStorage.setOrCreate('lastViewport', JSON.stringify(payload));
+        const event: CoreDomainEvent = {
+          name: 'ohos:viewport-changed',
+          payload,
+        };
+        coreBridgeService.emitLocal(event);
+      } catch (err) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'emitViewport skipped: %{public}s', `${err}`);
+      }
+    };
+
+    try {
+      win.on('windowSizeChange', (size: window.Size) => {
+        emitViewport(size.width, size.height);
+      });
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'windowSizeChange bind skipped: %{public}s', `${err}`);
+    }
+
+    try {
+      if (display.isFoldable() && !this.foldListenerBound) {
+        this.foldChangeCallback = (_status: display.FoldStatus) => {
+          emitViewport();
+        };
+        display.on('foldStatusChange', this.foldChangeCallback);
+        this.foldListenerBound = true;
+      }
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'foldStatusChange bind skipped: %{public}s', `${err}`);
+    }
+
+    emitViewport();
+  }
+
+  private unbindFoldListeners(): void {
+    if (this.foldListenerBound && this.foldChangeCallback) {
+      try {
+        display.off('foldStatusChange', this.foldChangeCallback);
+      } catch {
+        // ignore listener detach failure
+      }
+      this.foldListenerBound = false;
+      this.foldChangeCallback = null;
+    }
   }
 
   private async setPrivacyMode(enabled: boolean): Promise<void> {

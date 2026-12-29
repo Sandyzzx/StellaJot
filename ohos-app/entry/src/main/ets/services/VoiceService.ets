@@ -1,10 +1,16 @@
 /**
- * VoiceService · 鸿蒙端侧离线语音速记与录音转文字（Core Speech Kit + AudioCapturer）。
+ * VoiceService · 鸿蒙端侧离线语音速记与长录音转文字（Core Speech Kit + AudioCapturer 流式落盘）。
+ *
+ * v0.5.0 架构升级：
+ * - 最长支持 120 分钟录音（7,200,000 ms），PCM 块实时顺序写入沙盒临时 WAV 文件，零内存数组积压；
+ * - Core Speech Kit 单段超过 9 分钟自动无感续接下一段会话并拼接转写全文；
+ * - 私密录音强制 `online: 0` 纯离线，绝不回退云端。
  */
 
 import { speechRecognizer } from '@kit.CoreSpeechKit';
 import { audio } from '@kit.AudioKit';
 import { abilityAccessCtrl, type Permissions } from '@kit.AbilityKit';
+import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import type common from '@ohos.app.ability.common';
@@ -13,6 +19,11 @@ import { liveWindowService } from './LiveWindowService';
 
 const LOG_DOMAIN = 0x534A;
 const LOG_TAG = 'StellaJotVoice';
+const MAX_DURATION_MS = 120 * 60 * 1000;
+const ASR_ROLLOVER_MS = 9 * 60 * 1000;
+const BASE64_INLINE_LIMIT_BYTES = 2 * 1024 * 1024;
+const SAMPLE_RATE = 16000;
+const CHANNELS = 1;
 
 export interface VoiceStartOptions {
   isPrivate: boolean;
@@ -35,6 +46,7 @@ export interface VoiceStopPayload {
   transcript: string;
   durationMs: number;
   audioBase64: string | null;
+  audioFilePath: string | null;
   fileName: string | null;
   mimeType: string | null;
   offlineEngineUsed: boolean;
@@ -46,11 +58,17 @@ class VoiceServiceImpl {
   private active: boolean = false;
   private isPrivateSession: boolean = false;
   private keepAudio: boolean = true;
+  private longMode: boolean = true;
   private offlineEngineUsed: boolean = true;
   private startedAtMs: number = 0;
+  private segmentStartedAtMs: number = 0;
+  private segmentIndex: number = 0;
   private sessionId: string = '';
-  private transcriptText: string = '';
-  private pcmChunks: Uint8Array[] = [];
+  private committedTranscript: string = '';
+  private currentSegmentTranscript: string = '';
+  private tempWavPath: string | null = null;
+  private tempFile: fileIo.File | null = null;
+  private writtenPcmBytes: number = 0;
 
   async ensureMicrophonePermission(context: common.UIAbilityContext): Promise<boolean> {
     const atManager = abilityAccessCtrl.createAtManager();
@@ -75,51 +93,37 @@ class VoiceServiceImpl {
     this.active = true;
     this.isPrivateSession = options.isPrivate;
     this.keepAudio = options.keepAudio;
+    this.longMode = options.longMode;
     this.startedAtMs = Date.now();
-    this.sessionId = `sj_voice_${this.startedAtMs}`;
-    this.transcriptText = '';
-    this.pcmChunks = [];
+    this.segmentStartedAtMs = this.startedAtMs;
+    this.segmentIndex = 0;
+    this.sessionId = `sj_voice_${this.startedAtMs}_0`;
+    this.committedTranscript = '';
+    this.currentSegmentTranscript = '';
+    this.writtenPcmBytes = 0;
     this.offlineEngineUsed = true;
 
-    try {
-      const initParams: speechRecognizer.CreateEngineParams = {
-        language: 'zh-CN',
-        online: 0,
-        extraParams: { locate: 'CN', recognizerMode: options.longMode ? 'long' : 'short' },
-      };
-      this.engine = await speechRecognizer.createEngine(initParams);
-      this.engine.setListener({
-        onStart: () => {},
-        onEvent: () => {},
-        onResult: (_sessionId: string, res: speechRecognizer.SpeechRecognitionResult) => {
-          this.transcriptText = res.result ?? this.transcriptText;
-          const payload: VoiceTranscriptPayload = {
-            text: this.transcriptText,
-            isFinal: res.isFinal,
-            durationMs: Date.now() - this.startedAtMs,
-          };
-          const event: CoreDomainEvent = { name: 'voice:transcript', payload };
-          coreBridgeService.emitLocal(event);
-        },
-        onComplete: () => {},
-        onError: (_sessionId: string, code: number, msg: string) => {
-          hilog.warn(LOG_DOMAIN, LOG_TAG, 'ASR error %{public}d: %{public}s', code, msg);
-        },
-      });
-      this.engine.startListening({
-        sessionId: this.sessionId,
-        audioInfo: { audioType: 'pcm', sampleRate: 16000, soundChannel: 1, sampleBit: 16 },
-        extraParams: { recognitionMode: 0, maxAudioDuration: options.longMode ? 600000 : 60000 },
-      });
-    } catch (err) {
-      this.offlineEngineUsed = false;
-      this.engine = null;
-      if (options.isPrivate) {
-        hilog.info(LOG_DOMAIN, LOG_TAG, 'Private mode offline ASR unavailable; recording encrypted audio only.');
-      } else {
-        hilog.warn(LOG_DOMAIN, LOG_TAG, 'Offline ASR init failed: %{public}s', `${err}`);
+    // 流式落盘准备：直接写沙盒缓存临时 WAV 文件，彻底避免 120 分钟录音内存暴涨。
+    if (this.keepAudio) {
+      try {
+        const prefix = this.isPrivateSession ? 'private_voice' : 'voice';
+        const path = `${context.cacheDir}/${prefix}_${this.startedAtMs}.wav`;
+        const file = fileIo.openSync(
+          path,
+          fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC,
+        );
+        const headerPlaceholder = buildWavHeader(0, SAMPLE_RATE, CHANNELS);
+        fileIo.writeSync(file.fd, headerPlaceholder.buffer);
+        this.tempWavPath = path;
+        this.tempFile = file;
+      } catch (err) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'Open streaming temp WAV failed: %{public}s', `${err}`);
+        this.tempWavPath = null;
+        this.tempFile = null;
       }
     }
+
+    await this.startAsrSegment(options.isPrivate, options.longMode);
 
     const capturerOptions: audio.AudioCapturerOptions = {
       streamInfo: {
@@ -138,13 +142,30 @@ class VoiceServiceImpl {
       if (!this.active) {
         return;
       }
-      const chunk = new Uint8Array(buffer.slice(0));
-      if (this.keepAudio) {
-        this.pcmChunks.push(chunk);
+      const now = Date.now();
+      const elapsedMs = now - this.startedAtMs;
+      if (elapsedMs >= MAX_DURATION_MS) {
+        void this.stop();
+        return;
       }
+
+      if (this.keepAudio && this.tempFile) {
+        try {
+          fileIo.writeSync(this.tempFile.fd, buffer);
+          this.writtenPcmBytes += buffer.byteLength;
+        } catch (err) {
+          hilog.warn(LOG_DOMAIN, LOG_TAG, 'Streaming WAV write failed: %{public}s', `${err}`);
+        }
+      }
+
+      // 超过 9 分钟自动续接下一个 Core Speech Kit 离线分段会话（支撑 120 分钟长录音）
+      if (this.engine && now - this.segmentStartedAtMs >= ASR_ROLLOVER_MS) {
+        this.rolloverAsrSegment();
+      }
+
       if (this.engine) {
         try {
-          this.engine.writeAudio(this.sessionId, chunk);
+          this.engine.writeAudio(this.sessionId, new Uint8Array(buffer));
         } catch {
           // ignore transient stream write errors
         }
@@ -156,7 +177,7 @@ class VoiceServiceImpl {
       id: this.sessionId,
       kind: 'voice_recording',
       title: options.isPrivate ? '星便签 · 加密录音中' : '星便签 · 语音记录中',
-      subtitle: options.isPrivate ? '端侧加密，不上传云端' : '端侧离线转写中',
+      subtitle: options.isPrivate ? '端侧加密，不上传云端' : '端侧离线转写中（最长 120 分钟）',
       startedAtMs: this.startedAtMs,
       isPrivate: options.isPrivate,
     });
@@ -165,12 +186,97 @@ class VoiceServiceImpl {
     return startedRes;
   }
 
+  private async startAsrSegment(isPrivate: boolean, longMode: boolean): Promise<void> {
+    try {
+      const initParams: speechRecognizer.CreateEngineParams = {
+        language: 'zh-CN',
+        online: 0,
+        extraParams: { locate: 'CN', recognizerMode: longMode ? 'long' : 'short' },
+      };
+      this.engine = await speechRecognizer.createEngine(initParams);
+      this.engine.setListener({
+        onStart: () => {},
+        onEvent: () => {},
+        onResult: (_sessionId: string, res: speechRecognizer.SpeechRecognitionResult) => {
+          this.currentSegmentTranscript = res.result ?? this.currentSegmentTranscript;
+          const combined = this.combinedTranscript();
+          const payload: VoiceTranscriptPayload = {
+            text: combined,
+            isFinal: res.isFinal,
+            durationMs: Date.now() - this.startedAtMs,
+          };
+          const event: CoreDomainEvent = { name: 'voice:transcript', payload };
+          coreBridgeService.emitLocal(event);
+        },
+        onComplete: () => {},
+        onError: (_sessionId: string, code: number, msg: string) => {
+          hilog.warn(LOG_DOMAIN, LOG_TAG, 'ASR error %{public}d: %{public}s', code, msg);
+        },
+      });
+      this.engine.startListening({
+        sessionId: this.sessionId,
+        audioInfo: { audioType: 'pcm', sampleRate: SAMPLE_RATE, soundChannel: CHANNELS, sampleBit: 16 },
+        extraParams: { recognitionMode: 0, maxAudioDuration: longMode ? 600000 : 60000 },
+      });
+    } catch (err) {
+      this.offlineEngineUsed = false;
+      this.engine = null;
+      if (isPrivate) {
+        hilog.info(LOG_DOMAIN, LOG_TAG, 'Private mode offline ASR unavailable; recording encrypted audio only.');
+      } else {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'Offline ASR init failed: %{public}s', `${err}`);
+      }
+    }
+  }
+
+  private rolloverAsrSegment(): void {
+    if (!this.engine) {
+      return;
+    }
+    try {
+      this.engine.finish(this.sessionId);
+    } catch {
+      // ignore finish failure during rollover
+    }
+    const piece = this.currentSegmentTranscript.trim();
+    if (piece.length > 0) {
+      this.committedTranscript = this.committedTranscript.length > 0
+        ? `${this.committedTranscript}\n${piece}`
+        : piece;
+    }
+    this.currentSegmentTranscript = '';
+    this.segmentIndex += 1;
+    this.segmentStartedAtMs = Date.now();
+    this.sessionId = `sj_voice_${this.startedAtMs}_${this.segmentIndex}`;
+    try {
+      this.engine.startListening({
+        sessionId: this.sessionId,
+        audioInfo: { audioType: 'pcm', sampleRate: SAMPLE_RATE, soundChannel: CHANNELS, sampleBit: 16 },
+        extraParams: { recognitionMode: 0, maxAudioDuration: this.longMode ? 600000 : 60000 },
+      });
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'ASR rollover startListening failed: %{public}s', `${err}`);
+    }
+  }
+
+  private combinedTranscript(): string {
+    const seg = this.currentSegmentTranscript.trim();
+    if (this.committedTranscript.length === 0) {
+      return seg;
+    }
+    if (seg.length === 0) {
+      return this.committedTranscript;
+    }
+    return `${this.committedTranscript}\n${seg}`;
+  }
+
   async stop(): Promise<VoiceStopPayload> {
     if (!this.active) {
       const empty: VoiceStopPayload = {
         transcript: '',
         durationMs: 0,
         audioBase64: null,
+        audioFilePath: null,
         fileName: null,
         mimeType: null,
         offlineEngineUsed: this.offlineEngineUsed,
@@ -178,7 +284,7 @@ class VoiceServiceImpl {
       return empty;
     }
     this.active = false;
-    const durationMs = Math.max(0, Date.now() - this.startedAtMs);
+    const durationMs = Math.min(MAX_DURATION_MS, Math.max(0, Date.now() - this.startedAtMs));
 
     try {
       if (this.capturer) {
@@ -201,23 +307,55 @@ class VoiceServiceImpl {
     await liveWindowService.stop(this.sessionId);
 
     let audioBase64: string | null = null;
+    let audioFilePath: string | null = null;
     let fileName: string | null = null;
     let mimeType: string | null = null;
-    if (this.keepAudio && this.pcmChunks.length > 0) {
-      const wavBytes = encodePcm16ToWav(this.pcmChunks, 16000, 1);
-      const b64 = new util.Base64Helper().encodeToStringSync(wavBytes);
-      audioBase64 = `data:audio/wav;base64,${b64}`;
-      fileName = this.isPrivateSession
-        ? `private_voice_${this.startedAtMs}.wav`
-        : `voice_${this.startedAtMs}.wav`;
-      mimeType = 'audio/wav';
+
+    if (this.tempFile && this.tempWavPath) {
+      try {
+        const finalHeader = buildWavHeader(this.writtenPcmBytes, SAMPLE_RATE, CHANNELS);
+        fileIo.writeSync(this.tempFile.fd, finalHeader.buffer, { offset: 0, length: 44 });
+        fileIo.closeSync(this.tempFile);
+      } catch (err) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, 'Finalize WAV header failed: %{public}s', `${err}`);
+      }
+      this.tempFile = null;
+
+      if (this.keepAudio && this.writtenPcmBytes > 0) {
+        audioFilePath = this.tempWavPath;
+        fileName = this.isPrivateSession
+          ? `private_voice_${this.startedAtMs}.wav`
+          : `voice_${this.startedAtMs}.wav`;
+        mimeType = 'audio/wav';
+        // 仅短音频（<= 2 MiB）内联 Base64，长录音走沙盒文件路径流式入库（最高 128 MiB），杜绝 OOM。
+        if (this.writtenPcmBytes + 44 <= BASE64_INLINE_LIMIT_BYTES) {
+          try {
+            const totalSize = this.writtenPcmBytes + 44;
+            const buf = new ArrayBuffer(totalSize);
+            const reader = fileIo.openSync(this.tempWavPath, fileIo.OpenMode.READ_ONLY);
+            fileIo.readSync(reader.fd, buf);
+            fileIo.closeSync(reader);
+            const b64 = new util.Base64Helper().encodeToStringSync(new Uint8Array(buf));
+            audioBase64 = `data:audio/wav;base64,${b64}`;
+          } catch (err) {
+            hilog.warn(LOG_DOMAIN, LOG_TAG, 'Inline short WAV Base64 failed: %{public}s', `${err}`);
+          }
+        }
+      } else {
+        try {
+          fileIo.unlinkSync(this.tempWavPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+      this.tempWavPath = null;
     }
-    this.pcmChunks = [];
 
     const result: VoiceStopPayload = {
-      transcript: this.transcriptText.trim(),
+      transcript: this.combinedTranscript(),
       durationMs,
       audioBase64,
+      audioFilePath,
       fileName,
       mimeType,
       offlineEngineUsed: this.offlineEngineUsed,
@@ -226,17 +364,13 @@ class VoiceServiceImpl {
   }
 }
 
-function encodePcm16ToWav(chunks: Uint8Array[], sampleRate: number, channels: number): Uint8Array {
-  let pcmLen = 0;
-  for (const chunk of chunks) {
-    pcmLen += chunk.byteLength;
-  }
-  const wav = new Uint8Array(44 + pcmLen);
-  const view = new DataView(wav.buffer);
-  writeAscii(wav, 0, 'RIFF');
+function buildWavHeader(pcmLen: number, sampleRate: number, channels: number): Uint8Array {
+  const header = new Uint8Array(44);
+  const view = new DataView(header.buffer);
+  writeAscii(header, 0, 'RIFF');
   view.setUint32(4, 36 + pcmLen, true);
-  writeAscii(wav, 8, 'WAVE');
-  writeAscii(wav, 12, 'fmt ');
+  writeAscii(header, 8, 'WAVE');
+  writeAscii(header, 12, 'fmt ');
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, channels, true);
@@ -244,14 +378,9 @@ function encodePcm16ToWav(chunks: Uint8Array[], sampleRate: number, channels: nu
   view.setUint32(28, sampleRate * channels * 2, true);
   view.setUint16(32, channels * 2, true);
   view.setUint16(34, 16, true);
-  writeAscii(wav, 36, 'data');
+  writeAscii(header, 36, 'data');
   view.setUint32(40, pcmLen, true);
-  let offset = 44;
-  for (const chunk of chunks) {
-    wav.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return wav;
+  return header;
 }
 
 function writeAscii(target: Uint8Array, offset: number, text: string): void {

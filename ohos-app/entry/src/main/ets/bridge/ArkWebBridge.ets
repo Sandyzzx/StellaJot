@@ -95,6 +95,21 @@ interface ShortcutFallbackPayload {
   detail: string;
 }
 
+interface VoiceStatusFallbackPayload {
+  supported: boolean;
+  packInstalled: boolean;
+  runtimeAvailable: boolean;
+  modelId: string;
+  packDir: string | null;
+  recording: boolean;
+  paused: boolean;
+  mode: string | null;
+  isPrivate: boolean;
+  durationMs: number;
+  maxDurationMs: number;
+  message: string | null;
+}
+
 const REMINDER_AND_WIDGET_MUTATORS = new Set<string>([
   'create_note',
   'update_note',
@@ -268,14 +283,31 @@ export class ArkWebBridge {
         return (await backupService.pickZipForImport(this.context)) as Object | null;
       case 'get_app_version': {
         const ver: AppVersionPayload = {
-          version: '0.3.1',
-          baseVersion: '0.3.1',
+          version: '0.5.0',
+          baseVersion: '0.5.0',
           commit: 'ohos',
           commitCount: 1,
           dirty: false,
-          display: '星便签 v0.3.1 (HarmonyOS)',
+          display: '星便签 v0.5.0 (HarmonyOS)',
         };
         return ver;
+      }
+      case 'voice_get_status': {
+        const vStatus: VoiceStatusFallbackPayload = {
+          supported: true,
+          packInstalled: true,
+          runtimeAvailable: true,
+          modelId: 'harmonyos-core-speech-kit',
+          packDir: '系统端侧离线语音引擎',
+          recording: false,
+          paused: false,
+          mode: null,
+          isPrivate: false,
+          durationMs: 0,
+          maxDurationMs: 7200000,
+          message: null,
+        };
+        return vStatus;
       }
 
       case 'get_autostart_status':
@@ -300,7 +332,7 @@ export class ArkWebBridge {
       case 'updater_check': {
         const updFallback: UpdaterFallbackPayload = {
           state: 'unsupported',
-          currentVersion: '0.3.1',
+          currentVersion: '0.5.0',
           detail: '请通过华为应用市场更新',
         };
         return updFallback;
