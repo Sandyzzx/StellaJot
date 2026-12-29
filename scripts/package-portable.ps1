@@ -127,10 +127,15 @@ foreach ($model in $models.files) {
 if ($LASTEXITCODE -ne 0) { throw "本地记忆模型校验失败，请先运行 scripts\prepare-release-memory.ps1" }
 $memorySource = Join-Path $RepoRoot "src-tauri\resources\memory-pack"
 
+& (Join-Path $PSScriptRoot "prepare-release-voice.ps1") -VerifyOnly
+if ($LASTEXITCODE -ne 0) { throw "离线语音引擎包校验失败，请先运行 scripts\prepare-release-voice.ps1" }
+$voiceSource = Join-Path $RepoRoot "src-tauri\resources\voice-pack"
+
 New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
 Copy-Item -LiteralPath $exe -Destination (Join-Path $targetDir "stellajot.exe")
 Copy-Item -LiteralPath $ocrSource -Destination (Join-Path $targetDir "ocr") -Recurse
 Copy-Item -LiteralPath $memorySource -Destination (Join-Path $targetDir "memory-pack") -Recurse
+Copy-Item -LiteralPath $voiceSource -Destination (Join-Path $targetDir "voice-pack") -Recurse
 $manifest = [ordered]@{
     version = $version
     baseVersion = $baseVersion
@@ -143,8 +148,8 @@ $manifest = [ordered]@{
 }
 $manifest | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $targetDir "version.json") -Encoding UTF8
 
-# 白名单核验：打包目录顶层仅允许 stellajot.exe、ocr、memory-pack、version.json，禁止任何用户数据或日志混入。
-$allowedTop = @("stellajot.exe", "ocr", "memory-pack", "version.json")
+# 白名单核验：打包目录顶层仅允许 stellajot.exe、ocr、memory-pack、voice-pack、version.json，禁止任何用户数据或日志混入。
+$allowedTop = @("stellajot.exe", "ocr", "memory-pack", "voice-pack", "version.json")
 $actualTop = @(Get-ChildItem -LiteralPath $targetDir -Force | Select-Object -ExpandProperty Name)
 foreach ($entry in $actualTop) {
     if ($allowedTop -notcontains $entry) {
@@ -238,6 +243,20 @@ New-PosixZipFromDirectory -SourceDir $coreDir -DestinationZip $coreZipPath
 $coreHash = (Get-FileHash -LiteralPath $coreZipPath -Algorithm SHA256).Hash
 $coreSize = (Get-Item -LiteralPath $coreZipPath).Length
 Remove-Item -LiteralPath $coreDir -Recurse -Force
+
+# v0.5.0：同步生成 3 个独立离线引擎包 ZIP（供精简主程序包用户从更新站点按需单独下载）
+$packSpecs = @(
+    @{ SubDir = "ocr"; ZipName = "stellajot-pack-ocr-win-x64.zip" },
+    @{ SubDir = "memory-pack"; ZipName = "stellajot-pack-memory-bge-small-zh-v1.5.zip" },
+    @{ SubDir = "voice-pack"; ZipName = "stellajot-pack-voice-sensevoice-win-x64.zip" }
+)
+foreach ($spec in $packSpecs) {
+    $packZip = Join-Path $portableRoot $spec.ZipName
+    New-PosixZipFromDirectory -SourceDir (Join-Path $targetDir $spec.SubDir) -DestinationZip $packZip
+    $packHash = (Get-FileHash -LiteralPath $packZip -Algorithm SHA256).Hash
+    $packSize = (Get-Item -LiteralPath $packZip).Length
+    Write-Host "[package-module] $packZip ($packSize bytes) sha256=$packHash"
+}
 
 Write-Host "[package] $zipPath ($size bytes) sha256=$hash"
 Write-Host "[package-core] $coreZipPath ($coreSize bytes) sha256=$coreHash"

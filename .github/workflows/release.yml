@@ -115,6 +115,19 @@ jobs:
           powershell -ExecutionPolicy Bypass -File scripts\prepare-release-memory.ps1 -Mirror huggingface
           if ($LASTEXITCODE -ne 0) { throw "prepare-release-memory failed" }
 
+      - name: Cache bundled SenseVoice voice pack
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/resources/voice-pack
+          key: ${{ runner.os }}-voice-${{ hashFiles('src-tauri/voice-pack-manifest.json', 'scripts/prepare-release-voice.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-voice-
+
+      - name: Prepare and verify bundled offline voice pack (SenseVoice-Small INT8 + sherpa-onnx)
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\prepare-release-voice.ps1 -Mirror github
+          if ($LASTEXITCODE -ne 0) { throw "prepare-release-voice failed" }
+
       - name: Run 5-gate verification suite before packaging
         run: |
           powershell -ExecutionPolicy Bypass -File scripts\verify-all.ps1
@@ -194,19 +207,23 @@ jobs:
           $sums = "portable\SHA256SUMS.txt"
           $manifest = "portable\latest.json"
           $sig = "portable\latest.json.sig"
-          foreach ($asset in @($zip, $core, $sums, $manifest, $sig)) {
+          $packOcr = "portable\stellajot-pack-ocr-win-x64.zip"
+          $packMemory = "portable\stellajot-pack-memory-bge-small-zh-v1.5.zip"
+          $packVoice = "portable\stellajot-pack-voice-sensevoice-win-x64.zip"
+          foreach ($asset in @($zip, $core, $sums, $manifest, $sig, $packOcr, $packMemory, $packVoice)) {
             if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing release asset: $asset" }
           }
           $notes = (@'
           ## 星便签 StellaJot __TAG__（Windows x64 便携版）
 
-          - 解压到个人可写目录即可运行，已随包内置离线 OCR（PP-OCRv6 Tiny）与本地语义模型（BGE-small-zh-v1.5 INT8），无需联网下载。
-          - **覆盖升级**：先从系统托盘完全退出旧版，用压缩包内文件覆盖 `stellajot.exe`、`ocr/`、`memory-pack/` 与 `version.json`，**保留原有 `data/` 目录**即可自动无损迁移。
-          - **应用内更新**：设置 → 数据 → 关于与数据目录可检查并安装新版（GitHub Releases 便携版，Ed25519 验签；支持仅主程序增量包与完整包）。
+          - 解压到个人可写目录即可运行，完整包已随包内置离线 OCR（PP-OCRv6 Tiny）、本地语义模型（BGE-small-zh-v1.5 INT8）与离线语音引擎（SenseVoice-Small INT8 + sherpa-onnx），无需联网下载。
+          - **精简主程序包**：仅含 `stellajot.exe` + `version.json`，启动后可在「设置 → 高级 → 离线引擎包」分别从更新站点、镜像站点或源分发站点按需手动下载 OCR / 记忆 / 语音三个模块。
+          - **覆盖升级**：先从系统托盘完全退出旧版，用压缩包内文件覆盖 `stellajot.exe`、`ocr/`、`memory-pack/`、`voice-pack/` 与 `version.json`，**保留原有 `data/` 目录**即可自动无损迁移。
+          - **应用内更新**：设置 → 数据 → 关于与数据目录可检查并安装新版（支持 AtomGit 国内镜像与 GitHub Releases，Ed25519 验签）。
           - **安全提示**：当前开源便携包尚未附加商业代码签名证书；若 Windows SmartScreen 提示未知发布者，请先核对 `SHA256SUMS.txt` 一致后再点击「更多信息 → 仍要运行」。
           - **变更说明**：详见仓库 [CHANGELOG.md](https://github.com/Sandyzzx/StellaJot/blob/__TAG__/CHANGELOG.md)。
           '@).Replace('__TAG__', $tag)
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
           $notes | Set-Content -LiteralPath $notesFile -Encoding UTF8
-          & gh release create $tag $zip $core $sums $manifest $sig --draft --title "StellaJot $tag" --notes-file $notesFile
+          & gh release create $tag $zip $core $packOcr $packMemory $packVoice $sums $manifest $sig --draft --title "StellaJot $tag" --notes-file $notesFile
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }

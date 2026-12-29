@@ -775,6 +775,24 @@ export interface VoiceStopResult {
   message: string | null;
 }
 
+export type OfflinePackId = "ocr" | "memory" | "voice";
+export type PackDownloadSource = "update_site" | "mirror_site" | "origin_site";
+
+export interface OfflinePackStatus {
+  id: OfflinePackId | string;
+  name: string;
+  description: string;
+  installed: boolean;
+  bundled: boolean;
+  runtimeReady: boolean;
+  modelReady: boolean;
+  approxSizeLabel: string;
+  installedBytes: number;
+  installDir: string | null;
+  source: string | null;
+  canRemove: boolean;
+}
+
 // ---------------------------------------------------------------- v0.2.2：GitHub Releases 便携版自动更新
 
 export type UpdaterPhase =

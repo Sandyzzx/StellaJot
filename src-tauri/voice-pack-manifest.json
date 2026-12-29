@@ -1,0 +1,44 @@
+{
+  "modelId": "sensevoice-small-int8",
+  "modelName": "SenseVoice-Small INT8",
+  "packSubdir": "sensevoice-small-int8",
+  "runtimeSubdir": "runtime",
+  "runtimeVersion": "v1.13.8",
+  "hfMirrorBase": "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/",
+  "huggingFaceBase": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/",
+  "modelArchiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
+  "modelArchiveSha256": "7D1EFA2138A65B0B488DF37F8B89E3D91A60676E416F515B952358D83DFD347E",
+  "runtimeArchiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MT-MinSizeRel-no-tts-lib.tar.bz2",
+  "runtimeArchiveSha256": "088B23596740A9DC7CE1A002978A8662408194B05D393D73D6947C1AFB815796",
+  "modelFiles": [
+    {
+      "name": "model.int8.onnx",
+      "remotePath": "model.int8.onnx",
+      "bytes": 239233841,
+      "sha256": "C71F0CE00BEC95B07744E116345E33D8CBBE08CEF896382CF907BF4B51A2CD51"
+    },
+    {
+      "name": "tokens.txt",
+      "remotePath": "tokens.txt",
+      "bytes": 315894,
+      "sha256": "F449EB28DC567533D7FA59BE34E2ABCA8784F771850C78A47FB731A31429A1DC"
+    }
+  ],
+  "runtimeFiles": [
+    {
+      "name": "sherpa-onnx-c-api.dll",
+      "bytes": 2769920,
+      "sha256": "FC813BD2DD3A614A00E0BEFEF01A31F0FF7D26A000E1C16764A8608A84EF99CF"
+    },
+    {
+      "name": "onnxruntime.dll",
+      "bytes": 14782464,
+      "sha256": "6D1F09122E4337740564C01DCB342491E768C27C9BD19D32BC56F41D0D9671C8"
+    },
+    {
+      "name": "onnxruntime_providers_shared.dll",
+      "bytes": 104960,
+      "sha256": "CBDD3A5BF8DF5F4F3A832D2D24AC0013629393D80046A242CB122BE3B559B81F"
+    }
+  ]
+}

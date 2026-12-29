@@ -122,6 +122,95 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
       makeVoiceStatus({ packInstalled: true, runtimeAvailable: true }),
     ),
     voiceUninstallPack: vi.fn().mockResolvedValue(makeVoiceStatus({ packInstalled: false })),
+    packsGetStatus: vi.fn().mockResolvedValue([
+      {
+        id: "ocr",
+        name: "离线截图 OCR（PP-OCRv6 Tiny）",
+        description: "本地截图文字识别与搜索建索引",
+        installed: true,
+        bundled: true,
+        runtimeReady: true,
+        modelReady: true,
+        approxSizeLabel: "约 16 MB",
+        installedBytes: 16_000_000,
+        installDir: "D:/StellaJot/ocr",
+        source: "bundled",
+        canRemove: false,
+      },
+      {
+        id: "memory",
+        name: "本地语义记忆（BGE-small-zh INT8）",
+        description: "离线语义检索与相关记录回捞",
+        installed: false,
+        bundled: false,
+        runtimeReady: true,
+        modelReady: false,
+        approxSizeLabel: "约 23 MB",
+        installedBytes: 0,
+        installDir: null,
+        source: null,
+        canRemove: false,
+      },
+      {
+        id: "voice",
+        name: "离线语音转文字（SenseVoice-Small INT8）",
+        description: "120 分钟本地录音与多语种纯离线转写",
+        installed: false,
+        bundled: false,
+        runtimeReady: false,
+        modelReady: false,
+        approxSizeLabel: "约 235 MB",
+        installedBytes: 0,
+        installDir: null,
+        source: null,
+        canRemove: false,
+      },
+    ]),
+    packsDownload: vi.fn().mockResolvedValue([
+      {
+        id: "ocr",
+        name: "离线截图 OCR（PP-OCRv6 Tiny）",
+        description: "本地截图文字识别与搜索建索引",
+        installed: true,
+        bundled: true,
+        runtimeReady: true,
+        modelReady: true,
+        approxSizeLabel: "约 16 MB",
+        installedBytes: 16_000_000,
+        installDir: "D:/StellaJot/ocr",
+        source: "bundled",
+        canRemove: false,
+      },
+      {
+        id: "memory",
+        name: "本地语义记忆（BGE-small-zh INT8）",
+        description: "离线语义检索与相关记录回捞",
+        installed: true,
+        bundled: false,
+        runtimeReady: true,
+        modelReady: true,
+        approxSizeLabel: "约 23 MB",
+        installedBytes: 24_120_382,
+        installDir: "D:/data/memory-pack",
+        source: "hf-mirror",
+        canRemove: true,
+      },
+      {
+        id: "voice",
+        name: "离线语音转文字（SenseVoice-Small INT8）",
+        description: "120 分钟本地录音与多语种纯离线转写",
+        installed: true,
+        bundled: false,
+        runtimeReady: true,
+        modelReady: true,
+        approxSizeLabel: "约 235 MB",
+        installedBytes: 245_000_000,
+        installDir: "D:/data/voice-pack",
+        source: "downloaded",
+        canRemove: true,
+      },
+    ]),
+    packsRemove: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
   installApi(mocks);
@@ -174,6 +263,30 @@ describe("v0.5 离线语音输入与 MSIX 商店合规 UI", () => {
 
     await user.click(screen.getByRole("button", { name: "卸载语音模型" }));
     await waitFor(() => expect(mocks.voiceUninstallPack).toHaveBeenCalledTimes(1));
+  });
+
+  it("SettingsDrawer 高级页离线引擎包管理支持为 OCR / 记忆 / 语音选择三类下载源并手动下载", async () => {
+    const mocks = setupVoiceMocks();
+    const user = userEvent.setup();
+    render(<SettingsDrawer open onClose={() => undefined} settings={defaultSettings} />);
+
+    await user.click(screen.getByRole("tab", { name: "高级" }));
+    await user.click(screen.getByRole("button", { name: "管理离线引擎包" }));
+    expect(screen.getByRole("list", { name: "离线引擎包列表" })).toBeInTheDocument();
+
+    const voiceSource = screen.getByLabelText("离线语音转文字（SenseVoice-Small INT8） 下载源");
+    await user.selectOptions(voiceSource, "origin_site");
+    await user.click(screen.getByRole("button", { name: "下载 离线语音转文字（SenseVoice-Small INT8）" }));
+    await waitFor(() =>
+      expect(mocks.packsDownload).toHaveBeenCalledWith("voice", "origin_site"),
+    );
+
+    const memSource = screen.getByLabelText("本地语义记忆（BGE-small-zh INT8） 下载源");
+    await user.selectOptions(memSource, "mirror_site");
+    await user.click(screen.getByRole("button", { name: "下载 本地语义记忆（BGE-small-zh INT8）" }));
+    await waitFor(() =>
+      expect(mocks.packsDownload).toHaveBeenCalledWith("memory", "mirror_site"),
+    );
   });
 
   it("MSIX 商店打包态自动隐藏应用内更新器并提示由 Microsoft Store 管理", async () => {

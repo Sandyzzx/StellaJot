@@ -101,7 +101,20 @@ impl OcrService {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if guard.is_none() {
             let started = Instant::now();
-            if !self.config.exe_path.is_file() {
+            let mut active_config = self.config.clone();
+            if !active_config.exe_path.is_file() {
+                if let Some(data_dir) = active_config.attachments_root.parent() {
+                    let downloaded_exe = data_dir.join("ocr").join(if cfg!(windows) {
+                        "stellajot-ocr.exe"
+                    } else {
+                        "stellajot-ocr"
+                    });
+                    if downloaded_exe.is_file() {
+                        active_config.exe_path = downloaded_exe;
+                    }
+                }
+            }
+            if !active_config.exe_path.is_file() {
                 self.record_diagnostic(
                     "ocr_cold_start",
                     started.elapsed().as_millis() as u64,
@@ -111,13 +124,13 @@ impl OcrService {
                 return Err(ApiError::new(
                     "OCR_UNAVAILABLE",
                     format!(
-                        "未找到 OCR 子进程可执行文件：{}。本机 OCR 不可用，原图与手动录入仍可使用。",
-                        self.config.exe_path.display()
+                        "未找到 OCR 子进程可执行文件：{}。可在「设置 → 高级 → 离线引擎包」一键下载，原图与手动录入仍可使用。",
+                        active_config.exe_path.display()
                     ),
                 ));
             }
-            std::fs::create_dir_all(&self.config.attachments_root)?;
-            let mut client=OcrClient::new(self.config.clone());
+            std::fs::create_dir_all(&active_config.attachments_root)?;
+            let mut client = OcrClient::new(active_config);
             // 首次识别前完成进程和模型清单握手，不把尚未启动的进程交给第一张图。
             if let Err(error) = client.health() {
                 let code = error.code.clone();

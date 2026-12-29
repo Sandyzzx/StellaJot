@@ -756,6 +756,11 @@ pub fn build_replace_script(plan: &ApplyPlan, old_pid: u32) -> String {
     } else {
         "@('stellajot.exe','version.json')"
     };
+    let optional_items = if full_mode {
+        "@('voice-pack')"
+    } else {
+        "@()"
+    };
     format!(
         r#"$ErrorActionPreference = 'Stop'
 $oldPid = {old_pid}
@@ -766,6 +771,7 @@ $exe = {exe}
 $fullMode = ${full_mode}
 $scriptPath = $MyInvocation.MyCommand.Path
 $items = {items}
+$optionalItems = {optional_items}
 
 # Wait for the old process to exit (max 15 seconds).
 $deadline = (Get-Date).AddSeconds(15)
@@ -784,7 +790,7 @@ try {{
         Remove-Item -LiteralPath $rollbackRoot -Recurse -Force -ErrorAction Stop
     }}
     New-Item -ItemType Directory -Path $rollbackRoot -Force | Out-Null
-    foreach ($name in $items) {{
+    foreach ($name in ($items + $optionalItems)) {{
         $src = Join-Path $installDir $name
         $dst = Join-Path $rollbackRoot $name
         if (Test-Path -LiteralPath $src) {{
@@ -802,6 +808,16 @@ try {{
             Remove-Item -LiteralPath $to -Recurse -Force -ErrorAction Stop
         }}
         Copy-Item -LiteralPath $from -Destination $to -Recurse -Force -ErrorAction Stop
+    }}
+    foreach ($name in $optionalItems) {{
+        $from = Join-Path $staging $name
+        if (Test-Path -LiteralPath $from) {{
+            $to = Join-Path $installDir $name
+            if (Test-Path -LiteralPath $to) {{
+                Remove-Item -LiteralPath $to -Recurse -Force -ErrorAction Stop
+            }}
+            Copy-Item -LiteralPath $from -Destination $to -Recurse -Force -ErrorAction Stop
+        }}
     }}
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {{
         throw 'New executable missing after install'
@@ -1382,6 +1398,12 @@ fn fetch_https_file(
         "UPDATER_DOWNLOAD_ERROR",
         "当前平台暂不支持应用内更新下载",
     ))
+}
+
+/// 供离线引擎包下载器复用的受限 HTTPS 流式文件下载（拒绝 HTTP 降级、限制重定向与最大字节数）。
+pub(crate) fn download_https_to_file(url: &str, dest: &Path, max_bytes: u64) -> Result<()> {
+    let mut noop = |_downloaded: u64| {};
+    fetch_https_file(url, dest, None, max_bytes, &mut noop)
 }
 
 // ---------------------------------------------------------------- 更新服务

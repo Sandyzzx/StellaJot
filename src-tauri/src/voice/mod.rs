@@ -90,11 +90,43 @@ struct VoiceInner {
 
 pub struct VoiceService {
     data_dir: PathBuf,
+    bundled_pack_dir: Option<PathBuf>,
     inner: Mutex<VoiceInner>,
+}
+
+/// 生成随包内置语音引擎包（`voice-pack/`）的候选目录（与 `ocr/`、`memory-pack/` 布局保持一致）。
+pub fn resolve_bundled_voice_pack_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let cwd = std::env::current_dir().ok();
+    let mut candidates = Vec::new();
+    if let Some(dir) = resource_dir {
+        candidates.push(dir.join("voice-pack"));
+        candidates.push(dir.join("resources").join("voice-pack"));
+    }
+    if let Some(dir) = exe_dir.as_deref() {
+        candidates.push(dir.join("voice-pack"));
+        candidates.push(dir.join("resources").join("voice-pack"));
+        candidates.push(dir.join("..").join("..").join("resources").join("voice-pack"));
+    }
+    if let Some(dir) = cwd.as_deref() {
+        candidates.push(dir.join("voice-pack"));
+        candidates.push(dir.join("resources").join("voice-pack"));
+        candidates.push(dir.join("src-tauri").join("resources").join("voice-pack"));
+    }
+    candidates.into_iter().find(|dir| {
+        dir.join(VOICE_PACK_MODEL_ID).join("model.int8.onnx").is_file()
+            || dir.join("runtime").join("sherpa-onnx-c-api.dll").is_file()
+    })
 }
 
 impl VoiceService {
     pub fn new(data_dir: PathBuf) -> Self {
+        Self::with_bundled_pack(data_dir, None)
+    }
+
+    pub fn with_bundled_pack(data_dir: PathBuf, bundled_pack_dir: Option<PathBuf>) -> Self {
         let tmp_dir = data_dir.join(".voice-tmp");
         if tmp_dir.is_dir() {
             // 启动时静默清理上次异常中断残留的录音临时文件。
@@ -102,11 +134,20 @@ impl VoiceService {
         }
         Self {
             data_dir,
+            bundled_pack_dir,
             inner: Mutex::new(VoiceInner {
                 active: None,
                 last_message: None,
             }),
         }
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn bundled_pack_dir(&self) -> Option<&Path> {
+        self.bundled_pack_dir.as_deref()
     }
 
     fn lock_inner(&self) -> MutexGuard<'_, VoiceInner> {
@@ -121,31 +162,58 @@ impl VoiceService {
             .join(VOICE_PACK_MODEL_ID)
     }
 
+    /// 按优先级定位已就绪的 SenseVoice 模型目录（用户数据目录 → 随包内置 `voice-pack/`）。
+    pub fn resolve_model_dir(&self) -> Option<PathBuf> {
+        let mut candidates = vec![self.pack_root()];
+        if let Some(bundled) = &self.bundled_pack_dir {
+            candidates.push(bundled.join(VOICE_PACK_MODEL_ID));
+        }
+        candidates
+            .into_iter()
+            .find(|dir| dir.join("model.int8.onnx").is_file() && dir.join("tokens.txt").is_file())
+    }
+
     pub fn is_pack_installed(&self) -> bool {
-        let dir = self.pack_root();
-        dir.join("model.int8.onnx").is_file() && dir.join("tokens.txt").is_file()
+        self.resolve_model_dir().is_some()
+    }
+
+    pub fn is_bundled_pack(&self) -> bool {
+        let Some(found) = self.resolve_model_dir() else {
+            return false;
+        };
+        found != self.pack_root()
     }
 
     pub fn find_sherpa_runtime_dll(&self) -> Option<PathBuf> {
-        let candidates = [
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.join("asr").join("sherpa-onnx-c-api.dll"))),
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.join("sherpa-onnx-c-api.dll"))),
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.join("ocr").join("sherpa-onnx-c-api.dll"))),
-        ];
-        candidates.into_iter().flatten().find(|p| p.is_file())
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        candidates.push(
+            self.data_dir
+                .join("voice-pack")
+                .join("runtime")
+                .join("sherpa-onnx-c-api.dll"),
+        );
+        if let Some(bundled) = &self.bundled_pack_dir {
+            candidates.push(bundled.join("runtime").join("sherpa-onnx-c-api.dll"));
+            candidates.push(bundled.join("sherpa-onnx-c-api.dll"));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("voice-pack").join("runtime").join("sherpa-onnx-c-api.dll"));
+                candidates.push(dir.join("voice").join("sherpa-onnx-c-api.dll"));
+                candidates.push(dir.join("asr").join("sherpa-onnx-c-api.dll"));
+                candidates.push(dir.join("sherpa-onnx-c-api.dll"));
+                candidates.push(dir.join("ocr").join("sherpa-onnx-c-api.dll"));
+            }
+        }
+        candidates.into_iter().find(|p| p.is_file())
     }
 
     pub fn status(&self) -> VoiceStatus {
         let inner = self.lock_inner();
-        let pack_installed = self.is_pack_installed();
+        let resolved_model = self.resolve_model_dir();
+        let pack_installed = resolved_model.is_some();
         let runtime_available = self.find_sherpa_runtime_dll().is_some();
-        let pack_dir = pack_installed.then(|| self.pack_root().to_string_lossy().to_string());
+        let pack_dir = resolved_model.map(|p| p.to_string_lossy().to_string());
         if let Some(active) = &inner.active {
             let dur = *active
                 .duration_ms
@@ -405,13 +473,13 @@ impl VoiceService {
     }
 
     fn transcribe_wav_file(&self, wav_path: &Path) -> Result<(String, bool, Option<String>)> {
-        if !self.is_pack_installed() {
+        let Some(model_dir) = self.resolve_model_dir() else {
             return Ok((
                 String::new(),
                 false,
-                Some("已保存录音；在「设置 → 高级 → 离线语音转文字」导入 SenseVoice 模型包即可离线转文字".to_string()),
+                Some("已保存录音；在「设置 → 高级 → 离线引擎包」一键下载 SenseVoice 语音包即可离线转文字".to_string()),
             ));
-        }
+        };
         let Some(dll_path) = self.find_sherpa_runtime_dll() else {
             return Ok((
                 String::new(),
@@ -423,7 +491,7 @@ impl VoiceService {
         if samples.is_empty() {
             return Ok((String::new(), true, Some("录音为空白静音".to_string())));
         }
-        let text = run_sherpa_sensevoice_offline(&dll_path, &self.pack_root(), &samples)?;
+        let text = run_sherpa_sensevoice_offline(&dll_path, &model_dir, &samples)?;
         Ok((text, true, None))
     }
 }
@@ -738,7 +806,7 @@ fn record_loop_platform(
     Err(ApiError::validation("当前平台请使用系统原生语音引擎"))
 }
 
-/// 通过 `sherpa-onnx-c-api.dll` 动态执行 SenseVoice-Small INT8 离线识别（仅当运行库与模型均就绪时调用）。
+    /// 通过 `sherpa-onnx-c-api.dll`（v1.13.8 ABI）动态执行 SenseVoice-Small INT8 离线识别。
 #[cfg(windows)]
 fn run_sherpa_sensevoice_offline(
     dll_path: &Path,
@@ -749,8 +817,31 @@ fn run_sherpa_sensevoice_offline(
     use std::os::raw::{c_char, c_float, c_int, c_void};
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::FreeLibrary;
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+    };
 
+    #[repr(C)]
+    struct SherpaOnnxOfflineTransducerModelConfig {
+        encoder: *const c_char,
+        decoder: *const c_char,
+        joiner: *const c_char,
+    }
+    #[repr(C)]
+    struct SherpaOnnxOfflineSingleModelConfig {
+        model: *const c_char,
+    }
+    #[repr(C)]
+    struct SherpaOnnxOfflineWhisperModelConfig {
+        encoder: *const c_char,
+        decoder: *const c_char,
+        language: *const c_char,
+        task: *const c_char,
+        tail_paddings: c_int,
+        enable_token_timestamps: c_int,
+        enable_segment_timestamps: c_int,
+    }
     #[repr(C)]
     struct SherpaOnnxOfflineSenseVoiceModelConfig {
         model: *const c_char,
@@ -758,18 +849,70 @@ fn run_sherpa_sensevoice_offline(
         use_itn: c_int,
     }
     #[repr(C)]
+    struct SherpaOnnxOfflineMoonshineModelConfig {
+        preprocessor: *const c_char,
+        encoder: *const c_char,
+        uncached_decoder: *const c_char,
+        cached_decoder: *const c_char,
+        merged_decoder: *const c_char,
+    }
+    #[repr(C)]
+    struct SherpaOnnxOfflineFireRedAsrModelConfig {
+        encoder: *const c_char,
+        decoder: *const c_char,
+    }
+    #[repr(C)]
+    struct SherpaOnnxOfflineCanaryModelConfig {
+        encoder: *const c_char,
+        decoder: *const c_char,
+        src_lang: *const c_char,
+        tgt_lang: *const c_char,
+        use_pnc: c_int,
+    }
+    #[repr(C)]
+    struct SherpaOnnxOfflineFunASRNanoModelConfig {
+        encoder_adaptor: *const c_char,
+        llm: *const c_char,
+        embedding: *const c_char,
+        tokenizer: *const c_char,
+        system_prompt: *const c_char,
+        user_prompt: *const c_char,
+        max_new_tokens: c_int,
+        temperature: c_float,
+        top_p: c_float,
+        seed: c_int,
+        language: *const c_char,
+        itn: c_int,
+        hotwords: *const c_char,
+    }
+    #[repr(C)]
+    struct SherpaOnnxOfflineQwen3ASRModelConfig {
+        conv_frontend: *const c_char,
+        encoder: *const c_char,
+        decoder: *const c_char,
+        tokenizer: *const c_char,
+        max_total_len: c_int,
+        max_new_tokens: c_int,
+        temperature: c_float,
+        top_p: c_float,
+        seed: c_int,
+        hotwords: *const c_char,
+    }
+    #[repr(C)]
+    struct SherpaOnnxOfflineCohereTranscribeModelConfig {
+        encoder: *const c_char,
+        decoder: *const c_char,
+        language: *const c_char,
+        use_punct: c_int,
+        use_itn: c_int,
+    }
+    #[repr(C)]
     struct SherpaOnnxOfflineModelConfig {
-        transducer_encoder: *const c_char,
-        transducer_decoder: *const c_char,
-        transducer_joiner: *const c_char,
-        paraformer_model: *const c_char,
-        nemo_ctc_model: *const c_char,
-        whisper_encoder: *const c_char,
-        whisper_decoder: *const c_char,
-        whisper_language: *const c_char,
-        whisper_task: *const c_char,
-        whisper_tail_paddings: c_int,
-        tdnn_model: *const c_char,
+        transducer: SherpaOnnxOfflineTransducerModelConfig,
+        paraformer: SherpaOnnxOfflineSingleModelConfig,
+        nemo_ctc: SherpaOnnxOfflineSingleModelConfig,
+        whisper: SherpaOnnxOfflineWhisperModelConfig,
+        tdnn: SherpaOnnxOfflineSingleModelConfig,
         tokens: *const c_char,
         num_threads: c_int,
         debug: c_int,
@@ -779,6 +922,18 @@ fn run_sherpa_sensevoice_offline(
         bpe_vocab: *const c_char,
         telespeech_ctc: *const c_char,
         sense_voice: SherpaOnnxOfflineSenseVoiceModelConfig,
+        moonshine: SherpaOnnxOfflineMoonshineModelConfig,
+        fire_red_asr: SherpaOnnxOfflineFireRedAsrModelConfig,
+        dolphin: SherpaOnnxOfflineSingleModelConfig,
+        zipformer_ctc: SherpaOnnxOfflineSingleModelConfig,
+        canary: SherpaOnnxOfflineCanaryModelConfig,
+        wenet_ctc: SherpaOnnxOfflineSingleModelConfig,
+        omnilingual: SherpaOnnxOfflineSingleModelConfig,
+        medasr: SherpaOnnxOfflineSingleModelConfig,
+        funasr_nano: SherpaOnnxOfflineFunASRNanoModelConfig,
+        fire_red_asr_ctc: SherpaOnnxOfflineSingleModelConfig,
+        qwen3_asr: SherpaOnnxOfflineQwen3ASRModelConfig,
+        cohere_transcribe: SherpaOnnxOfflineCohereTranscribeModelConfig,
     }
     #[repr(C)]
     struct SherpaOnnxFeatureConfig {
@@ -789,6 +944,12 @@ fn run_sherpa_sensevoice_offline(
     struct SherpaOnnxOfflineLMConfig {
         model: *const c_char,
         scale: c_float,
+    }
+    #[repr(C)]
+    struct SherpaOnnxHomophoneReplacerConfig {
+        dict_dir: *const c_char,
+        lexicon: *const c_char,
+        rule_fsts: *const c_char,
     }
     #[repr(C)]
     struct SherpaOnnxOfflineRecognizerConfig {
@@ -802,6 +963,7 @@ fn run_sherpa_sensevoice_offline(
         rule_fsts: *const c_char,
         rule_fars: *const c_char,
         blank_penalty: c_float,
+        hr: SherpaOnnxHomophoneReplacerConfig,
     }
     #[repr(C)]
     struct SherpaOnnxOfflineRecognizerResult {
@@ -824,7 +986,13 @@ fn run_sherpa_sensevoice_offline(
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+    let module = unsafe {
+        LoadLibraryExW(
+            wide.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+        )
+    };
     if module.is_null() {
         return Err(ApiError::internal(format!(
             "加载离线语音运行库失败：{}",
@@ -866,49 +1034,21 @@ fn run_sherpa_sensevoice_offline(
             let model_type_c = CString::new("sense_voice").unwrap();
             let decoding_c = CString::new("greedy_search").unwrap();
 
-            let cfg = SherpaOnnxOfflineRecognizerConfig {
-                feat_config: SherpaOnnxFeatureConfig {
-                    sample_rate: VOICE_SAMPLE_RATE as c_int,
-                    feature_dim: 80,
-                },
-                model_config: SherpaOnnxOfflineModelConfig {
-                    transducer_encoder: empty.as_ptr(),
-                    transducer_decoder: empty.as_ptr(),
-                    transducer_joiner: empty.as_ptr(),
-                    paraformer_model: empty.as_ptr(),
-                    nemo_ctc_model: empty.as_ptr(),
-                    whisper_encoder: empty.as_ptr(),
-                    whisper_decoder: empty.as_ptr(),
-                    whisper_language: empty.as_ptr(),
-                    whisper_task: empty.as_ptr(),
-                    whisper_tail_paddings: -1,
-                    tdnn_model: empty.as_ptr(),
-                    tokens: tokens_c.as_ptr(),
-                    num_threads: 2,
-                    debug: 0,
-                    provider: provider_c.as_ptr(),
-                    model_type: model_type_c.as_ptr(),
-                    modeling_unit: empty.as_ptr(),
-                    bpe_vocab: empty.as_ptr(),
-                    telespeech_ctc: empty.as_ptr(),
-                    sense_voice: SherpaOnnxOfflineSenseVoiceModelConfig {
-                        model: model_c.as_ptr(),
-                        language: empty.as_ptr(),
-                        use_itn: 1,
-                    },
-                },
-                lm_config: SherpaOnnxOfflineLMConfig {
-                    model: empty.as_ptr(),
-                    scale: 0.5,
-                },
-                decoding_method: decoding_c.as_ptr(),
-                max_active_paths: 4,
-                hotwords_file: empty.as_ptr(),
-                hotwords_score: 1.5,
-                rule_fsts: empty.as_ptr(),
-                rule_fars: empty.as_ptr(),
-                blank_penalty: 0.0,
+            let mut cfg: SherpaOnnxOfflineRecognizerConfig = std::mem::zeroed();
+            cfg.feat_config.sample_rate = VOICE_SAMPLE_RATE as c_int;
+            cfg.feat_config.feature_dim = 80;
+            cfg.model_config.tokens = tokens_c.as_ptr();
+            cfg.model_config.num_threads = 2;
+            cfg.model_config.debug = 0;
+            cfg.model_config.provider = provider_c.as_ptr();
+            cfg.model_config.model_type = model_type_c.as_ptr();
+            cfg.model_config.sense_voice = SherpaOnnxOfflineSenseVoiceModelConfig {
+                model: model_c.as_ptr(),
+                language: empty.as_ptr(),
+                use_itn: 1,
             };
+            cfg.decoding_method = decoding_c.as_ptr();
+            cfg.max_active_paths = 4;
 
             let rec = create_rec(&cfg);
             if rec.is_null() {

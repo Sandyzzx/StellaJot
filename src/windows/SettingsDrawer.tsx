@@ -14,6 +14,9 @@ import {
   type MemoryPackMirror,
   type MemoryStatus,
   type OcrHealth,
+  type OfflinePackId,
+  type OfflinePackStatus,
+  type PackDownloadSource,
   type RestoreReport,
   type SettingEntry,
   type ShortcutStatus,
@@ -134,6 +137,7 @@ export function SettingsDrawer({
   const isOhos = caps.platform === "harmonyos-mobile" || caps.platform === "harmonyos-pc";
   const [widgetSyncNote, setWidgetSyncNote] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [advancedPacksOpen, setAdvancedPacksOpen] = useState(false);
   const [advancedMemoryOpen, setAdvancedMemoryOpen] = useState(false);
   const [advancedVoiceOpen, setAdvancedVoiceOpen] = useState(false);
   const [advancedMcpOpen, setAdvancedMcpOpen] = useState(false);
@@ -183,6 +187,14 @@ export function SettingsDrawer({
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
   const [voiceImportPath, setVoiceImportPath] = useState("");
+  const [offlinePacks, setOfflinePacks] = useState<OfflinePackStatus[]>([]);
+  const [packSources, setPackSources] = useState<Record<string, PackDownloadSource>>({
+    ocr: "update_site",
+    memory: "mirror_site",
+    voice: "update_site",
+  });
+  const [packBusyId, setPackBusyId] = useState<string | null>(null);
+  const [packsNote, setPacksNote] = useState<string | null>(null);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [autostartNote, setAutostartNote] = useState<string | null>(null);
   const [autostartBusy, setAutostartBusy] = useState(false);
@@ -278,6 +290,67 @@ export function SettingsDrawer({
       // 旧后端或浏览器预览：保持空态
     }
   }, []);
+
+  const refreshOfflinePacks = useCallback(async () => {
+    if (typeof api.packsGetStatus !== "function") return;
+    try {
+      const list = await api.packsGetStatus();
+      if (Array.isArray(list)) setOfflinePacks(list);
+    } catch {
+      // 旧后端或浏览器预览：保持空态
+    }
+  }, []);
+
+  const handleDownloadOfflinePack = async (packId: OfflinePackId) => {
+    if (typeof api.packsDownload !== "function") return;
+    const source: PackDownloadSource = packSources[packId] ?? "update_site";
+    setPackBusyId(packId);
+    setPacksNote(null);
+    setError(null);
+    try {
+      const next = await api.packsDownload(packId, source);
+      setOfflinePacks(next);
+      await Promise.all([
+        refreshVoiceStatus(),
+        typeof api.getMemoryStatus === "function"
+          ? api.getMemoryStatus().then(setMemoryStatus).catch(() => undefined)
+          : Promise.resolve(),
+      ]);
+      const sourceText =
+        source === "update_site"
+          ? "更新站点"
+          : source === "mirror_site"
+            ? "镜像站点"
+            : "源分发站点";
+      setPacksNote(`已从${sourceText}下载并校验就绪`);
+    } catch (err) {
+      setPacksNote(`下载失败：${errorText(err)}`);
+    } finally {
+      setPackBusyId(null);
+    }
+  };
+
+  const handleRemoveOfflinePack = async (packId: OfflinePackId) => {
+    if (typeof api.packsRemove !== "function") return;
+    setPackBusyId(packId);
+    setPacksNote(null);
+    setError(null);
+    try {
+      const next = await api.packsRemove(packId);
+      setOfflinePacks(next);
+      await Promise.all([
+        refreshVoiceStatus(),
+        typeof api.getMemoryStatus === "function"
+          ? api.getMemoryStatus().then(setMemoryStatus).catch(() => undefined)
+          : Promise.resolve(),
+      ]);
+      setPacksNote("已移除已下载的本地引擎包");
+    } catch (err) {
+      setPacksNote(`移除失败：${errorText(err)}`);
+    } finally {
+      setPackBusyId(null);
+    }
+  };
 
   const handleImportVoicePack = async () => {
     if (typeof api.voiceImportPackDir !== "function") return;
@@ -418,7 +491,8 @@ export function SettingsDrawer({
     setConfirmDeleteClientId(null);
     void refreshMcpData();
     void refreshVoiceStatus();
-  }, [open, refreshMcpData, refreshVoiceStatus]);
+    void refreshOfflinePacks();
+  }, [open, refreshMcpData, refreshVoiceStatus, refreshOfflinePacks]);
 
   // 切离「高级」选项卡或收起 MCP 管理区时立即清空一次性明文令牌与配置片段（v0.2.1 §4.2）。
   useEffect(() => {
@@ -2086,9 +2160,128 @@ export function SettingsDrawer({
             </div>
           ) : null}
 
-          {/* ======================== Tab 3: 高级（本地记忆 + 连接 AI 助手） ======================== */}
+          {/* ======================== Tab 3: 高级（离线引擎包 + 本地记忆 + 语音 + OCR + 连接 AI 助手） ======================== */}
           {activeTab === "advanced" ? (
             <div role="tabpanel" aria-label="高级" className="settings-panel">
+              {!isOhos ? (
+                <section className="settings-group sj-card" aria-label="离线引擎包管理">
+                  <div className="sj-card-head advanced-fold-head">
+                    <div className="advanced-fold-title">
+                      <h3>离线引擎包</h3>
+                      <span className="sj-row-sub">
+                        OCR · 记忆 BGE · 语音 SenseVoice 按需手动下载
+                      </span>
+                    </div>
+                    <div className="advanced-fold-right">
+                      <span
+                        className={`sj-pill ${
+                          offlinePacks.length > 0 && offlinePacks.every((p) => p.installed)
+                            ? "ok"
+                            : "muted"
+                        }`}
+                      >
+                        {offlinePacks.length > 0
+                          ? `${offlinePacks.filter((p) => p.installed).length}/${offlinePacks.length} 就绪`
+                          : "3 个模块"}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn tiny"
+                        aria-expanded={advancedPacksOpen}
+                        aria-label={advancedPacksOpen ? "收起离线引擎包" : "管理离线引擎包"}
+                        onClick={() => setAdvancedPacksOpen((open) => !open)}
+                      >
+                        {advancedPacksOpen ? "收起" : "管理"}
+                      </button>
+                    </div>
+                  </div>
+                  {advancedPacksOpen ? (
+                    <div className="offline-pack-body">
+                      <p className="sj-note">
+                        完整便携包已随包内置全部 3 个模块；若使用精简主程序包，可在此分别从更新站点（AtomGit/GitHub）、镜像站点（hf-mirror/ModelScope）或源分发站点（HuggingFace/GitHub）手动下载。
+                      </p>
+                      <ul className="offline-pack-list" aria-label="离线引擎包列表">
+                        {offlinePacks.map((pack) => {
+                          const pid = pack.id as OfflinePackId;
+                          const busyThis = packBusyId === pack.id;
+                          const selectedSource = packSources[pack.id] ?? "update_site";
+                          return (
+                            <li key={pack.id} className="offline-pack-row">
+                              <div className="offline-pack-head">
+                                <div className="offline-pack-title-wrap">
+                                  <strong className="offline-pack-name">{pack.name}</strong>
+                                  <span className="sj-row-sub">
+                                    {pack.installed && pack.installedBytes > 0
+                                      ? `${formatBytes(pack.installedBytes)} · ${pack.bundled ? "随包内置" : "已下载"}`
+                                      : pack.approxSizeLabel}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`sj-pill ${
+                                    pack.installed ? "ok" : pack.modelReady ? "warn" : "muted"
+                                  }`}
+                                >
+                                  {pack.installed
+                                    ? pack.bundled
+                                      ? "随包内置"
+                                      : "已下载"
+                                    : pack.modelReady && !pack.runtimeReady
+                                      ? "缺运行库"
+                                      : "未安装"}
+                                </span>
+                              </div>
+                              <div className="offline-pack-controls">
+                                <select
+                                  className="sj-select offline-pack-source"
+                                  aria-label={`${pack.name} 下载源`}
+                                  value={selectedSource}
+                                  disabled={packBusyId !== null}
+                                  onChange={(event) =>
+                                    setPackSources((prev) => ({
+                                      ...prev,
+                                      [pack.id]: event.target.value as PackDownloadSource,
+                                    }))
+                                  }
+                                >
+                                  <option value="update_site">更新站点</option>
+                                  <option value="mirror_site">镜像站点</option>
+                                  <option value="origin_site">源分发站点</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  className="btn tiny primary"
+                                  aria-label={`下载 ${pack.name}`}
+                                  disabled={packBusyId !== null}
+                                  onClick={() => void handleDownloadOfflinePack(pid)}
+                                >
+                                  {busyThis ? "下载中…" : pack.installed ? "重新下载" : "下载"}
+                                </button>
+                                {pack.canRemove ? (
+                                  <button
+                                    type="button"
+                                    className="btn tiny danger"
+                                    aria-label={`移除 ${pack.name}`}
+                                    disabled={packBusyId !== null}
+                                    onClick={() => void handleRemoveOfflinePack(pid)}
+                                  >
+                                    移除
+                                  </button>
+                                ) : null}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      {packsNote ? (
+                        <p className="inline-status" role="status">
+                          {packsNote}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
               <section className="settings-group sj-card" aria-label="本地记忆增强">
                 <div className="sj-card-head advanced-fold-head">
                   <div className="advanced-fold-title">

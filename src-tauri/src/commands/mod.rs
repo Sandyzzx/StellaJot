@@ -2421,3 +2421,44 @@ pub async fn voice_import_pack_dir(
 pub fn voice_uninstall_pack(state: SharedState<'_>) -> Result<crate::voice::VoiceStatus> {
     state.voice.uninstall_pack()
 }
+
+#[tauri::command]
+pub fn packs_get_status(state: SharedState<'_>) -> Result<Vec<crate::packs::OfflinePackStatus>> {
+    crate::packs::get_all_statuses(&state.db, &state.ocr, &state.memory, &state.voice)
+}
+
+#[tauri::command]
+pub async fn packs_download(
+    state: SharedState<'_>,
+    pack_id: String,
+    source: String,
+) -> Result<Vec<crate::packs::OfflinePackStatus>> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let ver = crate::app_version::current().base_version;
+        crate::packs::download_pack(
+            &state.db,
+            &state.ocr,
+            &state.memory,
+            &state.voice,
+            &pack_id,
+            &source,
+            &ver,
+        )
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("下载离线引擎包线程异常：{error}")))?
+}
+
+#[tauri::command]
+pub async fn packs_remove(
+    state: SharedState<'_>,
+    pack_id: String,
+) -> Result<Vec<crate::packs::OfflinePackStatus>> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::packs::remove_pack(&state.db, &state.ocr, &state.memory, &state.voice, &pack_id)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("移除离线引擎包线程异常：{error}")))?
+}

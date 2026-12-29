@@ -103,11 +103,10 @@ foreach ($asset in $requiredAssets) {
     Copy-Item -LiteralPath (Join-Path $iconsSource $asset) -Destination (Join-Path $stageDir "Assets\$asset")
 }
 
-# 可选：若工作区已准备 sherpa-onnx-c-api.dll，则随包内置（Policy 10.2.1 禁止运行时下载 DLL）。
-$voiceDll = Join-Path $RepoRoot "src-tauri\resources\voice\sherpa-onnx-c-api.dll"
-if (Test-Path -LiteralPath $voiceDll -PathType Leaf) {
-    New-Item -ItemType Directory -Path (Join-Path $stageDir "voice") -Force | Out-Null
-    Copy-Item -LiteralPath $voiceDll -Destination (Join-Path $stageDir "voice\sherpa-onnx-c-api.dll")
+# 随包内置离线语音运行库与模型（Policy 10.2.1 禁止运行时下载 DLL，因此直接随包提供 voice-pack/）。
+$voicePackSource = Join-Path $RepoRoot "src-tauri\resources\voice-pack"
+if (Test-Path -LiteralPath $voicePackSource -PathType Container) {
+    Copy-Item -LiteralPath $voicePackSource -Destination (Join-Path $stageDir "voice-pack") -Recurse
 }
 
 $versionInfo = [ordered]@{

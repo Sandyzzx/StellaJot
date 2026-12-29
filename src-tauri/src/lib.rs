@@ -5,6 +5,7 @@ pub mod commands;
 mod capture;
 pub mod credentials;
 pub mod ocr;
+pub mod packs;
 pub mod platform_win;
 pub mod sound;
 pub mod updater;
@@ -84,10 +85,23 @@ impl AppState {
         ocr_models_dir: Option<PathBuf>,
         bundled_memory_pack: Option<PathBuf>,
     ) -> Result<Self> {
+        Self::initialize_with_packs(data_dir, ocr_exe, ocr_models_dir, bundled_memory_pack, None)
+    }
+
+    pub fn initialize_with_packs(
+        data_dir: PathBuf,
+        ocr_exe: PathBuf,
+        ocr_models_dir: Option<PathBuf>,
+        bundled_memory_pack: Option<PathBuf>,
+        bundled_voice_pack: Option<PathBuf>,
+    ) -> Result<Self> {
         std::fs::create_dir_all(&data_dir)?;
         // 启动静默清理应用更新遗留的 staging-* / rollback-* / download-* 临时目录。
         let updater = Arc::new(UpdaterService::new(data_dir.clone()));
-        let voice = Arc::new(voice::VoiceService::new(data_dir.clone()));
+        let voice = Arc::new(voice::VoiceService::with_bundled_pack(
+            data_dir.clone(),
+            bundled_voice_pack,
+        ));
         let db = Arc::new(Database::open(data_dir.join("stellajot.db"), &data_dir)?);
         // 启动自检：中断的 OCR 作业回到 queued、agent 作业标记 interrupted、清理 .tmp 与孤立文件。
         let _report = db.reconcile_on_startup()?;
@@ -535,13 +549,15 @@ pub fn run() {
                 }
             }
             let (exe, models) = resolve_ocr_paths(&handle);
-            let bundled_memory_pack =
-                memory::pack::resolve_bundled_pack_dir(handle.path().resource_dir().ok().as_deref());
-            let state = Arc::new(AppState::initialize_with_memory_pack(
+            let res_dir = handle.path().resource_dir().ok();
+            let bundled_memory_pack = memory::pack::resolve_bundled_pack_dir(res_dir.as_deref());
+            let bundled_voice_pack = voice::resolve_bundled_voice_pack_dir(res_dir.as_deref());
+            let state = Arc::new(AppState::initialize_with_packs(
                 data_dir,
                 exe,
                 models,
                 bundled_memory_pack,
+                bundled_voice_pack,
             )?);
             state
                 .db
@@ -1022,6 +1038,10 @@ pub fn run() {
             commands::voice_transcribe_attachment,
             commands::voice_import_pack_dir,
             commands::voice_uninstall_pack,
+            // v0.5.0：离线引擎包统一管理（OCR / BGE 记忆 / SenseVoice 语音，三源手动下载）
+            commands::packs_get_status,
+            commands::packs_download,
+            commands::packs_remove,
         ])
         .build(tauri::generate_context!())
         .expect("构建 StellaJot 失败")

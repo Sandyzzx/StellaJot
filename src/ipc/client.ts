@@ -47,6 +47,9 @@ import type {
   NotePatch,
   NoteSourceLink,
   NoteSourceRef,
+  OfflinePackId,
+  OfflinePackStatus,
+  PackDownloadSource,
   QuickBarScreenshotPayload,
   RelatedRecord,
   RelatedRecordsResponse,
@@ -820,6 +823,13 @@ const tauriApi = {
   voiceImportPackDir: (sourceDir?: string | null) =>
     call<VoiceStatus>("voice_import_pack_dir", { sourceDir: sourceDir ?? null }),
   voiceUninstallPack: () => call<VoiceStatus>("voice_uninstall_pack"),
+
+  // v0.5.0：离线引擎包统一管理（OCR / BGE 记忆 / SenseVoice 语音，更新站点/镜像站点/源分发站点手动下载）
+  packsGetStatus: () => call<OfflinePackStatus[]>("packs_get_status"),
+  packsDownload: (packId: OfflinePackId, source: PackDownloadSource) =>
+    call<OfflinePackStatus[]>("packs_download", { packId, source }),
+  packsRemove: (packId: OfflinePackId) =>
+    call<OfflinePackStatus[]>("packs_remove", { packId }),
 };
 
 export type StellaJotApi = typeof tauriApi;

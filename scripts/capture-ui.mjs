@@ -995,6 +995,53 @@ function buildMockInitScript(scenario) {
             case "voice_import_pack_dir":
             case "voice_uninstall_pack":
               return { supported: true, packInstalled: true, runtimeAvailable: true, modelId: "sensevoice-small-int8", packDir: "C:\\\\Temp\\\\StellaJot-Demo\\\\voice-pack", recording: false, paused: false, mode: null, isPrivate: false, durationMs: 0, maxDurationMs: 120 * 60 * 1000, message: null };
+            case "packs_get_status":
+            case "packs_download":
+            case "packs_remove":
+              return [
+                {
+                  id: "ocr",
+                  name: "离线截图 OCR（PP-OCRv6 Tiny）",
+                  description: "本地截图文字识别与搜索建索引",
+                  installed: true,
+                  bundled: true,
+                  runtimeReady: true,
+                  modelReady: true,
+                  approxSizeLabel: "约 16 MB",
+                  installedBytes: 16800000,
+                  installDir: "C:\\\\Temp\\\\StellaJot-Demo\\\\ocr",
+                  source: "bundled",
+                  canRemove: false,
+                },
+                {
+                  id: "memory",
+                  name: "本地语义记忆（BGE-small-zh INT8）",
+                  description: "离线语义检索与相关记录回捞",
+                  installed: true,
+                  bundled: true,
+                  runtimeReady: true,
+                  modelReady: true,
+                  approxSizeLabel: "约 23 MB",
+                  installedBytes: 24120382,
+                  installDir: "C:\\\\Temp\\\\StellaJot-Demo\\\\memory-pack",
+                  source: "bundled",
+                  canRemove: false,
+                },
+                {
+                  id: "voice",
+                  name: "离线语音转文字（SenseVoice-Small INT8）",
+                  description: "120 分钟本地录音与多语种纯离线转写",
+                  installed: Boolean(SCENARIO.voicePackReady),
+                  bundled: false,
+                  runtimeReady: Boolean(SCENARIO.voicePackReady),
+                  modelReady: Boolean(SCENARIO.voicePackReady),
+                  approxSizeLabel: "约 235 MB",
+                  installedBytes: SCENARIO.voicePackReady ? 256000000 : 0,
+                  installDir: SCENARIO.voicePackReady ? "C:\\\\Temp\\\\StellaJot-Demo\\\\voice-pack" : null,
+                  source: SCENARIO.voicePackReady ? "downloaded" : null,
+                  canRemove: Boolean(SCENARIO.voicePackReady),
+                },
+              ];
             case "get_autostart_status":
               return { supported: true, enabled: false };
             case "get_shortcut_status":
@@ -2403,6 +2450,29 @@ async function main() {
     })()`;
     await captureScenario(cdp, url, "30-v050-voice-bar-320.png", 320, 780, { voicePackReady: true }, openVoiceBar);
     await captureScenario(cdp, url, "30b-v050-settings-voice-320.png", 320, 780, { voicePackReady: true }, openSettingsVoice);
+    const openSettingsPacks = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const btn = Array.from(document.querySelectorAll('.dock-bottom-btn')).find(b => b.textContent && b.textContent.includes("设置"));
+        if (btn) { btn.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.textContent && b.textContent.trim() === "高级");
+        if (tab) { tab.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const manage = document.querySelector('button[aria-label="管理离线引擎包"]');
+        if (manage) {
+          manage.click();
+          await new Promise(r => setTimeout(r, 240));
+          return "packs-settings-ready";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "packs-settings-missing";
+    })()`;
+    await captureScenario(cdp, url, "30c-v050-settings-packs-320.png", 320, 780, { voicePackReady: false }, openSettingsPacks);
 
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {

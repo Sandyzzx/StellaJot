@@ -665,6 +665,63 @@
   color: var(--ink-faint);
 }
 
+.settings-v2 .offline-pack-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-v2 .offline-pack-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-v2 .offline-pack-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-soft);
+}
+
+.settings-v2 .offline-pack-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.settings-v2 .offline-pack-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-v2 .offline-pack-name {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.settings-v2 .offline-pack-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.settings-v2 .offline-pack-source {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
 .dock-foot .link-btn.dock-settings-btn {
   position: relative;
 }

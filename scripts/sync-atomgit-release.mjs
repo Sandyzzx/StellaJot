@@ -190,10 +190,16 @@ async function main() {
   const fullName = `StellaJot-v${version}-Windows-x64.zip`;
   const coreName = `stellajot-core-v${version}-Windows-x64.zip`;
   const requiredNames = [fullName, coreName, "SHA256SUMS.txt", "latest.json"];
+  const optionalPackNames = [
+    "stellajot-pack-ocr-win-x64.zip",
+    "stellajot-pack-memory-bge-small-zh-v1.5.zip",
+    "stellajot-pack-voice-sensevoice-win-x64.zip",
+  ];
 
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "stellajot-atomgit-"));
   try {
     const localFiles = new Map();
+    const presentOptionalPacks = [];
     for (const name of requiredNames) {
       const asset = assets.find((item) => item.name === name);
       if (!asset) {
@@ -203,6 +209,16 @@ async function main() {
       await downloadFile(asset.browser_download_url, dest, ghHeaders);
       localFiles.set(name, dest);
       console.log(`[sync] downloaded ${name} (${fs.statSync(dest).size} bytes)`);
+    }
+    for (const name of optionalPackNames) {
+      const asset = assets.find((item) => item.name === name);
+      if (asset) {
+        const dest = path.join(workDir, name);
+        await downloadFile(asset.browser_download_url, dest, ghHeaders);
+        localFiles.set(name, dest);
+        presentOptionalPacks.push(name);
+        console.log(`[sync] downloaded module pack ${name} (${fs.statSync(dest).size} bytes)`);
+      }
     }
 
     const atomRelease = await ensureAtomGitRelease(
@@ -215,7 +231,7 @@ async function main() {
     const releaseId = atomRelease.id;
     const uploadedUrls = new Map();
 
-    for (const name of [fullName, coreName, "SHA256SUMS.txt"]) {
+    for (const name of [fullName, coreName, "SHA256SUMS.txt", ...presentOptionalPacks]) {
       const uploaded = await uploadAtomGitAsset(
         atomgitRepo,
         releaseId,
