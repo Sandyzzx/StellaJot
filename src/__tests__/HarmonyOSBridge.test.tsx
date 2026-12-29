@@ -197,8 +197,9 @@ describe("HarmonyOS ArkWeb Bridge & Capabilities", () => {
     render(<AttachmentStrip attachments={[audioAttachment]} onRefresh={() => {}} />);
 
     await waitFor(() => {
-      expect(screen.getByText("🎙 语音 · 00:12")).toBeInTheDocument();
+      expect(screen.getByText("00:12")).toBeInTheDocument();
     });
+    expect(screen.getByRole("button", { name: /播放 语音附件/ })).toBeInTheDocument();
     expect(screen.getByText("已转写")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "展开" }));
     expect(screen.getByDisplayValue("明天下午三点提交鸿蒙架构方案")).toBeInTheDocument();

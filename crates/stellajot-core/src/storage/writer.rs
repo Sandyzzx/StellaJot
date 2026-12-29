@@ -181,7 +181,11 @@ fn spawn_recurring_successor_tx(
         .and_then(|k| scheduled_ms_from_occurrence_key(k, &norm.tz))
         .or(source.remind_at)
         .unwrap_or(now_ms);
-    let mut anchor = current_occ_ms.max(now_ms);
+    let mut anchor = if norm.basis.as_deref() == Some("completion") && source.status == ItemStatus::Done {
+        source.completed_at.unwrap_or(now_ms)
+    } else {
+        current_occ_ms.max(now_ms)
+    };
     let mut next_occ = next_occurrence_after(&norm, anchor)?;
     for _ in 0..16 {
         let occupied: bool = tx.query_row(
@@ -217,6 +221,7 @@ fn spawn_recurring_successor_tx(
         occurrence_key: Some(next_occ.occurrence_key),
         repeat_rule: Some(norm),
         previous_missed: false,
+        urgent: source.urgent,
         local_only: source.local_only,
         searchable: source.searchable,
         version: 1,
@@ -227,8 +232,8 @@ fn spawn_recurring_successor_tx(
     validate_item_shape(&successor)?;
     let repeat_rule_json = serialize_repeat_rule(&successor.repeat_rule)?;
     tx.execute(
-        "INSERT INTO items(id,note_id,kind,title,original_day,plan_day,starts_at,ends_at,due_day,due_at,remind_at,remind_offset_min,tz,status,completed_at,manual_defers,series_id,occurrence_key,repeat_rule,previous_missed,local_only,searchable,version,created_at,updated_at,deleted_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'open',NULL,0,?14,?15,?16,0,?17,?18,1,?19,?19,NULL)",
+        "INSERT INTO items(id,note_id,kind,title,original_day,plan_day,starts_at,ends_at,due_day,due_at,remind_at,remind_offset_min,tz,status,completed_at,manual_defers,series_id,occurrence_key,repeat_rule,previous_missed,urgent,local_only,searchable,version,created_at,updated_at,deleted_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'open',NULL,0,?14,?15,?16,0,?20,?17,?18,1,?19,?19,NULL)",
         params![
             successor.id,
             successor.note_id,
@@ -248,7 +253,8 @@ fn spawn_recurring_successor_tx(
             repeat_rule_json,
             bool_int(successor.local_only),
             bool_int(successor.searchable),
-            successor.created_at
+            successor.created_at,
+            bool_int(successor.urgent)
         ],
     )?;
     sync_item_doc(tx, &successor)?;
@@ -1601,6 +1607,7 @@ impl Database {
                 occurrence_key,
                 repeat_rule,
                 previous_missed: false,
+                urgent: input.urgent && remind_at.is_some(),
                 local_only,
                 searchable: input.searchable,
                 version: 1,
@@ -1611,8 +1618,8 @@ impl Database {
             validate_item_shape(&item)?;
             let repeat_rule_json = serialize_repeat_rule(&item.repeat_rule)?;
             tx.execute(
-                "INSERT INTO items(id,note_id,kind,title,original_day,plan_day,starts_at,ends_at,due_day,due_at,remind_at,remind_offset_min,tz,status,completed_at,manual_defers,series_id,occurrence_key,repeat_rule,previous_missed,local_only,searchable,version,created_at,updated_at,deleted_at)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'open',NULL,0,?14,?15,?16,0,?17,?18,1,?19,?19,NULL)",
+                "INSERT INTO items(id,note_id,kind,title,original_day,plan_day,starts_at,ends_at,due_day,due_at,remind_at,remind_offset_min,tz,status,completed_at,manual_defers,series_id,occurrence_key,repeat_rule,previous_missed,urgent,local_only,searchable,version,created_at,updated_at,deleted_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'open',NULL,0,?14,?15,?16,0,?20,?17,?18,1,?19,?19,NULL)",
                 params![
                     item.id,
                     item.note_id,
@@ -1632,7 +1639,8 @@ impl Database {
                     repeat_rule_json,
                     bool_int(item.local_only),
                     bool_int(item.searchable),
-                    item.created_at
+                    item.created_at,
+                    bool_int(item.urgent)
                 ],
             )?;
             sync_item_doc(tx, &item)?;
@@ -1757,9 +1765,13 @@ impl Database {
             if patch.clear_remind_at {
                 next.remind_at = None;
                 next.remind_offset_min = None;
+                next.urgent = false;
             }
             if let Some(remind_at) = patch.remind_at {
                 next.remind_at = Some(remind_at);
+            }
+            if let Some(urgent) = patch.urgent {
+                next.urgent = urgent && next.remind_at.is_some();
             }
             if patch.clear_remind_offset {
                 next.remind_offset_min = None;
@@ -1869,7 +1881,7 @@ impl Database {
             tx.execute(
                 "UPDATE items SET title=?1,plan_day=?2,starts_at=?3,ends_at=?4,due_day=?5,due_at=?6,
                    remind_at=?7,remind_offset_min=?15,status=?8,local_only=?9,searchable=?10,version=?11,updated_at=?12,completed_at=?14,
-                   series_id=?16,occurrence_key=?17,repeat_rule=?18,previous_missed=?19 WHERE id=?13",
+                   series_id=?16,occurrence_key=?17,repeat_rule=?18,previous_missed=?19,urgent=?20 WHERE id=?13",
                 params![
                     next.title,
                     next.plan_day,
@@ -1889,7 +1901,8 @@ impl Database {
                     next.series_id,
                     next.occurrence_key,
                     repeat_rule_json,
-                    bool_int(next.previous_missed)
+                    bool_int(next.previous_missed),
+                    bool_int(next.urgent)
                 ],
             )?;
             sync_item_doc(tx, &next)?;

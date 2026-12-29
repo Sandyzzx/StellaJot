@@ -96,8 +96,8 @@ function mainDockMocks(overrides: Record<string, unknown> = {}) {
   return mocks;
 }
 
-describe("WP-05/A.1 未处理提醒入口（独立提醒窗为主，主面板仅保留入口与拉手圆点）", () => {
-  it("未处理提醒入口默认折叠，展开后可「10 分钟后提醒」「完成」并逐条移除", async () => {
+describe("WP-05/v0.5.1 未处理提醒归口到提醒中心（顶栏红点角标与拉手圆点）", () => {
+  it("顶栏提醒页签展示未处理角标，切入提醒中心可直接「10 分钟后提醒」「完成」并逐条移除", async () => {
     const itemSnooze = makeItem({ id: "item-remind-a", title: "给老王回电话", version: 3 });
     const itemDone = makeItem({ id: "item-remind-b", title: "交报价单", version: 5 });
     const reminders = [
@@ -114,13 +114,13 @@ describe("WP-05/A.1 未处理提醒入口（独立提醒窗为主，主面板仅
     const user = userEvent.setup();
     render(<MainDock />);
 
-    const toggle = await screen.findByRole("button", { name: /未处理提醒 \(2\)/ });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const badge = await screen.findByTestId("nav-unhandled-badge");
+    expect(badge).toHaveTextContent("2");
     expect(mocks.checkDueReminders).toHaveBeenCalledTimes(1);
     expect(mocks.reminderUnhandled).toHaveBeenCalled();
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("给老王回电话")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /提醒/ }));
+    expect(await screen.findByText("给老王回电话")).toBeInTheDocument();
     expect(screen.getByText("交报价单")).toBeInTheDocument();
     expect(screen.getByText(/错过的提醒/)).toBeInTheDocument();
 
@@ -145,10 +145,10 @@ describe("WP-05/A.1 未处理提醒入口（独立提醒窗为主，主面板仅
         5,
       ),
     );
-    await waitFor(() => expect(screen.queryByRole("region", { name: "未处理提醒" })).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("nav-unhandled-badge")).toBeNull());
   });
 
-  it("reminder:locate 定位便签或独立待办；reminder:changed 刷新未处理入口", async () => {
+  it("reminder:locate 定位便签或独立待办；reminder:changed 刷新提醒中心待处理区", async () => {
     const noteItem = makeReminder(makeItem({ id: "item-note-src", noteId: "note-42", title: "确认报价单" }), { missed: true });
     const standalone = makeReminder(makeItem({ id: "item-alone", noteId: null, title: "整理发票" }));
     const mocks = mainDockMocks({
@@ -165,13 +165,13 @@ describe("WP-05/A.1 未处理提醒入口（独立提醒窗为主，主面板仅
     });
     await waitFor(() => expect(mocks.getNote).toHaveBeenCalledWith("note-42"));
 
-    // reminder:changed 后重新拉取未处理列表
+    // reminder:changed 后重新拉取未处理列表，顶栏红点角标即时更新
     mocks.reminderUnhandled.mockResolvedValue([standalone, noteItem]);
     act(() => {
       events.emit("reminder:changed", {});
     });
-    const toggle = await screen.findByRole("button", { name: /未处理提醒 \(2\)/ });
-    await user.click(toggle);
+    expect(await screen.findByTestId("nav-unhandled-badge")).toHaveTextContent("2");
+    await user.click(screen.getByRole("tab", { name: /提醒/ }));
     const row = await screen.findByTestId("reminder-item-alone");
     await user.click(within(row).getByRole("button", { name: "查看来源" }));
     await waitFor(() => expect(mocks.getItem).toHaveBeenCalledWith("item-alone"));

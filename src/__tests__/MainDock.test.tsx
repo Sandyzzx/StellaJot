@@ -593,9 +593,9 @@ describe("MainDock v1.3 阶段 A", () => {
     await user.click(screen.getByRole("button", { name: "加待办" }));
     const todoInput = screen.getByLabelText("独立待办标题");
     await user.type(todoInput, "提醒交报价");
-    // 待办态只保留一行快捷提醒：上午 12:00 / 下午 18:00 / 自定义。
-    expect(screen.getByRole("button", { name: "上午 12:00" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "下午 18:00" })).toBeInTheDocument();
+    // 待办态只保留一行动态快捷提醒与自定义入口。
+    expect(screen.getByRole("button", { name: /15 分钟后/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /1 小时后/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "自定义" })).toBeInTheDocument();
     const futureDay = addDays(today, 1);
     await user.click(screen.getByRole("button", { name: "计划日期" }));

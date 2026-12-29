@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { RepeatFreq, RepeatRule } from "../ipc/types";
+import type { RepeatBasis, RepeatFreq, RepeatRule } from "../ipc/types";
 import {
   formatTime,
   localDateTimeMs,
@@ -10,13 +10,10 @@ import {
   todayIso,
 } from "../lib/format";
 import {
-  QUICK_REMINDER_PRESETS,
+  QUICK_CLOCK_SLOTS,
   RELATIVE_REMINDER_PRESETS,
+  buildSmartQuickPresets,
   formatClockInput,
-  isQuickReminderPast,
-  quickReminderAt,
-  quickReminderPastHint,
-  type QuickReminderKind,
 } from "../lib/reminders";
 import {
   REPEAT_FREQ_OPTIONS,
@@ -37,6 +34,8 @@ export interface ReminderPickerValue {
   repeatRule?: RepeatRule | null;
   /** 明确停止重复（如切换为不重复，或清除提醒时连带停止）。 */
   clearRepeat?: boolean;
+  /** 强提醒开关（独立弹窗常驻直到用户主动处理）。 */
+  urgent?: boolean;
 }
 
 export interface ReminderPickerProps {
@@ -48,6 +47,8 @@ export interface ReminderPickerProps {
   remindAt: number | null;
   remindOffsetMin: number | null;
   repeatRule?: RepeatRule | null;
+  /** 强提醒初始状态 */
+  urgent?: boolean;
   /** 是否允许设置重复提醒（仅普通待办开启）。 */
   allowRepeat?: boolean;
   /** 重复规则时区，默认 Asia/Shanghai。 */
@@ -71,6 +72,7 @@ interface LocalReminder {
   offset: number | null;
   dueAt: number | null;
   repeatRule: RepeatRule | null;
+  urgent: boolean;
 }
 
 function previewText(
@@ -80,13 +82,15 @@ function previewText(
   offset: number | null,
   candidateDay: string,
   repeatRule: RepeatRule | null,
+  urgent: boolean,
 ): string {
   const repeatPart = repeatRule ? ` · ↻ ${formatRepeatSummary(repeatRule)}` : "";
+  const urgentPart = urgent && remindAt !== null ? " · 重要" : "";
   const remindPart =
     remindAt !== null
       ? `${relativeDayLabel(msToIsoDate(remindAt), today)} ${formatTime(remindAt)} 提醒${
           offset !== null ? `（提前 ${Math.abs(offset)} 分钟）` : ""
-        }${repeatPart}`
+        }${repeatPart}${urgentPart}`
       : "未设置提醒";
   if (dueAt !== null) {
     const sameDay =
@@ -114,6 +118,7 @@ export function ReminderPicker({
   remindAt,
   remindOffsetMin,
   repeatRule = null,
+  urgent = false,
   allowRepeat = false,
   tz = "Asia/Shanghai",
   onChange,
@@ -135,6 +140,7 @@ export function ReminderPicker({
     offset: remindOffsetMin,
     dueAt,
     repeatRule: repeatRule ?? null,
+    urgent: Boolean(urgent && remindAt !== null),
   });
   const [customOpen, setCustomOpen] = useState(customOnly);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -143,6 +149,7 @@ export function ReminderPicker({
     offset: remindOffsetMin,
     dueAt,
     repeatRule: repeatRule ?? null,
+    urgent: Boolean(urgent && remindAt !== null),
   });
   const [customDate, setCustomDate] = useState(
     remindAt !== null ? msToIsoDate(remindAt) : effectiveCandidate,
@@ -157,8 +164,14 @@ export function ReminderPicker({
 
   useEffect(() => {
     if (customOpen) return;
-    setLocal({ remindAt, offset: remindOffsetMin, dueAt, repeatRule: repeatRule ?? null });
-  }, [remindAt, remindOffsetMin, dueAt, repeatRule, customOpen]);
+    setLocal({
+      remindAt,
+      offset: remindOffsetMin,
+      dueAt,
+      repeatRule: repeatRule ?? null,
+      urgent: Boolean(urgent && remindAt !== null),
+    });
+  }, [remindAt, remindOffsetMin, dueAt, repeatRule, urgent, customOpen]);
 
   useEffect(() => {
     if (!onClose) return undefined;
@@ -184,11 +197,17 @@ export function ReminderPicker({
         : next.repeatRule
           ? syncRepeatRuleTime(next.repeatRule, next.remindAt)
           : null;
-    const finalized: LocalReminder = { ...next, repeatRule: normalizedRepeat };
+    const normalizedUrgent = next.remindAt !== null && Boolean(next.urgent);
+    const finalized: LocalReminder = {
+      ...next,
+      repeatRule: normalizedRepeat,
+      urgent: normalizedUrgent,
+    };
     setLocal(finalized);
     const value: ReminderPickerValue = {
       remindAt: finalized.remindAt,
       remindOffsetMin: finalized.offset,
+      urgent: finalized.urgent,
     };
     if (finalized.dueAt !== dueAt) value.dueAt = finalized.dueAt;
     if (allowRepeat) {
@@ -239,14 +258,11 @@ export function ReminderPicker({
     if (customOnly) onClose?.();
   };
 
-  const chooseQuick = (kind: QuickReminderKind) => {
-    if (isQuickReminderPast(effectiveCandidate, kind, clock())) return;
-    const at = quickReminderAt(effectiveCandidate, kind);
-    if (at === null) return;
+  const chooseSmartAt = (at: number) => {
     setLateConfirmAt(null);
     setPastTime(null);
     if (local.remindAt === at && local.offset === null) {
-      fireChange({ ...local, remindAt: null, offset: null, repeatRule: null });
+      fireChange({ ...local, remindAt: null, offset: null, repeatRule: null, urgent: false });
       setCustomOpen(false);
       setMoreOpen(false);
       return;
@@ -276,11 +292,45 @@ export function ReminderPicker({
     });
   };
 
+  const toggleUrgent = (checked: boolean) => {
+    if (customOpen) {
+      setDraft((prev) => ({ ...prev, urgent: checked }));
+    } else {
+      fireChange({ ...local, urgent: checked });
+    }
+  };
+
   const selectRepeatFreq = (freq: RepeatFreq | "none") => {
     const target = customOpen ? draft : local;
     if (target.remindAt === null) return;
     const nextRule =
       freq === "none" ? null : buildDefaultRepeatRule(freq, target.remindAt, tz);
+    if (customOpen) {
+      setDraft((prev) => ({ ...prev, repeatRule: nextRule }));
+    } else {
+      fireChange({ ...local, repeatRule: nextRule });
+    }
+  };
+
+  const changeRepeatInterval = (interval: number) => {
+    const target = customOpen ? draft : local;
+    if (!target.repeatRule || target.repeatRule.freq === "weekdays") return;
+    const clamped = Math.max(1, Math.min(99, Math.round(interval) || 1));
+    const nextRule: RepeatRule = { ...target.repeatRule, interval: clamped };
+    if (customOpen) {
+      setDraft((prev) => ({ ...prev, repeatRule: nextRule }));
+    } else {
+      fireChange({ ...local, repeatRule: nextRule });
+    }
+  };
+
+  const changeRepeatBasis = (basis: RepeatBasis) => {
+    const target = customOpen ? draft : local;
+    if (!target.repeatRule) return;
+    const nextRule: RepeatRule = {
+      ...target.repeatRule,
+      basis: basis === "completion" ? "completion" : undefined,
+    };
     if (customOpen) {
       setDraft((prev) => ({ ...prev, repeatRule: nextRule }));
     } else {
@@ -456,8 +506,8 @@ export function ReminderPicker({
 
   const chooseNone = () => {
     const next: LocalReminder = customOpen
-      ? { ...draft, remindAt: null, offset: null, repeatRule: null }
-      : { ...local, remindAt: null, offset: null, repeatRule: null };
+      ? { ...draft, remindAt: null, offset: null, repeatRule: null, urgent: false }
+      : { ...local, remindAt: null, offset: null, repeatRule: null, urgent: false };
     fireChange(next);
     setPastTime(null);
     setCustomError(null);
@@ -469,17 +519,132 @@ export function ReminderPicker({
     }
   };
 
-  const pastHints = useMemo(
-    () =>
-      QUICK_REMINDER_PRESETS.map((preset) => ({
-        kind: preset.kind,
-        hint: quickReminderPastHint(effectiveCandidate, preset.kind, today, clock()),
-      })).filter((entry) => entry.hint !== null),
+  const smartPresets = useMemo(
+    () => buildSmartQuickPresets(clock()),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [effectiveCandidate, today, nowMs],
   );
 
   const display: LocalReminder = customOpen ? draft : local;
+
+  const renderRepeatSection = (target: LocalReminder) => {
+    if (!allowRepeat || target.remindAt === null) return null;
+    const rule = target.repeatRule;
+    const unitLabel =
+      rule?.freq === "daily" ? "天" : rule?.freq === "weekly" ? "周" : "个月";
+    return (
+      <div className="reminder-repeat-section" role="group" aria-label="重复规则">
+        <span className="reminder-repeat-label">重复</span>
+        <div className="reminder-repeat-chips">
+          {REPEAT_FREQ_OPTIONS.map((opt) => {
+            const active = (rule?.freq ?? "none") === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                className={`chip ${active ? "active" : ""}`}
+                aria-pressed={active}
+                onClick={() => selectRepeatFreq(opt.value)}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+        {rule && rule.freq !== "weekdays" ? (
+          <div className="reminder-repeat-extra">
+            <label className="reminder-repeat-interval">
+              <span>每</span>
+              <input
+                type="number"
+                min={1}
+                max={99}
+                aria-label="重复间隔"
+                value={rule.interval ?? 1}
+                onChange={(event) => changeRepeatInterval(Number(event.target.value))}
+              />
+              <span>{unitLabel}</span>
+            </label>
+            <div className="reminder-repeat-basis" role="group" aria-label="重复基准">
+              <button
+                type="button"
+                className={`chip ${(rule.basis ?? "schedule") === "schedule" ? "active" : ""}`}
+                aria-pressed={(rule.basis ?? "schedule") === "schedule"}
+                onClick={() => changeRepeatBasis("schedule")}
+              >
+                按计划日
+              </button>
+              <button
+                type="button"
+                className={`chip ${rule.basis === "completion" ? "active" : ""}`}
+                aria-pressed={rule.basis === "completion"}
+                onClick={() => changeRepeatBasis("completion")}
+              >
+                按完成日
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {rule?.freq === "weekly" ? (
+          <div className="reminder-repeat-weekdays" role="group" aria-label="选择重复星期">
+            {WEEKDAY_OPTIONS.map((wd) => {
+              const selected = (rule.byWeekday ?? []).includes(wd.value);
+              return (
+                <button
+                  key={wd.value}
+                  type="button"
+                  className={`chip repeat-wd-chip ${selected ? "active" : ""}`}
+                  aria-pressed={selected}
+                  onClick={() => toggleRepeatWeekday(wd.value)}
+                >
+                  {wd.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        {rule?.freq === "monthly" ? (
+          <label className="reminder-repeat-monthday">
+            <span>每月</span>
+            <select
+              aria-label="每月重复日期"
+              value={rule.byMonthday ?? 1}
+              onChange={(event) => changeRepeatMonthday(Number(event.target.value))}
+            >
+              {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
+                <option key={d} value={d}>
+                  {d} 日
+                </option>
+              ))}
+            </select>
+            {(rule.byMonthday ?? 1) >= 29 ? (
+              <span className="field-hint">月末无该日时取当月最后一天</span>
+            ) : null}
+          </label>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderUrgentToggle = (target: LocalReminder) => {
+    if (target.remindAt === null) return null;
+    return (
+      <label className="reminder-urgent-row">
+        <span className="reminder-urgent-text">
+          <strong>重要</strong>
+          <span className="muted small">弹窗常驻，直到手动处理</span>
+        </span>
+        <input
+          type="checkbox"
+          className="reminder-urgent-switch"
+          aria-label="重要"
+          checked={target.urgent}
+          onChange={(event) => toggleUrgent(event.target.checked)}
+        />
+      </label>
+    );
+  };
+
   return (
     <div className="reminder-panel" role="dialog" aria-label="选择提醒">
       <header className="reminder-panel-head">
@@ -515,56 +680,45 @@ export function ReminderPicker({
       ) : null}
 
       {!customOnly ? (
-        <>
-          <div className="reminder-quick-row" role="group" aria-label="快捷提醒">
-            {QUICK_REMINDER_PRESETS.map((preset) => {
-              const at = quickReminderAt(effectiveCandidate, preset.kind);
-              const past = at !== null && at <= clock();
-              const selected = at !== null && display.remindAt === at && display.offset === null;
-              const hint = quickReminderPastHint(effectiveCandidate, preset.kind, today, clock());
+        <div className="reminder-smart-wrap">
+          <div className="reminder-smart-grid" role="group" aria-label="快捷提醒">
+            {smartPresets.map((preset) => {
+              const selected = display.remindAt === preset.at && display.offset === null;
               return (
                 <button
-                  key={preset.kind}
+                  key={preset.id}
                   type="button"
-                  className={`chip reminder-quick-chip ${selected ? "active" : ""} ${past ? "is-past" : ""}`}
-                  aria-label={preset.label}
+                  className={`chip reminder-smart-chip ${selected ? "active" : ""}`}
+                  aria-label={`${preset.label} ${preset.subLabel}`}
                   aria-pressed={selected}
-                  disabled={past}
-                  title={hint ?? undefined}
-                  onClick={() => chooseQuick(preset.kind)}
+                  onClick={() => chooseSmartAt(preset.at)}
                 >
-                  {selected ? (
-                    <span className="reminder-check" aria-hidden="true">
-                      ✓
-                    </span>
-                  ) : null}
-                  {preset.label}
+                  <span className="reminder-smart-label">
+                    {selected ? (
+                      <span className="reminder-check" aria-hidden="true">
+                        ✓
+                      </span>
+                    ) : null}
+                    {preset.label}
+                  </span>
+                  <span className="reminder-smart-sub">{preset.subLabel}</span>
                 </button>
               );
             })}
-            <button
-              type="button"
-              className={`chip reminder-custom-toggle ${customOpen ? "active" : ""}`}
-              aria-expanded={customOpen}
-              aria-pressed={customOpen}
-              onClick={() => {
-                if (customOpen) cancelCustom();
-                else openCustom();
-              }}
-            >
-              自定义
-            </button>
           </div>
-          {pastHints.length > 0 ? (
-            <div className="reminder-past-hints">
-              {pastHints.map((entry) => (
-                <span key={entry.kind} className="reminder-quick-hint">
-                  {entry.hint}
-                </span>
-              ))}
-            </div>
-          ) : null}
-        </>
+          <button
+            type="button"
+            className={`chip reminder-custom-toggle ${customOpen ? "active" : ""}`}
+            aria-expanded={customOpen}
+            aria-pressed={customOpen}
+            onClick={() => {
+              if (customOpen) cancelCustom();
+              else openCustom();
+            }}
+          >
+            {customOpen ? "收起自定义" : "自定义日期与时刻"}
+          </button>
+        </div>
       ) : null}
 
       {!customOnly && lateConfirmAt !== null ? (
@@ -637,7 +791,7 @@ export function ReminderPicker({
               type="button"
               className="link-btn"
               onClick={() => {
-                setDraft((previous) => ({ ...previous, remindAt: null, offset: null, repeatRule: null }));
+                setDraft((previous) => ({ ...previous, remindAt: null, offset: null, repeatRule: null, urgent: false }));
                 setCustomDate("");
                 setCustomTime("");
                 setPastTime(null);
@@ -648,64 +802,21 @@ export function ReminderPicker({
             </button>
           </div>
 
-          {allowRepeat && draft.remindAt !== null ? (
-            <div className="reminder-repeat-section" role="group" aria-label="重复规则">
-              <span className="reminder-repeat-label">重复</span>
-              <div className="reminder-repeat-chips">
-                {REPEAT_FREQ_OPTIONS.map((opt) => {
-                  const active = (draft.repeatRule?.freq ?? "none") === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      className={`chip ${active ? "active" : ""}`}
-                      aria-pressed={active}
-                      onClick={() => selectRepeatFreq(opt.value)}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-              {draft.repeatRule?.freq === "weekly" ? (
-                <div className="reminder-repeat-weekdays" role="group" aria-label="选择重复星期">
-                  {WEEKDAY_OPTIONS.map((wd) => {
-                    const selected = (draft.repeatRule?.byWeekday ?? []).includes(wd.value);
-                    return (
-                      <button
-                        key={wd.value}
-                        type="button"
-                        className={`chip repeat-wd-chip ${selected ? "active" : ""}`}
-                        aria-pressed={selected}
-                        onClick={() => toggleRepeatWeekday(wd.value)}
-                      >
-                        {wd.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-              {draft.repeatRule?.freq === "monthly" ? (
-                <label className="reminder-repeat-monthday">
-                  <span>每月</span>
-                  <select
-                    aria-label="每月重复日期"
-                    value={draft.repeatRule.byMonthday ?? 1}
-                    onChange={(event) => changeRepeatMonthday(Number(event.target.value))}
-                  >
-                    {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
-                      <option key={d} value={d}>
-                        {d} 日
-                      </option>
-                    ))}
-                  </select>
-                  {(draft.repeatRule.byMonthday ?? 1) >= 29 ? (
-                    <span className="field-hint">月末无该日时取当月最后一天</span>
-                  ) : null}
-                </label>
-              ) : null}
-            </div>
-          ) : null}
+          <div className="reminder-clock-slots" role="group" aria-label="常用时刻">
+            {QUICK_CLOCK_SLOTS.map((slot) => (
+              <button
+                key={slot}
+                type="button"
+                className={`chip reminder-clock-chip ${customTime === slot ? "active" : ""}`}
+                onClick={() => handleCustomTimeChange(customDate || effectiveCandidate, slot)}
+              >
+                {slot}
+              </button>
+            ))}
+          </div>
+
+          {renderUrgentToggle(draft)}
+          {renderRepeatSection(draft)}
 
           <button
             type="button"
@@ -772,64 +883,8 @@ export function ReminderPicker({
         </div>
       ) : null}
 
-      {allowRepeat && !customOpen && !customOnly && display.remindAt !== null ? (
-        <div className="reminder-repeat-section" role="group" aria-label="重复规则">
-          <span className="reminder-repeat-label">重复</span>
-          <div className="reminder-repeat-chips">
-            {REPEAT_FREQ_OPTIONS.map((opt) => {
-              const active = (display.repeatRule?.freq ?? "none") === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  className={`chip ${active ? "active" : ""}`}
-                  aria-pressed={active}
-                  onClick={() => selectRepeatFreq(opt.value)}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-          {display.repeatRule?.freq === "weekly" ? (
-            <div className="reminder-repeat-weekdays" role="group" aria-label="选择重复星期">
-              {WEEKDAY_OPTIONS.map((wd) => {
-                const selected = (display.repeatRule?.byWeekday ?? []).includes(wd.value);
-                return (
-                  <button
-                    key={wd.value}
-                    type="button"
-                    className={`chip repeat-wd-chip ${selected ? "active" : ""}`}
-                    aria-pressed={selected}
-                    onClick={() => toggleRepeatWeekday(wd.value)}
-                  >
-                    {wd.label}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-          {display.repeatRule?.freq === "monthly" ? (
-            <label className="reminder-repeat-monthday">
-              <span>每月</span>
-              <select
-                aria-label="每月重复日期"
-                value={display.repeatRule.byMonthday ?? 1}
-                onChange={(event) => changeRepeatMonthday(Number(event.target.value))}
-              >
-                {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
-                  <option key={d} value={d}>
-                    {d} 日
-                  </option>
-                ))}
-              </select>
-              {(display.repeatRule.byMonthday ?? 1) >= 29 ? (
-                <span className="field-hint">月末无该日时取当月最后一天</span>
-              ) : null}
-            </label>
-          ) : null}
-        </div>
-      ) : null}
+      {!customOpen && !customOnly ? renderUrgentToggle(display) : null}
+      {!customOpen && !customOnly ? renderRepeatSection(display) : null}
 
       <p className="reminder-preview" role="status">
         {pastTime !== null
@@ -841,6 +896,7 @@ export function ReminderPicker({
               display.offset,
               effectiveCandidate,
               display.repeatRule,
+              display.urgent,
             )}
       </p>
 

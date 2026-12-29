@@ -256,6 +256,8 @@ pub struct Item {
     pub repeat_rule: Option<RepeatRule>,
     #[serde(default)]
     pub previous_missed: bool,
+    #[serde(default)]
+    pub urgent: bool,
     pub local_only: bool,
     pub searchable: bool,
     pub version: i64,
@@ -264,7 +266,7 @@ pub struct Item {
     pub deleted_at: Option<i64>,
 }
 
-pub const ITEM_COLS: &str = "id,note_id,kind,title,original_day,plan_day,starts_at,ends_at,due_day,due_at,remind_at,remind_offset_min,tz,status,completed_at,manual_defers,series_id,occurrence_key,local_only,searchable,version,created_at,updated_at,deleted_at,repeat_rule,previous_missed";
+pub const ITEM_COLS: &str = "id,note_id,kind,title,original_day,plan_day,starts_at,ends_at,due_day,due_at,remind_at,remind_offset_min,tz,status,completed_at,manual_defers,series_id,occurrence_key,local_only,searchable,version,created_at,updated_at,deleted_at,repeat_rule,previous_missed,urgent";
 
 pub fn item_from_row(row: &Row<'_>) -> rusqlite::Result<Item> {
     let raw_repeat: Option<String> = row.get(24)?;
@@ -293,6 +295,7 @@ pub fn item_from_row(row: &Row<'_>) -> rusqlite::Result<Item> {
         occurrence_key: row.get(17)?,
         repeat_rule,
         previous_missed: row.get::<_, i64>(25).unwrap_or(0) != 0,
+        urgent: row.get::<_, i64>(26).unwrap_or(0) != 0,
         local_only: row.get::<_, i64>(18)? != 0,
         searchable: row.get::<_, i64>(19)? != 0,
         version: row.get(20)?,
@@ -572,6 +575,8 @@ pub struct CreateItemInput {
     pub remind_offset_min: Option<i64>,
     #[serde(default)]
     pub repeat_rule: Option<RepeatRule>,
+    #[serde(default)]
+    pub urgent: bool,
     #[serde(default = "default_tz")]
     pub tz: String,
     #[serde(default)]
@@ -595,6 +600,7 @@ impl Default for CreateItemInput {
             remind_at: None,
             remind_offset_min: None,
             repeat_rule: None,
+            urgent: false,
             tz: default_tz(),
             local_only: false,
             searchable: true,
@@ -629,6 +635,8 @@ pub struct ItemPatch {
     pub repeat_rule: Option<RepeatRule>,
     #[serde(default)]
     pub clear_repeat: bool,
+    #[serde(default)]
+    pub urgent: Option<bool>,
     #[serde(default)]
     pub status: Option<ItemStatus>,
     #[serde(default)]

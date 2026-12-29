@@ -306,7 +306,7 @@ impl Database {
                                 .map(serde_json::to_string)
                                 .transpose()?;
                             tx.execute(
-                                "UPDATE items SET note_id=?1,kind=?2,title=?3,original_day=?4,plan_day=?5,starts_at=?6,ends_at=?7,due_day=?8,due_at=?9,remind_at=?10,tz=?11,status=?12,completed_at=?13,manual_defers=?14,series_id=?15,occurrence_key=?16,local_only=?17,searchable=?18,version=?19,updated_at=?20,deleted_at=?21,repeat_rule=?23,previous_missed=?24 WHERE id=?22",
+                                "UPDATE items SET note_id=?1,kind=?2,title=?3,original_day=?4,plan_day=?5,starts_at=?6,ends_at=?7,due_day=?8,due_at=?9,remind_at=?10,tz=?11,status=?12,completed_at=?13,manual_defers=?14,series_id=?15,occurrence_key=?16,local_only=?17,searchable=?18,version=?19,updated_at=?20,deleted_at=?21,repeat_rule=?23,previous_missed=?24,urgent=?25 WHERE id=?22",
                                 params![
                                     before_item.note_id,
                                     before_item.kind,
@@ -331,7 +331,8 @@ impl Database {
                                     before_item.deleted_at,
                                     row.target_id,
                                     repeat_rule_json,
-                                    before_item.previous_missed as i64
+                                    before_item.previous_missed as i64,
+                                    before_item.urgent as i64
                                 ],
                             )?;
                             let restored_item = fetch_item(tx, &row.target_id)?.expect("待办必须存在");

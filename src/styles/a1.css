@@ -4555,3 +4555,595 @@
   background: #fef2f2;
   border-color: rgba(220, 38, 38, 0.24);
 }
+
+/* ======================== v0.5.1 语音播放条与重塑提醒模块 ======================== */
+
+/* 统一紧凑型语音播放条（草稿区 / 便签卡片 / 独立便签窗） */
+.audio-play-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 172px;
+  max-width: 100%;
+  width: 100%;
+  padding: 6px 10px 6px 6px;
+  border-radius: 999px;
+  background: var(--bg-soft, rgba(99, 102, 241, 0.08));
+  border: 1px solid var(--line);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.audio-play-pill.is-compact {
+  min-width: 152px;
+  padding: 4px 9px 4px 5px;
+  gap: 7px;
+}
+.audio-play-pill.is-playing {
+  border-color: var(--primary);
+  background: var(--primary-soft, rgba(99, 102, 241, 0.12));
+}
+.audio-play-btn {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--primary);
+  color: var(--on-primary);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 120ms ease, filter 120ms ease;
+}
+.audio-play-pill.is-compact .audio-play-btn {
+  flex-basis: 22px;
+  width: 22px;
+  height: 22px;
+}
+.audio-play-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.audio-play-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.audio-play-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.audio-play-track {
+  flex: 1 1 auto;
+  height: 5px;
+  min-width: 44px;
+  border-radius: 999px;
+  background: var(--line-strong, rgba(148, 163, 184, 0.35));
+  overflow: hidden;
+  cursor: pointer;
+  position: relative;
+}
+.audio-play-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width 80ms linear;
+}
+.audio-play-time {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.note-cover-audio {
+  margin-top: 8px;
+  max-width: 260px;
+}
+
+/* 顶栏「提醒」未处理红点角标 */
+.nav-alert-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 智能动态 4 格快捷提醒选择器与扩展重复/强提醒控件 */
+.reminder-smart-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reminder-smart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.reminder-smart-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+.reminder-smart-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 600;
+}
+.reminder-smart-sub {
+  font-size: 11px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+.reminder-clock-slots {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 6px;
+}
+.reminder-clock-chip {
+  padding: 4px 2px;
+  font-size: 11px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.reminder-urgent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.reminder-urgent-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12px;
+}
+.reminder-urgent-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong, rgba(148, 163, 184, 0.45));
+  background: var(--line, rgba(148, 163, 184, 0.3));
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+.reminder-urgent-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
+  transition: transform 160ms ease;
+}
+.reminder-urgent-switch:checked {
+  background: var(--danger);
+  border-color: var(--danger);
+}
+.reminder-urgent-switch:checked::after {
+  transform: translateX(14px);
+}
+.reminder-repeat-extra {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.reminder-repeat-interval {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.reminder-repeat-interval input {
+  width: 44px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font-size: 12px;
+  text-align: center;
+}
+.reminder-repeat-basis {
+  display: inline-flex;
+  gap: 4px;
+}
+.reminder-repeat-basis .chip {
+  padding: 3px 7px;
+  font-size: 11px;
+}
+
+/* 独立提醒窗：强提醒脉冲 + 多档推迟拆分菜单 */
+.reminder-card.is-urgent {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.2), var(--shadow-float);
+}
+.reminder-urgent-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(244, 63, 94, 0.14);
+  color: var(--danger);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.reminder-snooze-split {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+}
+.reminder-snooze-split .reminder-snooze-btn {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.reminder-snooze-split .reminder-snooze-caret {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 0;
+  padding: 4px 6px;
+}
+.reminder-snooze-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 60;
+  min-width: 118px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.reminder-snooze-option {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  line-height: 1.35;
+}
+.reminder-snooze-option:hover {
+  background: var(--bg-soft);
+}
+
+/* 重塑版「提醒中心」 */
+.reminders-center {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rc-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rc-head-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rc-head-title strong {
+  font-size: 15px;
+}
+.rc-filter-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+}
+.rc-filter-pill {
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.rc-filter-pill.is-active {
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.rc-filter-pill.has-alert:not(.is-active) {
+  color: var(--danger);
+}
+.rc-quick-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rc-quick-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rc-quick-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  color: var(--ink);
+  font-size: 13px;
+}
+.rc-quick-input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary-soft, rgba(99, 102, 241, 0.16));
+}
+.rc-quick-submit {
+  flex: 0 0 auto;
+  padding: 7px 11px;
+  border-radius: 9px;
+}
+.rc-nlp-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rc-nlp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--primary);
+  background: var(--primary-soft, rgba(99, 102, 241, 0.1));
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rc-nlp-dismiss {
+  opacity: 0.7;
+  font-size: 12px;
+}
+.rc-urgent-chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  color: var(--ink-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.rc-urgent-chip.is-active {
+  border-color: var(--danger);
+  background: rgba(244, 63, 94, 0.12);
+  color: var(--danger);
+  font-weight: 600;
+}
+.rc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 11px;
+}
+.rc-card.is-urgent {
+  border-left: 3px solid var(--danger);
+}
+.rc-card.is-pending:not(.is-urgent) {
+  border-left: 3px solid var(--warn, #f59e0b);
+}
+.rc-card.is-done {
+  opacity: 0.72;
+}
+.rc-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.rc-card-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.rc-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.rc-card-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  word-break: break-word;
+}
+.rc-card-title.is-struck {
+  text-decoration: line-through;
+  color: var(--ink-muted);
+}
+.rc-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.rc-time-pill {
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  color: var(--ink-muted);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.rc-time-pill.is-remind {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.1);
+  color: var(--ok, #059669);
+  font-weight: 600;
+}
+.rc-time-pill.is-overdue {
+  border-color: rgba(244, 63, 94, 0.35);
+  background: rgba(244, 63, 94, 0.1);
+  color: var(--danger);
+  font-weight: 600;
+}
+.rc-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.rc-badge.is-urgent {
+  background: rgba(244, 63, 94, 0.14);
+  color: var(--danger);
+  font-weight: 700;
+  font-size: 10px;
+}
+.rc-badge.is-repeat {
+  background: var(--bg-soft);
+  color: var(--ink-muted);
+}
+.rc-badge.is-missed {
+  background: rgba(245, 158, 11, 0.14);
+  color: var(--warn, #d97706);
+}
+.rc-card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-left: 26px;
+}
+.rc-snooze-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+}
+.rc-snooze-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.rc-snooze-caret {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 0;
+  padding: 3px 6px;
+}
+.rc-snooze-menu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 4px);
+  z-index: 40;
+  min-width: 112px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rc-snooze-option {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.rc-snooze-option:hover {
+  background: var(--bg-soft);
+}
+.rc-skip-btn {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.rc-inline-picker {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.rc-fold-group {
+  margin-top: 4px;
+}
+.rc-fold-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  cursor: pointer;
+  list-style: none;
+}
+.rc-fold-summary::-webkit-details-marker {
+  display: none;
+}
+.rc-fold-summary::before {
+  content: "▸";
+  margin-right: 6px;
+}
+.rc-fold-group[open] > .rc-fold-summary::before {
+  content: "▾";
+}
+.rc-fold-summary .count {
+  margin-left: auto;
+}

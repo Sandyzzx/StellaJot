@@ -3,6 +3,7 @@ import { api } from "../ipc/client";
 import { newOperationId, type Attachment, type OcrLine } from "../ipc/types";
 import { errorText, parseJsonSafe } from "../lib/errors";
 import { resolveOhosMediaUrl } from "../platform/bridge";
+import { AudioPlayPill } from "./AudioPlayPill";
 
 export interface AttachmentStripProps {
   attachments: Attachment[];
@@ -35,14 +36,6 @@ const STATUS_LABEL: Record<string, string> = {
 function isAudioAttachment(attachment: Attachment): boolean {
   if (attachment.mediaKind === "audio") return true;
   return /\.(wav|m4a|mp3|ogg|aac|webm|flac|wma|amr)$/i.test(attachment.relPath);
-}
-
-function formatAudioDuration(durationMs?: number | null): string {
-  if (!durationMs || durationMs <= 0) return "语音";
-  const totalSec = Math.max(1, Math.round(durationMs / 1000));
-  const m = Math.floor(totalSec / 60);
-  const s = totalSec % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 function ocrTextOf(attachment: Attachment): string {
@@ -280,19 +273,13 @@ export function AttachmentStrip({
               className={`attachment-item is-minimal${audio ? " is-audio" : ""}`}
             >
               {audio ? (
-                <div className="attachment-audio-box" aria-label={`语音附件 ${attachment.relPath}`}>
-                  <span className="attachment-audio-badge">
-                    🎙 {formatAudioDuration(attachment.durationMs)}
-                  </span>
-                  {mediaSrc ? (
-                    <audio
-                      className="attachment-audio-player"
-                      controls
-                      preload="metadata"
-                      src={mediaSrc}
-                    />
-                  ) : null}
-                </div>
+                <AudioPlayPill
+                  compact
+                  src={mediaSrc}
+                  durationMs={attachment.durationMs}
+                  label={`语音附件 ${attachment.relPath}`}
+                  failed={preview === "error"}
+                />
               ) : (
                 <button
                   type="button"
@@ -343,23 +330,12 @@ export function AttachmentStrip({
           >
             <div className="attachment-main">
               {audio ? (
-                <div className="attachment-audio-box" aria-label={`语音附件 ${attachment.relPath}`}>
-                  <span className="attachment-audio-badge">
-                    🎙 语音 · {formatAudioDuration(attachment.durationMs)}
-                  </span>
-                  {mediaSrc ? (
-                    <audio
-                      className="attachment-audio-player"
-                      controls
-                      preload="metadata"
-                      src={mediaSrc}
-                    />
-                  ) : (
-                    <span className="thumb-fallback">
-                      {preview === "error" ? "音频不可用" : "加载中…"}
-                    </span>
-                  )}
-                </div>
+                <AudioPlayPill
+                  src={mediaSrc}
+                  durationMs={attachment.durationMs}
+                  label={`语音附件 ${attachment.relPath}`}
+                  failed={preview === "error"}
+                />
               ) : (
                 <button
                   type="button"

@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 16;
+pub const LATEST_SCHEMA_VERSION: i64 = 17;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -57,6 +57,8 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("reminders.sound_enabled", "true"),
     // A.3c：完成音效默认开启，与提醒音效相互独立
     ("reminders.complete_sound_enabled", "true"),
+    // v0.5.1：强提醒二次轻提示开关（强提醒弹窗常驻未处理时每隔 3 分钟轻提示一次）
+    ("reminders.urgent_nag_enabled", "true"),
     // 第二阶段：可选本地记忆增强（默认关闭；安装增强包后由用户显式启用）
     ("memory.enabled", "false"),
     ("memory.model_id", "\"bge-small-zh-v1.5-int8\""),
@@ -816,6 +818,30 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             params![now_ms()],
         )?;
         tx.pragma_update(None, "user_version", 16)?;
+        tx.commit()?;
+    }
+
+    if current < 17 {
+        let tx = conn.transaction()?;
+        let mut item_cols: Vec<String> = Vec::new();
+        {
+            let mut stmt = tx.prepare("PRAGMA table_info(items)")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for row in rows {
+                item_cols.push(row?);
+            }
+        }
+        if !item_cols.iter().any(|c| c == "urgent") {
+            tx.execute(
+                "ALTER TABLE items ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(17, ?1, 'v0.5.1 强提醒标记 items.urgent（常驻提醒弹窗直到手动处理）')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 17)?;
         tx.commit()?;
     }
 

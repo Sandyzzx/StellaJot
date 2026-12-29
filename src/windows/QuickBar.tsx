@@ -45,9 +45,11 @@ import {
   undoOperation,
 } from "../lib/errors";
 import { formatTime, localDateTimeMs, msToIsoDate, relativeDayLabel, todayIso, weekdayLabel } from "../lib/format";
+import { parseChineseNlpReminder } from "../lib/nlpReminder";
 import { formatRepeatSummary, syncRepeatRuleTime } from "../lib/repeat";
 import {
   QUICK_REMINDER_PRESETS,
+  buildSmartQuickPresets,
   formatReminderLabel,
   matchQuickReminder,
   quickReminderAt,
@@ -324,6 +326,8 @@ export function QuickBar({
   const [todoRemindAt, setTodoRemindAt] = useState<number | null>(null);
   const [todoRemindOffsetMin, setTodoRemindOffsetMin] = useState<number | null>(null);
   const [todoRepeatRule, setTodoRepeatRule] = useState<RepeatRule | null>(null);
+  const [todoUrgent, setTodoUrgent] = useState(false);
+  const [todoNlpIgnoredFor, setTodoNlpIgnoredFor] = useState<string | null>(null);
   const [color, setColor] = useState(NONE_COLOR);
   const [dateOpen, setDateOpen] = useState(false);
   const [shotMenuOpen, setShotMenuOpen] = useState(false);
@@ -414,6 +418,8 @@ export function QuickBar({
   const immediateReminderRef = useRef<number | null>(null);
   const todoRemindOffsetMinRef = useRef(todoRemindOffsetMin);
   const todoRepeatRuleRef = useRef(todoRepeatRule);
+  const todoUrgentRef = useRef(todoUrgent);
+  todoUrgentRef.current = todoUrgent;
   const colorRef = useRef(color);
   const draftOwnerRef = useRef(draftOwner);
   const lastCursorRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
@@ -1003,6 +1009,9 @@ export function QuickBar({
       todoDueAtRef.current = null;
       setTodoQuick(null);
       todoQuickRef.current = null;
+      setTodoUrgent(false);
+      todoUrgentRef.current = false;
+      setTodoNlpIgnoredFor(null);
       setTodoRemind(false);
       todoRemindRef.current = false;
       setTodoRemindAt(null);
@@ -2436,16 +2445,31 @@ export function QuickBar({
       };
 
       if (todo && !candidate && attachmentsRef.current.length === 0) {
-        const planDay = todoDayRef.current || day;
+        const activeNlp =
+          !plannedReminder.remindAt &&
+          raw.trim() &&
+          todoNlpIgnoredFor !== raw.trim()
+            ? parseChineseNlpReminder(raw.trim())
+            : null;
+        const planDay = activeNlp?.planDay || todoDayRef.current || day;
+        const finalRemindAt = plannedReminder.remindAt ?? activeNlp?.remindAt ?? null;
+        const finalRepeat =
+          plannedReminder.remindAt !== null
+            ? todoRepeatRuleRef.current
+            : (activeNlp?.repeatRule ?? null);
+        const finalUrgent = Boolean(
+          finalRemindAt !== null && (todoUrgentRef.current || activeNlp?.urgent),
+        );
         await api.createItem(opId, {
           kind: "todo",
-          title: raw.trim(),
+          title: activeNlp ? activeNlp.cleanTitle : raw.trim(),
           originalDay: planDay,
           planDay,
           dueAt: plannedReminder.dueAt,
-          remindAt: plannedReminder.remindAt,
+          remindAt: finalRemindAt,
           remindOffsetMin: plannedReminder.remindOffsetMin,
-          repeatRule: plannedReminder.remindAt !== null ? todoRepeatRuleRef.current : null,
+          repeatRule: finalRepeat,
+          urgent: finalUrgent,
           tz: "Asia/Shanghai",
           localOnly,
           searchable: true,
@@ -2917,6 +2941,8 @@ export function QuickBar({
     todoQuickRef.current = null;
     setTodoRepeatRule(null);
     todoRepeatRuleRef.current = null;
+    setTodoUrgent(false);
+    todoUrgentRef.current = false;
   };
 
   const applyQuickReminder = (kind: QuickReminderKind, at: number) => {
@@ -2933,26 +2959,6 @@ export function QuickBar({
     setReminderNotice(null);
     setTimeBoundary(null);
     setTodoCustomOpen(false);
-  };
-
-  const handleQuickReminderClick = (kind: QuickReminderKind) => {
-    const at = quickReminderAt(todoPlanDay, kind);
-    if (at === null || at <= Date.now()) return;
-    setReminderNotice(null);
-    setTimeBoundary(null);
-    const selected =
-      todoQuick === kind && todoRemind && todoRemindOffsetMin === null && todoRemindAt === at;
-    if (selected) {
-      clearTodoReminder();
-      setQuickLateConfirm(null);
-      setTodoCustomOpen(false);
-      return;
-    }
-    if (todoDueAt !== null && at > todoDueAt) {
-      setQuickLateConfirm({ kind, at });
-      return;
-    }
-    applyQuickReminder(kind, at);
   };
 
   const handleTodoDayChange = (nextDay: string) => {
@@ -3016,6 +3022,10 @@ export function QuickBar({
             : null;
       setTodoRepeatRule(nextRule);
       todoRepeatRuleRef.current = nextRule;
+      if (next.urgent !== undefined) {
+        setTodoUrgent(next.urgent);
+        todoUrgentRef.current = next.urgent;
+      }
     }
     setTodoCustomOpen(false);
   };
@@ -3056,53 +3066,100 @@ export function QuickBar({
       })).filter((entry) => entry.hint !== null)
     : [];
 
+  const todoNlp =
+    todoToolActive &&
+    !todoRemind &&
+    text.trim().length > 0 &&
+    todoNlpIgnoredFor !== text.trim()
+      ? parseChineseNlpReminder(text.trim())
+      : null;
+
+  const smartQuickForTodo = todoToolActive ? buildSmartQuickPresets().slice(0, 3) : [];
+
   const todoPanel = todoToolActive ? (
-    <div className="todo-row reminder-quick-row" role="group" aria-label="待办提醒">
-      {QUICK_REMINDER_PRESETS.map((preset) => {
-        const at = quickReminderAt(todoPlanDay, preset.kind);
-        const past = at !== null && at <= Date.now();
-        const selected =
-          todoQuick === preset.kind && at !== null && todoRemind && todoRemindOffsetMin === null && todoRemindAt === at;
-        const hint = quickReminderPastHint(todoPlanDay, preset.kind, todayRef, Date.now());
-        return (
+    <>
+      <div className="todo-row reminder-quick-row" role="group" aria-label="待办提醒">
+        {smartQuickForTodo.map((preset) => {
+          const selected = todoRemind && todoRemindOffsetMin === null && todoRemindAt === preset.at;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              className={`todo-chip reminder-quick-chip ${selected ? "is-set active" : ""}`}
+              aria-label={`${preset.label} ${preset.subLabel}`}
+              aria-pressed={selected}
+              title={`设为 ${preset.label} ${preset.subLabel} 提醒`}
+              onClick={() => {
+                setReminderNotice(null);
+                setTimeBoundary(null);
+                if (selected) {
+                  clearTodoReminder();
+                  return;
+                }
+                if (todoDueAt !== null && preset.at > todoDueAt) {
+                  setQuickLateConfirm({ kind: "afternoon", at: preset.at });
+                  return;
+                }
+                immediateReminderRef.current = null;
+                setTodoRemind(true);
+                todoRemindRef.current = true;
+                setTodoRemindAt(preset.at);
+                todoRemindAtRef.current = preset.at;
+                setTodoRemindOffsetMin(null);
+                todoRemindOffsetMinRef.current = null;
+                setTodoQuick(null);
+                todoQuickRef.current = null;
+                setTodoCustomOpen(false);
+              }}
+            >
+              {selected ? (
+                <span className="reminder-check" aria-hidden="true">
+                  ✓
+                </span>
+              ) : null}
+              {preset.label}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          className={`todo-chip reminder-custom-trigger ${
+            todoRemind ? "is-set" : ""
+          }`}
+          aria-expanded={todoCustomOpen}
+          title={todoReminderSummary || "自定义提醒日期与时刻"}
+          onClick={() => {
+            setDateOpen(false);
+            setQuickLateConfirm(null);
+            setTimeBoundary(null);
+            setTodoCustomOpen((open) => !open);
+          }}
+        >
+          自定义
+        </button>
+      </div>
+      {todoNlp ? (
+        <div className="rc-nlp-row" role="status" aria-label="自然语言时间识别">
           <button
-            key={preset.kind}
             type="button"
-            className={`todo-chip reminder-quick-chip ${selected ? "is-set active" : ""} ${
-              past ? "is-past" : ""
-            }`}
-            aria-label={preset.label}
-            aria-pressed={selected}
-            disabled={past}
-            title={hint ?? `设为${relativeDayLabel(todoPlanDay, todayRef)} ${preset.label}提醒`}
-            onClick={() => handleQuickReminderClick(preset.kind)}
+            className="rc-nlp-chip"
+            title="点击取消自动识别，按纯文字保存"
+            onClick={() => setTodoNlpIgnoredFor(text.trim())}
           >
-            {selected ? (
-              <span className="reminder-check" aria-hidden="true">
-                ✓
-              </span>
-            ) : null}
-            {preset.label}
+            <span>🔔 {todoNlp.label}</span>
+            <span className="rc-nlp-dismiss" aria-hidden="true">×</span>
           </button>
-        );
-      })}
-      <button
-        type="button"
-        className={`todo-chip reminder-custom-trigger ${
-          todoRemind && todoQuick === null ? "is-set" : ""
-        }`}
-        aria-expanded={todoCustomOpen}
-        title={todoReminderSummary || "自定义提醒日期与时刻"}
-        onClick={() => {
-          setDateOpen(false);
-          setQuickLateConfirm(null);
-          setTimeBoundary(null);
-          setTodoCustomOpen((open) => !open);
-        }}
-      >
-        自定义
-      </button>
-    </div>
+          <button
+            type="button"
+            className={`rc-urgent-chip${todoUrgent || todoNlp.urgent ? " is-active" : ""}`}
+            aria-pressed={todoUrgent || todoNlp.urgent}
+            onClick={() => setTodoUrgent((v) => !v)}
+          >
+            {todoUrgent || todoNlp.urgent ? "✓ 重要" : "+ 重要"}
+          </button>
+        </div>
+      ) : null}
+    </>
   ) : null;
 
   const submitButton = (
@@ -3837,6 +3894,7 @@ export function QuickBar({
               remindAt={todoEffectiveRemindAt}
               remindOffsetMin={todoRemind ? todoRemindOffsetMin : null}
               repeatRule={todoRepeatRule}
+              urgent={todoUrgent}
               onChange={handleTodoReminderChange}
               onClose={() => setTodoCustomOpen(false)}
             />

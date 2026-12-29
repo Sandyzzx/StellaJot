@@ -187,6 +187,16 @@ export default function App() {
     completionSoundSetting === "false" ||
     completionSoundSetting === 0
   );
+  const urgentNagSetting = readSetting<unknown>(
+    settings,
+    "reminders.urgent_nag_enabled",
+    true,
+  );
+  const urgentNagEnabled = !(
+    urgentNagSetting === false ||
+    urgentNagSetting === "false" ||
+    urgentNagSetting === 0
+  );
 
   const colorConfig = useMemo(() => parseColorConfig(settings), [settings]);
   const memoryInputHintEnabled = useMemo(() => isInputHintEnabled(settings), [settings]);
@@ -220,6 +230,7 @@ export default function App() {
         <ReminderWindow
           soundEnabled={reminderSoundEnabled}
           completionSoundEnabled={completionSoundEnabled}
+          urgentNagEnabled={urgentNagEnabled}
           reduceMotion={reduceMotion}
         />
       </div>

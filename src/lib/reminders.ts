@@ -1,4 +1,4 @@
-import { formatTime, localDateTimeMs, msToIsoDate, pad2 } from "./format";
+import { addDays, formatTime, localDateTimeMs, msToIsoDate, pad2 } from "./format";
 
 export type QuickReminderKind = "morning" | "afternoon";
 
@@ -8,11 +8,151 @@ export interface QuickReminderPreset {
   label: string;
 }
 
-/** A.3a：待办快捷提醒只有上午 12:00 与下午 18:00 两项，自定义另列。 */
+/** 兼容既有快捷常量（上午 12:00 / 下午 18:00）。 */
 export const QUICK_REMINDER_PRESETS: readonly QuickReminderPreset[] = [
-  { kind: "morning", time: "12:00", label: "上午 12:00" },
+  { kind: "morning", time: "12:00", label: "中午 12:00" },
   { kind: "afternoon", time: "18:00", label: "下午 18:00" },
 ];
+
+/** 自定义面板常用整点快捷胶囊。 */
+export const QUICK_CLOCK_SLOTS: readonly string[] = ["09:00", "12:00", "14:00", "18:00", "20:00"];
+
+export interface SmartQuickReminder {
+  id: string;
+  label: string;
+  subLabel: string;
+  at: number;
+}
+
+/**
+ * 动态 4 格智能快捷提醒：根据当前时刻自动跳过已过时段，确保每个按钮立即可点。
+ * - 15 分钟后 / 1 小时后
+ * - 今晚 18:00（18:00 后自动切为 今晚 20:00；20:00 后自动切为 明早 09:00）
+ * - 明早 09:00（若前一格已是明早，则切为 下周一 09:00）
+ */
+export function buildSmartQuickPresets(nowMs: number = Date.now()): SmartQuickReminder[] {
+  const today = msToIsoDate(nowMs);
+  const tomorrow = addDays(today, 1);
+  const min15 = Math.ceil((nowMs + 15 * 60_000) / 60_000) * 60_000;
+  const hour1 = Math.ceil((nowMs + 60 * 60_000) / 60_000) * 60_000;
+
+  const evening18 = localDateTimeMs(today, "18:00");
+  const evening20 = localDateTimeMs(today, "20:00");
+  const tomorrow09 = localDateTimeMs(tomorrow, "09:00");
+
+  // 计算下周一 09:00
+  const nowDate = new Date(nowMs);
+  const dow = nowDate.getDay(); // 0=日..6=六
+  const daysToNextMon = dow === 0 ? 1 : 8 - dow;
+  const nextMon = addDays(today, daysToNextMon);
+  const nextMon09 = localDateTimeMs(nextMon, "09:00");
+
+  const third: SmartQuickReminder =
+    evening18 !== null && evening18 > nowMs + 10 * 60_000
+      ? { id: "tonight-18", label: "今晚", subLabel: "18:00", at: evening18 }
+      : evening20 !== null && evening20 > nowMs + 10 * 60_000
+        ? { id: "tonight-20", label: "今晚", subLabel: "20:00", at: evening20 }
+        : {
+            id: "tomorrow-09",
+            label: "明早",
+            subLabel: "09:00",
+            at: tomorrow09 ?? nowMs + 12 * 3600_000,
+          };
+
+  const fourth: SmartQuickReminder =
+    third.id === "tomorrow-09"
+      ? {
+          id: "next-mon-09",
+          label: "下周一",
+          subLabel: "09:00",
+          at: nextMon09 ?? nowMs + 48 * 3600_000,
+        }
+      : {
+          id: "tomorrow-09",
+          label: "明早",
+          subLabel: "09:00",
+          at: tomorrow09 ?? nowMs + 12 * 3600_000,
+        };
+
+  return [
+    { id: "in-15m", label: "15 分钟后", subLabel: formatTime(min15), at: min15 },
+    { id: "in-1h", label: "1 小时后", subLabel: formatTime(hour1), at: hour1 },
+    third,
+    fourth,
+  ];
+}
+
+export interface SnoozePreset {
+  id: string;
+  label: string;
+  minutes: number;
+  targetMs: number;
+}
+
+/**
+ * 上下文多档推迟选项（Snooze）：10 分钟 / 30 分钟 / 1 小时 / 今晚 / 明早。
+ * 所有选项换算为 `1..=10080` 分钟，直接复用后端 `snooze_reminder` 契约。
+ */
+export function buildSnoozePresets(nowMs: number = Date.now()): SnoozePreset[] {
+  const today = msToIsoDate(nowMs);
+  const tomorrow = addDays(today, 1);
+  const clampMin = (targetMs: number) =>
+    Math.max(1, Math.min(10_080, Math.round((targetMs - nowMs) / 60_000)));
+
+  const list: SnoozePreset[] = [
+    { id: "10m", label: "10 分钟后", minutes: 10, targetMs: nowMs + 10 * 60_000 },
+    { id: "30m", label: "30 分钟后", minutes: 30, targetMs: nowMs + 30 * 60_000 },
+    { id: "1h", label: "1 小时后", minutes: 60, targetMs: nowMs + 60 * 60_000 },
+  ];
+
+  const evening18 = localDateTimeMs(today, "18:00");
+  const evening20 = localDateTimeMs(today, "20:00");
+  if (evening18 !== null && evening18 > nowMs + 70 * 60_000) {
+    list.push({
+      id: "tonight-18",
+      label: "今晚 18:00",
+      minutes: clampMin(evening18),
+      targetMs: evening18,
+    });
+  } else if (evening20 !== null && evening20 > nowMs + 70 * 60_000) {
+    list.push({
+      id: "tonight-20",
+      label: "今晚 20:00",
+      minutes: clampMin(evening20),
+      targetMs: evening20,
+    });
+  }
+
+  const tomorrow09 = localDateTimeMs(tomorrow, "09:00");
+  if (tomorrow09 !== null && tomorrow09 > nowMs + 60 * 60_000) {
+    list.push({
+      id: "tomorrow-09",
+      label: "明早 09:00",
+      minutes: clampMin(tomorrow09),
+      targetMs: tomorrow09,
+    });
+  }
+
+  return list;
+}
+
+/** 为今天/即将到期的提醒生成清晰的人性化倒计时，如「25 分钟后」「2 小时后」「已过 12 分钟」。 */
+export function formatRelativeCountdown(remindAt: number, nowMs: number = Date.now()): string {
+  const diffMin = Math.round((remindAt - nowMs) / 60_000);
+  if (diffMin === 0) return "就在现在";
+  if (diffMin < 0) {
+    const abs = Math.abs(diffMin);
+    if (abs < 60) return `已过 ${abs} 分钟`;
+    const hours = Math.floor(abs / 60);
+    if (hours < 24) return `已过 ${hours} 小时`;
+    return `已过 ${Math.floor(hours / 24)} 天`;
+  }
+  if (diffMin < 60) return `${diffMin} 分钟后`;
+  const hours = Math.floor(diffMin / 60);
+  const remMin = diffMin % 60;
+  if (hours < 12) return remMin >= 10 ? `${hours} 小时 ${remMin} 分后` : `${hours} 小时后`;
+  return "";
+}
 
 /** 完整提醒浮层内「更多」仍保留的相对截止时间偏移。 */
 export const RELATIVE_REMINDER_PRESETS: ReadonlyArray<{ offset: number; label: string }> = [

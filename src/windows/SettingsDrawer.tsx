@@ -1770,6 +1770,27 @@ export function SettingsDrawer({
                     {completionSoundNote}
                   </p>
                 ) : null}
+
+                <label className="sj-row">
+                  <span className="sj-row-left">
+                    <span className="sj-row-title">重要提醒每隔 3 分钟轻提示</span>
+                    <span className="sj-row-sub">
+                      重要提醒弹窗常驻未处理时，每隔 3 分钟再轻响一次
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="sj-switch"
+                    aria-label="重要提醒二次轻提示"
+                    checked={
+                      map["reminders.urgent_nag_enabled"] !== false &&
+                      map["reminders.urgent_nag_enabled"] !== "false"
+                    }
+                    onChange={(event) =>
+                      void updateSetting("reminders.urgent_nag_enabled", event.target.checked)
+                    }
+                  />
+                </label>
               </section>
 
               <details className="sj-fold" aria-label="便签颜色">

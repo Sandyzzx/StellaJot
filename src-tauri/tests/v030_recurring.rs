@@ -31,6 +31,8 @@ fn shanghai_ms(y: i32, m: u32, d: u32, hhmm: &str) -> i64 {
 fn daily_rule(time: &str) -> RepeatRule {
     RepeatRule {
         freq: "daily".to_string(),
+        interval: 1,
+        basis: None,
         by_weekday: vec![],
         by_monthday: None,
         local_time: time.to_string(),
@@ -46,6 +48,8 @@ fn repeat_rule_engine_handles_weekdays_weekly_month31_and_dst() {
     // 1. 周一至周五：周五 09:00 → 下周一 09:00
     let weekdays = RepeatRule {
         freq: "weekdays".into(),
+        interval: 1,
+        basis: None,
         by_weekday: vec![],
         by_monthday: None,
         local_time: "09:00".into(),
@@ -62,6 +66,8 @@ fn repeat_rule_engine_handles_weekdays_weekly_month31_and_dst() {
     // 2. 多星期（周一、三）：周一后 → 周三，周三后 → 下周一
     let weekly = RepeatRule {
         freq: "weekly".into(),
+        interval: 1,
+        basis: None,
         by_weekday: vec![3, 1],
         by_monthday: None,
         local_time: "08:30".into(),
@@ -84,6 +90,8 @@ fn repeat_rule_engine_handles_weekdays_weekly_month31_and_dst() {
     // 3. 每月 31 日：1 月 31 日 → 2 月 28 日回落 → 3 月 31 日恢复！
     let monthly31 = RepeatRule {
         freq: "monthly".into(),
+        interval: 1,
+        basis: None,
         by_weekday: vec![],
         by_monthday: Some(31),
         local_time: "10:00".into(),
@@ -101,6 +109,8 @@ fn repeat_rule_engine_handles_weekdays_weekly_month31_and_dst() {
     // 4. 夏令时缺失时刻（America/New_York 2026-03-08 02:30 不存在 → 顺推到 03:00）
     let dst_rule = RepeatRule {
         freq: "daily".into(),
+        interval: 1,
+        basis: None,
         by_weekday: vec![],
         by_monthday: None,
         local_time: "02:30".into(),
@@ -438,7 +448,7 @@ fn v11_to_v12_migration_snapshots_private_attachments_and_aborts_on_duplicate_op
 
     // 重新打开触发 v11 → v12 迁移 + 迁移前快照
     let reopened = Database::open(&db_path, dir.path()).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 16);
+    assert_eq!(reopened.schema_version().unwrap(), 17);
     let snap_dir = reopened
         .get_setting_json("migration.v12_snapshot")
         .unwrap()
@@ -492,4 +502,107 @@ fn v11_to_v12_migration_snapshots_private_attachments_and_aborts_on_duplicate_op
     };
     assert_eq!(future_err.code, "STORAGE_ERROR");
     assert!(future_err.message.contains("高于当前应用支持"));
+}
+
+#[test]
+fn v051_repeat_interval_completion_basis_urgent_and_multi_day_snooze() {
+    // 1. 每 3 天重复（interval = 3）
+    let every3days = RepeatRule {
+        freq: "daily".into(),
+        interval: 3,
+        basis: None,
+        by_weekday: vec![],
+        by_monthday: None,
+        local_time: "09:00".into(),
+        tz: "Asia/Shanghai".into(),
+        plan_day_offset: 0,
+        due_offset_min: None,
+        due_day_offset: None,
+    };
+    assert_eq!(every3days.validate_and_normalize().unwrap().summary(), "每 3 天 09:00");
+    let d1 = shanghai_ms(2026, 12, 20, "09:00");
+    let d2 = next_occurrence_after(&every3days, d1).unwrap();
+    assert_eq!(d2.day, "2026-12-23");
+
+    // 2. 每 2 个月 31 日（月末自动回落再恢复）
+    let every2months = RepeatRule {
+        freq: "monthly".into(),
+        interval: 2,
+        basis: None,
+        by_weekday: vec![],
+        by_monthday: Some(31),
+        local_time: "10:00".into(),
+        tz: "Asia/Shanghai".into(),
+        plan_day_offset: 0,
+        due_offset_min: None,
+        due_day_offset: None,
+    };
+    assert_eq!(
+        every2months.validate_and_normalize().unwrap().summary(),
+        "每 2 个月 31 日 10:00"
+    );
+    let dec31 = shanghai_ms(2026, 12, 31, "10:00");
+    let feb = next_occurrence_after(&every2months, dec31).unwrap();
+    assert_eq!(feb.day, "2027-02-28");
+    let apr = next_occurrence_after(&every2months, feb.remind_at).unwrap();
+    assert_eq!(apr.day, "2027-04-30");
+
+    // 3. 按完成日顺延（basis = completion）：即使过期不自动跳期，完成后再顺延 N 天，并继承 urgent=true
+    let dir = tempdir().unwrap();
+    let db = Database::open(dir.path().join("stellajot.db"), dir.path()).unwrap();
+    let habit_rule = RepeatRule {
+        freq: "daily".into(),
+        interval: 5,
+        basis: Some("completion".into()),
+        by_weekday: vec![],
+        by_monthday: None,
+        local_time: "09:00".into(),
+        tz: "Asia/Shanghai".into(),
+        plan_day_offset: 0,
+        due_offset_min: None,
+        due_day_offset: None,
+    };
+    assert!(habit_rule.validate_and_normalize().unwrap().summary().contains("按完成日"));
+    let created = db
+        .create_item(
+            "op-urgent-habit",
+            CreateItemInput {
+                kind: ItemKind::Todo,
+                title: "更换净水滤芯".into(),
+                plan_day: Some("2026-12-20".into()),
+                remind_at: Some(d1),
+                repeat_rule: Some(habit_rule),
+                urgent: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(created.urgent);
+    // 完成后应自动生成下一期并继承 urgent = true
+    let done = db.complete_item("op-done-habit", &created.id, created.version).unwrap();
+    assert_eq!(done.status, ItemStatus::Done);
+    let open_items = db
+        .list_items(ItemFilter {
+            status: Some(ItemStatus::Open),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(open_items.len(), 1);
+    assert!(open_items[0].urgent, "强提醒标记应继承到下一重复期次");
+    assert_eq!(open_items[0].repeat_rule.as_ref().unwrap().interval, 5);
+    assert_eq!(
+        open_items[0].repeat_rule.as_ref().unwrap().basis.as_deref(),
+        Some("completion")
+    );
+
+    // 4. 支持跨天稍后提醒（如 1500 分钟 > 24h）
+    let snoozed = stellajot_core::scheduler::snooze_reminder(
+        &db,
+        "op-snooze-25h",
+        &open_items[0].id,
+        open_items[0].version,
+        1500,
+    )
+    .unwrap();
+    assert!(snoozed.remind_at.unwrap() > open_items[0].created_at);
 }

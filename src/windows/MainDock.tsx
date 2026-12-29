@@ -21,6 +21,7 @@ import { TagBar } from "../components/TagBar";
 import { PrivateVaultPanel } from "../components/PrivateVaultModal";
 import { SearchPanel } from "../components/SearchPanel";
 import { ToastBanner } from "../components/ToastBanner";
+import { AudioPlayPill } from "../components/AudioPlayPill";
 import { CONFETTI_DURATION_MS, CompletionConfetti } from "../components/CompletionConfetti";
 import { TrashPanel } from "../components/TrashModal";
 import { hideActiveTooltip } from "../components/Tooltip";
@@ -30,6 +31,7 @@ import { api, events, IpcError } from "../ipc/client";
 import {
   newOperationId,
   type AttachmentPreview,
+  type CreateItemInput,
   type DockEdge,
   type Draft,
   type Item,
@@ -91,6 +93,7 @@ import {
 import { QuickBar } from "./QuickBar";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { ReminderPicker, type ReminderPickerValue } from "../components/ReminderPicker";
+import { RemindersCenter } from "../components/RemindersCenter";
 import { resolveMemoryFlags, sourceKindLabel } from "../lib/memory";
 import {
   UPDATER_AUTO_CHECK_DELAY_MS,
@@ -219,6 +222,18 @@ function NoteCover({
     else setVisible(true);
     return () => { visible = false; observer?.disconnect(); };
   }, [id]);
+  const isAudioPreview = Boolean(
+    preview &&
+      (preview.mimeType.toLowerCase().startsWith("audio/") ||
+        /\.(wav|m4a|mp3|ogg|aac|webm|flac|wma|amr)$/i.test(preview.relPath)),
+  );
+  if (isAudioPreview && preview) {
+    return (
+      <div className="note-cover-audio">
+        <AudioPlayPill compact src={preview.dataUrl} label="便签语音" />
+      </div>
+    );
+  }
   return (
     <button
       ref={button}
@@ -573,7 +588,6 @@ export function MainDock({
   const [departingCards, setDepartingCards] = useState<DepartingCard[]>([]);
   const [celebration, setCelebration] = useState<{ key: string } | null>(null);
   const [reminders, setReminders] = useState<ReminderView[]>([]);
-  const [unhandledOpen, setUnhandledOpen] = useState(false);
   const [reminderEditId, setReminderEditId] = useState<string | null>(null);
   const [deleteSeriesConfirm, setDeleteSeriesConfirm] = useState<{
     item: Item;
@@ -873,7 +887,7 @@ export function MainDock({
   const refreshUpcoming = useCallback(async () => {
     setUpcomingLoading(true);
     try {
-      const list = await api.listItems({ status: "open", limit: 500 });
+      const list = await api.listItems({ limit: 500 });
       if (aliveRef.current) setUpcomingItems(list);
     } catch {
       // 保留已有列表
@@ -1196,7 +1210,6 @@ export function MainDock({
     setPreviewModal(null);
     setReminderEditId(null);
     setFocusedItem(null);
-    setUnhandledOpen(false);
     setDockView("schedule");
     setCollapseNotice(null);
     return undefined;
@@ -2190,14 +2203,22 @@ export function MainDock({
     }
   };
 
-  const handleReminderSnooze = async (reminder: ReminderView) => {
+  const handleReminderSnooze = async (reminder: ReminderView, minutes = 10) => {
     const item = reminder.item;
     try {
-      await api.snoozeReminder(newOperationId(), item.id, item.version, 10);
+      await api.snoozeReminder(newOperationId(), item.id, item.version, minutes);
       await api.reminderResolve(reminder.key, "snoozed").catch(() => undefined);
       await refresh(true);
       await refreshUnhandled();
-      show("已稍后 10 分钟提醒", { tone: "success", durationMs: 2400 });
+      await refreshUpcoming();
+      show(
+        minutes === 10
+          ? "已稍后 10 分钟提醒"
+          : minutes < 60
+            ? `已推迟 ${minutes} 分钟后提醒`
+            : "已推迟提醒时间",
+        { tone: "success", durationMs: 2400 },
+      );
     } catch (err) {
       if (isIpcCode(err, "VERSION_CONFLICT")) {
         await refresh(true);
@@ -2217,6 +2238,7 @@ export function MainDock({
     if (next.remindAt === null) {
       patch.clearRemindAt = true;
       patch.clearRemindOffset = true;
+      patch.urgent = false;
       if (item.repeatRule || next.clearRepeat) {
         patch.clearRepeat = true;
       }
@@ -2228,6 +2250,9 @@ export function MainDock({
       patch.clearRemindOffset = true;
     }
     if (next.remindAt !== null) {
+      if (next.urgent !== undefined) {
+        patch.urgent = next.urgent;
+      }
       if (next.clearRepeat) {
         patch.clearRepeat = true;
       } else if (next.repeatRule) {
@@ -2239,6 +2264,7 @@ export function MainDock({
       await api.updateItem(newOperationId(), item.id, item.version, patch);
       setReminderEditId(null);
       await refresh(true);
+      await refreshUpcoming();
       show(next.remindAt !== null ? "已更新提醒" : "已关闭提醒", { tone: "success", durationMs: 2000 });
     } catch (err) {
       show("更新提醒失败", { tone: "error", detail: errorText(err) });
@@ -3282,6 +3308,7 @@ export function MainDock({
         remindAt={item.remindAt}
         remindOffsetMin={item.remindOffsetMin ?? null}
         repeatRule={item.repeatRule ?? null}
+        urgent={Boolean(item.urgent)}
         allowRepeat={item.kind === "todo"}
         tz={item.tz}
         allowDueEdit={item.dueDay === null}
@@ -3783,165 +3810,131 @@ export function MainDock({
     </div>
   );
 
-  const renderUpcomingView = () => {
-    const endDay = addDays(today, 6);
-    const overdue: Item[] = [];
-    const byDay = new Map<string, Item[]>();
-    for (const item of upcomingItems) {
-      if (item.status !== "open" || item.deletedAt !== null) continue;
-      const effectiveDay =
-        item.planDay ||
-        item.dueDay ||
-        (item.remindAt !== null ? msToIsoDate(item.remindAt) : null);
-      if (!effectiveDay) continue;
-      if (effectiveDay < today) {
-        overdue.push(item);
-      } else if (effectiveDay <= endDay) {
-        const list = byDay.get(effectiveDay) ?? [];
-        list.push(item);
-        byDay.set(effectiveDay, list);
-      }
-    }
-    const sortBucket = (list: Item[]) =>
-      list.sort(
-        (a, b) =>
-          (a.remindAt ?? a.dueAt ?? Number.MAX_SAFE_INTEGER) -
-          (b.remindAt ?? b.dueAt ?? Number.MAX_SAFE_INTEGER),
-      );
-    sortBucket(overdue);
-    const daySlots = Array.from({ length: 7 }, (_, i) => addDays(today, i))
-      .map((day) => ({ day, items: sortBucket(byDay.get(day) ?? []) }))
-      .filter((slot) => slot.items.length > 0);
-    const totalUpcoming =
-      overdue.length + daySlots.reduce((sum, slot) => sum + slot.items.length, 0);
-
-    const renderUpcomingItemRow = (item: Item, bucketDay: string, isOverdue = false) => {
-      const busy = busyKeys.has(`item:${item.id}`);
-      const repeatLabel = item.repeatRule ? formatRepeatSummary(item.repeatRule) : null;
-      return (
-        <li key={item.id} className="a3-card upcoming-item-row">
-          <button
-            type="button"
-            className="item-check"
-            aria-label={`完成 ${item.title}`}
-            disabled={busy}
-            onClick={() => {
-              void handleComplete(
-                {
-                  item,
-                  isCarryover: isOverdue,
-                  originalPlanDay: item.planDay,
-                  overdueDays: isOverdue ? 1 : 0,
-                },
-                "upcoming",
-                0,
-              ).then(() => void refreshUpcoming());
-            }}
-          >
-            <span className="check-circle" aria-hidden="true" />
-          </button>
-          <div
-            className="upcoming-item-main"
-            onClick={() => {
-              setSelectedDay(bucketDay);
-              setScheduleRange("day");
-            }}
-          >
-            <span className="upcoming-item-title">{item.title}</span>
-            <div className="upcoming-item-meta">
-              {item.remindAt !== null ? (
-                <span className="upcoming-badge is-remind">
-                  提醒 {formatTime(item.remindAt)}
-                </span>
-              ) : null}
-              {repeatLabel ? (
-                <span className="upcoming-badge is-repeat">↻ {repeatLabel}</span>
-              ) : null}
-              {isOverdue && item.planDay ? (
-                <span className="upcoming-badge is-overdue">
-                  原定 {formatCalendarDay(item.planDay)}
-                </span>
-              ) : null}
-            </div>
-          </div>
-          <button
-            type="button"
-            className="link-btn upcoming-jump-btn"
-            aria-label={`跳转到 ${bucketDay}`}
-            title="跳转到当日"
-            onClick={() => {
-              setSelectedDay(bucketDay);
-              setScheduleRange("day");
-            }}
-          >
-            <span className="upcoming-chev" aria-hidden="true">
-              ›
-            </span>
-          </button>
-        </li>
-      );
-    };
-
-    return (
-      <section className="upcoming-view" aria-label="接下来 7 天日程汇总">
-        <header className="bento-upcoming-head">
-          <strong>接下来 7 天</strong>
-          <span className="muted small">共 {totalUpcoming} 项未完成</span>
-        </header>
-
-        {upcomingLoading && totalUpcoming === 0 ? (
-          <p className="empty-hint">正在汇总接下来 7 天待办…</p>
-        ) : totalUpcoming === 0 ? (
-          <p className="empty-hint">接下来 7 天没有未完成待办</p>
-        ) : (
-          <div className="upcoming-groups">
-            {overdue.length > 0 ? (
-              <div className="upcoming-group">
-                <header className="upcoming-group-head is-overdue">
-                  <span>已过期</span>
-                  <span className="count">{overdue.length}</span>
-                </header>
-                <ul className="upcoming-list">
-                  {overdue.map((item) =>
-                    renderUpcomingItemRow(item, item.planDay ?? today, true),
-                  )}
-                </ul>
-              </div>
-            ) : null}
-            {daySlots.map((slot) => {
-              const rel = relativeDayLabel(slot.day, today);
-              const md = `${Number(slot.day.slice(5, 7))}月${Number(slot.day.slice(8, 10))}日`;
-              const subText =
-                rel.replace(/\s+/g, "").endsWith(md)
-                  ? weekdayLabel(slot.day)
-                  : `${md} ${weekdayLabel(slot.day)}`;
-              return (
-              <div key={slot.day} className="upcoming-group">
-                <header className="upcoming-group-head">
-                  <button
-                    type="button"
-                    className="upcoming-day-link"
-                    onClick={() => {
-                      setSelectedDay(slot.day);
-                      setScheduleRange("day");
-                    }}
-                  >
-                    <strong>{rel}</strong>
-                    <span className="muted small">{subText}</span>
-                  </button>
-                  <span className="count">{slot.items.length}</span>
-                </header>
-                <ul className="upcoming-list">
-                  {slot.items.map((item) => renderUpcomingItemRow(item, slot.day, false))}
-                </ul>
-              </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-    );
-  };
+  const renderUpcomingView = () => (
+    <RemindersCenter
+      today={today}
+      items={upcomingItems}
+      unhandledReminders={reminders}
+      loading={upcomingLoading}
+      busyKeys={busyKeys}
+      onCreateReminder={async (input: CreateItemInput) => {
+        const opId = newOperationId();
+        try {
+          await api.createItem(opId, input);
+          await refresh(true);
+          await refreshUpcoming();
+          show("已创建提醒", { tone: "success", durationMs: 2200, action: undoAction(opId) });
+        } catch (err) {
+          show("创建提醒失败", { tone: "error", detail: errorText(err) });
+        }
+      }}
+      onCompleteItem={async (item, isOverdue, unhandledKey) => {
+        const unhandled = unhandledKey
+          ? reminders.find((r) => r.key === unhandledKey)
+          : undefined;
+        if (unhandled) {
+          await handleReminderComplete(unhandled);
+          await refreshUpcoming();
+          return;
+        }
+        await handleComplete(
+          {
+            item,
+            isCarryover: isOverdue,
+            originalPlanDay: item.planDay,
+            overdueDays: isOverdue ? 1 : 0,
+          },
+          "upcoming",
+          0,
+        );
+        await refreshUpcoming();
+      }}
+      onReopenItem={async (item) => {
+        await handleReopenTask(item);
+        await refreshUpcoming();
+      }}
+      onSnoozeItem={async (item, minutes, unhandledKey) => {
+        const unhandled = unhandledKey
+          ? reminders.find((r) => r.key === unhandledKey)
+          : undefined;
+        if (unhandled) {
+          await handleReminderSnooze(unhandled, minutes);
+          return;
+        }
+        const key = `item:${item.id}`;
+        if (busyKeysRef.current.has(key)) return;
+        markBusy(key, true);
+        try {
+          await api.snoozeReminder(newOperationId(), item.id, item.version, minutes);
+          await refresh(true);
+          await refreshUpcoming();
+          await refreshUnhandled();
+          show(
+            minutes === 10
+              ? "已稍后 10 分钟提醒"
+              : minutes < 60
+                ? `已推迟 ${minutes} 分钟后提醒`
+                : "已推迟提醒时间",
+            { tone: "success", durationMs: 2400 },
+          );
+        } catch (err) {
+          show("延后提醒失败", { tone: "error", detail: errorText(err) });
+          if (isIpcCode(err, "VERSION_CONFLICT")) {
+            await refresh(true);
+            await refreshUpcoming();
+          }
+        } finally {
+          markBusy(key, false);
+        }
+      }}
+      onUpdateReminder={applyItemReminder}
+      onSkipRecurring={async (item) => {
+        const key = `item:${item.id}`;
+        if (busyKeysRef.current.has(key)) return;
+        markBusy(key, true);
+        try {
+          const opId = newOperationId();
+          await api.skipRecurringOccurrence(opId, item.id, item.version, item.occurrenceKey);
+          await refresh(true);
+          await refreshUpcoming();
+          show("已跳过本次并推进到下一周期", { tone: "success", action: undoAction(opId) });
+        } catch (err) {
+          show("跳过本次失败", { tone: "error", detail: errorText(err) });
+          if (isIpcCode(err, "VERSION_CONFLICT")) await refreshUpcoming();
+        } finally {
+          markBusy(key, false);
+        }
+      }}
+      onDismissUnhandled={dismissReminderView}
+      onJumpToDay={(day) => {
+        setSelectedDay(day);
+        setScheduleRange("day");
+      }}
+      onOpenSource={(item) => {
+        const unhandled = reminders.find((r) => r.item.id === item.id);
+        if (unhandled) {
+          void handleReminderOpenSource(unhandled);
+        } else if (item.noteId) {
+          void openNoteById(item.noteId);
+        } else {
+          void api
+            .getItem(item.id)
+            .then((fresh) => {
+              if (fresh.noteId) {
+                void openNoteById(fresh.noteId);
+              } else {
+                setFocusedItem(fresh);
+                if (fresh.planDay) setSelectedDay(fresh.planDay);
+              }
+            })
+            .catch(() => {
+              setFocusedItem(item);
+              if (item.planDay) setSelectedDay(item.planDay);
+            });
+        }
+      }}
+    />
+  );
 
   const renderMainList = () => {
     if (scheduleRange === "week7") {
@@ -4407,7 +4400,16 @@ export function MainDock({
               void navigateDockView("schedule");
             }}
           >
-            提醒
+            <span>提醒</span>
+            {reminders.length > 0 ? (
+              <span
+                className="nav-alert-badge"
+                data-testid="nav-unhandled-badge"
+                aria-label={`待处理提醒 ${reminders.length} 条`}
+              >
+                {reminders.length > 99 ? "99+" : reminders.length}
+              </span>
+            ) : null}
           </button>
           <button
             type="button"
@@ -4484,74 +4486,6 @@ export function MainDock({
             </button>
           </div>
         </div>
-      ) : null}
-
-      {reminders.length > 0 ? (
-        <section className="unhandled-reminders" role="region" aria-label="未处理提醒">
-          <button
-            type="button"
-            className="unhandled-toggle"
-            aria-expanded={unhandledOpen}
-            onClick={() => setUnhandledOpen((open) => !open)}
-          >
-            <span className="unhandled-dot" aria-hidden="true" />
-            <span>未处理提醒 ({reminders.length})</span>
-            <span className="unhandled-caret" aria-hidden="true">
-              {unhandledOpen ? "⌄" : "›"}
-            </span>
-          </button>
-          {unhandledOpen ? (
-            <ul className="reminder-list">
-              {reminders.map((reminder) => {
-                const item = reminder.item;
-                return (
-                  <li key={reminder.key} className="reminder-row" data-testid={`reminder-${item.id}`}>
-                    <div className="reminder-main">
-                      <span className="reminder-title">{item.title}</span>
-                      <span className="reminder-meta" title={item.remindAt !== null ? formatDateTime(item.remindAt) : undefined}>
-                        {item.remindAt !== null
-                          ? `${formatStamp(item.remindAt, { context: "decision" })} 提醒`
-                          : "已到期"}
-                        {reminder.missed ? " · 错过的提醒" : ""}
-                      </span>
-                    </div>
-                    <div className="reminder-actions">
-                      <button
-                        type="button"
-                        className="btn tiny primary"
-                        onClick={() => void handleReminderComplete(reminder)}
-                      >
-                        完成
-                      </button>
-                      <button
-                        type="button"
-                        className="btn tiny"
-                        onClick={() => void handleReminderSnooze(reminder)}
-                      >
-                        10 分钟后提醒
-                      </button>
-                      <button
-                        type="button"
-                        className="btn tiny"
-                        onClick={() => void handleReminderOpenSource(reminder)}
-                      >
-                        查看来源
-                      </button>
-                      <button
-                        type="button"
-                        className="link-btn"
-                        aria-label={`关闭提醒 ${item.title}`}
-                        onClick={() => void dismissReminderView(reminder)}
-                      >
-                        关闭
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : null}
-        </section>
       ) : null}
 
       {error ? (

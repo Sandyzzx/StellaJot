@@ -10,6 +10,8 @@ import { api } from "../ipc/client";
 import { newOperationId, type Attachment } from "../ipc/types";
 import { copyText } from "../lib/clipboard";
 import { errorText, isIpcCode, parseJsonSafe } from "../lib/errors";
+import { resolveOhosMediaUrl } from "../platform/bridge";
+import { AudioPlayPill } from "./AudioPlayPill";
 
 export interface ComposerAttachmentItem {
   key: string;
@@ -65,14 +67,6 @@ function isAudioAttachment(attachment?: Attachment, name?: string): boolean {
   if (attachment?.mediaKind === "audio") return true;
   const target = attachment?.relPath ?? name ?? "";
   return /\.(wav|m4a|mp3|ogg|aac|webm|flac|wma|amr)$/i.test(target);
-}
-
-function formatAudioDuration(durationMs?: number | null): string {
-  if (!durationMs || durationMs <= 0) return "音频";
-  const totalSec = Math.max(1, Math.round(durationMs / 1000));
-  const m = Math.floor(totalSec / 60);
-  const s = totalSec % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 function parseLines(raw: string | null): Array<{ text: string; box: [number, number][] }> {
@@ -613,12 +607,16 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
             >
               <div className="composer-attachment-main">
                 {audio ? (
-                  <div className="composer-audio-chip" aria-label={`音频附件 ${item.name}`}>
-                    <span className="composer-audio-icon" aria-hidden="true">🎙</span>
-                    <span className="composer-audio-dur">
-                      {formatAudioDuration(attachment?.durationMs)}
-                    </span>
-                  </div>
+                  <AudioPlayPill
+                    compact
+                    src={
+                      (attachment ? resolveOhosMediaUrl("normal", attachment.id) : null) ??
+                      previewData ??
+                      null
+                    }
+                    durationMs={attachment?.durationMs}
+                    label={`语音附件 ${item.name}`}
+                  />
                 ) : (
                   <button
                     type="button"

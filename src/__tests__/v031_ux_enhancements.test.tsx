@@ -146,10 +146,12 @@ describe("v0.3.1 用户体验增强回归", () => {
     expect(await screen.findByText("过期报销单")).toBeInTheDocument();
     expect(screen.getByText("明天演示材料")).toBeInTheDocument();
     expect(screen.getByText("三天后客户拜访")).toBeInTheDocument();
-    expect(screen.queryByText("十天后远期事项")).toBeNull();
+    // 超过 7 天的事项折叠收纳在「更远计划」里，不再丢弃
+    expect(screen.getByText("更远计划")).toBeInTheDocument();
+    expect(screen.getByText("十天后远期事项")).toBeInTheDocument();
 
     // 点击跳转到明天
-    await user.click(screen.getByRole("button", { name: `跳转到 ${tomorrow}` }));
+    await user.click(screen.getByRole("button", { name: "定位 明天演示材料" }));
     await waitFor(() => expect(screen.getByRole("tab", { name: "便签" })).toHaveAttribute("aria-selected", "true"));
   });
 

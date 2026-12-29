@@ -990,12 +990,57 @@ function buildMockInitScript(scenario) {
               };
             }
             case "reminder_unhandled":
-              return [];
+              return SCENARIO.v051RemindersDemo ? [{
+                key: "unhandled-urgent-1",
+                remindAt: NOW - 15 * 60000,
+                overdueMs: 15 * 60000,
+                missed: true,
+                state: "displayed",
+                displayCount: 1,
+                displayedAt: NOW - 15 * 60000,
+                item: {
+                  id: "it-urgent-1",
+                  noteId: null,
+                  kind: "todo",
+                  title: "核对季度报销发票",
+                  originalDay: TODAY,
+                  planDay: TODAY,
+                  startsAt: null,
+                  endsAt: null,
+                  dueDay: null,
+                  dueAt: null,
+                  remindAt: NOW - 15 * 60000,
+                  remindOffsetMin: null,
+                  tz: "Asia/Shanghai",
+                  status: "open",
+                  completedAt: null,
+                  manualDefers: 0,
+                  seriesId: null,
+                  occurrenceKey: null,
+                  repeatRule: null,
+                  previousMissed: false,
+                  urgent: true,
+                  localOnly: false,
+                  searchable: true,
+                  version: 1,
+                  createdAt: NOW - 3600000,
+                  updatedAt: NOW - 1800000,
+                  deletedAt: null,
+                },
+              }] : [];
             case "reminder_pending":
               return SCENARIO.hash === "reminder" ? [{
                 key: "sample-reminder", remindAt: NOW, overdueMs: 0, missed: false,
                 state: "pending", displayCount: 0, displayedAt: null,
-                item: { id: "sample-todo", title: "核对出差报销单", kind: "todo", remindAt: NOW, planDay: TODAY }
+                item: {
+                  id: "sample-todo",
+                  title: SCENARIO.urgentReminder ? "季度汇报会议（重要）" : "核对出差报销单",
+                  kind: "todo",
+                  remindAt: NOW,
+                  planDay: TODAY,
+                  urgent: Boolean(SCENARIO.urgentReminder),
+                  repeatRule: SCENARIO.urgentReminder ? { freq: "weekly", interval: 1, byWeekday: [2], localTime: "15:00", tz: "Asia/Shanghai" } : null,
+                }
               }] : [];
             case "get_dock_collapsed":
               return Boolean(SCENARIO.collapsed);
@@ -2025,7 +2070,7 @@ async function main() {
     // 18 提醒汇总视图（320 & 440）
     const openUpcoming7 = `(async () => {
       for (let i = 0; i < 40; i++) {
-        const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "提醒");
+        const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.includes("提醒"));
         if (btn) { btn.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
@@ -2630,6 +2675,115 @@ async function main() {
     await captureScenario(cdp, url, "31-confetti-launch-320.png", 320, 780, { theme: "porcelain", confettiDemo: true }, triggerConfettiAt(260));
     await captureScenario(cdp, url, "31b-confetti-apex-320.png", 320, 780, { theme: "porcelain", confettiDemo: true }, triggerConfettiAt(760));
     await captureScenario(cdp, url, "31c-confetti-fall-440.png", 440, 780, { theme: "dusk", confettiDemo: true }, triggerConfettiAt(1350));
+
+    // v0.5.1 重塑版提醒中心（320 白瓷 + 440 暮紫，含自然语言识别胶囊、强提醒待处理与多档推迟菜单）
+    const openV051RemindersCenter = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.includes("提醒"));
+        if (btn) { btn.click(); break; }
+        await new Promise(r => setTimeout(r, 80));
+      }
+      for (let i = 0; i < 40; i++) {
+        const input = document.querySelector('.rc-quick-input');
+        if (input) {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(input, "明早9点 交报销单");
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          await new Promise(r => setTimeout(r, 200));
+          const caret = document.querySelector('.rc-snooze-caret');
+          if (caret) caret.click();
+          await new Promise(r => setTimeout(r, 180));
+          return "rc-ready:nlp=" + Boolean(document.querySelector('.rc-nlp-chip')) + ",snooze=" + Boolean(document.querySelector('.rc-snooze-menu'));
+        }
+        await new Promise(r => setTimeout(r, 80));
+      }
+      return "rc-missing";
+    })()`;
+    await captureScenario(cdp, url, "32-v051-reminders-center-320.png", 320, 780, { theme: "porcelain", v030Samples: true, v051RemindersDemo: true }, openV051RemindersCenter);
+    await captureScenario(cdp, url, "32b-v051-reminders-center-440.png", 440, 780, { theme: "dusk", v030Samples: true, v051RemindersDemo: true }, openV051RemindersCenter);
+    await captureScenario(
+      cdp,
+      url,
+      "32d-v051-urgent-reminder-win.png",
+      320,
+      230,
+      { hash: "reminder", urgentReminder: true, waitSelector: ".reminder-primary-line" },
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          const caret = document.querySelector('.reminder-snooze-caret');
+          if (caret) {
+            caret.click();
+            await new Promise(r => setTimeout(r, 160));
+            return "urgent-win:menu=" + Boolean(document.querySelector('.reminder-snooze-menu'));
+          }
+          await new Promise(r => setTimeout(r, 60));
+        }
+        return "urgent-win-missing";
+      })()`,
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "32c-v051-voice-play-pill-440.png",
+      440,
+      540,
+      {
+        hash: "note/n-voice-demo",
+        note: {
+          id: "n-voice-demo",
+          title: "语音会议备忘",
+          body: "明天上午九点前把报价单和发票整理发给财务。",
+          day: "2026-12-29",
+          color: "none",
+          localOnly: false,
+          searchable: true,
+          version: 1,
+          createdAt: Date.now() - 600000,
+          updatedAt: Date.now() - 600000,
+          deletedAt: null,
+        },
+        attachments: [
+          {
+            id: "att-voice-demo",
+            noteId: "n-voice-demo",
+            draftId: null,
+            relPath: "2026/12/voice-memo.wav",
+            digest: "v".repeat(64),
+            ocrStatus: "done",
+            ocrRaw: "明天上午九点前把报价单和发票整理发给财务。",
+            ocrEdited: null,
+            linesJson: null,
+            modelVersion: "sensevoice-small-int8",
+            version: 1,
+            createdAt: Date.now() - 600000,
+            deletedAt: null,
+            mediaKind: "audio",
+            durationMs: 14000,
+          },
+        ],
+        previews: {
+          "att-voice-demo": {
+            mimeType: "audio/wav",
+            dataUrl: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=",
+            relPath: "2026/12/voice-memo.wav",
+            version: 1,
+          },
+        },
+        waitSelector: ".audio-play-pill",
+      },
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          const pill = document.querySelector('.audio-play-pill');
+          if (pill) {
+            pill.scrollIntoView({ block: 'center' });
+            await new Promise(r => setTimeout(r, 150));
+            return "audio-pill-visible";
+          }
+          await new Promise(r => setTimeout(r, 60));
+        }
+        return "audio-pill-missing";
+      })()`,
+    );
 
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {

@@ -34,6 +34,7 @@ export function buildDefaultRepeatRule(
   if (freq === "weekly") {
     return {
       freq: "weekly",
+      interval: 1,
       byWeekday: [isoWeekdayFromMs(remindAt)],
       localTime,
       tz: effectiveTz,
@@ -42,6 +43,7 @@ export function buildDefaultRepeatRule(
   if (freq === "monthly") {
     return {
       freq: "monthly",
+      interval: 1,
       byMonthday: new Date(remindAt).getDate(),
       localTime,
       tz: effectiveTz,
@@ -49,6 +51,7 @@ export function buildDefaultRepeatRule(
   }
   return {
     freq,
+    interval: 1,
     localTime,
     tz: effectiveTz,
   };
@@ -61,9 +64,10 @@ export function syncRepeatRuleTime(rule: RepeatRule, remindAt: number): RepeatRu
 
 export function formatRepeatSummary(rule: RepeatRule | null | undefined): string {
   if (!rule) return "";
+  const step = Math.max(1, Math.round(rule.interval ?? 1));
   let prefix = "重复";
   if (rule.freq === "daily") {
-    prefix = "每天";
+    prefix = step === 1 ? "每天" : `每 ${step} 天`;
   } else if (rule.freq === "weekdays") {
     prefix = "工作日";
   } else if (rule.freq === "weekly") {
@@ -72,9 +76,12 @@ export function formatRepeatSummary(rule: RepeatRule | null | undefined): string
       .sort((a, b) => a - b)
       .map((d) => names[d - 1])
       .filter(Boolean);
-    prefix = days.length > 0 ? `每周${days.join("、")}` : "每周";
+    const base = step === 1 ? "每周" : `每 ${step} 周`;
+    prefix = days.length > 0 ? `${base}${days.join("、")}` : base;
   } else if (rule.freq === "monthly") {
-    prefix = `每月 ${rule.byMonthday ?? 1} 日`;
+    const day = rule.byMonthday ?? 1;
+    prefix = step === 1 ? `每月 ${day} 日` : `每 ${step} 个月 ${day} 日`;
   }
-  return `${prefix} ${rule.localTime}`;
+  const basisSuffix = rule.basis === "completion" ? "（按完成日）" : "";
+  return `${prefix} ${rule.localTime}${basisSuffix}`;
 }

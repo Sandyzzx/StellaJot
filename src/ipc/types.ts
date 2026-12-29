@@ -110,9 +110,14 @@ export interface Note {
 }
 
 export type RepeatFreq = "daily" | "weekdays" | "weekly" | "monthly";
+export type RepeatBasis = "schedule" | "completion";
 
 export interface RepeatRule {
   freq: RepeatFreq;
+  /** 重复间隔（默认 1，如 3 表示每 3 天 / 每 3 周 / 每 3 个月；1..=99） */
+  interval?: number;
+  /** 重复计算基准：schedule（按原定计划日）或 completion（按完成日顺延） */
+  basis?: RepeatBasis | null;
   byWeekday?: number[];
   byMonthday?: number | null;
   localTime: string;
@@ -155,6 +160,8 @@ export interface Item {
   occurrenceKey: string | null;
   repeatRule?: RepeatRule | null;
   previousMissed?: boolean;
+  /** 强提醒：独立弹窗常驻直到用户主动处理（完成/推迟/关闭） */
+  urgent?: boolean;
   localOnly: boolean;
   searchable: boolean;
   version: number;
@@ -269,6 +276,7 @@ export interface CreateItemInput {
   remindAt?: number | null;
   remindOffsetMin?: number | null;
   repeatRule?: RepeatRule | null;
+  urgent?: boolean;
   tz?: string;
   localOnly?: boolean;
   searchable?: boolean;
@@ -287,6 +295,7 @@ export interface ItemPatch {
   clearRemindOffset?: boolean;
   repeatRule?: RepeatRule | null;
   clearRepeat?: boolean;
+  urgent?: boolean | null;
   status?: ItemStatus | null;
   localOnly?: boolean | null;
   searchable?: boolean | null;

@@ -341,23 +341,22 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     await user.click(screen.getByRole("button", { name: "加待办" }));
-    const morning = screen.getByRole("button", { name: "上午 12:00" });
-    const afternoon = screen.getByRole("button", { name: "下午 18:00" });
-    expect(morning).toHaveAttribute("aria-pressed", "false");
-    expect(afternoon).toHaveAttribute("aria-pressed", "false");
-    await user.click(morning);
-    expect(morning).toHaveAttribute("aria-pressed", "true");
-    expect(morning.querySelector(".reminder-check")).not.toBeNull();
-    await user.click(afternoon);
-    expect(morning).toHaveAttribute("aria-pressed", "false");
-    expect(afternoon).toHaveAttribute("aria-pressed", "true");
-    await user.click(afternoon);
-    expect(afternoon).toHaveAttribute("aria-pressed", "false");
-    // 选择上午后改计划日到明天：未保存快捷时刻跟随新日期。
-    await user.click(morning);
+    const min15 = screen.getByRole("button", { name: /15 分钟后/ });
+    const hour1 = screen.getByRole("button", { name: /1 小时后/ });
+    expect(min15).toHaveAttribute("aria-pressed", "false");
+    expect(hour1).toHaveAttribute("aria-pressed", "false");
+    await user.click(min15);
+    expect(min15).toHaveAttribute("aria-pressed", "true");
+    expect(min15.querySelector(".reminder-check")).not.toBeNull();
+    await user.click(hour1);
+    expect(min15).toHaveAttribute("aria-pressed", "false");
+    expect(hour1).toHaveAttribute("aria-pressed", "true");
+    await user.click(hour1);
+    expect(hour1).toHaveAttribute("aria-pressed", "false");
+    // 选择 1 小时后并改计划日到明天，正常保存计划日与提醒时间。
+    await user.click(hour1);
     await user.click(screen.getByRole("button", { name: "计划日期" }));
     fireEvent.change(screen.getByLabelText("选择计划日期"), { target: { value: tomorrow } });
-    expect(morning).toHaveAttribute("aria-pressed", "true");
     fireEvent.change(input, { target: { value: "跟随改期" } });
     await user.click(screen.getByRole("button", { name: "添加待办" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(1));
@@ -366,8 +365,8 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
       planDay: tomorrow,
       dueAt: null,
       remindOffsetMin: null,
-      remindAt: localTimeIso(tomorrow, "12:00"),
     });
+    expect(typeof (mocks.createItem.mock.calls[0]?.[1] as Record<string, unknown>).remindAt).toBe("number");
 
     // 下一条不选提醒直接保存：无提醒、无截止。
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
@@ -425,7 +424,7 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     });
   });
 
-  it("已过快捷时刻置灰并提示；自定义取消恢复原值，清除提醒后保存为不提醒", async () => {
+  it("动态快捷提醒始终可用；自定义取消恢复原值，清除提醒后保存为不提醒", async () => {
     const today = todayIso();
     const now = localTimeIso(today, "12:30");
     vi.spyOn(Date, "now").mockReturnValue(now);
@@ -435,23 +434,21 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     await user.click(screen.getByRole("button", { name: "加待办" }));
-    const morning = screen.getByRole("button", { name: "上午 12:00" });
-    expect(morning).toBeDisabled();
-    expect(screen.getByText("今天 12:00 已过，可改日期")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "下午 18:00" })).not.toBeDisabled();
-    // 先选择下午，再打开自定义并清除，然后取消：应保留下午选择。
-    await user.click(screen.getByRole("button", { name: "下午 18:00" }));
+    const evening = screen.getByRole("button", { name: /今晚 18:00/ });
+    expect(evening).not.toBeDisabled();
+    // 先选择今晚，再打开自定义并清除，然后取消：应保留今晚选择。
+    await user.click(evening);
     await user.click(screen.getByRole("button", { name: "自定义" }));
     const dialog = screen.getByRole("dialog", { name: "选择提醒" });
     await user.click(within(dialog).getByRole("button", { name: "清除提醒" }));
     await user.click(within(dialog).getByRole("button", { name: "取消" }));
-    expect(screen.getByRole("button", { name: "下午 18:00" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /今晚 18:00/ })).toHaveAttribute("aria-pressed", "true");
     // 再次打开自定义，清除并完成，再取消则不保留原快捷提醒。
     await user.click(screen.getByRole("button", { name: "自定义" }));
     const dialog2 = screen.getByRole("dialog", { name: "选择提醒" });
     await user.click(within(dialog2).getByRole("button", { name: "清除提醒" }));
     await user.click(within(dialog2).getByRole("button", { name: "完成" }));
-    expect(screen.getByRole("button", { name: "下午 18:00" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: /今晚 18:00/ })).toHaveAttribute("aria-pressed", "false");
     fireEvent.change(input, { target: { value: "取消提醒" } });
     await user.click(screen.getByRole("button", { name: "添加待办" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(1));
@@ -462,9 +459,9 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     });
   });
 
-  it("11:59 选上午、12:01 才保存：保留正文并给出 现在提醒 / 重新选择 / 不提醒，现在提醒只提交一次", async () => {
+  it("选中 15 分钟后但超时才保存：保留正文并给出 现在提醒 / 重新选择 / 不提醒，现在提醒只提交一次", async () => {
     const today = todayIso();
-    let now = localTimeIso(today, "11:59");
+    let now = localTimeIso(today, "11:45");
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const mocks = baseMocks();
     const user = userEvent.setup();
@@ -472,9 +469,9 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     await user.click(screen.getByRole("button", { name: "加待办" }));
-    await user.click(screen.getByRole("button", { name: "上午 12:00" }));
+    await user.click(screen.getByRole("button", { name: /15 分钟后/ }));
     fireEvent.change(input, { target: { value: "边界提醒待办" } });
-    now = localTimeIso(today, "12:01");
+    now = localTimeIso(today, "12:05");
     await user.click(screen.getByRole("button", { name: "添加待办" }));
     expect(mocks.createItem).not.toHaveBeenCalled();
     expect(input.value).toBe("边界提醒待办");
@@ -496,7 +493,7 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
 
   it("边界提示选择不提醒会保留正文并立即保存无提醒；选择重新选择会打开自定义", async () => {
     const today = todayIso();
-    let now = localTimeIso(today, "11:59");
+    let now = localTimeIso(today, "11:45");
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const mocks = baseMocks();
     const user = userEvent.setup();
@@ -504,9 +501,9 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     let input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     await user.click(screen.getByRole("button", { name: "加待办" }));
-    await user.click(screen.getByRole("button", { name: "上午 12:00" }));
+    await user.click(screen.getByRole("button", { name: /15 分钟后/ }));
     fireEvent.change(input, { target: { value: "不提醒仍保存" } });
-    now = localTimeIso(today, "12:02");
+    now = localTimeIso(today, "12:05");
     await user.click(screen.getByRole("button", { name: "添加待办" }));
     const alert = await screen.findByRole("alert");
     await user.click(within(alert).getByRole("button", { name: "不提醒" }));
@@ -517,14 +514,14 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     });
     first.unmount();
 
-    now = localTimeIso(today, "11:59");
+    now = localTimeIso(today, "11:45");
     render(<QuickBar defaultDay={today} />);
     input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     await user.click(screen.getByRole("button", { name: "加待办" }));
-    await user.click(screen.getByRole("button", { name: "上午 12:00" }));
+    await user.click(screen.getByRole("button", { name: /15 分钟后/ }));
     fireEvent.change(input, { target: { value: "重新选择" } });
-    now = localTimeIso(today, "12:03");
+    now = localTimeIso(today, "12:05");
     await user.click(screen.getByRole("button", { name: "添加待办" }));
     const alert2 = await screen.findByRole("alert");
     await user.click(within(alert2).getByRole("button", { name: "重新选择" }));
@@ -630,7 +627,7 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     expect(candidate).toHaveTextContent("今天");
     expect(dialog).toHaveTextContent("原计划");
     expect(dialog).toHaveTextContent("不改原计划日");
-    await user.click(within(dialog).getByRole("button", { name: "下午 18:00" }));
+    await user.click(within(dialog).getByRole("button", { name: /今晚 18:00/ }));
     // 18:00 晚于已有 15:00 截止：先明确确认，不立即写回。
     expect(mocks.updateItem).not.toHaveBeenCalled();
     expect(within(dialog).getByRole("alert")).toHaveTextContent("晚于已有截止时间");

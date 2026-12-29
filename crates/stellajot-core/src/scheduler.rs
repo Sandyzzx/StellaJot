@@ -35,9 +35,9 @@ pub const LAST_AUTO_BACKUP_ERROR_KEY: &str = "data.last_auto_backup_error";
 /// 兼容保留：旧版本用该设置记录已触发提醒；A.1 起由 `reminder_events` 持久化队列取代。
 pub const REMINDERS_FIRED_KEY: &str = "reminders.fired";
 
-/// 稍后提醒的允许范围（分钟）。
+/// 稍后提醒的允许范围（分钟，最长支持推迟到 7 天内，如「明早 09:00」「下周一 09:00」）。
 pub const SNOOZE_MINUTES_MIN: i64 = 1;
-pub const SNOOZE_MINUTES_MAX: i64 = 1440;
+pub const SNOOZE_MINUTES_MAX: i64 = 10_080;
 
 /// 超过该阈值的到期提醒标记为“错过的提醒”（合并展示，不连续弹窗）。
 pub const MISSED_THRESHOLD_MS: i64 = 60_000;

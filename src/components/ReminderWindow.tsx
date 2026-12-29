@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, events } from "../ipc/client";
 import { newOperationId, type ReminderView } from "../ipc/types";
 import { formatTime, msToIsoDate, relativeDayLabel, todayIso } from "../lib/format";
-import { COMPLETION_SOUND_COALESCE_MS } from "../lib/reminders";
+import { COMPLETION_SOUND_COALESCE_MS, buildSnoozePresets } from "../lib/reminders";
 import { formatRepeatSummary } from "../lib/repeat";
 
 export interface ReminderWindowProps {
   soundEnabled?: boolean;
   completionSoundEnabled?: boolean;
+  urgentNagEnabled?: boolean;
   reduceMotion?: boolean;
   /** 测试注入：自动收起停留毫秒数，默认 15000。 */
   stayMs?: number;
@@ -61,11 +62,13 @@ function BellGlyph() {
 export function ReminderWindow({
   soundEnabled = true,
   completionSoundEnabled = true,
+  urgentNagEnabled = true,
   reduceMotion = false,
   stayMs = 15_000,
 }: ReminderWindowProps) {
   const [items, setItems] = useState<ReminderView[]>([]);
   const [expanded, setExpanded] = useState(false);
+  const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false);
   const [paused, setPaused] = useState(false);
   const [showTick, setShowTick] = useState(0);
   const keysRef = useRef<string[]>([]);
@@ -79,11 +82,16 @@ export function ReminderWindow({
     () => [...items].sort((a, b) => a.remindAt - b.remindAt || a.key.localeCompare(b.key)),
     [items],
   );
+  const hasUrgent = useMemo(
+    () => sortedItems.some((entry) => Boolean(entry.item.urgent)),
+    [sortedItems],
+  );
   keysRef.current = sortedItems.map((item) => item.key);
 
   const hideAndClear = useCallback(() => {
     setItems([]);
     setExpanded(false);
+    setSnoozeMenuOpen(false);
     setPaused(false);
     remainingRef.current = stayMs;
     void api.reminderHide().catch(() => undefined);
@@ -226,9 +234,9 @@ export function ReminderWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sortedItems.map((item) => `${item.key}:${item.state}`).join("|"), showTick, soundEnabled]);
 
-  // 停留 15 秒；悬停或键盘聚焦时暂停并保留剩余时间。
+  // 停留 15 秒；悬停、聚焦、推迟菜单展开或包含「强提醒」时不自动收起。
   useEffect(() => {
-    if (sortedItems.length === 0 || paused) return undefined;
+    if (sortedItems.length === 0 || paused || snoozeMenuOpen || hasUrgent) return undefined;
     const cycle = cycleRef.current;
     const started = Date.now();
     const wait = Math.max(50, remainingRef.current);
@@ -243,7 +251,16 @@ export function ReminderWindow({
         remainingRef.current = Math.max(0, remainingRef.current - (Date.now() - started));
       }
     };
-  }, [sortedItems.length > 0, paused, expanded, hideAndClear, stayMs]);
+  }, [sortedItems.length > 0, paused, expanded, snoozeMenuOpen, hasUrgent, hideAndClear, stayMs]);
+
+  // 强提醒常驻未处理时，若用户开启了「强提醒二次轻提示」，每 3 分钟轻响一次。
+  useEffect(() => {
+    if (!hasUrgent || !urgentNagEnabled || !soundEnabled || sortedItems.length === 0) return undefined;
+    const timer = window.setInterval(() => {
+      void api.playReminderSound().catch(() => undefined);
+    }, 180_000);
+    return () => window.clearInterval(timer);
+  }, [hasUrgent, urgentNagEnabled, soundEnabled, sortedItems.length]);
 
   const toggleExpanded = () => {
     const next = !expanded;
@@ -268,10 +285,11 @@ export function ReminderWindow({
     hideAndClear();
   };
 
-  const snoozeItems = async (targets: ReminderView[]) => {
+  const snoozeItems = async (targets: ReminderView[], minutes = 10) => {
+    setSnoozeMenuOpen(false);
     for (const target of targets) {
       try {
-        await api.snoozeReminder(newOperationId(), target.item.id, target.item.version, 10);
+        await api.snoozeReminder(newOperationId(), target.item.id, target.item.version, minutes);
         await resolveKey(target.key, "snoozed");
       } catch {
         // 版本冲突/已完成：交给刷新校验移除失效弹窗
@@ -317,6 +335,11 @@ export function ReminderWindow({
   const primary = sortedItems[0];
   const total = sortedItems.length;
   const missedCount = sortedItems.filter((item) => item.missed).length;
+  const extraSnoozePresets = useMemo(
+    () => buildSnoozePresets().filter((preset) => preset.minutes !== 10),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [snoozeMenuOpen, showTick],
+  );
 
   return (
     <main
@@ -328,12 +351,18 @@ export function ReminderWindow({
       onFocusCapture={() => setPaused(true)}
       onBlurCapture={() => setPaused(false)}
     >
-      <section className={`reminder-card ${sortedItems.length > 1 && expanded ? "is-expanded" : ""}`}>
+      <section
+        className={`reminder-card ${sortedItems.length > 1 && expanded ? "is-expanded" : ""} ${
+          hasUrgent ? "is-urgent" : ""
+        }`}
+        data-urgent={hasUrgent ? "true" : "false"}
+      >
         <header className="reminder-window-head">
           <span className="reminder-bell-wrap" aria-hidden="true">
             <BellGlyph />
           </span>
           <strong className="reminder-window-title">{reminderCardTitle(sortedItems)}</strong>
+          {hasUrgent ? <span className="reminder-urgent-pill">重要</span> : null}
           <button
             type="button"
             className="reminder-close"
@@ -438,14 +467,41 @@ export function ReminderWindow({
 
         {primary ? (
           <footer className="reminder-window-foot">
-            <button
-              type="button"
-              className="btn tiny reminder-snooze-btn"
-              title="仅改变下一次提醒，不移动截止时间、日期或完成状态"
-              onClick={() => void snoozeItems(sortedItems)}
-            >
-              10 分钟后提醒
-            </button>
+            <div className="reminder-snooze-split">
+              <button
+                type="button"
+                className="btn tiny reminder-snooze-btn"
+                title="仅改变下一次提醒，不移动截止时间、日期或完成状态"
+                onClick={() => void snoozeItems(sortedItems, 10)}
+              >
+                10 分钟后提醒
+              </button>
+              <button
+                type="button"
+                className="btn tiny reminder-snooze-caret"
+                aria-label="更多推迟选项"
+                aria-haspopup="menu"
+                aria-expanded={snoozeMenuOpen}
+                onClick={() => setSnoozeMenuOpen((open) => !open)}
+              >
+                ▾
+              </button>
+              {snoozeMenuOpen ? (
+                <div className="reminder-snooze-menu" role="menu" aria-label="选择推迟时长">
+                  {extraSnoozePresets.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      role="menuitem"
+                      className="reminder-snooze-option"
+                      onClick={() => void snoozeItems(sortedItems, preset.minutes)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
             <button
               type="button"
               className="btn tiny primary reminder-done-btn"

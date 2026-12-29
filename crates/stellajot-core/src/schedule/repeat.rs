@@ -7,12 +7,22 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ApiError, Result};
 use crate::util::{local_date, parse_tz};
 
+fn default_repeat_interval() -> u32 {
+    1
+}
+
 /// 持久化在 `items.repeat_rule` 的重复规则（原定本地基准时间与稍后提醒相互独立）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RepeatRule {
     /// `"daily" | "weekdays" | "weekly" | "monthly"`
     pub freq: String,
+    /// 重复间隔（默认 1，如 2 表示每 2 天/每 2 周/每 2 个月；1..=99）
+    #[serde(default = "default_repeat_interval")]
+    pub interval: u32,
+    /// 重复计算基准：`None` / `"schedule"`（按原定计划日）或 `"completion"`（按实际完成日顺延）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<String>,
     /// 周重复时的星期列表（1=周一 .. 7=周日，升序去重）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_weekday: Vec<u8>,
@@ -52,6 +62,21 @@ impl RepeatRule {
         let tz_trimmed = self.tz.trim();
         parse_tz(tz_trimmed)?;
 
+        let interval = if self.interval == 0 { 1 } else { self.interval };
+        if interval > 99 {
+            return Err(ApiError::validation(format!("重复间隔必须在 1..=99，收到 {interval}")));
+        }
+        let normalized_interval = if freq == "weekdays" { 1 } else { interval };
+        let basis = match self.basis.as_deref().map(str::trim) {
+            None | Some("") | Some("schedule") => None,
+            Some("completion") => Some("completion".to_string()),
+            Some(other) => {
+                return Err(ApiError::validation(format!(
+                    "不支持的重复基准：{other}（仅支持 schedule / completion）"
+                )));
+            }
+        };
+
         let mut by_weekday: Vec<u8> = Vec::new();
         let mut by_monthday: Option<u8> = None;
 
@@ -90,6 +115,8 @@ impl RepeatRule {
 
         Ok(Self {
             freq,
+            interval: normalized_interval,
+            basis,
             by_weekday,
             by_monthday,
             local_time,
@@ -101,8 +128,15 @@ impl RepeatRule {
     }
 
     pub fn summary(&self) -> String {
+        let step = self.interval.max(1);
         let freq_text = match self.freq.as_str() {
-            "daily" => "每天".to_string(),
+            "daily" => {
+                if step == 1 {
+                    "每天".to_string()
+                } else {
+                    format!("每 {step} 天")
+                }
+            }
             "weekdays" => "工作日".to_string(),
             "weekly" => {
                 const NAMES: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
@@ -111,21 +145,45 @@ impl RepeatRule {
                     .iter()
                     .filter_map(|&d| NAMES.get(d.saturating_sub(1) as usize).copied())
                     .collect();
-                if days.is_empty() {
+                let prefix = if step == 1 {
                     "每周".to_string()
                 } else {
-                    format!("每周{}", days.join("、"))
+                    format!("每 {step} 周")
+                };
+                if days.is_empty() {
+                    prefix
+                } else {
+                    format!("{prefix}{}", days.join("、"))
                 }
             }
-            "monthly" => format!("每月 {} 日", self.by_monthday.unwrap_or(1)),
+            "monthly" => {
+                let day = self.by_monthday.unwrap_or(1);
+                if step == 1 {
+                    format!("每月 {day} 日")
+                } else {
+                    format!("每 {step} 个月 {day} 日")
+                }
+            }
             _ => "重复".to_string(),
         };
-        format!("{freq_text} {}", self.local_time)
+        let suffix = if self.basis.as_deref() == Some("completion") {
+            "（按完成日）"
+        } else {
+            ""
+        };
+        format!("{freq_text} {}{suffix}", self.local_time)
     }
 
     pub fn markdown_note(&self) -> String {
+        let step = self.interval.max(1);
         let base = match self.freq.as_str() {
-            "daily" => "每天重复".to_string(),
+            "daily" => {
+                if step == 1 {
+                    "每天重复".to_string()
+                } else {
+                    format!("每 {step} 天重复")
+                }
+            }
             "weekdays" => "工作日重复".to_string(),
             "weekly" => {
                 const NAMES: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
@@ -134,16 +192,32 @@ impl RepeatRule {
                     .iter()
                     .filter_map(|&d| NAMES.get(d.saturating_sub(1) as usize).copied())
                     .collect();
-                if days.is_empty() {
-                    "每周重复".to_string()
+                let prefix = if step == 1 {
+                    "每周".to_string()
                 } else {
-                    format!("每周{}重复", days.join("、"))
+                    format!("每 {step} 周")
+                };
+                if days.is_empty() {
+                    format!("{prefix}重复")
+                } else {
+                    format!("{prefix}{}重复", days.join("、"))
                 }
             }
-            "monthly" => format!("每月 {} 日重复", self.by_monthday.unwrap_or(1)),
+            "monthly" => {
+                let day = self.by_monthday.unwrap_or(1);
+                if step == 1 {
+                    format!("每月 {day} 日重复")
+                } else {
+                    format!("每 {step} 个月 {day} 日重复")
+                }
+            }
             _ => "重复提醒".to_string(),
         };
-        base
+        if self.basis.as_deref() == Some("completion") {
+            format!("{base}（按完成日）")
+        } else {
+            base
+        }
     }
 }
 
@@ -234,15 +308,121 @@ fn date_matches_rule(rule: &RepeatRule, date: NaiveDate) -> bool {
     }
 }
 
-/// 返回严格晚于 `after_ms` 的第一个按规则应发生的期次。
+fn add_months_clamped(date: NaiveDate, months: i32, anchor_day: u32) -> NaiveDate {
+    let total_months = date.year() * 12 + (date.month() as i32 - 1) + months;
+    let year = total_months.div_euclid(12);
+    let month = (total_months.rem_euclid(12) + 1) as u32;
+    let last = days_in_month(year, month);
+    NaiveDate::from_ymd_opt(year, month, anchor_day.min(last)).expect("有效目标月日")
+}
+
+/// 返回严格晚于 `after_ms` 的第一个按规则应发生的期次（支持 `interval > 1` 与 `basis = "completion"`）。
 pub fn next_occurrence_after(rule: &RepeatRule, after_ms: i64) -> Result<ScheduledOccurrence> {
     let norm = rule.validate_and_normalize()?;
     let zone = parse_tz(&norm.tz)?;
     let anchor_day_str = local_date(after_ms, zone);
     let start_date = NaiveDate::parse_from_str(&anchor_day_str, "%Y-%m-%d")
         .map_err(|_| ApiError::validation("无效锚定日期"))?;
+    let step = norm.interval.max(1) as i64;
+    let is_completion_basis = norm.basis.as_deref() == Some("completion");
 
-    // 从前一天开始扫描，兼容跨时区/夏令时边界，确保不错过当天晚些时候的发生时刻。
+    if step > 1 || is_completion_basis {
+        match norm.freq.as_str() {
+            "daily" => {
+                let mut candidate = start_date + chrono::Duration::days(step);
+                for _ in 0..8 {
+                    let ms = resolve_local_occurrence_ms(candidate, &norm.local_time, zone)?;
+                    if ms > after_ms {
+                        let day = candidate.format("%Y-%m-%d").to_string();
+                        return Ok(ScheduledOccurrence {
+                            occurrence_key: occurrence_key_for(&day, &norm.local_time),
+                            day,
+                            remind_at: ms,
+                        });
+                    }
+                    candidate += chrono::Duration::days(step);
+                }
+            }
+            "weekly" => {
+                let start_wd = start_date.weekday().number_from_monday() as i64;
+                let week_monday = start_date - chrono::Duration::days(start_wd - 1);
+                // 仅按计划日循环且同周内还有后续已选星期时先命中本周剩余日；按完成日则直接推迟 step 周
+                if !is_completion_basis {
+                    for &wd in &norm.by_weekday {
+                        let cand = week_monday + chrono::Duration::days(wd as i64 - 1);
+                        if cand >= start_date {
+                            let ms = resolve_local_occurrence_ms(cand, &norm.local_time, zone)?;
+                            if ms > after_ms {
+                                let day = cand.format("%Y-%m-%d").to_string();
+                                return Ok(ScheduledOccurrence {
+                                    occurrence_key: occurrence_key_for(&day, &norm.local_time),
+                                    day,
+                                    remind_at: ms,
+                                });
+                            }
+                        }
+                    }
+                }
+                let next_week_base = if is_completion_basis {
+                    start_date + chrono::Duration::days(step * 7)
+                } else {
+                    week_monday + chrono::Duration::days(step * 7)
+                };
+                if is_completion_basis {
+                    // 按完成日：从完成日 + N 周起寻找最近的匹配星期
+                    for delta in 0..=14 {
+                        let cand = next_week_base + chrono::Duration::days(delta);
+                        let wd = cand.weekday().number_from_monday() as u8;
+                        if norm.by_weekday.contains(&wd) {
+                            let ms = resolve_local_occurrence_ms(cand, &norm.local_time, zone)?;
+                            if ms > after_ms {
+                                let day = cand.format("%Y-%m-%d").to_string();
+                                return Ok(ScheduledOccurrence {
+                                    occurrence_key: occurrence_key_for(&day, &norm.local_time),
+                                    day,
+                                    remind_at: ms,
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    let first_wd = norm.by_weekday[0] as i64;
+                    let cand = next_week_base + chrono::Duration::days(first_wd - 1);
+                    let ms = resolve_local_occurrence_ms(cand, &norm.local_time, zone)?;
+                    let day = cand.format("%Y-%m-%d").to_string();
+                    return Ok(ScheduledOccurrence {
+                        occurrence_key: occurrence_key_for(&day, &norm.local_time),
+                        day,
+                        remind_at: ms,
+                    });
+                }
+            }
+            "monthly" => {
+                let target_day = if is_completion_basis {
+                    start_date.day()
+                } else {
+                    norm.by_monthday.unwrap_or(1) as u32
+                };
+                let mut offset_months = step as i32;
+                for _ in 0..8 {
+                    let cand = add_months_clamped(start_date, offset_months, target_day);
+                    let ms = resolve_local_occurrence_ms(cand, &norm.local_time, zone)?;
+                    if ms > after_ms {
+                        let day = cand.format("%Y-%m-%d").to_string();
+                        return Ok(ScheduledOccurrence {
+                            occurrence_key: occurrence_key_for(&day, &norm.local_time),
+                            day,
+                            remind_at: ms,
+                        });
+                    }
+                    offset_months += step as i32;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 默认单步按计划日扫描：从前一天开始兼容跨时区/夏令时边界，确保不错过当天晚些时候的发生时刻。
     let scan_start = start_date - chrono::Duration::days(1);
     for delta in 0..=400 {
         let candidate = scan_start + chrono::Duration::days(delta);
@@ -269,11 +449,26 @@ pub fn latest_due_occurrence(
     current_occ_ms: i64,
     now_ms: i64,
 ) -> Result<Option<ScheduledOccurrence>> {
-    let first_next = next_occurrence_after(rule, current_occ_ms)?;
+    let norm = rule.validate_and_normalize()?;
+    // 按完成日顺延的习惯不自动跳期，始终等待用户完成当前期后再生成下一期
+    if norm.basis.as_deref() == Some("completion") {
+        return Ok(None);
+    }
+    let first_next = next_occurrence_after(&norm, current_occ_ms)?;
     if first_next.remind_at > now_ms {
         return Ok(None);
     }
-    let norm = rule.validate_and_normalize()?;
+    if norm.interval > 1 {
+        let mut latest = first_next;
+        for _ in 0..5000 {
+            let candidate = next_occurrence_after(&norm, latest.remind_at)?;
+            if candidate.remind_at > now_ms {
+                break;
+            }
+            latest = candidate;
+        }
+        return Ok(Some(latest));
+    }
     let zone = parse_tz(&norm.tz)?;
     let now_day_str = local_date(now_ms, zone);
     let end_date = NaiveDate::parse_from_str(&now_day_str, "%Y-%m-%d")
