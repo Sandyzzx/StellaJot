@@ -271,8 +271,8 @@ async function main() {
 
     pushUpdaterMirrorBranch(atomgitRepo, atomgitToken, workDir, cnManifestPath, cnSigPath, tag);
 
-    const rawManifestUrl = `${ATOMGIT_API}/repos/${atomgitRepo}/raw/latest-cn.json?ref=updater-mirror`;
-    const rawSigUrl = `${ATOMGIT_API}/repos/${atomgitRepo}/raw/latest-cn.json.sig?ref=updater-mirror`;
+    const rawManifestUrl = `https://raw.atomgit.com/${atomgitRepo}/raw/updater-mirror/latest-cn.json`;
+    const rawSigUrl = `https://raw.atomgit.com/${atomgitRepo}/raw/updater-mirror/latest-cn.json.sig`;
     await probeAnonymousUrl(rawManifestUrl, "latest-cn.json");
     await probeAnonymousUrl(rawSigUrl, "latest-cn.json.sig");
     await probeAnonymousUrl(cnManifest.full.url, fullName);

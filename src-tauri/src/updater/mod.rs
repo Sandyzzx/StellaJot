@@ -31,12 +31,12 @@ pub const MANIFEST_URL: &str =
     "https://github.com/Sandyzzx/StellaJot/releases/latest/download/latest.json";
 pub const SIGNATURE_URL: &str =
     "https://github.com/Sandyzzx/StellaJot/releases/latest/download/latest.json.sig";
-/// AtomGit 国内镜像公开仓地址（与 GitHub 共享同一内置 Ed25519 公钥严格验签）。
-pub const ATOMGIT_RELEASE_PAGE_URL: &str = "https://atomgit.com/Sandyzzx/StellaJot/releases";
+/// AtomGit 国内镜像公开仓地址（与 GitHub 共享同一内置 Ed25519 公钥严格验签；使用匿名可达的 raw.atomgit.com 直链）。
+pub const ATOMGIT_RELEASE_PAGE_URL: &str = "https://atomgit.com/sandyzzx/StellaJot/releases";
 pub const ATOMGIT_MANIFEST_URL: &str =
-    "https://api.atomgit.com/api/v5/repos/Sandyzzx/StellaJot/raw/latest-cn.json?ref=updater-mirror";
+    "https://raw.atomgit.com/sandyzzx/StellaJot/raw/updater-mirror/latest-cn.json";
 pub const ATOMGIT_SIGNATURE_URL: &str =
-    "https://api.atomgit.com/api/v5/repos/Sandyzzx/StellaJot/raw/latest-cn.json.sig?ref=updater-mirror";
+    "https://raw.atomgit.com/sandyzzx/StellaJot/raw/updater-mirror/latest-cn.json.sig";
 /// 内置 Ed25519 公钥（32 字节 raw hex），仅用于校验更新清单签名。
 pub const UPDATER_PUBLIC_KEY_HEX: &str =
     "4e31b228fce788d8058c4dfa75182925cf275183ed01aedecc6834a8291e1be1";
