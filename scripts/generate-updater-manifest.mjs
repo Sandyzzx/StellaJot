@@ -176,6 +176,16 @@ export async function generateUpdaterManifest(options, env = process.env) {
     fileDigest(memoryMeta),
   ]);
 
+  const fullBaseName = path.basename(fullZip);
+  const coreBaseName = path.basename(coreZip);
+  const downloadBase = (options["base-url"] ?? GITHUB_DOWNLOAD_BASE).trim().replace(/\/+$/, "");
+  const fullUrl =
+    (options["full-url"] ?? "").trim() ||
+    `${downloadBase}/${tag}/${encodeURIComponent(fullBaseName)}`;
+  const coreUrl =
+    (options["core-url"] ?? "").trim() ||
+    `${downloadBase}/${tag}/${encodeURIComponent(coreBaseName)}`;
+
   const manifest = {
     version,
     publishedAt,
@@ -183,23 +193,25 @@ export async function generateUpdaterManifest(options, env = process.env) {
     ocrManifestSha256: ocrDigest.sha256,
     memoryManifestSha256: memoryDigest.sha256,
     full: {
-      url: `${GITHUB_DOWNLOAD_BASE}/${tag}/${encodeURIComponent(path.basename(fullZip))}`,
+      url: fullUrl,
       sha256: fullDigest.sha256,
       bytes: fullDigest.bytes,
     },
     core: {
-      url: `${GITHUB_DOWNLOAD_BASE}/${tag}/${encodeURIComponent(path.basename(coreZip))}`,
+      url: coreUrl,
       sha256: coreDigest.sha256,
       bytes: coreDigest.bytes,
     },
   };
 
   fs.mkdirSync(outDir, { recursive: true });
-  const manifestPath = path.join(outDir, "latest.json");
+  const manifestName = (options["manifest-name"] ?? "latest.json").trim() || "latest.json";
+  const sigName = (options["sig-name"] ?? `${manifestName}.sig`).trim() || `${manifestName}.sig`;
+  const manifestPath = path.join(outDir, manifestName);
   const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   fs.writeFileSync(manifestPath, manifestBytes);
 
-  const signaturePath = path.join(outDir, "latest.json.sig");
+  const signaturePath = path.join(outDir, sigName);
   const privateKeyPem = (env.STELLAJOT_UPDATER_PRIVATE_KEY ?? "").trim();
   if (privateKeyPem) {
     const privateKey = crypto.createPrivateKey(privateKeyPem);

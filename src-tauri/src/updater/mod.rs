@@ -25,11 +25,18 @@ use crate::storage::zip_archive::ZipReader;
 
 pub const UPDATER_AUTO_CHECK_KEY: &str = "updater.auto_check";
 pub const UPDATER_MIRROR_PREFIX_KEY: &str = "updater.mirror_prefix";
+pub const UPDATER_SOURCE_KEY: &str = "updater.source";
 pub const RELEASE_PAGE_URL: &str = "https://github.com/Sandyzzx/StellaJot/releases/latest";
 pub const MANIFEST_URL: &str =
     "https://github.com/Sandyzzx/StellaJot/releases/latest/download/latest.json";
 pub const SIGNATURE_URL: &str =
     "https://github.com/Sandyzzx/StellaJot/releases/latest/download/latest.json.sig";
+/// AtomGit 国内镜像公开仓地址（与 GitHub 共享同一内置 Ed25519 公钥严格验签）。
+pub const ATOMGIT_RELEASE_PAGE_URL: &str = "https://atomgit.com/Sandyzzx/StellaJot/releases";
+pub const ATOMGIT_MANIFEST_URL: &str =
+    "https://api.atomgit.com/api/v5/repos/Sandyzzx/StellaJot/raw/latest-cn.json?ref=updater-mirror";
+pub const ATOMGIT_SIGNATURE_URL: &str =
+    "https://api.atomgit.com/api/v5/repos/Sandyzzx/StellaJot/raw/latest-cn.json.sig?ref=updater-mirror";
 /// 内置 Ed25519 公钥（32 字节 raw hex），仅用于校验更新清单签名。
 pub const UPDATER_PUBLIC_KEY_HEX: &str =
     "4e31b228fce788d8058c4dfa75182925cf275183ed01aedecc6834a8291e1be1";
@@ -83,6 +90,118 @@ pub struct UpdaterStatus {
     pub can_apply: bool,
     pub message: Option<String>,
     pub release_url: String,
+    /// 本次检查实际命中的更新源（`atomgit` | `github` | `custom`）。
+    #[serde(default)]
+    pub active_source: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateSource {
+    /// 自动：国内优先（AtomGit → GitHub 回退；若用户配置了自定义镜像前缀则最先尝试自定义）。
+    Auto,
+    AtomGit,
+    GitHub,
+    Custom,
+}
+
+impl UpdateSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UpdateSource::Auto => "auto",
+            UpdateSource::AtomGit => "atomgit",
+            UpdateSource::GitHub => "github",
+            UpdateSource::Custom => "custom",
+        }
+    }
+}
+
+pub fn parse_update_source(raw: Option<&str>) -> UpdateSource {
+    match raw.map(str::trim).unwrap_or_default().to_ascii_lowercase().as_str() {
+        "atomgit" => UpdateSource::AtomGit,
+        "github" => UpdateSource::GitHub,
+        "custom" => UpdateSource::Custom,
+        _ => UpdateSource::Auto,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestEndpoint {
+    pub source_id: &'static str,
+    pub manifest_url: String,
+    pub signature_url: String,
+    pub release_page_url: &'static str,
+    pub use_mirror_for_asset: bool,
+}
+
+/// 根据用户选择的更新源与可选自定义前缀，生成有序的候选清单端点列表。
+pub fn resolve_check_candidates(
+    source: UpdateSource,
+    mirror_prefix: Option<&str>,
+) -> Result<Vec<ManifestEndpoint>> {
+    let custom_prefix = match mirror_prefix {
+        Some(raw) => validate_mirror_prefix(raw)?,
+        None => None,
+    };
+    let atomgit_ep = ManifestEndpoint {
+        source_id: "atomgit",
+        manifest_url: ATOMGIT_MANIFEST_URL.to_string(),
+        signature_url: ATOMGIT_SIGNATURE_URL.to_string(),
+        release_page_url: ATOMGIT_RELEASE_PAGE_URL,
+        use_mirror_for_asset: false,
+    };
+    let github_ep = ManifestEndpoint {
+        source_id: "github",
+        manifest_url: MANIFEST_URL.to_string(),
+        signature_url: SIGNATURE_URL.to_string(),
+        release_page_url: RELEASE_PAGE_URL,
+        use_mirror_for_asset: false,
+    };
+    match source {
+        UpdateSource::AtomGit => Ok(vec![atomgit_ep]),
+        UpdateSource::GitHub => Ok(vec![github_ep]),
+        UpdateSource::Custom => {
+            if let Some(prefix) = custom_prefix.as_deref() {
+                Ok(vec![ManifestEndpoint {
+                    source_id: "custom",
+                    manifest_url: apply_mirror(Some(prefix), MANIFEST_URL)?,
+                    signature_url: apply_mirror(Some(prefix), SIGNATURE_URL)?,
+                    release_page_url: RELEASE_PAGE_URL,
+                    use_mirror_for_asset: true,
+                }])
+            } else {
+                Ok(vec![github_ep])
+            }
+        }
+        UpdateSource::Auto => {
+            let mut list = Vec::with_capacity(3);
+            if let Some(prefix) = custom_prefix.as_deref() {
+                list.push(ManifestEndpoint {
+                    source_id: "custom",
+                    manifest_url: apply_mirror(Some(prefix), MANIFEST_URL)?,
+                    signature_url: apply_mirror(Some(prefix), SIGNATURE_URL)?,
+                    release_page_url: RELEASE_PAGE_URL,
+                    use_mirror_for_asset: true,
+                });
+            }
+            list.push(atomgit_ep);
+            list.push(github_ep);
+            Ok(list)
+        }
+    }
+}
+
+/// 决定下载更新包的最终 HTTPS 地址：仅当清单来自自定义镜像前缀源时才拼接自定义前缀，
+/// 避免把 GitHub 反代前缀错误拼接到 AtomGit 国内直链上。
+pub fn resolve_download_url(
+    active_source: Option<&str>,
+    mirror_prefix: Option<&str>,
+    asset_url: &str,
+) -> Result<String> {
+    if active_source == Some("custom") {
+        apply_mirror(mirror_prefix, asset_url)
+    } else {
+        apply_mirror(None, asset_url)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +224,7 @@ struct UpdaterInner {
     manifest: Option<UpdateManifest>,
     selected_kind: Option<PackageKind>,
     selected_asset: Option<UpdateAsset>,
+    active_use_mirror: bool,
     staging_dir: Option<PathBuf>,
     download_in_progress: bool,
 }
@@ -1289,6 +1409,7 @@ fn initial_status() -> UpdaterStatus {
         can_apply: !dev_build && install_dir_writable,
         message: None,
         release_url: RELEASE_PAGE_URL.to_string(),
+        active_source: None,
     }
 }
 
@@ -1302,6 +1423,7 @@ impl UpdaterService {
                 manifest: None,
                 selected_kind: None,
                 selected_asset: None,
+                active_use_mirror: false,
                 staging_dir: None,
                 download_in_progress: false,
             }),
@@ -1335,14 +1457,24 @@ impl UpdaterService {
         on_status(&snapshot);
     }
 
-    /// 检查更新：拉取并严格验签 `latest.json`，比较版本号并智能选择 core/full 包。
+    /// 检查更新（默认使用自动国内优先策略，兼容旧调用签名）。
     pub fn check(
         &self,
         raw_mirror_prefix: &str,
         on_status: &(dyn Fn(&UpdaterStatus) + Send + Sync),
     ) -> Result<UpdaterStatus> {
-        let mirror = match validate_mirror_prefix(raw_mirror_prefix) {
-            Ok(mirror) => mirror,
+        self.check_with_source(UpdateSource::Auto, raw_mirror_prefix, on_status)
+    }
+
+    /// 按指定更新源检查更新：拉取并严格验签清单，支持自动模式下 AtomGit → GitHub 静默回退。
+    pub fn check_with_source(
+        &self,
+        source: UpdateSource,
+        raw_mirror_prefix: &str,
+        on_status: &(dyn Fn(&UpdaterStatus) + Send + Sync),
+    ) -> Result<UpdaterStatus> {
+        let candidates = match resolve_check_candidates(source, Some(raw_mirror_prefix)) {
+            Ok(candidates) => candidates,
             Err(error) => {
                 self.emit_error(&error, on_status);
                 return Err(error);
@@ -1366,6 +1498,7 @@ impl UpdaterService {
             inner.manifest = None;
             inner.selected_kind = None;
             inner.selected_asset = None;
+            inner.active_use_mirror = false;
             inner.status.phase = "checking".to_string();
             inner.status.available = false;
             inner.status.version = None;
@@ -1377,11 +1510,12 @@ impl UpdaterService {
             inner.status.total_bytes = None;
             inner.status.ready = false;
             inner.status.message = None;
+            inner.status.active_source = None;
             inner.status.clone()
         };
         on_status(&checking);
 
-        match self.perform_check(mirror.as_deref()) {
+        match self.perform_check_candidates(&candidates) {
             Ok(()) => {
                 let snapshot = self.snapshot();
                 on_status(&snapshot);
@@ -1394,14 +1528,10 @@ impl UpdaterService {
         }
     }
 
-    fn perform_check(&self, mirror: Option<&str>) -> Result<()> {
-        let manifest_url = apply_mirror(mirror, MANIFEST_URL)
-            .map_err(|error| ApiError::new("UPDATER_CHECK_ERROR", format!("检查更新失败：{}", error.message)))?;
-        let signature_url = apply_mirror(mirror, SIGNATURE_URL)
-            .map_err(|error| ApiError::new("UPDATER_CHECK_ERROR", format!("检查更新失败：{}", error.message)))?;
+    fn fetch_verified_manifest(&self, endpoint: &ManifestEndpoint) -> Result<UpdateManifest> {
         let mut noop_progress = |_downloaded: u64| {};
         let manifest_bytes = fetch_https_bytes(
-            &manifest_url,
+            &endpoint.manifest_url,
             None,
             MAX_MANIFEST_BYTES as u64,
             &mut noop_progress,
@@ -1413,7 +1543,7 @@ impl UpdaterService {
             )
         })?;
         let signature_bytes = fetch_https_bytes(
-            &signature_url,
+            &endpoint.signature_url,
             None,
             MAX_SIGNATURE_BYTES,
             &mut noop_progress,
@@ -1438,10 +1568,42 @@ impl UpdaterService {
             )
         })?;
         validate_manifest(&manifest)?;
+        Ok(manifest)
+    }
+
+    fn perform_check_candidates(&self, candidates: &[ManifestEndpoint]) -> Result<()> {
+        let mut last_error: Option<ApiError> = None;
+        let mut resolved: Option<(ManifestEndpoint, UpdateManifest)> = None;
+        for endpoint in candidates {
+            match self.fetch_verified_manifest(endpoint) {
+                Ok(manifest) => {
+                    resolved = Some((endpoint.clone(), manifest));
+                    break;
+                }
+                Err(error) => {
+                    // 仅网络/不可达错误允许在多候选模式下回退；签名伪造或清单篡改立即中止拒绝。
+                    if error.code == "UPDATER_SIGNATURE_INVALID"
+                        || error.code == "UPDATER_MANIFEST_INVALID"
+                    {
+                        return Err(error);
+                    }
+                    last_error = Some(error);
+                }
+            }
+        }
+        let (endpoint, manifest) = match resolved {
+            Some(pair) => pair,
+            None => {
+                return Err(last_error.unwrap_or_else(|| {
+                    ApiError::new("UPDATER_CHECK_ERROR", "所有更新源均不可用，请稍后重试")
+                }));
+            }
+        };
 
         let current = app_version::current().base_version;
         if !is_newer_version(&manifest.version, current)? {
             let mut inner = self.lock_inner();
+            inner.active_use_mirror = endpoint.use_mirror_for_asset;
             inner.status.phase = "up_to_date".to_string();
             inner.status.available = false;
             inner.status.version = Some(manifest.version.clone());
@@ -1452,6 +1614,8 @@ impl UpdaterService {
             inner.status.downloaded_bytes = 0;
             inner.status.total_bytes = None;
             inner.status.ready = false;
+            inner.status.release_url = endpoint.release_page_url.to_string();
+            inner.status.active_source = Some(endpoint.source_id.to_string());
             inner.status.message = Some(format!("当前已是最新版本（v{current}）"));
             return Ok(());
         }
@@ -1474,6 +1638,7 @@ impl UpdaterService {
         inner.manifest = Some(manifest.clone());
         inner.selected_kind = Some(kind);
         inner.selected_asset = Some(asset.clone());
+        inner.active_use_mirror = endpoint.use_mirror_for_asset;
         inner.status.phase = "available".to_string();
         inner.status.available = true;
         inner.status.version = Some(manifest.version.clone());
@@ -1484,6 +1649,8 @@ impl UpdaterService {
         inner.status.downloaded_bytes = 0;
         inner.status.total_bytes = Some(asset.bytes);
         inner.status.ready = false;
+        inner.status.release_url = endpoint.release_page_url.to_string();
+        inner.status.active_source = Some(endpoint.source_id.to_string());
         inner.status.message = None;
         Ok(())
     }
@@ -1501,7 +1668,7 @@ impl UpdaterService {
                 return Err(error);
             }
         };
-        let (asset, kind, version, downloading_status) = {
+        let (asset, kind, version, active_source, downloading_status) = {
             let mut inner = self.lock_inner();
             if inner.download_in_progress {
                 return Err(ApiError::validation(
@@ -1522,6 +1689,11 @@ impl UpdaterService {
                 .as_ref()
                 .map(|manifest| manifest.version.clone())
                 .ok_or_else(|| ApiError::validation("更新信息尚未就绪，请重新检查更新"))?;
+            let active_source = if inner.active_use_mirror {
+                Some("custom".to_string())
+            } else {
+                inner.status.active_source.clone()
+            };
             inner.download_in_progress = true;
             self.cancel.store(false, Ordering::SeqCst);
             inner.staging_dir = None;
@@ -1534,11 +1706,18 @@ impl UpdaterService {
             inner.status.package_bytes = Some(asset.bytes);
             inner.status.message = None;
             let snapshot = inner.status.clone();
-            (asset, kind, version, snapshot)
+            (asset, kind, version, active_source, snapshot)
         };
         on_status(&downloading_status);
 
-        match self.perform_download(&asset, kind, &version, mirror.as_deref(), on_status) {
+        match self.perform_download(
+            &asset,
+            kind,
+            &version,
+            active_source.as_deref(),
+            mirror.as_deref(),
+            on_status,
+        ) {
             Ok(staging_dir) => {
                 let snapshot = {
                     let mut inner = self.lock_inner();
@@ -1594,6 +1773,7 @@ impl UpdaterService {
         asset: &UpdateAsset,
         kind: PackageKind,
         version: &str,
+        active_source: Option<&str>,
         mirror: Option<&str>,
         on_status: &(dyn Fn(&UpdaterStatus) + Send + Sync),
     ) -> Result<PathBuf> {
@@ -1603,9 +1783,8 @@ impl UpdaterService {
         let outcome = (|| -> Result<PathBuf> {
             std::fs::create_dir_all(&updater_dir)
                 .map_err(|error| ApiError::internal(format!("创建更新暂存目录失败：{error}")))?;
-            let download_url = apply_mirror(mirror, &asset.url).map_err(|error| {
-                ApiError::new("UPDATER_DOWNLOAD_ERROR", error.message)
-            })?;
+            let download_url = resolve_download_url(active_source, mirror, &asset.url)
+                .map_err(|error| ApiError::new("UPDATER_DOWNLOAD_ERROR", error.message))?;
             let cancel = self.cancel.clone();
             let mut last_emit = Instant::now() - PROGRESS_EMIT_INTERVAL;
             let mut progress = |downloaded: u64| {
@@ -2309,5 +2488,54 @@ mod tests {
         assert_eq!(status.release_url, RELEASE_PAGE_URL);
         let cancelled = service.cancel_download();
         assert_eq!(cancelled.phase, "idle");
+    }
+
+    #[test]
+    fn update_source_candidates_prioritize_atomgit_in_auto_mode_and_fallback_to_github() {
+        assert_eq!(parse_update_source(None), UpdateSource::Auto);
+        assert_eq!(parse_update_source(Some("atomgit")), UpdateSource::AtomGit);
+        assert_eq!(parse_update_source(Some("GITHUB")), UpdateSource::GitHub);
+        assert_eq!(parse_update_source(Some("custom")), UpdateSource::Custom);
+
+        let auto_default = resolve_check_candidates(UpdateSource::Auto, None).unwrap();
+        assert_eq!(auto_default.len(), 2);
+        assert_eq!(auto_default[0].source_id, "atomgit");
+        assert_eq!(auto_default[0].manifest_url, ATOMGIT_MANIFEST_URL);
+        assert_eq!(auto_default[1].source_id, "github");
+        assert_eq!(auto_default[1].manifest_url, MANIFEST_URL);
+
+        let auto_custom = resolve_check_candidates(
+            UpdateSource::Auto,
+            Some("https://mirror.example/"),
+        )
+        .unwrap();
+        assert_eq!(auto_custom.len(), 3);
+        assert_eq!(auto_custom[0].source_id, "custom");
+        assert_eq!(auto_custom[1].source_id, "atomgit");
+        assert_eq!(auto_custom[2].source_id, "github");
+
+        let only_atomgit = resolve_check_candidates(UpdateSource::AtomGit, None).unwrap();
+        assert_eq!(only_atomgit.len(), 1);
+        assert_eq!(only_atomgit[0].source_id, "atomgit");
+
+        let only_github = resolve_check_candidates(UpdateSource::GitHub, None).unwrap();
+        assert_eq!(only_github.len(), 1);
+        assert_eq!(only_github[0].source_id, "github");
+    }
+
+    #[test]
+    fn resolve_download_url_applies_custom_mirror_only_for_custom_source() {
+        let atomgit_asset = "https://atomgit.com/Sandyzzx/StellaJot/releases/download/v0.5.0/stellajot-core.zip";
+        assert_eq!(
+            resolve_download_url(Some("atomgit"), Some("https://ghproxy.example/"), atomgit_asset)
+                .unwrap(),
+            atomgit_asset
+        );
+        let github_asset = "https://github.com/Sandyzzx/StellaJot/releases/download/v0.5.0/stellajot-core.zip";
+        assert_eq!(
+            resolve_download_url(Some("custom"), Some("https://ghproxy.example/"), github_asset)
+                .unwrap(),
+            format!("https://ghproxy.example/{github_asset}")
+        );
     }
 }

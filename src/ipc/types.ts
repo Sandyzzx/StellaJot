@@ -775,6 +775,7 @@ export interface UpdaterStatus {
   canApply: boolean;
   message: string | null;
   releaseUrl: string;
+  activeSource?: "atomgit" | "github" | "custom" | string | null;
 }
 
 // ---------------------------------------------------------------- 第一阶段：旧云端助手凭据（只读状态与显式清理）

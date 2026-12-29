@@ -6,6 +6,8 @@ import { parseJsonSafe } from "./errors";
 export const UPDATER_RELEASE_URL = "https://github.com/Sandyzzx/StellaJot/releases/latest";
 export const UPDATER_AUTO_CHECK_DELAY_MS = 8000;
 
+export type UpdaterSource = "auto" | "atomgit" | "github" | "custom";
+
 function readSettingValue(entries: SettingEntry[], key: string): unknown {
   const entry = entries.find((item) => item.key === key);
   if (!entry) return undefined;
@@ -15,6 +17,24 @@ function readSettingValue(entries: SettingEntry[], key: string): unknown {
 export function isUpdaterAutoCheckEnabled(entries: SettingEntry[]): boolean {
   const value = readSettingValue(entries, "updater.auto_check");
   return value === true || value === "true" || value === 1;
+}
+
+export function normalizeUpdaterSource(raw: unknown): UpdaterSource {
+  if (raw === "atomgit" || raw === "github" || raw === "custom") return raw;
+  return "auto";
+}
+
+export function updaterSourceLabel(source: string | null | undefined): string {
+  switch (source) {
+    case "atomgit":
+      return "AtomGit 国内镜像";
+    case "github":
+      return "GitHub 官方源";
+    case "custom":
+      return "自定义镜像";
+    default:
+      return "自动（国内优先）";
+  }
 }
 
 export function formatUpdaterBytes(bytes: number): string {

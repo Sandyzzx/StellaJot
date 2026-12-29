@@ -331,6 +331,7 @@
 }
 
 .settings-v2 .sj-select {
+  flex: 0 0 auto;
   min-width: 0;
   width: auto;
   max-width: 132px;

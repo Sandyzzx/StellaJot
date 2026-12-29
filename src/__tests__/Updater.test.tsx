@@ -178,6 +178,17 @@ describe("SettingsDrawer 应用更新", () => {
     );
     expect(autoCheck.checked).toBe(true);
 
+    const sourceSelect = screen.getByLabelText("更新源") as HTMLSelectElement;
+    expect(sourceSelect.value).toBe("auto");
+    await user.selectOptions(sourceSelect, "atomgit");
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "updater.source",
+        JSON.stringify("atomgit"),
+      ),
+    );
+
     await user.click(screen.getByText("下载加速镜像（可选）"));
     const mirrorInput = screen.getByLabelText("下载加速镜像地址") as HTMLInputElement;
     await user.type(mirrorInput, "http://mirror.example/");

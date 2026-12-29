@@ -26,6 +26,7 @@
 | [MCP.md](./MCP.md) | 用户 / Agent 集成者 | 本地 MCP 安全边界、配置步骤、客户端管理与全部 21 项工具清单 |
 | [StellaJot-product-design.md](./StellaJot-product-design.md) | 产品 / 设计 / 开发 | 产品长期定位、八条原则与核心决策边界 |
 | [StellaJot-notes-fusion-design.md](./StellaJot-notes-fusion-design.md) | 产品 / 设计 / 开发 | 便签与笔记融合设计（双态窗口、Markdown、标签、双向来源关联与 v0.4.1–v0.4.4 落地演进） |
+| [StellaJot-v0.5-roadmap-design.md](./StellaJot-v0.5-roadmap-design.md) | 产品 / 设计 / 开发 | `v0.5.0` 四大主线架构设计（AtomGit 国内镜像、120 分钟/128 MiB 语音转文字、MSIX 微软商店、鸿蒙折叠屏上架） |
 | [StellaJot-harmonyos-migration-design.md](./StellaJot-harmonyos-migration-design.md) | 跨端开发 | HarmonyOS NEXT / 鸿蒙电脑迁移架构与 `crates/stellajot-core` 复用方案 |
 
 ---

@@ -1989,6 +1989,14 @@ fn updater_mirror_prefix(state: &AppState) -> Result<String> {
         .unwrap_or_default())
 }
 
+fn updater_source(state: &AppState) -> Result<crate::updater::UpdateSource> {
+    let raw = state
+        .db
+        .get_setting_json(crate::updater::UPDATER_SOURCE_KEY)?
+        .and_then(|value| value.as_str().map(str::to_string));
+    Ok(crate::updater::parse_update_source(raw.as_deref()))
+}
+
 #[tauri::command]
 pub fn updater_get_status(state: SharedState<'_>) -> crate::updater::UpdaterStatus {
     state.updater.snapshot()
@@ -2000,13 +2008,14 @@ pub async fn updater_check(
     state: SharedState<'_>,
 ) -> Result<crate::updater::UpdaterStatus> {
     let state = state.inner().clone();
+    let source = updater_source(state.as_ref())?;
     let mirror = updater_mirror_prefix(state.as_ref())?;
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let emit = |status: &crate::updater::UpdaterStatus| {
             let _ = app_handle.emit("updater:status", status);
         };
-        state.updater.check(&mirror, &emit)
+        state.updater.check_with_source(source, &mirror, &emit)
     })
     .await
     .map_err(|error| ApiError::internal(format!("检查更新线程异常：{error}")))?

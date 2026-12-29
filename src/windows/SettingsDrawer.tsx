@@ -32,10 +32,12 @@ import {
   UPDATER_RELEASE_URL,
   formatUpdaterBytes,
   formatUpdaterPackage,
+  normalizeUpdaterSource,
   summarizeUpdaterNotes,
   updaterGuardBlocked,
   updaterGuardMessage,
   updaterProgressPercent,
+  updaterSourceLabel,
   validateMirrorPrefixInput,
 } from "../lib/updater";
 import { getPlatformCapabilities, nativeMobile } from "../platform/bridge";
@@ -140,6 +142,7 @@ export function SettingsDrawer({
   const [map, setMap] = useState<SettingMap>(() => toMap(settings ?? []));
   const mirrorPrefixValue =
     typeof map["updater.mirror_prefix"] === "string" ? map["updater.mirror_prefix"] : "";
+  const updaterSourceValue = normalizeUpdaterSource(map["updater.source"]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -3054,7 +3057,7 @@ export function SettingsDrawer({
                       <span className="sj-row-left">
                         <span className="sj-row-title">应用更新</span>
                         <span className="sj-row-sub">
-                          从 GitHub Releases 获取便携版更新（Ed25519 验签）
+                          支持 AtomGit 国内镜像与 GitHub 官方源（Ed25519 验签）
                         </span>
                       </span>
                       <button
@@ -3068,6 +3071,29 @@ export function SettingsDrawer({
                         {updaterChecking ? "检查中…" : "检查更新"}
                       </button>
                     </div>
+                    <label className="sj-row">
+                      <span className="sj-row-left">
+                        <span className="sj-row-title">更新源</span>
+                        <span className="sj-row-sub">
+                          {updaterStatus?.activeSource
+                            ? `最近命中：${updaterSourceLabel(updaterStatus.activeSource)}`
+                            : "优先连接 AtomGit 国内镜像，失败自动回退 GitHub"}
+                        </span>
+                      </span>
+                      <select
+                        className="sj-select"
+                        aria-label="更新源"
+                        value={updaterSourceValue}
+                        onChange={(event) =>
+                          void updateSetting("updater.source", event.target.value)
+                        }
+                      >
+                        <option value="auto">自动优选</option>
+                        <option value="atomgit">AtomGit</option>
+                        <option value="github">GitHub</option>
+                        <option value="custom">自定义镜像</option>
+                      </select>
+                    </label>
                     <label className="sj-row">
                       <span className="sj-row-left">
                         <span className="sj-row-title">启动时安静检查更新</span>
