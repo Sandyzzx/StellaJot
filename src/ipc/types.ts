@@ -684,7 +684,8 @@ export type DomainEventName =
   | "vault:attachment-changed"
   | "external:db-changed"
   | "updater:status"
-  | "voice:level";
+  | "voice:level"
+  | "packs:progress";
 
 export interface ExternalContentRevision {
   dbGeneration: number;
@@ -791,6 +792,16 @@ export interface OfflinePackStatus {
   installDir: string | null;
   source: string | null;
   canRemove: boolean;
+}
+
+export interface PackDownloadProgressEvent {
+  packId: string;
+  phase: "downloading" | "verifying" | "extracting" | "done" | "cancelled" | "error" | string;
+  fileName: string | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  message: string | null;
 }
 
 // ---------------------------------------------------------------- v0.2.2：GitHub Releases 便携版自动更新

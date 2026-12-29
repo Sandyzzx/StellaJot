@@ -527,30 +527,52 @@
   white-space: nowrap;
 }
 
-.shot-split {
+.shot-split,
+.voice-split {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
   gap: 0;
+  position: relative;
 }
 
-.shot-split .shot-main {
+.shot-split .shot-main,
+.voice-split .voice-main {
   border-radius: 8px 0 0 8px;
   padding-right: 3px;
 }
 
-.shot-split .shot-caret {
-  min-width: 14px;
-  width: 14px;
-  padding: 0 1px;
+.shot-split .shot-caret,
+.voice-split .voice-caret {
+  min-width: 12px;
+  width: 12px;
+  padding: 0;
   border-radius: 0 8px 8px 0;
   font-size: 10px;
 }
 
-.density-tight .shot-split .shot-main,
-.density-compact .shot-split .shot-main {
-  padding-left: 3px;
-  padding-right: 2px;
+.composer-tools.density-tight .tool,
+.composer-tools.density-compact .tool {
+  padding: 2px 2px;
+  min-width: 20px;
+}
+
+.composer-tools.density-tight .shot-split .shot-main,
+.composer-tools.density-compact .shot-split .shot-main,
+.composer-tools.density-tight .voice-split .voice-main,
+.composer-tools.density-compact .voice-split .voice-main {
+  padding-left: 2px;
+  padding-right: 1px;
+  min-width: 18px;
+}
+
+.composer-tools.density-tight .shot-split .shot-caret,
+.composer-tools.density-compact .shot-split .shot-caret,
+.composer-tools.density-tight .voice-split .voice-caret,
+.composer-tools.density-compact .voice-split .voice-caret {
+  min-width: 10px;
+  width: 10px;
+  padding: 0;
 }
 
 .inline-pop-wrap {
@@ -637,12 +659,17 @@
   flex: 0 0 auto;
 }
 
+.density-compact .color-picker,
+.density-tight .color-picker {
+  gap: 0;
+}
+
 .density-compact .color-dot-btn,
 .density-tight .color-dot-btn {
-  width: 18px;
-  height: 18px;
-  min-width: 18px;
-  min-height: 18px;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
 }
 
 .color-dot-btn:hover:not(:disabled) {
@@ -2629,22 +2656,30 @@
 
 /* ======================== v0.2.4 体验打磨样式 ======================== */
 
-/* 截图拆分按钮弹出菜单 */
-.shot-split {
+/* 顶栏图标按钮激活态（如搜索页展开时高亮 🔍） */
+.dock-toolbar .icon-btn.is-active {
+  background: var(--mint);
+  color: var(--primary);
+}
+
+/* 截图/语音拆分按钮弹出菜单 */
+.shot-split,
+.voice-split {
   position: relative;
 }
 
 .shot-menu {
   position: absolute;
+  top: auto !important;
   left: 0;
   bottom: calc(100% + 6px);
-  z-index: 40;
-  min-width: 128px;
+  z-index: 60;
+  min-width: 136px;
   padding: 4px;
   border-radius: 10px;
   border: 1px solid var(--line);
   background: var(--bg-elevated, var(--surface));
-  box-shadow: var(--shadow-md, 0 8px 24px rgba(15, 18, 34, 0.16));
+  box-shadow: var(--shadow-float, 0 8px 24px rgba(15, 18, 34, 0.16));
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -2656,6 +2691,7 @@
   color: var(--ink);
   font-size: 12px;
   text-align: left;
+  justify-content: flex-start;
   padding: 6px 10px;
   border-radius: 7px;
   cursor: pointer;
@@ -3878,9 +3914,19 @@
 }
 
 .main-dock .compose-slot.bento-compose-bottom .composer-tools {
-  padding: 2px 8px 7px 9px !important;
+  padding: 2px 6px 7px 6px !important;
+  gap: 1px;
   opacity: 0.78;
   transition: opacity var(--motion-fast) ease;
+}
+
+@media (max-width: 360px) {
+  .main-dock .compose-slot.bento-compose-bottom .quickbar-submit {
+    width: 26px !important;
+    height: 26px !important;
+    min-width: 26px !important;
+    min-height: 26px !important;
+  }
 }
 
 .main-dock .compose-slot.bento-compose-bottom:hover .composer-tools,
@@ -4110,9 +4156,34 @@
 /* ======================== 方案 A · 极简白瓷流（data-palette="porcelain"） ======================== */
 /* 纯白画布 · 彻底去掉卡片外框 · 3px 左侧色条与留白分层 · 输入栏默认折叠成一行，聚焦展开工具 */
 
-:root[data-palette="porcelain"] .main-dock,
+:root[data-palette="porcelain"] .main-dock:not(.is-collapsed),
 :root[data-palette="porcelain"] .settings-drawer {
   background: #ffffff !important;
+}
+
+:root[data-palette="porcelain"] .main-dock.is-collapsed,
+:root[data-palette="porcelain"] .main-dock.is-collapsed[class] {
+  background: transparent !important;
+}
+
+:root[data-palette="porcelain"] .dock-edge-handle > span {
+  background: rgba(24, 24, 27, 0.44);
+  border-color: rgba(255, 255, 255, 0.72);
+  box-shadow: -1px 0 6px rgba(24, 24, 27, 0.14);
+}
+
+:root[data-palette="porcelain"] .dock-edge-handle.edge-left > span {
+  box-shadow: 1px 0 6px rgba(24, 24, 27, 0.14);
+}
+
+:root[data-palette="porcelain"] .dock-edge-handle.edge-top > span {
+  background: rgba(24, 24, 27, 0.44);
+  box-shadow: 0 1px 6px rgba(24, 24, 27, 0.14);
+}
+
+:root[data-palette="porcelain"] .dock-edge-handle:is(:hover, :focus-visible, :active) > span {
+  background: rgba(24, 24, 27, 0.82);
+  opacity: 1;
 }
 
 /* 顶栏：极轻浅瓷导航槽，去浮起阴影 */

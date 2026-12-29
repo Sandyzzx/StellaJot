@@ -213,7 +213,9 @@ export function MonthCalendarPopover({
               }}
             >
               <span className="month-cal-num">{Number(day.slice(-2))}</span>
-              {isToday ? <span className="today-underline" aria-hidden="true" /> : null}
+              {isToday && !(isSelected && mark?.hasContent) ? (
+                <span className="today-underline" aria-hidden="true" />
+              ) : null}
               {mark?.hasContent ? (
                 <span
                   className={`cal-mark-dot ${mark.hasOpenTodo ? "is-open-todo" : ""}`}

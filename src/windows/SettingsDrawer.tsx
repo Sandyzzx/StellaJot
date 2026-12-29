@@ -16,12 +16,12 @@ import {
   type OcrHealth,
   type OfflinePackId,
   type OfflinePackStatus,
+  type PackDownloadProgressEvent,
   type PackDownloadSource,
   type RestoreReport,
   type SettingEntry,
   type ShortcutStatus,
   type UpdaterStatus,
-  type VoiceStatus,
 } from "../ipc/types";
 import { copyText } from "../lib/clipboard";
 import { errorText, parseJsonSafe } from "../lib/errors";
@@ -139,7 +139,6 @@ export function SettingsDrawer({
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [advancedPacksOpen, setAdvancedPacksOpen] = useState(false);
   const [advancedMemoryOpen, setAdvancedMemoryOpen] = useState(false);
-  const [advancedVoiceOpen, setAdvancedVoiceOpen] = useState(false);
   const [advancedMcpOpen, setAdvancedMcpOpen] = useState(false);
   const [recordingShortcut, setRecordingShortcut] = useState(false);
   const [shortcutBusy, setShortcutBusy] = useState(false);
@@ -183,10 +182,6 @@ export function SettingsDrawer({
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [memoryMirror, setMemoryMirror] = useState<MemoryPackMirror>("hf-mirror");
   const [memoryImportPath, setMemoryImportPath] = useState("");
-  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
-  const [voiceBusy, setVoiceBusy] = useState(false);
-  const [voiceNote, setVoiceNote] = useState<string | null>(null);
-  const [voiceImportPath, setVoiceImportPath] = useState("");
   const [offlinePacks, setOfflinePacks] = useState<OfflinePackStatus[]>([]);
   const [packSources, setPackSources] = useState<Record<string, PackDownloadSource>>({
     ocr: "update_site",
@@ -194,6 +189,7 @@ export function SettingsDrawer({
     voice: "update_site",
   });
   const [packBusyId, setPackBusyId] = useState<string | null>(null);
+  const [packProgress, setPackProgress] = useState<Record<string, PackDownloadProgressEvent>>({});
   const [packsNote, setPacksNote] = useState<string | null>(null);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [autostartNote, setAutostartNote] = useState<string | null>(null);
@@ -256,9 +252,30 @@ export function SettingsDrawer({
         else off();
       })
       .catch(() => undefined);
+    let unlistenPack: (() => void) | null = null;
+    if (typeof events.onPackProgress === "function") {
+      void events
+        .onPackProgress((ev) => {
+          if (!alive || !ev?.packId) return;
+          setPackProgress((prev) => {
+            if (ev.phase === "done" || ev.phase === "cancelled") {
+              const next = { ...prev };
+              delete next[ev.packId];
+              return next;
+            }
+            return { ...prev, [ev.packId]: ev };
+          });
+        })
+        .then((off) => {
+          if (alive) unlistenPack = off;
+          else off();
+        })
+        .catch(() => undefined);
+    }
     return () => {
       alive = false;
       unlisten?.();
+      unlistenPack?.();
     };
   }, [open]);
 
@@ -282,15 +299,6 @@ export function SettingsDrawer({
     }
   }, []);
 
-  const refreshVoiceStatus = useCallback(async () => {
-    if (typeof api.voiceGetStatus !== "function") return;
-    try {
-      setVoiceStatus(await api.voiceGetStatus());
-    } catch {
-      // 旧后端或浏览器预览：保持空态
-    }
-  }, []);
-
   const refreshOfflinePacks = useCallback(async () => {
     if (typeof api.packsGetStatus !== "function") return;
     try {
@@ -307,15 +315,24 @@ export function SettingsDrawer({
     setPackBusyId(packId);
     setPacksNote(null);
     setError(null);
+    setPackProgress((prev) => ({
+      ...prev,
+      [packId]: {
+        packId,
+        phase: "downloading",
+        fileName: "",
+        downloadedBytes: 0,
+        totalBytes: null,
+        percent: null,
+        message: "正在连接下载源…",
+      },
+    }));
     try {
       const next = await api.packsDownload(packId, source);
       setOfflinePacks(next);
-      await Promise.all([
-        refreshVoiceStatus(),
-        typeof api.getMemoryStatus === "function"
-          ? api.getMemoryStatus().then(setMemoryStatus).catch(() => undefined)
-          : Promise.resolve(),
-      ]);
+      if (typeof api.getMemoryStatus === "function") {
+        await api.getMemoryStatus().then(setMemoryStatus).catch(() => undefined);
+      }
       const sourceText =
         source === "update_site"
           ? "更新站点"
@@ -324,7 +341,50 @@ export function SettingsDrawer({
             : "源分发站点";
       setPacksNote(`已从${sourceText}下载并校验就绪`);
     } catch (err) {
-      setPacksNote(`下载失败：${errorText(err)}`);
+      const msg = errorText(err);
+      if (msg.includes("已取消")) {
+        setPacksNote("已取消下载");
+      } else {
+        setPacksNote(`下载失败：${msg}`);
+      }
+    } finally {
+      setPackBusyId(null);
+      setPackProgress((prev) => {
+        if (!(packId in prev)) return prev;
+        const next = { ...prev };
+        delete next[packId];
+        return next;
+      });
+    }
+  };
+
+  const handleCancelOfflinePack = async () => {
+    if (typeof api.packsCancelDownload !== "function") return;
+    try {
+      await api.packsCancelDownload();
+      setPacksNote("正在取消下载…");
+    } catch (err) {
+      setPacksNote(`取消下载失败：${errorText(err)}`);
+    }
+  };
+
+  const handleSelectOfflinePackDir = async (packId: OfflinePackId) => {
+    if (typeof api.packsSelectDir !== "function") return;
+    setPackBusyId(packId);
+    setPacksNote(null);
+    setError(null);
+    try {
+      const next = await api.packsSelectDir(packId);
+      setOfflinePacks(next);
+      if (typeof api.getMemoryStatus === "function") {
+        await api.getMemoryStatus().then(setMemoryStatus).catch(() => undefined);
+      }
+      setPacksNote("已导入本地引擎目录并完成校验");
+    } catch (err) {
+      const msg = errorText(err);
+      if (!msg.includes("已取消")) {
+        setPacksNote(`选择目录失败：${msg}`);
+      }
     } finally {
       setPackBusyId(null);
     }
@@ -338,54 +398,14 @@ export function SettingsDrawer({
     try {
       const next = await api.packsRemove(packId);
       setOfflinePacks(next);
-      await Promise.all([
-        refreshVoiceStatus(),
-        typeof api.getMemoryStatus === "function"
-          ? api.getMemoryStatus().then(setMemoryStatus).catch(() => undefined)
-          : Promise.resolve(),
-      ]);
-      setPacksNote("已移除已下载的本地引擎包");
+      if (typeof api.getMemoryStatus === "function") {
+        await api.getMemoryStatus().then(setMemoryStatus).catch(() => undefined);
+      }
+      setPacksNote("已移除本地引擎包");
     } catch (err) {
       setPacksNote(`移除失败：${errorText(err)}`);
     } finally {
       setPackBusyId(null);
-    }
-  };
-
-  const handleImportVoicePack = async () => {
-    if (typeof api.voiceImportPackDir !== "function") return;
-    setVoiceBusy(true);
-    setVoiceNote(null);
-    setError(null);
-    try {
-      const next = await api.voiceImportPackDir(voiceImportPath.trim() || undefined);
-      setVoiceStatus(next);
-      setVoiceImportPath("");
-      setVoiceNote(
-        next.packInstalled
-          ? "离线语音模型包已导入就绪（SenseVoice-Small INT8）"
-          : "已完成目录检查，但未检测到完整模型文件",
-      );
-    } catch (err) {
-      setVoiceNote(`导入语音模型失败：${errorText(err)}`);
-    } finally {
-      setVoiceBusy(false);
-    }
-  };
-
-  const handleUninstallVoicePack = async () => {
-    if (typeof api.voiceUninstallPack !== "function") return;
-    setVoiceBusy(true);
-    setVoiceNote(null);
-    setError(null);
-    try {
-      const next = await api.voiceUninstallPack();
-      setVoiceStatus(next);
-      setVoiceNote("已卸载离线语音模型包，原始录音与已转写文字均保留。");
-    } catch (err) {
-      setVoiceNote(`卸载语音模型失败：${errorText(err)}`);
-    } finally {
-      setVoiceBusy(false);
     }
   };
 
@@ -490,9 +510,8 @@ export function SettingsDrawer({
     setClientMenuId(null);
     setConfirmDeleteClientId(null);
     void refreshMcpData();
-    void refreshVoiceStatus();
     void refreshOfflinePacks();
-  }, [open, refreshMcpData, refreshVoiceStatus, refreshOfflinePacks]);
+  }, [open, refreshMcpData, refreshOfflinePacks]);
 
   // 切离「高级」选项卡或收起 MCP 管理区时立即清空一次性明文令牌与配置片段（v0.2.1 §4.2）。
   useEffect(() => {
@@ -2160,7 +2179,7 @@ export function SettingsDrawer({
             </div>
           ) : null}
 
-          {/* ======================== Tab 3: 高级（离线引擎包 + 本地记忆 + 语音 + OCR + 连接 AI 助手） ======================== */}
+          {/* ======================== Tab 3: 高级（离线引擎包 + 本地记忆 + OCR + 连接 AI 助手） ======================== */}
           {activeTab === "advanced" ? (
             <div role="tabpanel" aria-label="高级" className="settings-panel">
               {!isOhos ? (
@@ -2169,7 +2188,7 @@ export function SettingsDrawer({
                     <div className="advanced-fold-title">
                       <h3>离线引擎包</h3>
                       <span className="sj-row-sub">
-                        OCR · 记忆 BGE · 语音 SenseVoice 按需手动下载
+                        OCR · 记忆 BGE · 语音 SenseVoice（最长 120 分钟 / ≤ 128 MiB）
                       </span>
                     </div>
                     <div className="advanced-fold-right">
@@ -2198,13 +2217,31 @@ export function SettingsDrawer({
                   {advancedPacksOpen ? (
                     <div className="offline-pack-body">
                       <p className="sj-note">
-                        完整便携包已随包内置全部 3 个模块；若使用精简主程序包，可在此分别从更新站点（AtomGit/GitHub）、镜像站点（hf-mirror/ModelScope）或源分发站点（HuggingFace/GitHub）手动下载。
+                        全程本地离线运行，不上传任何便签、图片或音频。支持从更新站点、镜像站点或源分发站点在线下载，也可点击「选目录」直接导入本机已有模型目录。
                       </p>
                       <ul className="offline-pack-list" aria-label="离线引擎包列表">
                         {offlinePacks.map((pack) => {
                           const pid = pack.id as OfflinePackId;
                           const busyThis = packBusyId === pack.id;
                           const selectedSource = packSources[pack.id] ?? "update_site";
+                          const prog = packProgress[pack.id];
+                          const showProgress = Boolean(
+                            busyThis ||
+                              (prog &&
+                                (prog.phase === "downloading" ||
+                                  prog.phase === "verifying" ||
+                                  prog.phase === "extracting")),
+                          );
+                          const pct =
+                            typeof prog?.percent === "number"
+                              ? Math.max(0, Math.min(100, Math.round(prog.percent)))
+                              : null;
+                          const byteText =
+                            prog && prog.totalBytes && prog.totalBytes > 0
+                              ? `${formatBytes(prog.downloadedBytes)} / ${formatBytes(prog.totalBytes)}`
+                              : prog && prog.downloadedBytes > 0
+                                ? formatBytes(prog.downloadedBytes)
+                                : "";
                           return (
                             <li key={pack.id} className="offline-pack-row">
                               <div className="offline-pack-head">
@@ -2212,7 +2249,7 @@ export function SettingsDrawer({
                                   <strong className="offline-pack-name">{pack.name}</strong>
                                   <span className="sj-row-sub">
                                     {pack.installed && pack.installedBytes > 0
-                                      ? `${formatBytes(pack.installedBytes)} · ${pack.bundled ? "随包内置" : "已下载"}`
+                                      ? formatBytes(pack.installedBytes)
                                       : pack.approxSizeLabel}
                                   </span>
                                 </div>
@@ -2222,9 +2259,7 @@ export function SettingsDrawer({
                                   }`}
                                 >
                                   {pack.installed
-                                    ? pack.bundled
-                                      ? "随包内置"
-                                      : "已下载"
+                                    ? "已安装"
                                     : pack.modelReady && !pack.runtimeReady
                                       ? "缺运行库"
                                       : "未安装"}
@@ -2249,17 +2284,27 @@ export function SettingsDrawer({
                                 </select>
                                 <button
                                   type="button"
-                                  className="btn tiny primary"
+                                  className={pack.installed ? "btn tiny" : "btn tiny primary"}
                                   aria-label={`下载 ${pack.name}`}
                                   disabled={packBusyId !== null}
                                   onClick={() => void handleDownloadOfflinePack(pid)}
                                 >
                                   {busyThis ? "下载中…" : pack.installed ? "重新下载" : "下载"}
                                 </button>
+                                <button
+                                  type="button"
+                                  className="btn tiny"
+                                  aria-label={`为 ${pack.name} 选择本地目录`}
+                                  title="手动选择本机已有模型目录"
+                                  disabled={packBusyId !== null}
+                                  onClick={() => void handleSelectOfflinePackDir(pid)}
+                                >
+                                  选目录
+                                </button>
                                 {pack.canRemove ? (
                                   <button
                                     type="button"
-                                    className="btn tiny danger"
+                                    className="btn tiny trash-delete-ghost"
                                     aria-label={`移除 ${pack.name}`}
                                     disabled={packBusyId !== null}
                                     onClick={() => void handleRemoveOfflinePack(pid)}
@@ -2268,6 +2313,60 @@ export function SettingsDrawer({
                                   </button>
                                 ) : null}
                               </div>
+                              {showProgress ? (
+                                <div
+                                  className="pack-progress"
+                                  role="progressbar"
+                                  aria-label={`${pack.name} 下载进度`}
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                  aria-valuenow={pct ?? undefined}
+                                >
+                                  <div className="updater-progress-track">
+                                    <div
+                                      className={`updater-progress-fill ${
+                                        pct === null ? "is-indeterminate" : ""
+                                      }`}
+                                      style={pct !== null ? { width: `${pct}%` } : undefined}
+                                    />
+                                  </div>
+                                  <div className="pack-progress-meta">
+                                    <span className="pack-progress-msg">
+                                      {pct !== null ? `${pct}% · ` : ""}
+                                      {byteText ? `${byteText} · ` : ""}
+                                      {prog?.message || "正在准备下载…"}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="btn tiny pack-cancel-btn"
+                                      aria-label={`取消下载 ${pack.name}`}
+                                      onClick={() => void handleCancelOfflinePack()}
+                                    >
+                                      取消
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : null}
+                              <details className="pack-path-fold">
+                                <summary>位置与详情</summary>
+                                <div className="pack-path-body">
+                                  <p className="field-hint">{pack.description}</p>
+                                  {pack.id === "voice" ? (
+                                    <p className="field-hint">
+                                      运行库：
+                                      {pack.runtimeReady
+                                        ? "sherpa-onnx-c-api.dll 就绪"
+                                        : "未检测到 sherpa-onnx-c-api.dll（未装模型包时仍可正常录音并保存音频附件）"}
+                                    </p>
+                                  ) : null}
+                                  <p className="field-hint">
+                                    安装目录：
+                                    <code className="pack-path-code">
+                                      {pack.installDir || "尚未安装"}
+                                    </code>
+                                  </p>
+                                </div>
+                              </details>
                             </li>
                           );
                         })}
@@ -2514,104 +2613,6 @@ export function SettingsDrawer({
                     </details>
                   </>
                 )}
-                  </>
-                ) : null}
-              </section>
-
-              <section className="settings-group sj-card" aria-label="离线语音转文字">
-                <div className="sj-card-head advanced-fold-head">
-                  <div className="advanced-fold-title">
-                    <h3>离线语音转文字</h3>
-                    <span className="sj-row-sub">
-                      最长 120 分钟录音 · 本地音频最大 128 MiB
-                    </span>
-                  </div>
-                  <div className="advanced-fold-right">
-                    <span
-                      className={`sj-pill ${
-                        voiceStatus?.packInstalled && voiceStatus?.runtimeAvailable
-                          ? "ok"
-                          : voiceStatus?.packInstalled
-                            ? "warn"
-                            : "muted"
-                      }`}
-                    >
-                      {!voiceStatus
-                        ? "未检测"
-                        : voiceStatus.packInstalled && voiceStatus.runtimeAvailable
-                          ? "已就绪"
-                          : voiceStatus.packInstalled
-                            ? "缺少运行库"
-                            : "未装模型"}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      aria-expanded={advancedVoiceOpen}
-                      aria-label={advancedVoiceOpen ? "收起离线语音" : "管理离线语音"}
-                      onClick={() => setAdvancedVoiceOpen((open) => !open)}
-                    >
-                      {advancedVoiceOpen ? "收起" : "管理"}
-                    </button>
-                  </div>
-                </div>
-                {advancedVoiceOpen ? (
-                  <>
-                    <p className="sj-note">
-                      全程本地离线录音与转写（SenseVoice-Small INT8），不上传任何音频。未安装模型包时仍可正常录音并保存音频附件。
-                    </p>
-                    <dl className="health-grid" aria-label="离线语音状态">
-                      <dt>引擎模型</dt>
-                      <dd>{voiceStatus?.modelId ?? "SenseVoice-Small INT8"}</dd>
-                      <dt>模型包</dt>
-                      <dd>
-                        {voiceStatus?.packInstalled
-                          ? `已安装（${voiceStatus.packDir ?? "本地目录"}）`
-                          : "尚未安装"}
-                      </dd>
-                      <dt>运行库</dt>
-                      <dd>
-                        {voiceStatus?.runtimeAvailable
-                          ? "sherpa-onnx-c-api.dll 就绪"
-                          : "未检测到 sherpa-onnx-c-api.dll"}
-                      </dd>
-                    </dl>
-                    <label className="field-row field-row-stack">
-                      <span className="sj-row-sub">
-                        离线模型目录（需包含 <code>model.int8.onnx</code> 与 <code>tokens.txt</code>）
-                      </span>
-                      <input
-                        aria-label="离线语音模型目录"
-                        placeholder="留空点击下方按钮可弹出系统文件夹选择器"
-                        value={voiceImportPath}
-                        onChange={(event) => setVoiceImportPath(event.target.value)}
-                      />
-                    </label>
-                    <div className="button-row">
-                      <button
-                        type="button"
-                        className="btn tiny primary"
-                        disabled={voiceBusy}
-                        onClick={() => void handleImportVoicePack()}
-                      >
-                        {voiceBusy ? "处理中…" : "导入语音模型目录"}
-                      </button>
-                      {voiceStatus?.packInstalled ? (
-                        <button
-                          type="button"
-                          className="btn tiny danger"
-                          disabled={voiceBusy}
-                          onClick={() => void handleUninstallVoicePack()}
-                        >
-                          卸载语音模型
-                        </button>
-                      ) : null}
-                    </div>
-                    {voiceNote ? (
-                      <p className="inline-status" role="status">
-                        {voiceNote}
-                      </p>
-                    ) : null}
                   </>
                 ) : null}
               </section>

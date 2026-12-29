@@ -56,6 +56,8 @@ pub struct AppState {
     pub updater: Arc<UpdaterService>,
     /// v0.5.0：本地语音输入、120 分钟长录音与离线 SenseVoice 转文字服务。
     pub voice: Arc<voice::VoiceService>,
+    /// v0.5.0：离线引擎包下载取消标记。
+    pub packs_cancel: Arc<AtomicBool>,
     /// 非阻塞唤醒后台 OCR 消费线程的通道（容量 1，写满即合并信号）。
     ocr_kick: SyncSender<()>,
     /// 非阻塞唤醒提醒调度线程（写事务提交后、醒来/恢复时重新计算最近提醒）。
@@ -216,6 +218,7 @@ impl AppState {
             vault,
             updater,
             voice,
+            packs_cancel: Arc::new(AtomicBool::new(false)),
             ocr_kick,
             reminder_kick,
             reminder_rx: Mutex::new(Some(reminder_rx)),
@@ -1038,9 +1041,11 @@ pub fn run() {
             commands::voice_transcribe_attachment,
             commands::voice_import_pack_dir,
             commands::voice_uninstall_pack,
-            // v0.5.0：离线引擎包统一管理（OCR / BGE 记忆 / SenseVoice 语音，三源手动下载）
+            // v0.5.0：离线引擎包统一管理（OCR / BGE 记忆 / SenseVoice 语音，三源手动下载、进度、取消与选目录）
             commands::packs_get_status,
             commands::packs_download,
+            commands::packs_cancel_download,
+            commands::packs_select_dir,
             commands::packs_remove,
         ])
         .build(tauri::generate_context!())

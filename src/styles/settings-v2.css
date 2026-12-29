@@ -717,9 +717,129 @@
   gap: 6px;
 }
 
+.settings-v2 .offline-pack-controls .sj-select,
+.settings-v2 .offline-pack-controls .btn.tiny {
+  height: 28px;
+  min-height: 28px;
+  padding-top: 0;
+  padding-bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  line-height: 1;
+}
+
 .settings-v2 .offline-pack-source {
-  flex: 1 1 110px;
+  flex: 1 1 92px;
+  min-width: 84px;
+  max-width: none;
+  padding: 0 7px;
+}
+
+.settings-v2 .pack-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.settings-v2 .updater-progress-fill.is-indeterminate {
+  width: 38%;
+  animation: sj-pack-indeterminate 1.25s ease-in-out infinite;
+}
+
+@keyframes sj-pack-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+.settings-v2 .pack-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.settings-v2 .pack-progress-msg {
+  font-size: 11px;
+  color: var(--ink-sub);
+  font-variant-numeric: tabular-nums;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-v2 .pack-cancel-btn {
+  flex: 0 0 auto;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.settings-v2 .pack-path-fold {
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+.settings-v2 .pack-path-fold > summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--ink-sub);
+  padding: 2px 0;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.settings-v2 .pack-path-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-v2 .pack-path-fold > summary::before {
+  content: "▸";
+  font-size: 10px;
+  transition: transform var(--motion-fast) ease;
+}
+
+.settings-v2 .pack-path-fold[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.settings-v2 .pack-path-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0 0 10px;
+}
+
+.settings-v2 .pack-path-code {
+  word-break: break-all;
+  font-size: 10.5px;
+}
+
+.settings-v2 .shortcut-presets {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.settings-v2 .shortcut-presets .btn.tiny {
+  flex: 0 1 auto;
+  width: auto;
+  padding: 4px 5px;
+  font-size: 10.5px;
+  white-space: nowrap;
+  justify-content: center;
 }
 
 .dock-foot .link-btn.dock-settings-btn {

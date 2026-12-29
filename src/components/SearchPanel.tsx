@@ -14,13 +14,13 @@ const FILTERS: Array<{ value: SourceFilter; label: string }> = [
   { value: "all", label: "全部" },
   { value: "note", label: "便签" },
   { value: "item", label: "待办" },
-  { value: "attachment", label: "截图 OCR" },
+  { value: "attachment", label: "附件文字" },
 ];
 
 const KIND_LABEL: Record<string, string> = {
   note: "便签",
   item: "待办",
-  attachment: "截图 OCR",
+  attachment: "附件文字",
 };
 
 function hitBadge(hit: SearchHit): { label: string; className: string } | null {

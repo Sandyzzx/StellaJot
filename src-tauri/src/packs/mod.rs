@@ -1,14 +1,17 @@
 //! v0.5.0 离线引擎包统一管理（OCR / BGE 本地记忆 / SenseVoice 离线语音）。
 //!
 //! - 完整便携包随包内置全部 3 个模块（`ocr/`、`memory-pack/`、`voice-pack/`）；
-//! - 仅含主程序的 core 包或按需裁剪环境下，用户可在「设置 → 高级 → 离线引擎包管理」
-//!   分别选择 **更新站点（AtomGit / GitHub）**、**镜像站点（hf-mirror / ModelScope）** 或
-//!   **源分发站点（HuggingFace / GitHub 上游）** 手动一键下载并校验 SHA-256。
+//! - 精简主程序包或按需裁剪环境下，用户可在「设置 → 高级 → 离线引擎包」分别选择
+//!   **更新站点（AtomGit / GitHub）**、**镜像站点（hf-mirror / ModelScope）** 或
+//!   **源分发站点（HuggingFace / GitHub 上游）** 手动下载，并实时上报字节进度与支持取消；
+//! - 三个模块均支持手动选择本地目录导入并自动校验关键文件。
 
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,10 +22,11 @@ use crate::ocr::OcrService;
 use crate::platform_win;
 use crate::storage::zip_archive::{validate_archive_name, ZipReader};
 use crate::storage::Database;
-use crate::updater::download_https_to_file;
+use crate::updater::download_https_to_file_with_progress;
 use crate::voice::{VoiceService, VOICE_PACK_MODEL_ID};
 
 const MAX_PACK_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
 
 pub const PACK_OCR_ZIP: &str = "stellajot-pack-ocr-win-x64.zip";
 pub const PACK_MEMORY_ZIP: &str = "stellajot-pack-memory-bge-small-zh-v1.5.zip";
@@ -30,6 +34,15 @@ pub const PACK_VOICE_ZIP: &str = "stellajot-pack-voice-sensevoice-win-x64.zip";
 
 const ATOMGIT_LATEST_BASE: &str = "https://atomgit.com/sandyzzx/StellaJot/releases/download";
 const GITHUB_LATEST_BASE: &str = "https://github.com/Sandyzzx/StellaJot/releases/latest/download";
+
+const MEMORY_HF_ORIGIN_BASE: &str =
+    "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main";
+const MEMORY_HF_MIRROR_BASE: &str =
+    "https://hf-mirror.com/Xenova/bge-small-zh-v1.5/resolve/main";
+const MEMORY_MODEL_SHA256: &str =
+    "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc";
+const MEMORY_VOCAB_SHA256: &str =
+    "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c";
 
 const VOICE_HF_ORIGIN_BASE: &str =
     "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main";
@@ -118,6 +131,79 @@ pub struct OfflinePackStatus {
     pub can_remove: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackDownloadProgressEvent {
+    pub pack_id: String,
+    /// downloading | verifying | extracting | done | cancelled | error
+    pub phase: String,
+    pub file_name: Option<String>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: u8,
+    pub message: Option<String>,
+}
+
+struct ProgressEmitter<'a> {
+    pack_id: &'static str,
+    emit: &'a mut dyn FnMut(PackDownloadProgressEvent),
+    last_emit: Option<Instant>,
+}
+
+impl<'a> ProgressEmitter<'a> {
+    fn new(pack_id: &'static str, emit: &'a mut dyn FnMut(PackDownloadProgressEvent)) -> Self {
+        Self {
+            pack_id,
+            emit,
+            last_emit: None,
+        }
+    }
+
+    fn emit_stage(&mut self, phase: &str, file_name: Option<&str>, message: &str, percent: u8) {
+        self.last_emit = Some(Instant::now());
+        (self.emit)(PackDownloadProgressEvent {
+            pack_id: self.pack_id.to_string(),
+            phase: phase.to_string(),
+            file_name: file_name.map(str::to_string),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent,
+            message: Some(message.to_string()),
+        });
+    }
+
+    fn emit_download(
+        &mut self,
+        file_name: &str,
+        downloaded: u64,
+        total: Option<u64>,
+        force: bool,
+    ) {
+        let now = Instant::now();
+        if !force {
+            if let Some(prev) = self.last_emit {
+                if now.duration_since(prev) < PROGRESS_EMIT_INTERVAL {
+                    return;
+                }
+            }
+        }
+        self.last_emit = Some(now);
+        let percent = total
+            .filter(|&t| t > 0)
+            .map(|t| ((downloaded.saturating_mul(100)) / t).min(99) as u8)
+            .unwrap_or(0);
+        (self.emit)(PackDownloadProgressEvent {
+            pack_id: self.pack_id.to_string(),
+            phase: "downloading".to_string(),
+            file_name: Some(file_name.to_string()),
+            downloaded_bytes: downloaded,
+            total_bytes: total,
+            percent,
+            message: Some(format!("正在下载 {file_name}…")),
+        });
+    }
+}
+
 fn dir_size(path: &Path) -> u64 {
     let Ok(rd) = fs::read_dir(path) else {
         return 0;
@@ -166,13 +252,6 @@ fn verify_sha256(path: &Path, expected_lower: &str, label: &str) -> Result<()> {
 }
 
 fn resolve_ocr_dir(data_dir: &Path, ocr: &OcrService) -> (Option<PathBuf>, bool) {
-    let bundled_exe = &ocr.config().exe_path;
-    if bundled_exe.is_file() {
-        if let Some(dir) = bundled_exe.parent() {
-            let is_user = dir.starts_with(data_dir);
-            return (Some(dir.to_path_buf()), !is_user);
-        }
-    }
     let user_ocr = data_dir.join("ocr");
     let exe_name = if cfg!(windows) {
         "stellajot-ocr.exe"
@@ -181,6 +260,13 @@ fn resolve_ocr_dir(data_dir: &Path, ocr: &OcrService) -> (Option<PathBuf>, bool)
     };
     if user_ocr.join(exe_name).is_file() {
         return (Some(user_ocr), false);
+    }
+    let bundled_exe = &ocr.config().exe_path;
+    if bundled_exe.is_file() {
+        if let Some(dir) = bundled_exe.parent() {
+            let is_user = dir.starts_with(data_dir);
+            return (Some(dir.to_path_buf()), !is_user);
+        }
     }
     (None, false)
 }
@@ -231,7 +317,7 @@ pub fn get_all_statuses(
             bundled: ocr_bundled,
             runtime_ready: ocr_runtime_ready,
             model_ready: ocr_model_ready,
-            approx_size_label: "约 16 MB".to_string(),
+            approx_size_label: "约 38 MB".to_string(),
             installed_bytes: ocr_bytes,
             install_dir: ocr_dir.map(|p| p.to_string_lossy().to_string()),
             source: if ocr_bundled {
@@ -260,12 +346,12 @@ pub fn get_all_statuses(
         OfflinePackStatus {
             id: "voice".to_string(),
             name: "离线语音转文字（SenseVoice-Small INT8）".to_string(),
-            description: "120 分钟本地录音与多语种纯离线转写（含 sherpa-onnx 运行库）".to_string(),
+            description: "最长 120 分钟本地录音 · 音频 ≤ 128 MiB 纯离线转写".to_string(),
             installed: v_status.pack_installed && v_status.runtime_available,
             bundled: v_bundled,
             runtime_ready: v_status.runtime_available,
             model_ready: v_status.pack_installed,
-            approx_size_label: "约 235 MB".to_string(),
+            approx_size_label: "约 245 MB".to_string(),
             installed_bytes: v_bytes,
             install_dir: v_status.pack_dir,
             source: if v_bundled {
@@ -297,13 +383,39 @@ pub fn update_site_zip_candidates(pack_zip_name: &str, current_version: &str) ->
     urls
 }
 
-fn download_first_reachable(urls: &[String], dest: &Path, label: &str) -> Result<String> {
+fn download_first_reachable(
+    urls: &[String],
+    dest: &Path,
+    label: &str,
+    cancel: &AtomicBool,
+    emitter: &mut ProgressEmitter<'_>,
+) -> Result<String> {
     let mut errors = Vec::new();
     for url in urls {
-        match download_https_to_file(url, dest, MAX_PACK_DOWNLOAD_BYTES) {
-            Ok(()) => return Ok(url.clone()),
+        if cancel.load(Ordering::SeqCst) {
+            return Err(ApiError::new("PACK_CANCELLED", "已取消下载"));
+        }
+        emitter.emit_download(label, 0, None, true);
+        let outcome = download_https_to_file_with_progress(
+            url,
+            dest,
+            MAX_PACK_DOWNLOAD_BYTES,
+            Some(cancel),
+            &mut |downloaded, total| {
+                emitter.emit_download(label, downloaded, total, false);
+            },
+        );
+        match outcome {
+            Ok(()) => {
+                let final_bytes = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+                emitter.emit_download(label, final_bytes, Some(final_bytes), true);
+                return Ok(url.clone());
+            }
             Err(err) => {
                 let _ = fs::remove_file(dest);
+                if err.code == "UPDATER_CANCELLED" || cancel.load(Ordering::SeqCst) {
+                    return Err(ApiError::new("PACK_CANCELLED", "已取消下载"));
+                }
                 errors.push(format!("{url}: {}", err.message));
             }
         }
@@ -359,6 +471,21 @@ fn replace_dir_atomically(staging: &Path, target: &Path) -> Result<()> {
     }
     if had_old {
         let _ = fs::remove_dir_all(&backup);
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else if from.is_file() {
+            fs::copy(&from, &to)?;
+        }
     }
     Ok(())
 }
@@ -435,6 +562,8 @@ fn download_ocr_pack(
     data_dir: &Path,
     source: PackDownloadSource,
     current_version: &str,
+    cancel: &AtomicBool,
+    emitter: &mut ProgressEmitter<'_>,
 ) -> Result<()> {
     if platform_win::is_msix_packaged() {
         return Err(ApiError::validation(
@@ -455,7 +584,8 @@ fn download_ocr_pack(
                 vec![format!("{GITHUB_LATEST_BASE}/{PACK_OCR_ZIP}")]
             }
         };
-        download_first_reachable(&urls, &zip_path, "离线 OCR 引擎包")?;
+        download_first_reachable(&urls, &zip_path, PACK_OCR_ZIP, cancel, emitter)?;
+        emitter.emit_stage("extracting", Some(PACK_OCR_ZIP), "正在解压并校验 OCR 引擎…", 95);
         let staging = work.join("staging");
         extract_zip_safely(&zip_path, &staging, Some("ocr/"))?;
         let exe_name = if cfg!(windows) {
@@ -481,37 +611,62 @@ fn download_memory_pack(
     memory: &MemoryService,
     source: PackDownloadSource,
     current_version: &str,
+    cancel: &AtomicBool,
+    emitter: &mut ProgressEmitter<'_>,
 ) -> Result<()> {
-    match source {
-        PackDownloadSource::MirrorSite => {
-            memory.download_pack(db, Some("hf-mirror"))?;
-            Ok(())
-        }
-        PackDownloadSource::OriginSite => {
-            memory.download_pack(db, Some("huggingface"))?;
-            Ok(())
-        }
-        PackDownloadSource::UpdateSite => {
-            let data_dir = db.data_dir();
-            let work = data_dir
-                .join(".pack-tmp")
-                .join(format!("memory-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(&work)?;
-            let res = (|| -> Result<()> {
+    let data_dir = db.data_dir();
+    let work = data_dir
+        .join(".pack-tmp")
+        .join(format!("memory-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&work)?;
+    let res = (|| -> Result<()> {
+        match source {
+            PackDownloadSource::UpdateSite => {
                 let zip_path = work.join(PACK_MEMORY_ZIP);
                 let urls = update_site_zip_candidates(PACK_MEMORY_ZIP, current_version);
-                download_first_reachable(&urls, &zip_path, "本地语义记忆包")?;
+                download_first_reachable(&urls, &zip_path, PACK_MEMORY_ZIP, cancel, emitter)?;
+                emitter.emit_stage("extracting", Some(PACK_MEMORY_ZIP), "正在解压并冒烟验证 BGE 模型…", 95);
                 let staging = work.join("staging");
                 extract_zip_safely(&zip_path, &staging, Some("memory-pack/"))?;
                 let model_dir = staging.join("bge-small-zh-v1.5");
                 let import_src = if model_dir.is_dir() { &model_dir } else { &staging };
                 memory.import_pack(db, &import_src.to_string_lossy())?;
                 Ok(())
-            })();
-            let _ = fs::remove_dir_all(&work);
-            res
+            }
+            PackDownloadSource::MirrorSite | PackDownloadSource::OriginSite => {
+                let base = if source == PackDownloadSource::MirrorSite {
+                    MEMORY_HF_MIRROR_BASE
+                } else {
+                    MEMORY_HF_ORIGIN_BASE
+                };
+                let staging = work.join("staging");
+                fs::create_dir_all(&staging)?;
+                let model_dest = staging.join("model_quantized.onnx");
+                let vocab_dest = staging.join("vocab.txt");
+                download_first_reachable(
+                    &[format!("{base}/onnx/model_quantized.onnx")],
+                    &model_dest,
+                    "model_quantized.onnx",
+                    cancel,
+                    emitter,
+                )?;
+                download_first_reachable(
+                    &[format!("{base}/vocab.txt")],
+                    &vocab_dest,
+                    "vocab.txt",
+                    cancel,
+                    emitter,
+                )?;
+                emitter.emit_stage("verifying", Some("model_quantized.onnx"), "正在校验 SHA-256 与冒烟验证…", 96);
+                verify_sha256(&model_dest, MEMORY_MODEL_SHA256, "BGE model_quantized.onnx")?;
+                verify_sha256(&vocab_dest, MEMORY_VOCAB_SHA256, "BGE vocab.txt")?;
+                memory.import_pack(db, &staging.to_string_lossy())?;
+                Ok(())
+            }
         }
-    }
+    })();
+    let _ = fs::remove_dir_all(&work);
+    res
 }
 
 fn download_voice_pack(
@@ -519,6 +674,8 @@ fn download_voice_pack(
     voice: &VoiceService,
     source: PackDownloadSource,
     current_version: &str,
+    cancel: &AtomicBool,
+    emitter: &mut ProgressEmitter<'_>,
 ) -> Result<()> {
     let is_store = platform_win::is_msix_packaged();
     let work = data_dir
@@ -535,7 +692,8 @@ fn download_voice_pack(
                 }
                 let zip_path = work.join(PACK_VOICE_ZIP);
                 let urls = update_site_zip_candidates(PACK_VOICE_ZIP, current_version);
-                download_first_reachable(&urls, &zip_path, "离线语音引擎包")?;
+                download_first_reachable(&urls, &zip_path, PACK_VOICE_ZIP, cancel, emitter)?;
+                emitter.emit_stage("extracting", Some(PACK_VOICE_ZIP), "正在解压并校验 SenseVoice 模型…", 95);
                 let staging = work.join("staging");
                 extract_zip_safely(&zip_path, &staging, Some("voice-pack/"))?;
                 let model_dir = staging.join(VOICE_PACK_MODEL_ID);
@@ -547,13 +705,13 @@ fn download_voice_pack(
                         "下载的语音包缺少 model.int8.onnx 或 tokens.txt",
                     ));
                 }
+                emitter.emit_stage("verifying", Some("model.int8.onnx"), "正在校验 SHA-256…", 97);
                 verify_sha256(
                     &model_dir.join("model.int8.onnx"),
                     VOICE_MODEL_SHA256,
                     "SenseVoice model.int8.onnx",
                 )?;
                 if is_store {
-                    // Store 合规：仅保留纯数据模型，丢弃压缩包内可能携带的 DLL。
                     let _ = fs::remove_dir_all(staging.join("runtime"));
                 }
                 replace_dir_atomically(&staging, &data_dir.join("voice-pack"))
@@ -563,7 +721,6 @@ fn download_voice_pack(
                 let model_dir = staging.join(VOICE_PACK_MODEL_ID);
                 fs::create_dir_all(&model_dir)?;
 
-                // 1) 下载纯数据模型（model.int8.onnx + tokens.txt）
                 let primary_base = if source == PackDownloadSource::MirrorSite {
                     VOICE_HF_MIRROR_BASE
                 } else {
@@ -574,23 +731,33 @@ fn download_voice_pack(
                 let model_ok = download_first_reachable(
                     &model_urls,
                     &model_dir.join("model.int8.onnx"),
-                    "SenseVoice model.int8.onnx",
+                    "model.int8.onnx",
+                    cancel,
+                    emitter,
                 )
                 .and_then(|_| {
                     download_first_reachable(
                         &tokens_urls,
                         &model_dir.join("tokens.txt"),
-                        "SenseVoice tokens.txt",
+                        "tokens.txt",
+                        cancel,
+                        emitter,
                     )
                 });
-                if model_ok.is_err() {
+                if let Err(err) = model_ok {
+                    if err.code == "PACK_CANCELLED" || cancel.load(Ordering::SeqCst) {
+                        return Err(err);
+                    }
                     // 若镜像站临时限流（如 429），回退官方 GitHub asr-models 归档。
                     let tar_path = work.join("sensevoice.tar.bz2");
-                    download_https_to_file(
-                        VOICE_MODEL_ARCHIVE_GITHUB,
+                    download_first_reachable(
+                        &[VOICE_MODEL_ARCHIVE_GITHUB.to_string()],
                         &tar_path,
-                        MAX_PACK_DOWNLOAD_BYTES,
+                        "sensevoice.tar.bz2",
+                        cancel,
+                        emitter,
                     )?;
+                    emitter.emit_stage("extracting", Some("sensevoice.tar.bz2"), "正在解压 SenseVoice 模型归档…", 92);
                     let tmp_ext = work.join("sv-ext");
                     fs::create_dir_all(&tmp_ext)?;
                     let out = Command::new("tar.exe")
@@ -616,20 +783,23 @@ fn download_voice_pack(
                         }
                     }
                 }
+                emitter.emit_stage("verifying", Some("model.int8.onnx"), "正在校验 SenseVoice SHA-256…", 95);
                 verify_sha256(
                     &model_dir.join("model.int8.onnx"),
                     VOICE_MODEL_SHA256,
                     "SenseVoice model.int8.onnx",
                 )?;
 
-                // 2) 若当前未内置 sherpa-onnx 运行库且非 MSIX 商店版，自动下载官方 v1.13.8 运行库
                 if voice.find_sherpa_runtime_dll().is_none() && !is_store {
                     let rt_archive = work.join("sherpa-runtime.tar.bz2");
-                    download_https_to_file(
-                        VOICE_RUNTIME_ARCHIVE_GITHUB,
+                    download_first_reachable(
+                        &[VOICE_RUNTIME_ARCHIVE_GITHUB.to_string()],
                         &rt_archive,
-                        MAX_PACK_DOWNLOAD_BYTES,
+                        "sherpa-onnx 运行库",
+                        cancel,
+                        emitter,
                     )?;
+                    emitter.emit_stage("extracting", Some("sherpa-onnx-c-api.dll"), "正在校验并解压 sherpa-onnx 运行库…", 98);
                     verify_sha256(
                         &rt_archive,
                         VOICE_RUNTIME_ARCHIVE_SHA256,
@@ -646,7 +816,7 @@ fn download_voice_pack(
     res
 }
 
-pub fn download_pack(
+pub fn download_pack_with_progress(
     db: &Database,
     ocr: &OcrService,
     memory: &MemoryService,
@@ -654,19 +824,145 @@ pub fn download_pack(
     pack_id: &str,
     source: &str,
     current_version: &str,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(PackDownloadProgressEvent),
 ) -> Result<Vec<OfflinePackStatus>> {
     let pack = PackId::parse(pack_id)?;
     let src = PackDownloadSource::parse(source)?;
+    cancel.store(false, Ordering::SeqCst);
+    let mut emitter = ProgressEmitter::new(pack.as_str(), on_progress);
+    let outcome = match pack {
+        PackId::Ocr => {
+            let r = download_ocr_pack(db.data_dir(), src, current_version, cancel, &mut emitter);
+            if r.is_ok() {
+                ocr.shutdown();
+            }
+            r
+        }
+        PackId::Memory => {
+            download_memory_pack(db, memory, src, current_version, cancel, &mut emitter)
+        }
+        PackId::Voice => {
+            download_voice_pack(db.data_dir(), voice, src, current_version, cancel, &mut emitter)
+        }
+    };
+    match outcome {
+        Ok(()) => {
+            emitter.emit_stage("done", None, "已安装就绪", 100);
+            get_all_statuses(db, ocr, memory, voice)
+        }
+        Err(err) => {
+            let phase = if err.code == "PACK_CANCELLED" {
+                "cancelled"
+            } else {
+                "error"
+            };
+            emitter.emit_stage(phase, None, &err.message, 0);
+            Err(err)
+        }
+    }
+}
+
+/// 手动选择本地目录导入指定引擎包（OCR / 记忆 BGE / 语音 SenseVoice）。
+pub fn select_pack_dir(
+    db: &Database,
+    ocr: &OcrService,
+    memory: &MemoryService,
+    voice: &VoiceService,
+    pack_id: &str,
+    source_dir: Option<&str>,
+) -> Result<Vec<OfflinePackStatus>> {
+    let pack = PackId::parse(pack_id)?;
+    let chosen = match source_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(dir) => dir.to_string(),
+        None => match platform_win::pick_backup_path("dir")? {
+            Some(dir) => dir,
+            None => return get_all_statuses(db, ocr, memory, voice),
+        },
+    };
+    let src_path = Path::new(&chosen);
+    if !src_path.is_dir() {
+        return Err(ApiError::validation("所选路径不是有效文件夹"));
+    }
+    let data_dir = db.data_dir();
     match pack {
         PackId::Ocr => {
-            download_ocr_pack(db.data_dir(), src, current_version)?;
+            let exe_name = if cfg!(windows) {
+                "stellajot-ocr.exe"
+            } else {
+                "stellajot-ocr"
+            };
+            let ocr_root = if src_path.join(exe_name).is_file() {
+                src_path.to_path_buf()
+            } else if src_path.join("ocr").join(exe_name).is_file() {
+                src_path.join("ocr")
+            } else {
+                return Err(ApiError::validation(
+                    "所选目录缺少 stellajot-ocr.exe 与 models/manifest.json",
+                ));
+            };
+            if !ocr_root.join("models").join("manifest.json").is_file() {
+                return Err(ApiError::validation("所选 OCR 目录缺少 models/manifest.json"));
+            }
+            let staging = data_dir
+                .join(".pack-tmp")
+                .join(format!("ocr-import-{}", uuid::Uuid::new_v4()));
+            let copy_res = copy_dir_recursive(&ocr_root, &staging)
+                .and_then(|_| replace_dir_atomically(&staging, &data_dir.join("ocr")));
+            if copy_res.is_err() {
+                let _ = fs::remove_dir_all(&staging);
+            }
+            copy_res?;
             ocr.shutdown();
         }
         PackId::Memory => {
-            download_memory_pack(db, memory, src, current_version)?;
+            let candidate = if src_path.join("model_quantized.onnx").is_file() {
+                src_path.to_path_buf()
+            } else if src_path
+                .join("bge-small-zh-v1.5")
+                .join("model_quantized.onnx")
+                .is_file()
+            {
+                src_path.join("bge-small-zh-v1.5")
+            } else {
+                src_path.to_path_buf()
+            };
+            memory.import_pack(db, &candidate.to_string_lossy())?;
         }
         PackId::Voice => {
-            download_voice_pack(db.data_dir(), voice, src, current_version)?;
+            let model_src = if src_path.join("model.int8.onnx").is_file() {
+                src_path.to_path_buf()
+            } else if src_path
+                .join(VOICE_PACK_MODEL_ID)
+                .join("model.int8.onnx")
+                .is_file()
+            {
+                src_path.join(VOICE_PACK_MODEL_ID)
+            } else {
+                return Err(ApiError::validation(
+                    "所选目录缺少 SenseVoice 模型文件（model.int8.onnx 与 tokens.txt）",
+                ));
+            };
+            voice.import_pack_dir(&model_src)?;
+            // 若所选目录同时包含 runtime/ 下的 sherpa-onnx DLL，一并复制到 <data_dir>/voice-pack/runtime/
+            let rt_candidates = [src_path.join("runtime"), src_path.to_path_buf()];
+            if let Some(rt_src) = rt_candidates
+                .iter()
+                .find(|d| d.join("sherpa-onnx-c-api.dll").is_file())
+            {
+                let rt_dst = data_dir.join("voice-pack").join("runtime");
+                fs::create_dir_all(&rt_dst)?;
+                for dll in [
+                    "sherpa-onnx-c-api.dll",
+                    "onnxruntime.dll",
+                    "onnxruntime_providers_shared.dll",
+                ] {
+                    let f = rt_src.join(dll);
+                    if f.is_file() {
+                        fs::copy(&f, rt_dst.join(dll))?;
+                    }
+                }
+            }
         }
     }
     get_all_statuses(db, ocr, memory, voice)

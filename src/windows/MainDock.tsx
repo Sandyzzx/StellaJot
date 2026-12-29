@@ -3890,7 +3890,7 @@ export function MainDock({
               const rel = relativeDayLabel(slot.day, today);
               const md = `${Number(slot.day.slice(5, 7))}月${Number(slot.day.slice(8, 10))}日`;
               const subText =
-                rel.replace(/\s+/g, "") === md
+                rel.replace(/\s+/g, "").endsWith(md)
                   ? weekdayLabel(slot.day)
                   : `${md} ${weekdayLabel(slot.day)}`;
               return (
@@ -4466,7 +4466,7 @@ export function MainDock({
         <div className="dock-toolbar" role="toolbar" aria-label="主面板工具栏">
           <button
             type="button"
-            className="icon-btn"
+            className={`icon-btn ${viewMode === "search" ? "is-active" : ""}`}
             title="搜索"
             aria-label="中文搜索"
             aria-pressed={viewMode === "search"}
@@ -4594,9 +4594,9 @@ export function MainDock({
       {viewMode === "search" ? (
         <section className="search-view" aria-label="搜索视图">
           <div className="search-view-head">
-            <strong>中文混合搜索</strong>
+            <strong>搜索</strong>
             <button type="button" className="btn tiny" onClick={() => setViewMode("main")}>
-              返回日程
+              返回便签
             </button>
           </div>
           <SearchPanel onOpenHit={handleOpenHit} />
@@ -4628,7 +4628,7 @@ export function MainDock({
                     className="btn tiny"
                     onClick={() => void navigateDockView("schedule")}
                   >
-                    返回日程
+                    返回便签
                   </button>
                 </header>
                 {draftList.length === 0 ? (
@@ -4698,7 +4698,7 @@ export function MainDock({
                             <div className="button-row">
                               <button
                                 type="button"
-                                className="btn tiny"
+                                className="btn tiny trash-delete-ghost"
                                 onClick={async () => {
                                   const opId = newOperationId();
                                   try {
@@ -4718,7 +4718,7 @@ export function MainDock({
                               </button>
                               <button
                                 type="button"
-                                className="btn tiny primary"
+                                className="btn tiny trash-restore-btn"
                                 onClick={() => void restoreDraft(draft)}
                               >
                                 继续编辑

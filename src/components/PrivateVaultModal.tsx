@@ -11,11 +11,13 @@ import {
   type MutableRefObject,
 } from "react";
 import { api, events } from "../ipc/client";
-import type {
-  PrivateAttachmentInfo,
-  PrivateNote,
-  VaultStatus,
+import {
+  newOperationId,
+  type PrivateAttachmentInfo,
+  type PrivateNote,
+  type VaultStatus,
 } from "../ipc/types";
+import { getPlatformCapabilities } from "../platform/bridge";
 import { VaultThumbnail } from "./VaultThumbnail";
 import { copyText } from "../lib/clipboard";
 import {
@@ -79,6 +81,24 @@ function VaultLockIcon({ size = 15 }: { size?: number }) {
       <path d="M8 11V7a4 4 0 0 1 8 0v4" />
     </svg>
   );
+}
+
+function VaultMicIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="9" y="2.5" width="6" height="11" rx="3" />
+      <path d="M5 10.5a7 7 0 0 0 14 0" />
+      <path d="M12 17.5V21" />
+      <path d="M8.5 21h7" />
+    </svg>
+  );
+}
+
+function formatVaultVoiceTimer(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
 }
 
 function syncAutoHeight(el: HTMLTextAreaElement | null, minH = 36, maxH = 240) {
@@ -168,6 +188,15 @@ export function PrivateVaultPanel({
   const [submitting, setSubmitting] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
   const [busyScreenshot, setBusyScreenshot] = useState(false);
+  const caps = getPlatformCapabilities();
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [voicePaused, setVoicePaused] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceElapsedMs, setVoiceElapsedMs] = useState(0);
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [voiceMaxDurationMs, setVoiceMaxDurationMs] = useState(120 * 60 * 1000);
+  const voiceRecordingRef = useRef(false);
+  voiceRecordingRef.current = voiceRecording;
   const [dropTarget, setDropTarget] = useState<"compose" | "edit" | null>(null);
 
   // 更换口令
@@ -270,6 +299,14 @@ export function PrivateVaultPanel({
     setRegenPassphrase("");
     setResetStep(0);
     setInnerView("main");
+    if (voiceRecordingRef.current && typeof api.voiceCancelRecording === "function") {
+      void api.voiceCancelRecording().catch(() => undefined);
+    }
+    setVoiceRecording(false);
+    setVoicePaused(false);
+    setVoiceElapsedMs(0);
+    setVoiceLevel(0);
+    setVoiceBusy(false);
   }, []);
 
   const flushPendingDraft = useCallback(async (): Promise<boolean> => {
@@ -413,6 +450,42 @@ export function PrivateVaultPanel({
 
   // 监听独立加密图片预览窗保存/还原标注事件，实时刷新主面板内缩略图与标注状态
   useEffect(() => {
+    if (!active || !status?.unlocked || !voiceRecording) return undefined;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void events
+      .onVoiceLevel((payload) => {
+        if (!alive) return;
+        setVoiceLevel(payload.level);
+        setVoiceElapsedMs(payload.durationMs);
+        setVoicePaused(payload.paused);
+        if (payload.maxDurationMs > 0) {
+          setVoiceMaxDurationMs(payload.maxDurationMs);
+          if (payload.durationMs >= payload.maxDurationMs) {
+            setNotice("已达 120 分钟录音上限，点击完成可转写保存");
+          }
+        }
+      })
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [active, status?.unlocked, voiceRecording]);
+
+  useEffect(() => {
+    return () => {
+      if (voiceRecordingRef.current && typeof api.voiceCancelRecording === "function") {
+        void api.voiceCancelRecording().catch(() => undefined);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!active || !status?.unlocked) return;
     let alive = true;
     const unlisteners: Array<() => void> = [];
@@ -553,6 +626,101 @@ export function PrivateVaultPanel({
     },
     [status?.unlocked],
   );
+
+  const startVaultVoiceRecording = useCallback(async () => {
+    if (voiceBusy || voiceRecordingRef.current) return;
+    if (typeof api.voiceStartRecording !== "function") {
+      setError("当前环境不支持语音录音");
+      return;
+    }
+    setVoiceBusy(true);
+    setError(null);
+    try {
+      const next = await api.voiceStartRecording("long", true);
+      setVoiceMaxDurationMs(next.maxDurationMs || 120 * 60 * 1000);
+      setVoiceElapsedMs(0);
+      setVoiceLevel(0);
+      setVoicePaused(false);
+      setVoiceRecording(true);
+    } catch (err) {
+      setError(`启动私密语音录音失败：${errorText(err)}`);
+    } finally {
+      setVoiceBusy(false);
+    }
+  }, [voiceBusy]);
+
+  const toggleVaultVoicePause = useCallback(async () => {
+    if (voiceBusy || !voiceRecordingRef.current) return;
+    setVoiceBusy(true);
+    try {
+      const next = voicePaused
+        ? await api.voiceResumeRecording()
+        : await api.voicePauseRecording();
+      setVoicePaused(next.paused);
+    } catch (err) {
+      setError(`切换录音状态失败：${errorText(err)}`);
+    } finally {
+      setVoiceBusy(false);
+    }
+  }, [voiceBusy, voicePaused]);
+
+  const cancelVaultVoiceRecording = useCallback(async () => {
+    if (voiceBusy) return;
+    setVoiceBusy(true);
+    try {
+      if (typeof api.voiceCancelRecording === "function") {
+        await api.voiceCancelRecording();
+      }
+    } catch {
+      // 忽略已停止状态
+    } finally {
+      setVoiceRecording(false);
+      setVoicePaused(false);
+      setVoiceElapsedMs(0);
+      setVoiceLevel(0);
+      setVoiceBusy(false);
+      requestAnimationFrame(() => composeInputRef.current?.focus());
+    }
+  }, [voiceBusy]);
+
+  const finishVaultVoiceRecording = useCallback(async () => {
+    if (voiceBusy || !voiceRecordingRef.current) return;
+    setVoiceBusy(true);
+    setError(null);
+    try {
+      // 私密红线：绝不落盘明文音频附件（keepAudio=false），仅将离线转写文本写入内存草稿。
+      const result = await api.voiceStopRecording(newOperationId(), null, false);
+      setVoiceRecording(false);
+      setVoicePaused(false);
+      setVoiceElapsedMs(0);
+      setVoiceLevel(0);
+      const transcript = result.transcript.trim();
+      if (transcript) {
+        const el = composeInputRef.current;
+        const start = el?.selectionStart ?? composeBody.length;
+        const end = el?.selectionEnd ?? start;
+        const nextBody = composeBody.slice(0, start) + transcript + composeBody.slice(end);
+        const caret = start + transcript.length;
+        setComposeBody(nextBody);
+        scheduleComposeDraftSave(nextBody, composeColor);
+        requestAnimationFrame(() => {
+          const target = composeInputRef.current;
+          if (!target) return;
+          target.focus();
+          target.setSelectionRange(caret, caret);
+          syncAutoHeight(target, 36, 160);
+        });
+      } else if (result.message) {
+        setNotice(result.message);
+      }
+    } catch (err) {
+      setVoiceRecording(false);
+      setVoicePaused(false);
+      setError(`结束私密语音录音失败：${errorText(err)}`);
+    } finally {
+      setVoiceBusy(false);
+    }
+  }, [composeBody, composeColor, scheduleComposeDraftSave, voiceBusy]);
 
   const scheduleEditDraftSave = useCallback(
     (note: PrivateNote, nextBody: string, nextColor: string) => {
@@ -1856,6 +2024,60 @@ export function PrivateVaultPanel({
                 })}
               </ul>
             ) : null}
+            {voiceRecording ? (
+              <div className="voice-rec-bar" role="region" aria-label="私密语音录音控制条">
+                <div className="voice-rec-left">
+                  <span
+                    className={`voice-rec-dot ${voicePaused ? "is-paused" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span className="voice-wave-bars" aria-hidden="true">
+                    {[0.45, 0.85, 1.0, 0.7, 0.5].map((weight, idx) => (
+                      <span
+                        key={idx}
+                        className="voice-wave-bar"
+                        style={{
+                          transform: `scaleY(${
+                            voicePaused
+                              ? 0.22
+                              : Math.max(0.22, Math.min(1, 0.24 + voiceLevel * weight * 1.4))
+                          })`,
+                        }}
+                      />
+                    ))}
+                  </span>
+                  <span className="voice-rec-timer" aria-live="off">
+                    {formatVaultVoiceTimer(voiceElapsedMs)} / {formatVaultVoiceTimer(voiceMaxDurationMs)}
+                  </span>
+                </div>
+                <div className="voice-rec-actions">
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    disabled={voiceBusy}
+                    onClick={() => void toggleVaultVoicePause()}
+                  >
+                    {voicePaused ? "继续" : "暂停"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    disabled={voiceBusy}
+                    onClick={() => void cancelVaultVoiceRecording()}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn tiny primary"
+                    disabled={voiceBusy}
+                    onClick={() => void finishVaultVoiceRecording()}
+                  >
+                    完成
+                  </button>
+                </div>
+              </div>
+            ) : null}
             <div className="composer-tools vault-unified-tools" role="toolbar" aria-label="私密输入工具">
               <div className="shot-split">
                 <button
@@ -1890,6 +2112,29 @@ export function PrivateVaultPanel({
                   }}
                 />
               </div>
+              {caps.supportsVoiceInput ? (
+                <button
+                  type="button"
+                  className={`tool voice-btn ${voiceRecording ? "is-recording" : ""}`}
+                  title={
+                    voiceRecording
+                      ? "结束并转写录音"
+                      : "私密语音输入（本地离线转写，不落明文音频）"
+                  }
+                  aria-label={voiceRecording ? "结束录音" : "私密语音输入"}
+                  aria-pressed={voiceRecording}
+                  disabled={busy || voiceBusy || submitting}
+                  onClick={() => {
+                    if (voiceRecording) {
+                      void finishVaultVoiceRecording();
+                    } else {
+                      void startVaultVoiceRecording();
+                    }
+                  }}
+                >
+                  <VaultMicIcon />
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="tool checklist-btn"

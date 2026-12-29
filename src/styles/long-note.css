@@ -14,8 +14,8 @@
 
 .long-note-wrap.is-clamped .note-body-text.note-body-clamp,
 .long-note-wrap.is-clamped .note-rich-body.note-rich-clamp {
-  -webkit-mask-image: linear-gradient(180deg, #000 76%, rgba(0, 0, 0, 0.2) 100%);
-  mask-image: linear-gradient(180deg, #000 76%, rgba(0, 0, 0, 0.2) 100%);
+  -webkit-mask-image: linear-gradient(180deg, #000 62%, rgba(0, 0, 0, 0.56) 86%, rgba(0, 0, 0, 0.08) 100%);
+  mask-image: linear-gradient(180deg, #000 62%, rgba(0, 0, 0, 0.56) 86%, rgba(0, 0, 0, 0.08) 100%);
 }
 
 /* v0.3.0 §4.3 含清单/网址正文：块级行高 5 行折叠，不对交互复选框套 -webkit-line-clamp */

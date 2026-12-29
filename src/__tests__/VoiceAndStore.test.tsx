@@ -211,6 +211,51 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
       },
     ]),
     packsRemove: vi.fn().mockResolvedValue([]),
+    packsCancelDownload: vi.fn().mockResolvedValue(true),
+    packsSelectDir: vi.fn().mockResolvedValue([
+      {
+        id: "ocr",
+        name: "离线截图 OCR（PP-OCRv6 Tiny）",
+        description: "本地截图文字识别与搜索建索引",
+        installed: true,
+        bundled: true,
+        runtimeReady: true,
+        modelReady: true,
+        approxSizeLabel: "约 16 MB",
+        installedBytes: 16_000_000,
+        installDir: "D:/StellaJot/ocr",
+        source: "bundled",
+        canRemove: false,
+      },
+      {
+        id: "memory",
+        name: "本地语义记忆（BGE-small-zh INT8）",
+        description: "离线语义检索与相关记录回捞",
+        installed: false,
+        bundled: false,
+        runtimeReady: true,
+        modelReady: false,
+        approxSizeLabel: "约 23 MB",
+        installedBytes: 0,
+        installDir: null,
+        source: null,
+        canRemove: false,
+      },
+      {
+        id: "voice",
+        name: "离线语音转文字（SenseVoice-Small INT8）",
+        description: "120 分钟本地录音与多语种纯离线转写",
+        installed: true,
+        bundled: false,
+        runtimeReady: true,
+        modelReady: true,
+        approxSizeLabel: "约 235 MB",
+        installedBytes: 245_000_000,
+        installDir: "D:/data/voice-pack",
+        source: "local-import",
+        canRemove: true,
+      },
+    ]),
     ...overrides,
   };
   installApi(mocks);
@@ -218,7 +263,7 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
 }
 
 describe("v0.5 离线语音输入与 MSIX 商店合规 UI", () => {
-  it("QuickBar 支持开始录音、暂停/继续、完成并插入转写文字，以及导入本地音频", async () => {
+  it("QuickBar 支持开始录音、暂停/继续、完成并插入转写文字，以及语音拆分菜单导入本地音频", async () => {
     const mocks = setupVoiceMocks();
     const user = userEvent.setup();
     render(<QuickBar embedded />);
@@ -243,50 +288,82 @@ describe("v0.5 离线语音输入与 MSIX 商店合规 UI", () => {
       "明天上午十点同步评审",
     );
 
-    // 截图菜单中支持「导入本地音频」
-    await user.click(screen.getByRole("button", { name: "更多截图方式" }));
+    // 语音拆分菜单中支持「导入本地音频」
+    await user.click(screen.getByRole("button", { name: "更多语音方式" }));
     await user.click(screen.getByRole("menuitem", { name: "导入本地音频" }));
     await waitFor(() => expect(mocks.voiceImportAudioFile).toHaveBeenCalledTimes(1));
   });
 
-  it("SettingsDrawer 高级页展示离线语音模型卡并支持导入与卸载", async () => {
-    const mocks = setupVoiceMocks();
+  it("SettingsDrawer 高级页统一离线引擎包卡片，支持三源下载、选目录、进度条与取消下载", async () => {
+    const holder: {
+      progressHandler: ((ev: unknown) => void) | null;
+      resolveDownload: ((value: unknown) => void) | null;
+    } = { progressHandler: null, resolveDownload: null };
+    const mocks = setupVoiceMocks({
+      packsDownload: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            holder.resolveDownload = resolve;
+          }),
+      ),
+    });
+    setEventSubscriber(async <T,>(event: DomainEventName, handler: (payload: T) => void) => {
+      if (event === "packs:progress") {
+        holder.progressHandler = handler as (ev: unknown) => void;
+      }
+      return () => {};
+    });
+
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} settings={defaultSettings} />);
 
     await user.click(screen.getByRole("tab", { name: "高级" }));
-    expect(screen.getByRole("region", { name: "离线语音转文字" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "管理离线语音" }));
-    await user.click(screen.getByRole("button", { name: "导入语音模型目录" }));
-    await waitFor(() => expect(mocks.voiceImportPackDir).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText(/已就绪/)).toBeInTheDocument();
+    // 独立的「离线语音转文字」卡片已整合进「离线引擎包」
+    expect(screen.queryByRole("region", { name: "离线语音转文字" })).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "卸载语音模型" }));
-    await waitFor(() => expect(mocks.voiceUninstallPack).toHaveBeenCalledTimes(1));
-  });
-
-  it("SettingsDrawer 高级页离线引擎包管理支持为 OCR / 记忆 / 语音选择三类下载源并手动下载", async () => {
-    const mocks = setupVoiceMocks();
-    const user = userEvent.setup();
-    render(<SettingsDrawer open onClose={() => undefined} settings={defaultSettings} />);
-
-    await user.click(screen.getByRole("tab", { name: "高级" }));
     await user.click(screen.getByRole("button", { name: "管理离线引擎包" }));
     expect(screen.getByRole("list", { name: "离线引擎包列表" })).toBeInTheDocument();
+    // 统一状态文案为「已安装」，不区分随包内置/已下载
+    expect(screen.getByText("已安装")).toBeInTheDocument();
+    expect(screen.queryByText("随包内置")).toBeNull();
 
-    const voiceSource = screen.getByLabelText("离线语音转文字（SenseVoice-Small INT8） 下载源");
-    await user.selectOptions(voiceSource, "origin_site");
-    await user.click(screen.getByRole("button", { name: "下载 离线语音转文字（SenseVoice-Small INT8）" }));
-    await waitFor(() =>
-      expect(mocks.packsDownload).toHaveBeenCalledWith("voice", "origin_site"),
+    // 手动选择本地目录导入语音模型
+    await user.click(
+      screen.getByRole("button", { name: "为 离线语音转文字（SenseVoice-Small INT8） 选择本地目录" }),
     );
+    await waitFor(() => expect(mocks.packsSelectDir).toHaveBeenCalledWith("voice"));
 
+    // 切换镜像源并开始下载记忆包，展示实时进度条与取消按钮
     const memSource = screen.getByLabelText("本地语义记忆（BGE-small-zh INT8） 下载源");
     await user.selectOptions(memSource, "mirror_site");
-    await user.click(screen.getByRole("button", { name: "下载 本地语义记忆（BGE-small-zh INT8）" }));
+    await user.click(
+      screen.getByRole("button", { name: "下载 本地语义记忆（BGE-small-zh INT8）" }),
+    );
     await waitFor(() =>
       expect(mocks.packsDownload).toHaveBeenCalledWith("memory", "mirror_site"),
     );
+
+    holder.progressHandler?.({
+      packId: "memory",
+      phase: "downloading",
+      fileName: "model_quantized.onnx",
+      downloadedBytes: 12_000_000,
+      totalBytes: 24_000_000,
+      percent: 50,
+      message: "正在下载 model_quantized.onnx…",
+    });
+
+    const bar = await screen.findByRole("progressbar", {
+      name: "本地语义记忆（BGE-small-zh INT8） 下载进度",
+    });
+    expect(bar).toHaveAttribute("aria-valuenow", "50");
+
+    await user.click(
+      screen.getByRole("button", { name: "取消下载 本地语义记忆（BGE-small-zh INT8）" }),
+    );
+    await waitFor(() => expect(mocks.packsCancelDownload).toHaveBeenCalledTimes(1));
+
+    holder.resolveDownload?.([]);
   });
 
   it("MSIX 商店打包态自动隐藏应用内更新器并提示由 Microsoft Store 管理", async () => {

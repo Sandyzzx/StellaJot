@@ -282,6 +282,7 @@ export function QuickBar({
   const [color, setColor] = useState(NONE_COLOR);
   const [dateOpen, setDateOpen] = useState(false);
   const [shotMenuOpen, setShotMenuOpen] = useState(false);
+  const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
   const [todoCustomOpen, setTodoCustomOpen] = useState(false);
   const [quickLateConfirm, setQuickLateConfirm] = useState<QuickLateConfirm | null>(null);
   const [timeBoundary, setTimeBoundary] = useState<TimeBoundary | null>(null);
@@ -348,6 +349,8 @@ export function QuickBar({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const shotCaretRef = useRef<HTMLButtonElement | null>(null);
   const shotSplitRef = useRef<HTMLDivElement | null>(null);
+  const voiceCaretRef = useRef<HTMLButtonElement | null>(null);
+  const voiceSplitRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<ComposerAttachmentsHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const screenRef = useRef<HTMLDivElement | null>(null);
@@ -389,6 +392,7 @@ export function QuickBar({
     if (!suspended) return;
     setDateOpen(false);
     setShotMenuOpen(false);
+    setVoiceMenuOpen(false);
     setTodoCustomOpen(false);
     setQuickLateConfirm(null);
     setTimeBoundary(null);
@@ -1654,15 +1658,26 @@ export function QuickBar({
   }, [uploadDataUrl]);
 
   useEffect(() => {
-    if (!shotMenuOpen) return undefined;
+    if (!shotMenuOpen && !voiceMenuOpen) return undefined;
     const onPointerDown = (event: MouseEvent) => {
-      if (shotSplitRef.current && !shotSplitRef.current.contains(event.target as Node)) {
+      if (
+        shotMenuOpen &&
+        shotSplitRef.current &&
+        !shotSplitRef.current.contains(event.target as Node)
+      ) {
         setShotMenuOpen(false);
+      }
+      if (
+        voiceMenuOpen &&
+        voiceSplitRef.current &&
+        !voiceSplitRef.current.contains(event.target as Node)
+      ) {
+        setVoiceMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
     return () => window.removeEventListener("mousedown", onPointerDown);
-  }, [shotMenuOpen]);
+  }, [shotMenuOpen, voiceMenuOpen]);
 
   const removeLocalAttachment = useCallback((item: DraftAttachmentView) => {
     setAttachments((previous) => previous.filter((entry) => entry.key !== item.key));
@@ -1947,6 +1962,11 @@ export function QuickBar({
       shotCaretRef.current?.focus();
       return true;
     }
+    if (voiceMenuOpen) {
+      setVoiceMenuOpen(false);
+      voiceCaretRef.current?.focus();
+      return true;
+    }
     if (
       dateOpen ||
       tagPickerOpen ||
@@ -1990,6 +2010,7 @@ export function QuickBar({
     privateNotice,
     quickLateConfirm,
     shotMenuOpen,
+    voiceMenuOpen,
     timeBoundary,
     todoCustomOpen,
   ]);
@@ -2539,6 +2560,12 @@ export function QuickBar({
         shotCaretRef.current?.focus();
         return;
       }
+      if (voiceMenuOpen) {
+        event.preventDefault();
+        setVoiceMenuOpen(false);
+        voiceCaretRef.current?.focus();
+        return;
+      }
       if (!(dateOpen || todoCustomOpen || quickLateConfirm !== null || timeBoundary !== null)) {
         return;
       }
@@ -2551,7 +2578,7 @@ export function QuickBar({
     };
     window.addEventListener("keydown", onWindowKeyDown);
     return () => window.removeEventListener("keydown", onWindowKeyDown);
-  }, [dateOpen, todoCustomOpen, quickLateConfirm, shotMenuOpen, timeBoundary]);
+  }, [dateOpen, todoCustomOpen, quickLateConfirm, shotMenuOpen, voiceMenuOpen, timeBoundary]);
 
   // 浮窗态全窗口 Esc：无论焦点在正文、OCR 校对框、附件还是工具栏都逐层退出；IME 组词期交给输入法。
   useEffect(() => {
@@ -2651,6 +2678,7 @@ export function QuickBar({
     if (voiceBusy || voiceRecordingRef.current) return;
     setDateOpen(false);
     setShotMenuOpen(false);
+    setVoiceMenuOpen(false);
     setTodoCustomOpen(false);
     setVoiceBusy(true);
     setError(null);
@@ -3063,6 +3091,7 @@ export function QuickBar({
       dateOpen ||
       tagPickerOpen ||
       shotMenuOpen ||
+      voiceMenuOpen ||
       todoCustomOpen ||
       privateMode ||
       voiceRecording ||
@@ -3374,6 +3403,7 @@ export function QuickBar({
                 onClick={() => {
                   setDateOpen(false);
                   setTodoCustomOpen(false);
+                  setVoiceMenuOpen(false);
                   setShotMenuOpen((open) => !open);
                 }}
               >
@@ -3402,43 +3432,101 @@ export function QuickBar({
                 >
                   选择本地图片
                 </button>
-                {!privateMode && caps.supportsVoiceInput ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShotMenuOpen(false);
-                      void importLocalAudio();
-                    }}
-                  >
-                    导入本地音频
-                  </button>
-                ) : null}
               </div>
             ) : null}
           </div>
           {caps.supportsVoiceInput ? (
-            <Tip text={voiceRecording ? "结束并转写录音" : "语音输入（最长 120 分钟）"}>
-              <button
-                type="button"
-                className={`tool voice-btn ${voiceRecording ? "is-recording" : ""}`}
-                aria-label={voiceRecording ? "结束录音" : "语音输入"}
-                aria-pressed={voiceRecording}
-                disabled={entryBusy || voiceBusy || !hydrated}
-                onClick={() => {
-                  if (voiceRecording) {
-                    void finishVoiceRecording();
-                  } else {
-                    void startVoiceRecording();
-                  }
-                }}
-              >
-                <MicGlyph />
-                {density === "wide" && measuredToolsWidth >= 520 ? (
-                  <span className="tool-label">{voiceRecording ? "录音中" : "语音"}</span>
+            privateMode ? (
+              <Tip text={voiceRecording ? "结束并转写录音" : "私密语音输入（离线转写不落音频文件）"}>
+                <button
+                  type="button"
+                  className={`tool voice-btn ${voiceRecording ? "is-recording" : ""}`}
+                  aria-label={voiceRecording ? "结束录音" : "语音输入"}
+                  aria-pressed={voiceRecording}
+                  disabled={entryBusy || voiceBusy || !hydrated}
+                  onClick={() => {
+                    if (voiceRecording) {
+                      void finishVoiceRecording();
+                    } else {
+                      void startVoiceRecording();
+                    }
+                  }}
+                >
+                  <MicGlyph />
+                  {density === "wide" && measuredToolsWidth >= 520 ? (
+                    <span className="tool-label">{voiceRecording ? "录音中" : "语音"}</span>
+                  ) : null}
+                </button>
+              </Tip>
+            ) : (
+              <div className="voice-split" ref={voiceSplitRef}>
+                <Tip text={voiceRecording ? "结束并转写录音" : "语音输入（最长 120 分钟）"}>
+                  <button
+                    type="button"
+                    className={`tool voice-btn voice-main ${voiceRecording ? "is-recording" : ""}`}
+                    aria-label={voiceRecording ? "结束录音" : "语音输入"}
+                    aria-pressed={voiceRecording}
+                    disabled={entryBusy || voiceBusy || !hydrated}
+                    onClick={() => {
+                      setVoiceMenuOpen(false);
+                      if (voiceRecording) {
+                        void finishVoiceRecording();
+                      } else {
+                        void startVoiceRecording();
+                      }
+                    }}
+                  >
+                    <MicGlyph />
+                    {density === "wide" && measuredToolsWidth >= 520 ? (
+                      <span className="tool-label">{voiceRecording ? "录音中" : "语音"}</span>
+                    ) : null}
+                  </button>
+                </Tip>
+                <Tip text="更多语音方式">
+                  <button
+                    ref={voiceCaretRef}
+                    type="button"
+                    className="tool voice-caret"
+                    aria-label="更多语音方式"
+                    aria-haspopup="menu"
+                    aria-expanded={voiceMenuOpen}
+                    disabled={entryBusy || voiceBusy || voiceRecording || !hydrated}
+                    onClick={() => {
+                      setDateOpen(false);
+                      setTodoCustomOpen(false);
+                      setShotMenuOpen(false);
+                      setVoiceMenuOpen((open) => !open);
+                    }}
+                  >
+                    ▾
+                  </button>
+                </Tip>
+                {voiceMenuOpen ? (
+                  <div className="shot-menu voice-menu" role="menu" aria-label="语音与音频选项">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setVoiceMenuOpen(false);
+                        void startVoiceRecording();
+                      }}
+                    >
+                      开始录音（最长 120 分钟）
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setVoiceMenuOpen(false);
+                        void importLocalAudio();
+                      }}
+                    >
+                      导入本地音频
+                    </button>
+                  </div>
                 ) : null}
-              </button>
-            </Tip>
+              </div>
+            )
           ) : null}
           {!todo ? (
             <Tip text={showChecklistLabel ? null : "切换清单（行首 [] + 空格也可）"}>

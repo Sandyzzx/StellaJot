@@ -237,7 +237,7 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
         {onBack ? (
           <div className="dock-panel-actions">
             <button type="button" className="btn tiny" onClick={onBack}>
-              返回日程
+              返回便签
             </button>
           </div>
         ) : null}

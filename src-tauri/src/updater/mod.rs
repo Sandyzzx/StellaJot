@@ -1054,7 +1054,8 @@ mod winhttp_impl {
         WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
         WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
-        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
+        WINHTTP_QUERY_STATUS_CODE,
     };
 
     struct Handle(*mut c_void);
@@ -1147,11 +1148,60 @@ mod winhttp_impl {
         }
     }
 
+    fn query_content_length(request: *mut c_void) -> Option<u64> {
+        let mut needed: u32 = 0;
+        let first = unsafe {
+            WinHttpQueryHeaders(
+                request,
+                WINHTTP_QUERY_CONTENT_LENGTH,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                &mut needed,
+                std::ptr::null_mut(),
+            )
+        };
+        if (first == 0 && needed == 0) || needed == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u16; (needed as usize) / 2 + 1];
+        let mut size = (buffer.len() * 2) as u32;
+        let ok = unsafe {
+            WinHttpQueryHeaders(
+                request,
+                WINHTTP_QUERY_CONTENT_LENGTH,
+                std::ptr::null(),
+                buffer.as_mut_ptr() as *mut c_void,
+                &mut size,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let units = (size as usize) / 2;
+        let text = String::from_utf16_lossy(&buffer[..units.min(buffer.len())])
+            .trim_matches('\0')
+            .trim()
+            .to_string();
+        text.parse::<u64>().ok().filter(|&n| n > 0)
+    }
+
     pub(super) fn get(
         initial_url: &str,
         cancel: Option<&AtomicBool>,
         max_bytes: u64,
         progress: &mut dyn FnMut(u64),
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let mut adapter = |downloaded: u64, _total: Option<u64>| progress(downloaded);
+        get_with_total(initial_url, cancel, max_bytes, &mut adapter, on_chunk)
+    }
+
+    pub(super) fn get_with_total(
+        initial_url: &str,
+        cancel: Option<&AtomicBool>,
+        max_bytes: u64,
+        progress: &mut dyn FnMut(u64, Option<u64>),
         on_chunk: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
         let mut current = initial_url.trim().to_string();
@@ -1271,6 +1321,8 @@ mod winhttp_impl {
                 )));
             }
 
+            let content_length = query_content_length(request.0);
+            progress(0, content_length);
             let mut total: u64 = 0;
             let mut buffer = vec![0u8; 64 * 1024];
             loop {
@@ -1311,7 +1363,7 @@ mod winhttp_impl {
                     return Err(download_error("下载内容超出大小上限，已中止"));
                 }
                 on_chunk(&buffer[..read as usize])?;
-                progress(total);
+                progress(total, content_length);
             }
             return Ok(());
         }
@@ -1400,10 +1452,51 @@ fn fetch_https_file(
     ))
 }
 
-/// 供离线引擎包下载器复用的受限 HTTPS 流式文件下载（拒绝 HTTP 降级、限制重定向与最大字节数）。
-pub(crate) fn download_https_to_file(url: &str, dest: &Path, max_bytes: u64) -> Result<()> {
-    let mut noop = |_downloaded: u64| {};
-    fetch_https_file(url, dest, None, max_bytes, &mut noop)
+/// 供离线引擎包下载器复用的受限 HTTPS 流式文件下载（拒绝 HTTP 降级、限制重定向、支持取消与真实总字节进度）。
+pub(crate) fn download_https_to_file_with_progress(
+    url: &str,
+    dest: &Path,
+    max_bytes: u64,
+    cancel: Option<&AtomicBool>,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let mut file = File::create(dest).map_err(|error| {
+            ApiError::new(
+                "UPDATER_DOWNLOAD_ERROR",
+                format!("创建下载临时文件失败：{error}"),
+            )
+        })?;
+        let result = {
+            let mut on_chunk = |chunk: &[u8]| -> Result<()> {
+                file.write_all(chunk).map_err(|error| {
+                    ApiError::new(
+                        "UPDATER_DOWNLOAD_ERROR",
+                        format!("写入下载临时文件失败：{error}"),
+                    )
+                })
+            };
+            winhttp_impl::get_with_total(url, cancel, max_bytes, progress, &mut on_chunk)
+        };
+        if result.is_ok() {
+            file.flush().map_err(|error| {
+                ApiError::new(
+                    "UPDATER_DOWNLOAD_ERROR",
+                    format!("刷新下载临时文件失败：{error}"),
+                )
+            })?;
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (url, dest, max_bytes, cancel, progress);
+        Err(ApiError::new(
+            "UPDATER_DOWNLOAD_ERROR",
+            "当前平台暂不支持应用内引擎包下载",
+        ))
+    }
 }
 
 // ---------------------------------------------------------------- 更新服务

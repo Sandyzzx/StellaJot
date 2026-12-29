@@ -49,6 +49,7 @@ import type {
   NoteSourceRef,
   OfflinePackId,
   OfflinePackStatus,
+  PackDownloadProgressEvent,
   PackDownloadSource,
   QuickBarScreenshotPayload,
   RelatedRecord,
@@ -824,10 +825,13 @@ const tauriApi = {
     call<VoiceStatus>("voice_import_pack_dir", { sourceDir: sourceDir ?? null }),
   voiceUninstallPack: () => call<VoiceStatus>("voice_uninstall_pack"),
 
-  // v0.5.0：离线引擎包统一管理（OCR / BGE 记忆 / SenseVoice 语音，更新站点/镜像站点/源分发站点手动下载）
+  // v0.5.0：离线引擎包统一管理（OCR / BGE 记忆 / SenseVoice 语音，更新站点/镜像站点/源分发站点手动下载、取消与选目录）
   packsGetStatus: () => call<OfflinePackStatus[]>("packs_get_status"),
   packsDownload: (packId: OfflinePackId, source: PackDownloadSource) =>
     call<OfflinePackStatus[]>("packs_download", { packId, source }),
+  packsCancelDownload: () => call<boolean>("packs_cancel_download"),
+  packsSelectDir: (packId: OfflinePackId, sourceDir?: string | null) =>
+    call<OfflinePackStatus[]>("packs_select_dir", { packId, sourceDir: sourceDir ?? null }),
   packsRemove: (packId: OfflinePackId) =>
     call<OfflinePackStatus[]>("packs_remove", { packId }),
 };
@@ -936,4 +940,6 @@ export const events = {
     activeSubscriber<UpdaterStatus>("updater:status", handler),
   onVoiceLevel: (handler: EventHandler<VoiceLevelEvent>) =>
     activeSubscriber<VoiceLevelEvent>("voice:level", handler),
+  onPackProgress: (handler: EventHandler<PackDownloadProgressEvent>) =>
+    activeSubscriber<PackDownloadProgressEvent>("packs:progress", handler),
 };

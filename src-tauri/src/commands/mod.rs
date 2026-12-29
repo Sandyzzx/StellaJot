@@ -2429,14 +2429,19 @@ pub fn packs_get_status(state: SharedState<'_>) -> Result<Vec<crate::packs::Offl
 
 #[tauri::command]
 pub async fn packs_download(
+    app: AppHandle,
     state: SharedState<'_>,
     pack_id: String,
     source: String,
 ) -> Result<Vec<crate::packs::OfflinePackStatus>> {
     let state = state.inner().clone();
+    let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let ver = crate::app_version::current().base_version;
-        crate::packs::download_pack(
+        let mut emit_progress = |ev: crate::packs::PackDownloadProgressEvent| {
+            let _ = app_handle.emit("packs:progress", ev);
+        };
+        crate::packs::download_pack_with_progress(
             &state.db,
             &state.ocr,
             &state.memory,
@@ -2444,10 +2449,41 @@ pub async fn packs_download(
             &pack_id,
             &source,
             &ver,
+            &state.packs_cancel,
+            &mut emit_progress,
         )
     })
     .await
     .map_err(|error| ApiError::internal(format!("下载离线引擎包线程异常：{error}")))?
+}
+
+#[tauri::command]
+pub fn packs_cancel_download(state: SharedState<'_>) -> bool {
+    state
+        .packs_cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    true
+}
+
+#[tauri::command]
+pub async fn packs_select_dir(
+    state: SharedState<'_>,
+    pack_id: String,
+    source_dir: Option<String>,
+) -> Result<Vec<crate::packs::OfflinePackStatus>> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::packs::select_pack_dir(
+            &state.db,
+            &state.ocr,
+            &state.memory,
+            &state.voice,
+            &pack_id,
+            source_dir.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("选择离线引擎包目录线程异常：{error}")))?
 }
 
 #[tauri::command]

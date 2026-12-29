@@ -426,6 +426,16 @@ function buildMockInitScript(scenario) {
       const listeners = new Map();
       let cbSeq = 1;
       const callbacks = new Map();
+      window.__MOCK_EMIT__ = (eventName, payload) => {
+        for (const entry of listeners.values()) {
+          if (entry.event === eventName) {
+            const cb = callbacks.get(entry.handler);
+            if (cb && typeof cb.fn === "function") {
+              cb.fn({ event: eventName, payload });
+            }
+          }
+        }
+      };
 
       const ROUTE_HASH = String(SCENARIO.hash || "");
       if (SCENARIO.platformOverride) {
@@ -904,7 +914,7 @@ function buildMockInitScript(scenario) {
                 item: { id: "sample-todo", title: "核对出差报销单", kind: "todo", remindAt: NOW, planDay: TODAY }
               }] : [];
             case "get_dock_collapsed":
-              return false;
+              return Boolean(SCENARIO.collapsed);
             case "get_dock_edge":
               return "right";
             case "set_window_always_on_top":
@@ -995,8 +1005,11 @@ function buildMockInitScript(scenario) {
             case "voice_import_pack_dir":
             case "voice_uninstall_pack":
               return { supported: true, packInstalled: true, runtimeAvailable: true, modelId: "sensevoice-small-int8", packDir: "C:\\\\Temp\\\\StellaJot-Demo\\\\voice-pack", recording: false, paused: false, mode: null, isPrivate: false, durationMs: 0, maxDurationMs: 120 * 60 * 1000, message: null };
+            case "packs_cancel_download":
+              return true;
             case "packs_get_status":
             case "packs_download":
+            case "packs_select_dir":
             case "packs_remove":
               return [
                 {
@@ -2412,8 +2425,21 @@ async function main() {
     await captureScenario(cdp, url, "29c-porcelain-home-440.png", 440, 780, { theme: "porcelain", v030Samples: true }, blurComposer);
     await captureScenario(cdp, url, "29d-porcelain-settings-320.png", 320, 780, { theme: "porcelain" }, openDarkSettings);
     await captureScenario(cdp, url, "29e-porcelain-notes-320.png", 320, 780, { theme: "porcelain", memoryOn: true }, openNotesTab);
+    await captureScenario(
+      cdp,
+      url,
+      "29f-porcelain-collapsed-320.png",
+      320,
+      780,
+      { theme: "porcelain", collapsed: true, waitSelector: ".dock-edge-handle" },
+      `(async () => {
+        const dock = document.querySelector('.main-dock');
+        const bg = dock ? getComputedStyle(dock).backgroundColor : 'missing';
+        return "porcelain-collapsed:bg=" + bg;
+      })()`,
+    );
 
-    // 30 v0.5.0 离线语音录音条与设置高级页语音模型卡
+    // 30 v0.5.0 离线语音录音条、语音拆分菜单与统一离线引擎包（含下载进度条）
     const openVoiceBar = `(async () => {
       for (let i = 0; i < 40; i++) {
         const mic = document.querySelector('.bento-compose-bottom button[aria-label="语音输入"]');
@@ -2426,30 +2452,18 @@ async function main() {
       }
       return "mic-missing";
     })()`;
-    const openSettingsVoice = `(async () => {
+    const openVoiceSplitMenu = `(async () => {
       for (let i = 0; i < 40; i++) {
-        const btn = Array.from(document.querySelectorAll('.dock-bottom-btn')).find(b => b.textContent && b.textContent.includes("设置"));
-        if (btn) { btn.click(); break; }
-        await new Promise(r => setTimeout(r, 100));
-      }
-      for (let i = 0; i < 40; i++) {
-        const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.textContent && b.textContent.trim() === "高级");
-        if (tab) { tab.click(); break; }
-        await new Promise(r => setTimeout(r, 100));
-      }
-      for (let i = 0; i < 40; i++) {
-        const manage = document.querySelector('button[aria-label="管理离线语音"]');
-        if (manage) {
-          manage.click();
+        const caret = document.querySelector('.bento-compose-bottom button[aria-label="更多语音方式"]');
+        if (caret) {
+          caret.click();
           await new Promise(r => setTimeout(r, 240));
-          return "voice-settings-ready";
+          return document.querySelector('.voice-menu') ? "voice-menu-ready" : "voice-menu-missing";
         }
         await new Promise(r => setTimeout(r, 100));
       }
-      return "voice-settings-missing";
+      return "voice-caret-missing";
     })()`;
-    await captureScenario(cdp, url, "30-v050-voice-bar-320.png", 320, 780, { voicePackReady: true }, openVoiceBar);
-    await captureScenario(cdp, url, "30b-v050-settings-voice-320.png", 320, 780, { voicePackReady: true }, openSettingsVoice);
     const openSettingsPacks = `(async () => {
       for (let i = 0; i < 40; i++) {
         const btn = Array.from(document.querySelectorAll('.dock-bottom-btn')).find(b => b.textContent && b.textContent.includes("设置"));
@@ -2466,13 +2480,27 @@ async function main() {
         if (manage) {
           manage.click();
           await new Promise(r => setTimeout(r, 240));
-          return "packs-settings-ready";
+          if (typeof window.__MOCK_EMIT__ === "function") {
+            window.__MOCK_EMIT__("packs:progress", {
+              packId: "voice",
+              phase: "downloading",
+              fileName: "model.int8.onnx",
+              downloadedBytes: 158000000,
+              totalBytes: 245000000,
+              percent: 64,
+              message: "正在下载 model.int8.onnx…",
+            });
+            await new Promise(r => setTimeout(r, 160));
+          }
+          return document.querySelector('.pack-progress') ? "packs-progress-ready" : "packs-no-progress";
         }
         await new Promise(r => setTimeout(r, 100));
       }
       return "packs-settings-missing";
     })()`;
+    await captureScenario(cdp, url, "30-v050-voice-bar-320.png", 320, 780, { voicePackReady: true }, openVoiceBar);
     await captureScenario(cdp, url, "30c-v050-settings-packs-320.png", 320, 780, { voicePackReady: false }, openSettingsPacks);
+    await captureScenario(cdp, url, "30d-v050-voice-split-menu-320.png", 320, 780, { voicePackReady: true }, openVoiceSplitMenu);
 
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {
