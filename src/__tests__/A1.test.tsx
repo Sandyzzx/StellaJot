@@ -816,12 +816,12 @@ describe("A.1 设置顶栏、四主题、提醒音效、版本与推荐宽度", 
     expect(screen.getByLabelText("离开星便签后收起")).toHaveValue("manual");
     expect(screen.getByText("点击右上角收起按钮，或按 Esc 逐层退出。")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "星夜奶黄（默认）" })).toBeChecked();
-    for (const name of ["松绿", "雾蓝", "暮紫（深色）"]) {
+    for (const name of ["松绿", "白瓷", "暮紫（深色）"]) {
       expect(screen.getByRole("radio", { name })).toBeInTheDocument();
     }
-    await user.click(screen.getByRole("radio", { name: "雾蓝" }));
+    await user.click(screen.getByRole("radio", { name: "白瓷" }));
     await waitFor(() =>
-      expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "window.theme", "\"mist\""),
+      expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "window.theme", "\"porcelain\""),
     );
     await user.click(screen.getByLabelText("提醒音效"));
     await waitFor(() =>
@@ -845,7 +845,8 @@ describe("A.1 App 路由与四主题令牌", () => {
     expect(resolveRoute("#reminder")).toEqual({ kind: "reminder" });
     expect(resolveThemePalette(makeSettingsMap({ "window.theme": "starry" }), true)).toBe("starry");
     expect(resolveThemePalette(makeSettingsMap({ "window.theme": "pine" }), false)).toBe("pine");
-    expect(resolveThemePalette(makeSettingsMap({ "window.theme": "mist" }), false)).toBe("mist");
+    expect(resolveThemePalette(makeSettingsMap({ "window.theme": "porcelain" }), false)).toBe("porcelain");
+    expect(resolveThemePalette(makeSettingsMap({ "window.theme": "mist" }), false)).toBe("porcelain");
     expect(resolveThemePalette(makeSettingsMap({ "window.theme": "dusk" }), false)).toBe("dusk");
     expect(resolveThemePalette(makeSettingsMap({ "window.appearance": "dark" }), false)).toBe("dusk");
     expect(resolveThemePalette(makeSettingsMap({ "window.appearance": "system" }), false)).toBe("starry");

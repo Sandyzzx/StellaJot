@@ -179,9 +179,10 @@
   color: #11322d;
 }
 
-.settings-v2 .sj-theme-btn[data-theme-preview="mist"] {
-  background: linear-gradient(155deg, #e9f1fc, #f4f7fd);
-  color: #172a45;
+.settings-v2 .sj-theme-btn[data-theme-preview="porcelain"] {
+  background: #ffffff;
+  color: #18181b;
+  border-color: rgba(24, 24, 27, 0.16);
 }
 
 .settings-v2 .sj-theme-btn[data-theme-preview="dusk"] {

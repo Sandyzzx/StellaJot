@@ -73,11 +73,11 @@ const THEME_OPTIONS = [
     swatch: ["#FFFFFF", "#0F766E"],
   },
   {
-    value: "mist",
-    shortLabel: "雾蓝",
-    modeLabel: "浅色",
-    ariaLabel: "雾蓝",
-    swatch: ["#FFFFFF", "#2563EB"],
+    value: "porcelain",
+    shortLabel: "白瓷",
+    modeLabel: "纯白",
+    ariaLabel: "白瓷",
+    swatch: ["#FFFFFF", "#18181B"],
   },
   {
     value: "dusk",
@@ -1383,12 +1383,14 @@ export function SettingsDrawer({
   const currentTheme =
     storedTheme === "starry" ||
     storedTheme === "pine" ||
-    storedTheme === "mist" ||
+    storedTheme === "porcelain" ||
     storedTheme === "dusk"
       ? storedTheme
-      : map["window.appearance"] === "dark"
-        ? "dusk"
-        : "starry";
+      : storedTheme === "mist"
+        ? "porcelain"
+        : map["window.appearance"] === "dark"
+          ? "dusk"
+          : "starry";
 
   const carryOverTodos = map["schedule.carry_over_enabled"] !== false;
   const carryOverNotes =

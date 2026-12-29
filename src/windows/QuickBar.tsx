@@ -2825,6 +2825,22 @@ export function QuickBar({
     </Tip>
   );
 
+  const hasComposerContent = Boolean(
+    text.length > 0 ||
+      attachments.length > 0 ||
+      privateAttachments.length > 0 ||
+      pendingTags.length > 0 ||
+      todo ||
+      dateOpen ||
+      tagPickerOpen ||
+      shotMenuOpen ||
+      todoCustomOpen ||
+      privateMode ||
+      insertUndo ||
+      cardFeedback ||
+      savedFeedback,
+  );
+
   return (
     <div
       ref={screenRef}
@@ -2878,7 +2894,12 @@ export function QuickBar({
           ))}
         </>
       )}
-      <div ref={cardRef} className={`quickbar-card ${privateMode ? "is-private" : ""}`}>
+      <div
+        ref={cardRef}
+        className={`quickbar-card ${privateMode ? "is-private" : ""} ${
+          hasComposerContent ? "has-composer-content" : ""
+        }`}
+      >
         <div
           className={`entry ${entryBusy ? "busy" : ""} ${
             (insertUndo || cardFeedback || savedFeedback) && text === "" && !privateMode

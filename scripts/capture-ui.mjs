@@ -2299,6 +2299,30 @@ async function main() {
       openNotesWide,
     );
 
+    // 29 方案 A · 极简白瓷流（porcelain）：纯白背景、去卡片外框、3px 左侧色条、折叠/展开输入栏与设置四色卡
+    const blurComposer = `(async () => {
+      if (document.activeElement && typeof document.activeElement.blur === "function") {
+        document.activeElement.blur();
+      }
+      await new Promise(r => setTimeout(r, 260));
+      const tools = document.querySelector('.bento-compose-bottom .composer-tools');
+      return "porcelain-idle:toolsH=" + (tools ? Math.round(tools.getBoundingClientRect().height) : -1);
+    })()`;
+    const focusComposer = `(async () => {
+      const ta = document.querySelector('.bento-compose-bottom .quickbar-input');
+      if (ta) {
+        ta.focus();
+        await new Promise(r => setTimeout(r, 260));
+      }
+      const tools = document.querySelector('.bento-compose-bottom .composer-tools');
+      return "porcelain-focused:toolsH=" + (tools ? Math.round(tools.getBoundingClientRect().height) : -1);
+    })()`;
+    await captureScenario(cdp, url, "29-porcelain-home-320.png", 320, 780, { theme: "porcelain", v030Samples: true }, blurComposer);
+    await captureScenario(cdp, url, "29b-porcelain-home-focused-320.png", 320, 780, { theme: "porcelain", v030Samples: true }, focusComposer);
+    await captureScenario(cdp, url, "29c-porcelain-home-440.png", 440, 780, { theme: "porcelain", v030Samples: true }, blurComposer);
+    await captureScenario(cdp, url, "29d-porcelain-settings-320.png", 320, 780, { theme: "porcelain" }, openDarkSettings);
+    await captureScenario(cdp, url, "29e-porcelain-notes-320.png", 320, 780, { theme: "porcelain", memoryOn: true }, openNotesTab);
+
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {
     cdp.close();

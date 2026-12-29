@@ -17,12 +17,16 @@ type Route =
   | { kind: "image"; attachmentId: string }
   | { kind: "note"; noteId: string; handoffId?: string; initialPinned?: boolean; initialReading?: boolean };
 
-export type ThemePalette = "starry" | "pine" | "mist" | "dusk";
+export type ThemePalette = "starry" | "pine" | "porcelain" | "dusk";
 
 export function resolveThemePalette(entries: SettingEntry[], systemDark: boolean): ThemePalette {
   const stored = readSetting<unknown>(entries, "window.theme", null);
-  if (stored === "starry" || stored === "pine" || stored === "mist" || stored === "dusk") {
+  if (stored === "starry" || stored === "pine" || stored === "porcelain" || stored === "dusk") {
     return stored;
+  }
+  // 历史“雾蓝 (mist)”主题已由极简纯白“白瓷 (porcelain)”替代，旧配置平滑迁移。
+  if (stored === "mist") {
+    return "porcelain";
   }
   const legacy = readSetting<string>(entries, "window.appearance", "system");
   if (legacy === "dark") return "dusk";

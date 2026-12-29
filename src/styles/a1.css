@@ -84,39 +84,49 @@
   --paper-ivory: #ffffff;
 }
 
-:root[data-palette="mist"] {
+:root[data-palette="porcelain"] {
   color-scheme: light;
-  --bg-app: #eaf1fb;
-  --bg-panel: #eff5fc;
-  --bg-mica: linear-gradient(155deg, #e8f0fc 0%, #f2f6fc 54%, #f7f7fb 100%);
+  --bg-app: #ffffff;
+  --bg-panel: #ffffff;
+  --bg-mica: #ffffff;
   --bg-elevated: #ffffff;
-  --surface: rgba(255, 255, 255, 0.88);
+  --surface: #ffffff;
   --surface-solid: #ffffff;
-  --surface-muted: #ecf2fa;
-  --track: rgba(255, 255, 255, 0.72);
-  --ring-track: #d0dff2;
-  --bento-rim: rgba(255, 255, 255, 0.96);
-  --shade: rgba(30, 58, 95, 0.08);
-  --ink: #172a45;
-  --ink-sub: #405773;
-  --ink-faint: #5c718c;
-  --line: rgba(23, 42, 69, 0.1);
-  --line-soft: rgba(23, 42, 69, 0.06);
-  --spruce: #2563eb;
-  --primary: #2563eb;
-  --link: #2563eb;
-  --primary-grad: linear-gradient(135deg, #2563eb, #3b82f6);
+  --surface-muted: #f4f4f5;
+  --track: rgba(24, 24, 27, 0.048);
+  --ring-track: #e4e4e7;
+  --bento-rim: rgba(24, 24, 27, 0.08);
+  --shade: rgba(24, 24, 27, 0.06);
+  --ink: #18181b;
+  --ink-sub: #52525b;
+  --ink-faint: #71717a;
+  --line: rgba(24, 24, 27, 0.09);
+  --line-soft: rgba(24, 24, 27, 0.055);
+  --spruce: #18181b;
+  --primary: #18181b;
+  --link: #3f3f46;
+  --primary-grad: #18181b;
   --on-spruce: #ffffff;
   --on-primary: #ffffff;
-  --mint: #dbeafe;
-  --reminder-highlight: #dbeafe;
-  --focus: #2563eb;
+  --mint: #f4f4f5;
+  --reminder-highlight: #fef3c7;
+  --focus: #18181b;
   --ok: #059669;
-  --ok-soft: rgba(5, 150, 105, 0.12);
-  --card-glass: rgba(255, 255, 255, 0.86);
-  --card-glass-top: rgba(255, 255, 255, 0.92);
-  --card-tint: rgba(255, 255, 255, 0.88);
+  --ok-soft: rgba(5, 150, 105, 0.11);
+  --warn: #b45309;
+  --warn-soft: #fef3c7;
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.09);
+  --violet: #18181b;
+  --violet-soft: rgba(24, 24, 27, 0.07);
+  --card-glass: #ffffff;
+  --card-glass-top: #ffffff;
+  --card-tint: #ffffff;
   --paper-ivory: #ffffff;
+  --shadow-float: 0 8px 24px rgba(24, 24, 27, 0.09), 0 1px 2px rgba(24, 24, 27, 0.05);
+  --shadow-card: none;
+  --shadow-hero: none;
+  --shadow-fab: 0 4px 16px rgba(24, 24, 27, 0.07);
 }
 
 :root[data-palette="dusk"],
@@ -4095,4 +4105,276 @@
 .attachment-audio-player {
   width: 100%;
   height: 30px;
+}
+
+/* ======================== 方案 A · 极简白瓷流（data-palette="porcelain"） ======================== */
+/* 纯白画布 · 彻底去掉卡片外框 · 3px 左侧色条与留白分层 · 输入栏默认折叠成一行，聚焦展开工具 */
+
+:root[data-palette="porcelain"] .main-dock,
+:root[data-palette="porcelain"] .settings-drawer {
+  background: #ffffff !important;
+}
+
+/* 顶栏：极轻浅瓷导航槽，去浮起阴影 */
+:root[data-palette="porcelain"] .main-dock .dock-top.bento-top {
+  padding: 10px 12px 4px !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .bento-pill-nav {
+  background: #f4f4f5 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .bento-pill-nav .dock-nav-tab.active {
+  background: #ffffff !important;
+  color: #18181b !important;
+  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.08) !important;
+}
+
+/* 今日 Hero 与周历：融入纯白画布，去卡片外框与阴影，以发丝底线分层 */
+:root[data-palette="porcelain"] .main-dock .bento-hero {
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--line-soft) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 2px 2px 10px !important;
+  margin-bottom: 4px !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .bento-week .week-day.selected,
+:root[data-palette="porcelain"] .main-dock .bento-week .week-day.selected:hover {
+  background: #18181b !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .bento-today-btn {
+  background: #f4f4f5 !important;
+  color: #18181b !important;
+}
+
+/* 列表流：彻底去掉卡片外框、阴影与淡彩洗底，靠 3px 左侧色条 + 发丝底线 + 留白分层 */
+:root[data-palette="porcelain"] .main-dock .note-list,
+:root[data-palette="porcelain"] .main-dock .item-list,
+:root[data-palette="porcelain"] .main-dock .upcoming-list {
+  gap: 0 !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .a3-card {
+  border: 0 !important;
+  border-bottom: 1px solid var(--line-soft) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 11px 6px 11px 11px !important;
+  transition: background var(--motion-fast) ease;
+}
+
+:root[data-palette="porcelain"] .main-dock .note-list > li:last-child .a3-card,
+:root[data-palette="porcelain"] .main-dock .item-list > li:last-child .a3-card,
+:root[data-palette="porcelain"] .main-dock .upcoming-list > li:last-child .a3-card,
+:root[data-palette="porcelain"] .main-dock .a3-card:last-child {
+  border-bottom-color: transparent !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .a3-card:hover {
+  background: rgba(24, 24, 27, 0.025) !important;
+  border-color: transparent !important;
+  border-bottom-color: var(--line-soft) !important;
+  box-shadow: none !important;
+}
+
+/* 彩色便签：取消淡彩洗底，仅以 3px 左侧实色竖条做克制色彩分层 */
+:root[data-palette="porcelain"] .main-dock .a3-card[data-paper]:not([data-paper="none"]):not(.is-completed),
+:root[data-palette="porcelain"] .main-dock .a3-card.is-completed[data-paper]:not([data-paper="none"]) {
+  background: transparent !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .a3-card[data-paper]:not([data-paper="none"]):not(.is-editing)::before {
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 999px;
+  opacity: 0.95;
+}
+
+:root[data-palette="porcelain"] .main-dock .a3-card.is-completed {
+  background: transparent !important;
+  border-color: transparent !important;
+  border-bottom-color: var(--line-soft) !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .a3-card.is-completed[data-paper]:not([data-paper="none"])::before {
+  opacity: 0.42;
+}
+
+/* 原位编辑态：清晰浮现极细纯白编辑框，提交或取消后回归无框流 */
+:root[data-palette="porcelain"] .main-dock .a3-card.is-editing {
+  background: #ffffff !important;
+  border: 1px solid rgba(24, 24, 27, 0.24) !important;
+  border-radius: 10px !important;
+  box-shadow: 0 2px 12px rgba(24, 24, 27, 0.06) !important;
+  padding: 10px !important;
+  margin: 4px 0 !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .a3-card.is-editing[data-paper]:not([data-paper="none"]) {
+  background: #ffffff !important;
+  border-left: 3px solid var(--note-tint, #18181b) !important;
+}
+
+/* 笔记库、标签分组、脉络卡片同步无框白瓷流 */
+:root[data-palette="porcelain"] .notes-library-list {
+  gap: 0;
+}
+
+:root[data-palette="porcelain"] .library-note-card {
+  position: relative;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: transparent;
+  padding: 11px 6px 11px 11px;
+  box-shadow: none;
+}
+
+:root[data-palette="porcelain"] .library-note-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--note-tint, transparent);
+}
+
+:root[data-palette="porcelain"] .library-note-card:hover {
+  background: rgba(24, 24, 27, 0.025);
+  border-color: transparent;
+  border-bottom-color: var(--line-soft);
+}
+
+:root[data-palette="porcelain"] .library-note-card.is-selected-pane,
+:root[data-palette="porcelain"] .library-note-card.is-checked-select {
+  background: #f4f4f5;
+  border-radius: 8px;
+  border-bottom-color: transparent;
+  box-shadow: none;
+}
+
+:root[data-palette="porcelain"] .topic-card {
+  border: 0 !important;
+  border-bottom: 1px solid var(--line-soft) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+/* 链接文字克制清晰（与正文有柔和区分，悬停深墨黑） */
+:root[data-palette="porcelain"] .link-btn:not(.danger):not(.vault-danger-link):not(.dock-bottom-btn),
+:root[data-palette="porcelain"] .sticky-provenance-link {
+  color: var(--link);
+}
+
+:root[data-palette="porcelain"] .link-btn:not(.danger):not(.vault-danger-link):not(.dock-bottom-btn):hover,
+:root[data-palette="porcelain"] .sticky-provenance-link:hover {
+  color: #18181b;
+}
+
+/* 标签胶囊与徽章在纯白底上用极轻瓷灰，突出 3px 左侧彩条 */
+:root[data-palette="porcelain"] .card-tag-pill,
+:root[data-palette="porcelain"] .library-mini-tag,
+:root[data-palette="porcelain"] .tag-pill {
+  background: #f4f4f5;
+  color: #3f3f46;
+}
+
+:root[data-palette="porcelain"] .notes-subtab.active {
+  background: #ffffff;
+  color: #18181b;
+  box-shadow: 0 1px 2px rgba(24, 24, 27, 0.08);
+}
+
+/* 输入栏默认折叠成一行，聚焦或有输入/弹层时平滑展开工具栏 */
+:root[data-palette="porcelain"] .main-dock .compose-slot.bento-compose-bottom {
+  padding: 6px 12px 4px !important;
+  background: #ffffff;
+}
+
+:root[data-palette="porcelain"] .main-dock .compose-slot.bento-compose-bottom .quickbar-card {
+  background: #fafafa !important;
+  border: 1px solid rgba(24, 24, 27, 0.12) !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+  transition:
+    background var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease;
+}
+
+:root[data-palette="porcelain"] .main-dock .compose-slot.bento-compose-bottom:not(:focus-within) .quickbar-card:not(.has-composer-content) .entry {
+  min-height: 36px !important;
+  padding: 0 !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .compose-slot.bento-compose-bottom:not(:focus-within) .quickbar-card:not(.has-composer-content) .quickbar-input {
+  min-height: 36px !important;
+  max-height: 36px !important;
+  padding: 8px 12px !important;
+  line-height: 20px !important;
+  overflow: hidden !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .compose-slot.bento-compose-bottom .composer-tools {
+  max-height: 52px;
+  overflow: visible;
+  transition:
+    max-height 180ms var(--motion-ease),
+    opacity 150ms ease,
+    padding 180ms var(--motion-ease);
+}
+
+:root[data-palette="porcelain"] .main-dock .compose-slot.bento-compose-bottom:not(:focus-within) .quickbar-card:not(.has-composer-content) .composer-tools {
+  max-height: 0 !important;
+  opacity: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  margin: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .compose-slot.bento-compose-bottom:focus-within .quickbar-card,
+:root[data-palette="porcelain"] .main-dock .compose-slot.bento-compose-bottom .quickbar-card.has-composer-content {
+  background: #ffffff !important;
+  border-color: rgba(24, 24, 27, 0.42) !important;
+  box-shadow: 0 4px 16px rgba(24, 24, 27, 0.08) !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .compose-slot.bento-compose-bottom .quickbar-submit {
+  box-shadow: none !important;
+}
+
+/* 底部页脚：纯白通底 + 极轻发丝顶线 */
+:root[data-palette="porcelain"] .main-dock .dock-foot {
+  border-top: 1px solid var(--line-soft) !important;
+  background: #ffffff !important;
+}
+
+:root[data-palette="porcelain"] .main-dock .dock-foot .dock-bottom-btn.is-active {
+  background: #f4f4f5;
+  color: #18181b;
+  box-shadow: none;
+}
+
+/* 设置抽屉：纯白底 + 极细发丝分组框，无厚重阴影 */
+:root[data-palette="porcelain"] .settings-drawer .card,
+:root[data-palette="porcelain"] .settings-drawer .settings-group {
+  background: #ffffff !important;
+  border: 1px solid var(--line) !important;
+  box-shadow: none !important;
 }
