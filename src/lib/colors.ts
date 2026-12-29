@@ -88,12 +88,6 @@ export function resolveColorDef(colorId: string, colors: ColorDef[]): ColorDef |
   );
 }
 
-export function colorName(colorId: string, colors: ColorDef[]): string {
-  if (!colorId || colorId === NONE_COLOR) return "无色";
-  const def = resolveColorDef(colorId, colors);
-  return def?.name ?? colorId;
-}
-
 export function colorHex(colorId: string, colors: ColorDef[]): string | null {
   return resolveColorDef(colorId, colors)?.hex ?? null;
 }
@@ -127,12 +121,6 @@ export function sortNotesForDisplay(notes: Note[], mode: NoteSortMode, colors: C
     copy.sort(byTime);
   }
   return copy;
-}
-
-export function notePreviewText(note: Note): string {
-  const body = note.body.trim();
-  if (body) return body;
-  return "（空白便签）";
 }
 
 export function firstLine(text: string): string {

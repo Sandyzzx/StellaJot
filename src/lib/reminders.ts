@@ -151,16 +151,6 @@ export function cardDeadlineLabel(
   return null;
 }
 
-export function formatRelativeDueLabel(dueAt: number | null, todayDay: string): string | null {
-  if (dueAt === null) return null;
-  const iso = msToIsoDate(dueAt);
-  return `${iso === todayDay ? "今天" : formatChineseMonthDay(iso)} ${formatTime(dueAt)}`;
-}
-
-export function formatDateInput(day: string): string {
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : "";
-}
-
 export function formatClockInput(ms: number): string {
   const date = new Date(ms);
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;

@@ -17,11 +17,6 @@ export function isUpdaterAutoCheckEnabled(entries: SettingEntry[]): boolean {
   return value === true || value === "true" || value === 1;
 }
 
-export function readUpdaterMirrorPrefix(entries: SettingEntry[]): string {
-  const value = readSettingValue(entries, "updater.mirror_prefix");
-  return typeof value === "string" ? value : "";
-}
-
 export function formatUpdaterBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   if (bytes >= 1024 * 1024 * 1024) {

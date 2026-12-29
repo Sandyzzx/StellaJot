@@ -31,7 +31,6 @@ import {
   type AttachmentPreview,
   type DockEdge,
   type Draft,
-  type DueReminder,
   type Item,
   type ItemPatch,
   type MarkedDay,
@@ -107,18 +106,6 @@ export interface MainDockProps {
 }
 
 type ViewMode = "main" | "search";
-
-/** 合并到期提醒：同一事项只保留最新一条，多条提醒合并到同一横幅（不连续弹窗）。 */
-export function mergeDueReminders(
-  previous: DueReminder[],
-  incoming: DueReminder[],
-): DueReminder[] {
-  if (!incoming || incoming.length === 0) return previous;
-  const map = new Map<string, DueReminder>();
-  for (const reminder of previous) map.set(reminder.item.id, reminder);
-  for (const reminder of incoming) map.set(reminder.item.id, reminder);
-  return Array.from(map.values());
-}
 
 /** 去标题后的卡片显示文本：取正文首个非空行；旧数据仍已在迁移时并入正文。 */
 function noteDisplayTitle(note: Note): string {
@@ -2889,11 +2876,6 @@ export function MainDock({
                       title={`原记录于 ${note.day}，已顺延至今天（未修改原记录日期）`}
                     >
                       原 {relativeDayLabel(note.day, today)}
-                    </span>
-                  ) : null}
-                  {note.pinnedToLibrary ? (
-                    <span className="card-star-badge" title="常驻笔记" aria-label="常驻笔记">
-                      ★
                     </span>
                   ) : null}
                   {(note.tags ?? []).slice(0, 3).map((tag) => (

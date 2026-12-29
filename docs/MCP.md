@@ -93,28 +93,32 @@
 
 ## 四、可用工具一览
 
-### 只读工具（开启「允许读取」后可用）
+### 只读工具（10 项 · 开启「允许读取」后可用）
 
 | 工具名 | 用途说明 |
 | --- | --- |
-| `search_notes` | 混合检索普通便签、待办与截图识别文字（同时支持关键词与中文语义） |
-| `get_notes` | 按日期范围、颜色等条件列出便签 |
-| `get_note` | 读取单条便签完整正文、关联待办与允许开放的附件 OCR 文字 |
-| `get_related_records` | 获取与某条记录语义相关的其他历史记录 |
-| `get_tasks` | 查询待办与固定日程（支持按状态、日期筛选） |
+| `search_notes` | 混合检索公开便签、正式笔记、待办与未遮挡截图 OCR 文字（关键词 + 本地中文语义；支持相对日期与可选 `includeBody`） |
+| `get_notes` | 列出公开便签或正式笔记（支持 `day` / `dateFrom` / `dateTo`、`tag` 标签筛选，以及 `kind: sticky \| note \| all` 身份筛选） |
+| `get_note` | 读取单条公开便签或正式笔记完整详情、结构化 `#标签`、`pinnedToLibrary` 身份、双向整理来源关联（`sources` / `derivedNotes`）、未遮挡附件 OCR 与关联待办 |
+| `list_tags` | 列出公开便签与正式笔记中的 `#标签` 列表及对应数量（严格排除私密、仅本地、不可搜索与回收站） |
+| `get_related_records` | 获取与某条记录语义相关的其他公开历史记录 |
+| `get_tasks` | 查询公开待办与固定日程（支持按日期与完成状态筛选，含跨日顺延项） |
 | `list_topics` | 获取本地聚合的「脉络」主题列表与时间跨度 |
-| `get_today_briefing` | 一键汇总今日日程、顺延待办与便签概览 |
-| `get_topic_dossier` | 分批读取某个主题脉络下的完整相关记录资料 |
+| `get_today_briefing` | 一键汇总指定日或今日的日程、顺延待办与每日便签概览（不混入正式笔记） |
+| `get_topic_dossier` | 按关键词或 `topicKey` 分批读取某主题时间线资料（单次上限 16 KiB，带游标续读） |
 | `export_day_markdown` | 以只读方式渲染某一天的 Markdown 摘要（不写磁盘） |
 
-### 写入工具（同时开启「允许读取」与「允许写入」，且客户端为可读写时可用）
+### 写入工具（11 项 · 同时开启「允许读取」与「允许写入」，且客户端为可读写时可用）
 
 | 工具名 | 用途说明 |
 | --- | --- |
-| `create_note` / `update_note` / `delete_note` | 新建、更新或移入回收站普通便签 |
-| `create_task` / `update_task` | 新建或修改待办（支持 `today`、`yesterday`、`tomorrow`、`+3d` 等相对日期） |
-| `complete_task` / `reopen_task` / `delete_task` | 完成、重新打开或删除待办 |
-| `update_attachment_ocr` / `delete_attachment` | 修订截图识别文字或移除附件 |
+| `create_note` | 新建公开便签或正式笔记（支持 `title`、`day` 相对日期、`color`、`tags`、`pinnedToLibrary` 与幂等 `requestId`） |
+| `update_note` | 更新公开便签或正式笔记（需 `baseVersion`；支持改标题/正文/归属日/颜色/完成态、`tags` 与转为笔记/便签） |
+| `delete_note` | 将公开便签或正式笔记软删除移入桌面回收站（立即退出 MCP 可见范围，不回显已删正文） |
+| `draft_note_from_selection` | 基于 1–50 条公开便签 ID 整理起草一篇新的正式笔记并建立双向来源关联（不自动修改原便签完成状态） |
+| `create_task` / `update_task` | 新建或修改公开待办/固定日程（支持 `today`、`yesterday`、`tomorrow`、`+3d` 等相对日期） |
+| `complete_task` / `reopen_task` / `delete_task` | 完成、重新打开或软删除公开待办/日程 |
+| `update_attachment_ocr` / `delete_attachment` | 修订未遮挡截图的 OCR 校对文本或软删除公开附件 |
 
 ---
 

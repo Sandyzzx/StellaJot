@@ -2,6 +2,25 @@
 
 All notable changes to **StellaJot (星便签)** are documented in this file.
 
+## [Unreleased]
+
+### 便签与笔记自然融合（Schema v13–v16）
+- **跨平台核心抽离（`crates/stellajot-core`）**：将 SQLite 存储、私密空间、日程重复引擎、语义混合检索、MCP 协议与单文件 ZIP 备份统一抽离为纯 Rust 核心库，同步推进 HarmonyOS 跨端基础工程（`ohos-app/`）。
+- **便签 / 笔记清晰分层与双向来源关联（Schema v14–v15）**：
+  - 顶栏导航精简为 **`便签 · 提醒 · 笔记 · 私密`**，正式笔记与每日便签完全解耦（不污染今日日程、日历打点与按日导出）；
+  - 「笔记」页收敛为三平级子标签：**`全部笔记 · # 标签 · ✦ 脉络`**，其中 `# 标签` 按「笔记 / 便签」跨实体分组展示；
+  - 新增 `note_sources` 双向来源关联表：勾选多条便签整理起草正式笔记时不再静默标完成原便签，改为在正式笔记底部提供可折叠「来自 N 条便签」与原便签底部 `↗ 已整理至《...》` 双向直达跳转；
+  - 新增桌面置顶贴纸态（29 px 极简吸顶顶栏、淡彩染底、静音无 OCR 条）与放大长文笔记态（640 px 居中纸面写作台、顶部 3 px 色带、滚动吸顶标题与两档克制 Markdown 渲染）。
+- **手动拖拽排序与标签管理（Schema v16）**：
+  - 新增 `notes.sort_order` 与 `reorder_notes` IPC，支持每日未完成便签与「全部笔记」通过 Pointer Events 拖拽手动排序（全套单步可撤销、左侧悬停浮显拖柄零占宽）；
+  - `# 标签 → 管理` 内联面板支持**单标签重命名**（支持同名自动合并去重）与**批量移除标签**（全量便签 + 笔记原子事务、单步可撤销）。
+- **本地 MCP 工具升级（10 只读 + 11 写入）**：新增只读工具 `list_tags` 与写入工具 `draft_note_from_selection`（严格公开记录校验，上限 50 条）；`get_notes` 支持 `tag` / `kind` 筛选，`get_note` 返回 `tags` / `pinnedToLibrary` / `sources` / `derivedNotes`，`create_note` / `update_note` 支持 `tags` 与 `pinnedToLibrary`。
+
+### 稳定性、界面密度与工程治理
+- **修复笔记移入回收站窗口卡死**：将独立窗口关闭/销毁移出 Tauri IPC 同步调用链，改用 `schedule_safe_window_destroy` 延迟异步安全销毁，并区分宽屏嵌入式编辑态防止误关主窗。
+- **便签信息密度与回收站徽章精修**：压缩卡片空行与元信息留白，回收站正式笔记改为独立紫色「笔记」徽章与琥珀色「便签」清晰区分，修复桌面置顶贴纸意外显示 OCR 识别条的问题。
+- **文档治理与无用代码清理**：新增 `docs/README.md` 文档总览索引，同步更新 `docs/MCP.md`、`README.md` 与 `docs/StellaJot-notes-fusion-design.md`；清理验证确认无引用的前端/Rust 死代码、历史遗留 CSS 与过期截图资产。
+
 ## [0.3.1] - 2026-12-26
 
 ### 修复全量更新包 ZIP 路径校验失败

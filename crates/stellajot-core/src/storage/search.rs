@@ -1,4 +1,4 @@
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, OptionalExtension};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -659,11 +659,6 @@ impl Database {
                 .optional()?;
             Ok(value)
         })
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn connection_for_test(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn()
     }
 }
 

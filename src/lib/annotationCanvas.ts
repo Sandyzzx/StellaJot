@@ -268,12 +268,6 @@ export function parseAnnotationDocStrict(
   return { ok: true, ops };
 }
 
-/** 兼容旧调用签名：仅在严格解析成功时返回操作栈，否则返回空数组。 */
-export function parseAnnotationDoc(raw: string | null | undefined): AnnotationOp[] {
-  const parsed = parseAnnotationDocStrict(raw);
-  return parsed.ok ? parsed.ops : [];
-}
-
 export function serializeAnnotationDoc(ops: AnnotationOp[]): string {
   const doc: AnnotationDoc = { version: 1, ops };
   return JSON.stringify(doc);

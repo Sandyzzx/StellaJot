@@ -71,8 +71,8 @@
       随包内置离线 OCR（PP-OCRv6 Tiny），截图文字自动可搜索；双击任意普通或私密截图即可放大查看、标注、打码与擦除，打码后不可逆阻断原始识别文字外发。
     </td>
     <td valign="top" width="50%">
-      <h4>离线懂语义的本地记忆</h4>
-      随包内置中文语义模型（BGE-small-zh-v1.5 INT8），零配置、不联网即可按大意找回旧便签与截图，并自动串联相关记录与「主题脉络」时间线。
+      <h4>便签与笔记融合，离线懂语义</h4>
+      日常随手记归「便签」，沉淀知识归「笔记」（<code>全部笔记 / # 标签 / ✦ 脉络</code>）；内置中文语义模型（BGE-small-zh-v1.5 INT8）自动回捞关联碎片，支持双向来源关联、标签批量管理与手动拖拽排序。
     </td>
   </tr>
   <tr>
@@ -109,7 +109,9 @@
 | 清单与网址 | 行首输入 `[] ` 自动转为可勾选清单；网址支持 `Ctrl + 单击` 或右键菜单打开/复制 |
 | 截图识字与标注 | 工具栏「截图」或托盘「截图」框选识别；**双击**任意便签或私密截图放大与编辑标注 |
 | 免解锁写入私密 | `Alt + Space` 快捷浮窗点亮锁图标，直接加密写入私密空间（查看/编辑需在「私密」页解锁） |
-| 置顶极简便利贴 | 便签 `⋯` 菜单弹出独立窗口，可切换置顶极简模式贴屏参考 |
+| 标签与整理笔记 | 输入 `#标签 + 空格` 自动转为结构化标签；在「笔记 → # 标签」中可管理重命名/批量删标签或勾选多条便签一键整理为正式笔记 |
+| 手动拖拽排序 | 悬停未完成便签或正式笔记左侧即可拖拽调整顺序（支持单步撤销） |
+| 置顶极简便利贴 | 便签 `⋯` 菜单弹出独立窗口，可切换置顶极简贴纸或 640 px 居中长文笔记态 |
 | 导出与备份 | 首页导出当日 Markdown；「设置 → 数据」支持整库导出与单文件 ZIP 备份恢复 |
 
 ---
@@ -181,11 +183,14 @@ powershell -ExecutionPolicy Bypass -File scripts\package-portable.ps1
 
 ```text
 StellaJot/
-├─ src/            React + TypeScript 桌面界面
-├─ src-tauri/      Tauri 2 与 Rust 本地核心（SQLite、日程、语义检索、私密空间、MCP、自动更新）
-├─ ocr-worker/     .NET 10 离线截图文字识别子进程
-├─ scripts/        资源准备、全量门禁、视觉验收截图与便携打包脚本
-└─ docs/           使用文档、MCP 接入指南、设计文档与界面截图
+├─ crates/
+│  └─ stellajot-core/   跨平台纯 Rust 领域核心（SQLite Schema、私密空间、日程、语义检索、MCP、ZIP 备份）
+├─ src/                 React 19 + TypeScript 前端界面（Windows / HarmonyOS 共用）
+├─ src-tauri/           Windows Tauri 2 桌面壳（窗口、托盘、截屏、快捷键、自更新与 IPC 桥接）
+├─ ocr-worker/          .NET 10 离线截图文字识别子进程（Windows）
+├─ ohos-app/            HarmonyOS NEXT 原生壳实验工程（ArkTS + ArkWeb + N-API）
+├─ scripts/             资源准备、全量门禁、视觉验收截图与便携打包脚本
+└─ docs/                文档索引（docs/README.md）、MCP 指南、产品与设计文档
 ```
 
 </details>
@@ -194,7 +199,7 @@ StellaJot/
 
 ## 相关文档与开源协议
 
-- [本地 MCP 接入指南](./docs/MCP.md) · [产品设计指南](./docs/StellaJot-product-design.md) · [更新日志](./CHANGELOG.md)
+- [文档总览](./docs/README.md) · [本地 MCP 接入指南](./docs/MCP.md) · [产品设计指南](./docs/StellaJot-product-design.md) · [更新日志](./CHANGELOG.md)
 - 本项目基于 [MIT License](./LICENSE) 开源，欢迎提交 Issue 或 Pull Request。
 
 <div align="center">

@@ -28,14 +28,6 @@ export function addDays(day: string, delta: number): string {
   return toIsoDate(date);
 }
 
-export function daysBetween(fromDay: string, toDay: string): number {
-  const parseUtc = (value: string): number => {
-    const [year, month, date] = value.split("-").map(Number);
-    return Date.UTC(year ?? 1970, (month ?? 1) - 1, date ?? 1);
-  };
-  return Math.round((parseUtc(toDay) - parseUtc(fromDay)) / 86_400_000);
-}
-
 export function weekdayLabel(day: string): string {
   return WEEKDAYS[parseIsoDate(day).getDay()] ?? "";
 }
@@ -43,11 +35,6 @@ export function weekdayLabel(day: string): string {
 export function monthLabel(day: string): string {
   const date = parseIsoDate(day);
   return `${date.getFullYear()}年${date.getMonth() + 1}月`;
-}
-
-export function formatShortDate(day: string): string {
-  const date = parseIsoDate(day);
-  return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
 /** 以周一为一周起点，返回 day 所在周的周一。 */
@@ -106,11 +93,6 @@ export function localDateTimeMs(day: string, time: string | null | undefined): n
   const parsed = new Date(`${day}T${clock}:00`);
   const value = parsed.getTime();
   return Number.isFinite(value) ? value : null;
-}
-
-export function nowTimeHm(): string {
-  const now = new Date();
-  return `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
 }
 
 /** A.1 日期简称：今天 / 明天 / 昨天 / M 月 D 日；跨年补年份。 */

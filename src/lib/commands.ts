@@ -24,8 +24,4 @@ export function detectTypedCommand(
   return null;
 }
 
-export function commandAtStart(_text: string, _legacyMode?: string): LeadingCommandKind | null {
-  return null;
-}
-
 export const SCREENSHOT_COMMAND_VARIANTS = ["/.", "/．", "/。", "／.", "／．", "／。"] as const;

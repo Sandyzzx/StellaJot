@@ -1,4 +1,4 @@
-use chrono::{Datelike, NaiveDate, Weekday};
+use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, Result};
@@ -1129,11 +1129,6 @@ pub fn parse_time_at(input: &str, reference_date: &str, reference_time: &str) ->
 
 pub fn ensure_timezone(name: &str) -> Result<()> {
     parse_tz(name).map(|_| ()).map_err(|_| ApiError::validation(format!("无法识别的时区：{name}")))
-}
-
-#[allow(dead_code)]
-fn weekday_of(day: NaiveDate) -> Weekday {
-    day.weekday()
 }
 
 #[cfg(test)]

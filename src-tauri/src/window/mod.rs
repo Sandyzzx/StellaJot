@@ -1731,11 +1731,6 @@ fn current_monitor_info(window: &WebviewWindow) -> Result<(String, WorkArea)> {
     Ok((monitor_id_of(&monitor), work_area_of(&monitor)))
 }
 
-#[allow(dead_code)]
-fn current_monitor_work_area(window: &WebviewWindow) -> Result<WorkArea> {
-    current_monitor_info(window).map(|(_, area)| area)
-}
-
 fn read_view_object(app: &AppHandle, label: &str) -> serde_json::Map<String, Value> {
     app.try_state::<Arc<AppState>>()
         .and_then(|state| state.db.get_window_state(label).ok().flatten())

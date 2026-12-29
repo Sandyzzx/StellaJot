@@ -1380,8 +1380,7 @@ html[data-dock-collapsed="true"] .app-shell {
 /* ---------------- 弹层 / 模态玻璃化 ---------------- */
 .modal,
 .draft-picker,
-.settings-drawer,
-.scan-dialog {
+.settings-drawer {
   background: linear-gradient(160deg, var(--card-glass-top), var(--card-glass));
   border: 1px solid var(--line);
   border-radius: 16px;
