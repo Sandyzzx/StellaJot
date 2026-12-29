@@ -88,9 +88,11 @@ import type {
   TrashPurgePreview,
   UndoResult,
   UpdaterStatus,
+  VoiceInputSource,
   VoiceLevelEvent,
   VoiceStatus,
   VoiceStopResult,
+  VoiceTestResult,
   WindowState,
 } from "./types";
 
@@ -798,6 +800,9 @@ const tauriApi = {
       saveAudio,
     }),
   voiceCancelRecording: () => call<VoiceStatus>("voice_cancel_recording"),
+  voiceStartTest: (inputSource?: VoiceInputSource) =>
+    call<VoiceStatus>("voice_start_test", { inputSource: inputSource ?? null }),
+  voiceStopTest: () => call<VoiceTestResult>("voice_stop_test"),
   voiceImportAudioFile: (
     operationId: string,
     owner: AttachmentOwnerInput,

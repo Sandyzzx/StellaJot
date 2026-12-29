@@ -101,6 +101,17 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
       message: null,
     }),
     voiceCancelRecording: vi.fn().mockResolvedValue(makeVoiceStatus()),
+    voiceStartTest: vi.fn().mockResolvedValue(
+      makeVoiceStatus({ recording: true, mode: "test", maxDurationMs: 10_000 }),
+    ),
+    voiceStopTest: vi.fn().mockResolvedValue({
+      durationMs: 3200,
+      peakLevel: 0.42,
+      hasSignal: true,
+      inputSource: "mic",
+      dataUrl: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=",
+      message: "已检测到有效声音，点击下方即可试听回放",
+    }),
     voiceImportAudioFile: vi.fn().mockResolvedValue(
       makeAttachment({
         id: "att-import-1",
@@ -498,6 +509,18 @@ describe("v0.5 离线语音输入与 MSIX 商店合规 UI", () => {
         "\"system\"",
       ),
     );
+
+    // 麦克风与录音测试：点击「测试麦克风」进入实时音量条，点击「停止试听」返回试听播放器
+    const testBtn = screen.getByRole("button", { name: "测试麦克风" });
+    await user.click(testBtn);
+    await waitFor(() => expect(mocks.voiceStartTest).toHaveBeenCalledWith("system"));
+    expect(await screen.findByRole("status", { name: "麦克风实时音量测试" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "停止并试听测试录音" }));
+    await waitFor(() => expect(mocks.voiceStopTest).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("status", { name: "麦克风测试结果" })).toHaveTextContent(
+      "已检测到有效声音",
+    );
+    expect(screen.getByLabelText("麦克风测试回放")).toBeInTheDocument();
 
     // 切换镜像源并开始下载记忆包，展示实时进度条与取消按钮
     const memSource = screen.getByLabelText("本地语义记忆（BGE-small-zh INT8） 下载源");

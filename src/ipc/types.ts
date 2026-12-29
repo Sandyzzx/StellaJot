@@ -789,6 +789,15 @@ export interface VoiceStopResult {
   message: string | null;
 }
 
+export interface VoiceTestResult {
+  durationMs: number;
+  peakLevel: number;
+  hasSignal: boolean;
+  inputSource: VoiceInputSource | string;
+  dataUrl: string | null;
+  message: string;
+}
+
 export type OfflinePackId = "ocr" | "memory" | "voice";
 export type PackDownloadSource = "update_site" | "mirror_site" | "origin_site";
 

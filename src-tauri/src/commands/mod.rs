@@ -2287,6 +2287,31 @@ pub fn voice_cancel_recording(state: SharedState<'_>) -> crate::voice::VoiceStat
 }
 
 #[tauri::command]
+pub fn voice_start_test(
+    app: AppHandle,
+    state: SharedState<'_>,
+    input_source: Option<String>,
+) -> Result<crate::voice::VoiceStatus> {
+    let app_handle = app.clone();
+    let on_level = std::sync::Arc::new(move |evt: crate::voice::VoiceLevelEvent| {
+        let _ = app_handle.emit("voice:level", evt);
+    });
+    let source = input_source
+        .as_deref()
+        .map(crate::voice::VoiceInputSource::parse)
+        .unwrap_or_else(|| current_voice_input_source(&state.db));
+    state.voice.start_recording("test", false, source, on_level)
+}
+
+#[tauri::command]
+pub async fn voice_stop_test(state: SharedState<'_>) -> Result<crate::voice::VoiceTestResult> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.voice.finish_test_recording())
+        .await
+        .map_err(|error| ApiError::internal(format!("结束麦克风测试线程异常：{error}")))?
+}
+
+#[tauri::command]
 pub async fn voice_import_audio_file(
     state: SharedState<'_>,
     operation_id: String,

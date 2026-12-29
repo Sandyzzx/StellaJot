@@ -428,6 +428,34 @@
   pointer-events: auto;
 }
 
+/* 插入识别/转写文字后文本框非空：允许 .entry 换行并将提示条排在正文下方整行，绝不挤压或遮盖正文与滚动条 */
+.entry:has(> .insert-feedback-inline) {
+  flex-wrap: wrap;
+}
+
+.entry:has(> .insert-feedback-inline) > .quickbar-input {
+  flex: 1 0 100%;
+  width: 100%;
+}
+
+.entry .saved-feedback.in-place.insert-feedback-inline {
+  position: static;
+  left: auto;
+  right: auto;
+  top: auto;
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  padding: 2px 2px 0;
+  margin: 0;
+  font-size: 12px;
+  pointer-events: auto;
+}
+
 .composer-tools,
 .inline-editor-tools {
   display: flex;
@@ -2821,7 +2849,10 @@
   .main-dock .topics-view::-webkit-scrollbar,
   .main-dock .upcoming-view::-webkit-scrollbar,
   .settings-drawer .settings-body::-webkit-scrollbar,
-  .quickbar-screen.is-floating .quickbar-card::-webkit-scrollbar {
+  .quickbar-screen.is-floating .quickbar-card::-webkit-scrollbar,
+  .quickbar-input::-webkit-scrollbar,
+  .inline-editor-body::-webkit-scrollbar,
+  .ocr-editor textarea::-webkit-scrollbar {
     width: 4px;
     height: 4px;
   }
@@ -2832,7 +2863,10 @@
   .main-dock .topics-view::-webkit-scrollbar-track,
   .main-dock .upcoming-view::-webkit-scrollbar-track,
   .settings-drawer .settings-body::-webkit-scrollbar-track,
-  .quickbar-screen.is-floating .quickbar-card::-webkit-scrollbar-track {
+  .quickbar-screen.is-floating .quickbar-card::-webkit-scrollbar-track,
+  .quickbar-input::-webkit-scrollbar-track,
+  .inline-editor-body::-webkit-scrollbar-track,
+  .ocr-editor textarea::-webkit-scrollbar-track {
     background: transparent;
   }
 
@@ -2842,7 +2876,10 @@
   .main-dock .topics-view::-webkit-scrollbar-thumb,
   .main-dock .upcoming-view::-webkit-scrollbar-thumb,
   .settings-drawer .settings-body::-webkit-scrollbar-thumb,
-  .quickbar-screen.is-floating .quickbar-card::-webkit-scrollbar-thumb {
+  .quickbar-screen.is-floating .quickbar-card::-webkit-scrollbar-thumb,
+  .quickbar-input::-webkit-scrollbar-thumb,
+  .inline-editor-body::-webkit-scrollbar-thumb,
+  .ocr-editor textarea::-webkit-scrollbar-thumb {
     background: color-mix(in srgb, var(--ink-faint) 24%, transparent);
     border-radius: 999px;
   }
@@ -2853,7 +2890,10 @@
   .main-dock .topics-view:hover::-webkit-scrollbar-thumb,
   .main-dock .upcoming-view:hover::-webkit-scrollbar-thumb,
   .settings-drawer .settings-body:hover::-webkit-scrollbar-thumb,
-  .quickbar-screen.is-floating .quickbar-card:hover::-webkit-scrollbar-thumb {
+  .quickbar-screen.is-floating .quickbar-card:hover::-webkit-scrollbar-thumb,
+  .quickbar-input:hover::-webkit-scrollbar-thumb,
+  .inline-editor-body:hover::-webkit-scrollbar-thumb,
+  .ocr-editor textarea:hover::-webkit-scrollbar-thumb {
     background: color-mix(in srgb, var(--ink-sub) 52%, transparent);
   }
 
@@ -2863,7 +2903,10 @@
   .main-dock .topics-view::-webkit-scrollbar-button,
   .main-dock .upcoming-view::-webkit-scrollbar-button,
   .settings-drawer .settings-body::-webkit-scrollbar-button,
-  .quickbar-screen.is-floating .quickbar-card::-webkit-scrollbar-button {
+  .quickbar-screen.is-floating .quickbar-card::-webkit-scrollbar-button,
+  .quickbar-input::-webkit-scrollbar-button,
+  .inline-editor-body::-webkit-scrollbar-button,
+  .ocr-editor textarea::-webkit-scrollbar-button {
     display: none;
     width: 0;
     height: 0;

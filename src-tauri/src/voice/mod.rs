@@ -31,6 +31,7 @@ use crate::storage::models::Attachment;
 
 pub const VOICE_PACK_MODEL_ID: &str = "sensevoice-small-int8";
 pub const VOICE_QUICK_MAX_MS: i64 = 60 * 1000;
+pub const VOICE_TEST_MAX_MS: i64 = 10 * 1000;
 pub const VOICE_LONG_MAX_MS: i64 = MAX_AUDIO_DURATION_MS; // 120 分钟
 pub const VOICE_SAMPLE_RATE: u32 = 16_000;
 /// 超过 60 分钟的长录音归档时降采样为 8 kHz WAV，确保 120 分钟归档严格 < 128 MiB。
@@ -75,6 +76,18 @@ pub struct VoiceStopResult {
     pub attachment: Option<Attachment>,
     pub temp_file_path: Option<String>,
     pub message: Option<String>,
+}
+
+/// 麦克风/录音来源测试结果（纯内存临时回放，不写入数据库或附件库）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceTestResult {
+    pub duration_ms: i64,
+    pub peak_level: f32,
+    pub has_signal: bool,
+    pub input_source: String,
+    pub data_url: Option<String>,
+    pub message: String,
 }
 
 struct ActiveRecording {
@@ -311,12 +324,16 @@ impl VoiceService {
         input_source: VoiceInputSource,
         on_level: Arc<dyn Fn(VoiceLevelEvent) + Send + Sync>,
     ) -> Result<VoiceStatus> {
-        let normalized_mode = if mode.eq_ignore_ascii_case("quick") {
+        let normalized_mode = if mode.eq_ignore_ascii_case("test") {
+            "test".to_string()
+        } else if mode.eq_ignore_ascii_case("quick") {
             "quick".to_string()
         } else {
             "long".to_string()
         };
-        let max_duration_ms = if normalized_mode == "quick" {
+        let max_duration_ms = if normalized_mode == "test" {
+            VOICE_TEST_MAX_MS
+        } else if normalized_mode == "quick" {
             VOICE_QUICK_MAX_MS
         } else {
             VOICE_LONG_MAX_MS
@@ -438,6 +455,68 @@ impl VoiceService {
         if should_abort {
             let _ = self.cancel_recording();
         }
+    }
+
+    /// 结束设置页临时麦克风/录音来源测试：计算峰值电平、返回临时 WAV 回放 URL 并立即删除磁盘临时文件。
+    pub fn finish_test_recording(&self) -> Result<VoiceTestResult> {
+        let mut rec = {
+            let mut inner = self.lock_inner();
+            let is_test = inner
+                .active
+                .as_ref()
+                .map(|a| a.mode == "test")
+                .unwrap_or(false);
+            if !is_test {
+                return Err(ApiError::validation("当前没有进行中的麦克风测试"));
+            }
+            inner
+                .active
+                .take()
+                .ok_or_else(|| ApiError::validation("当前没有进行中的麦克风测试"))?
+        };
+        rec.stop_flag.store(true, Ordering::SeqCst);
+        let joined_dur = match rec.join.take() {
+            Some(handle) => handle
+                .join()
+                .map_err(|_| ApiError::internal("测试录音线程异常退出"))??,
+            None => 0,
+        };
+
+        let result = (|| -> Result<VoiceTestResult> {
+            if !rec.temp_wav_path.is_file() {
+                return Err(ApiError::validation("未采集到测试音频，请检查麦克风或播放设备"));
+            }
+            let samples = read_wav_as_16k_mono_f32(&rec.temp_wav_path)?;
+            let peak_level = samples
+                .iter()
+                .fold(0.0f32, |acc, &s| acc.max(s.abs()))
+                .clamp(0.0, 1.0);
+            let has_signal = !samples.is_empty() && !loopback::is_silence_f32(&samples);
+            let wav_bytes = fs::read(&rec.temp_wav_path)?;
+            let data_url = if wav_bytes.len() > 44 {
+                Some(format!("data:audio/wav;base64,{}", encode_base64(&wav_bytes)))
+            } else {
+                None
+            };
+            let message = if has_signal {
+                "已检测到有效声音，点击下方即可试听回放".to_string()
+            } else if rec.input_source == VoiceInputSource::System {
+                "未检测到系统声音，请确认此时有音频正在播放".to_string()
+            } else {
+                "未检测到声音，请检查 Windows 麦克风权限或默认输入设备".to_string()
+            };
+            Ok(VoiceTestResult {
+                duration_ms: joined_dur.clamp(0, VOICE_TEST_MAX_MS),
+                peak_level,
+                has_signal,
+                input_source: rec.input_source.as_str().to_string(),
+                data_url,
+                message,
+            })
+        })();
+
+        let _ = fs::remove_file(&rec.temp_wav_path);
+        result
     }
 
     /// 结束当前录音：返回临时 WAV 路径（已修复 WAV 头并保证 < 128 MiB）、录音时长与离线转写结果。
@@ -687,6 +766,30 @@ pub fn read_wav_as_16k_mono_f32(path: &Path) -> Result<Vec<f32>> {
         resampled.push(mono[idx] * (1.0 - frac) + mono[next] * frac);
     }
     Ok(resampled)
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
+        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 fn compute_pcm16_rms(bytes: &[u8]) -> f32 {

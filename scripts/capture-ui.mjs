@@ -1121,6 +1121,32 @@ function buildMockInitScript(scenario) {
                 maxDurationMs: 120 * 60 * 1000,
                 message: null,
               };
+            case "voice_start_test":
+              return {
+                supported: true,
+                packInstalled: true,
+                runtimeAvailable: true,
+                modelId: "sensevoice-small-int8",
+                packDir: "C:\\\\Temp\\\\StellaJot-Demo\\\\voice-pack",
+                recording: true,
+                paused: false,
+                mode: "test",
+                inputSource: (args && args.inputSource) || "mic",
+                isPrivate: false,
+                durationMs: 0,
+                maxDurationMs: 10000,
+                message: null,
+              };
+            case "voice_stop_test":
+              return {
+                durationMs: 3600,
+                peakLevel: 0.48,
+                hasSignal: true,
+                inputSource: "mic",
+                dataUrl:
+                  "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=",
+                message: "已检测到有效声音，点击下方即可试听回放",
+              };
             case "voice_pause_recording":
               return { supported: true, packInstalled: true, runtimeAvailable: true, modelId: "sensevoice-small-int8", packDir: null, recording: true, paused: true, mode: "long", isPrivate: false, durationMs: 15000, maxDurationMs: 120 * 60 * 1000, message: null };
             case "voice_resume_recording":
@@ -2663,6 +2689,84 @@ async function main() {
     await captureScenario(cdp, url, "30c-v050-settings-packs-320.png", 320, 780, { voicePackReady: false, memoryOn: false }, openSettingsPacks);
     await captureScenario(cdp, url, "30f-v051-voice-source-settings-320.png", 320, 780, { voicePackReady: true, memoryOn: true }, openSettingsPacksReady);
     await captureScenario(cdp, url, "30f-v051-voice-source-settings-440.png", 440, 780, { voicePackReady: true, memoryOn: true }, openSettingsPacksReady);
+    await captureScenario(
+      cdp,
+      url,
+      "30g-v051-mic-test-active-320.png",
+      320,
+      780,
+      { voicePackReady: true, memoryOn: true },
+      `(async () => {
+        for (let i = 0; i < 40; i++) {
+          const btn = Array.from(document.querySelectorAll('.dock-bottom-btn')).find(b => b.textContent && b.textContent.includes("设置"));
+          if (btn) { btn.click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        for (let i = 0; i < 40; i++) {
+          const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.textContent && b.textContent.trim() === "高级");
+          if (tab) { tab.click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        for (let i = 0; i < 40; i++) {
+          const btn = document.querySelector('button[aria-label="测试麦克风"]');
+          if (btn) {
+            btn.click();
+            await new Promise(r => setTimeout(r, 140));
+            if (typeof window.__MOCK_EMIT__ === "function") {
+              window.__MOCK_EMIT__("voice:level", {
+                level: 0.62,
+                durationMs: 3200,
+                maxDurationMs: 10000,
+                paused: false,
+                mode: "test",
+                isPrivate: false,
+              });
+            }
+            await new Promise(r => setTimeout(r, 120));
+            const box = document.querySelector('.voice-test-box');
+            if (box) box.scrollIntoView({ block: 'center' });
+            return box ? "mic-test-live-ready" : "mic-test-box-missing";
+          }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        return "mic-test-btn-missing";
+      })()`,
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "30h-v051-mic-test-result-320.png",
+      320,
+      780,
+      { voicePackReady: true, memoryOn: true },
+      `(async () => {
+        for (let i = 0; i < 40; i++) {
+          const btn = Array.from(document.querySelectorAll('.dock-bottom-btn')).find(b => b.textContent && b.textContent.includes("设置"));
+          if (btn) { btn.click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        for (let i = 0; i < 40; i++) {
+          const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.textContent && b.textContent.trim() === "高级");
+          if (tab) { tab.click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        for (let i = 0; i < 40; i++) {
+          const btn = document.querySelector('button[aria-label="测试麦克风"]');
+          if (btn) {
+            btn.click();
+            await new Promise(r => setTimeout(r, 120));
+            const stop = document.querySelector('button[aria-label="停止并试听测试录音"]');
+            if (stop) stop.click();
+            await new Promise(r => setTimeout(r, 180));
+            const res = document.querySelector('.voice-test-result');
+            if (res) res.scrollIntoView({ block: 'center' });
+            return res ? "mic-test-result-ready" : "mic-test-result-missing";
+          }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        return "mic-test-btn-missing";
+      })()`,
+    );
     await captureScenario(cdp, url, "30d-v050-voice-split-menu-320.png", 320, 780, { voicePackReady: true }, openVoiceSplitMenu);
     await captureScenario(
       cdp,
@@ -2869,6 +2973,74 @@ async function main() {
         const overlapDelBtn = !(dr.right <= br.left || br.right <= dr.left || dr.bottom <= br.top || br.bottom <= dr.top);
         const overlapPillDel = !(pr.right <= dr.left || dr.right <= pr.left || pr.bottom <= dr.top || dr.bottom <= pr.top);
         return "composer-audio:overlapDelBtn=" + overlapDelBtn + ",overlapPillDel=" + overlapPillDel;
+      })()`,
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "32f-v051-insert-undo-320.png",
+      320,
+      300,
+      {
+        hash: "quick-bar",
+        voicePackReady: true,
+        waitSelector: ".composer-attachment.is-audio",
+        draft: {
+          id: "draft-insert-undo-320",
+          ownerKey: "new:quick-bar:2026-12-30",
+          body: "",
+          contextJson: "{}",
+          localOnly: false,
+          version: 1,
+          updatedAt: Date.now(),
+        },
+        attachments: [
+          {
+            id: "att-insert-undo-320",
+            noteId: null,
+            draftId: "draft-insert-undo-320",
+            relPath: "2026/12/meeting-poem.wav",
+            digest: "b".repeat(64),
+            ocrStatus: "done",
+            ocrRaw: "醉翁之意不在酒，在乎山水之间也。李白乘舟将欲行，忽闻岸上踏歌声。",
+            ocrEdited: null,
+            linesJson: null,
+            modelVersion: "sensevoice-small-int8",
+            version: 1,
+            createdAt: Date.now(),
+            deletedAt: null,
+            mediaKind: "audio",
+            durationMs: 11000,
+          },
+        ],
+        previews: {
+          "att-insert-undo-320": {
+            mimeType: "audio/wav",
+            dataUrl: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=",
+            relPath: "2026/12/meeting-poem.wav",
+            version: 1,
+          },
+        },
+      },
+      `(async () => {
+        for (let i = 0; i < 30; i++) {
+          const btn = document.querySelector('.composer-attachment.is-audio .ocr-extract-btn');
+          if (btn) { btn.click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        for (let i = 0; i < 30; i++) {
+          const ins = Array.from(document.querySelectorAll('.ocr-editor-actions button')).find(b => b.textContent && b.textContent.includes("插入"));
+          if (ins) { ins.click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        await new Promise(r => setTimeout(r, 200));
+        const ta = document.querySelector('.quickbar-input');
+        const fb = document.querySelector('.entry .saved-feedback.insert-feedback-inline');
+        if (!ta || !fb) return "insert-undo-missing:ta=" + Boolean(ta) + ",fb=" + Boolean(fb);
+        const tr = ta.getBoundingClientRect();
+        const fr = fb.getBoundingClientRect();
+        const overlap = !(tr.bottom <= fr.top + 1 || fr.bottom <= tr.top + 1);
+        return "insert-undo:overlapTextarea=" + overlap + ",taBottom=" + Math.round(tr.bottom) + ",fbTop=" + Math.round(fr.top);
       })()`,
     );
 

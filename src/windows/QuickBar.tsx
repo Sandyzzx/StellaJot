@@ -2714,7 +2714,7 @@ export function QuickBar({
     let unlisten: (() => void) | null = null;
     void events
       .onVoiceLevel((payload: VoiceLevelEvent) => {
-        if (!alive) return;
+        if (!alive || payload.mode === "test") return;
         setVoiceElapsedMs(payload.durationMs);
         setVoiceLevel(payload.level);
         setVoicePaused(payload.paused);

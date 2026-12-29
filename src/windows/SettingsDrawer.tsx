@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AudioPlayPill } from "../components/AudioPlayPill";
 import { api, events } from "../ipc/client";
 import {
   newOperationId,
@@ -18,6 +19,9 @@ import {
   type SettingEntry,
   type ShortcutStatus,
   type UpdaterStatus,
+  type VoiceInputSource,
+  type VoiceLevelEvent,
+  type VoiceTestResult,
 } from "../ipc/types";
 import { copyText } from "../lib/clipboard";
 import { errorText, parseJsonSafe } from "../lib/errors";
@@ -176,6 +180,17 @@ export function SettingsDrawer({
   } | null>(null);
   const [packProgress, setPackProgress] = useState<Record<string, PackDownloadProgressEvent>>({});
   const [packsNote, setPacksNote] = useState<string | null>(null);
+  const [micTesting, setMicTesting] = useState(false);
+  const [micTestBusy, setMicTestBusy] = useState(false);
+  const [micTestLevel, setMicTestLevel] = useState(0);
+  const [micTestPeak, setMicTestPeak] = useState(0);
+  const [micTestElapsedMs, setMicTestElapsedMs] = useState(0);
+  const [micTestMaxMs, setMicTestMaxMs] = useState(10_000);
+  const [micTestResult, setMicTestResult] = useState<VoiceTestResult | null>(null);
+  const [micTestError, setMicTestError] = useState<string | null>(null);
+  const micTestingRef = useRef(false);
+  micTestingRef.current = micTesting;
+  const micStopInFlightRef = useRef(false);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [autostartNote, setAutostartNote] = useState<string | null>(null);
   const [autostartBusy, setAutostartBusy] = useState(false);
@@ -256,6 +271,115 @@ export function SettingsDrawer({
       unlistenPack?.();
     };
   }, [open]);
+
+  const handleStopMicTest = useCallback(async () => {
+    if (micStopInFlightRef.current || !micTestingRef.current) return;
+    micStopInFlightRef.current = true;
+    setMicTestBusy(true);
+    setMicTestError(null);
+    try {
+      const res = await api.voiceStopTest();
+      setMicTesting(false);
+      setMicTestLevel(0);
+      setMicTestResult(res);
+    } catch (err) {
+      setMicTesting(false);
+      setMicTestLevel(0);
+      setMicTestError(`结束测试失败：${errorText(err)}`);
+    } finally {
+      micStopInFlightRef.current = false;
+      setMicTestBusy(false);
+    }
+  }, []);
+
+  const handleStartMicTest = useCallback(async () => {
+    if (micTestBusy || micTestingRef.current) return;
+    if (typeof api.voiceStartTest !== "function") {
+      setMicTestError("当前环境不支持麦克风测试");
+      return;
+    }
+    setMicTestBusy(true);
+    setMicTestError(null);
+    setMicTestResult(null);
+    setMicTestLevel(0);
+    setMicTestPeak(0);
+    setMicTestElapsedMs(0);
+    try {
+      const rawSrc = map["voice.input_source"];
+      const source: VoiceInputSource =
+        rawSrc === "mic_and_system" || rawSrc === "system" ? rawSrc : "mic";
+      const status = await api.voiceStartTest(source);
+      setMicTestMaxMs(status.maxDurationMs > 0 ? status.maxDurationMs : 10_000);
+      setMicTesting(true);
+    } catch (err) {
+      setMicTesting(false);
+      setMicTestError(`启动测试失败：${errorText(err)}`);
+    } finally {
+      setMicTestBusy(false);
+    }
+  }, [map, micTestBusy]);
+
+  const handleCancelMicTest = useCallback(async () => {
+    if (!micTestingRef.current) return;
+    setMicTestBusy(true);
+    try {
+      await api.voiceCancelRecording?.();
+    } catch {
+      // 忽略取消异常
+    } finally {
+      setMicTesting(false);
+      setMicTestLevel(0);
+      setMicTestBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open || !micTesting) return undefined;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    if (typeof events.onVoiceLevel === "function") {
+      void events
+        .onVoiceLevel((payload: VoiceLevelEvent) => {
+          if (!alive || payload.mode !== "test") return;
+          setMicTestLevel(payload.level);
+          setMicTestPeak((prev) => Math.max(prev, payload.level));
+          setMicTestElapsedMs(payload.durationMs);
+          if (payload.maxDurationMs > 0) {
+            setMicTestMaxMs(payload.maxDurationMs);
+            if (payload.durationMs >= payload.maxDurationMs && !micStopInFlightRef.current) {
+              void handleStopMicTest();
+            }
+          }
+        })
+        .then((off) => {
+          if (alive) unlisten = off;
+          else off();
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [open, micTesting, handleStopMicTest]);
+
+  // 抽屉关闭或卸载时自动停止进行中的麦克风测试，避免后台占用设备。
+  useEffect(() => {
+    if (!open && micTestingRef.current) {
+      void api.voiceCancelRecording?.().catch(() => undefined);
+      setMicTesting(false);
+      setMicTestLevel(0);
+    }
+  }, [open]);
+
+  useEffect(
+    () => () => {
+      if (micTestingRef.current) {
+        void api.voiceCancelRecording?.().catch(() => undefined);
+      }
+    },
+    [],
+  );
 
   const refreshBackups = useCallback(async () => {
     try {
@@ -2110,15 +2234,18 @@ export function SettingsDrawer({
                                   <select
                                     className="sj-select voice-source-select"
                                     aria-label="录音来源"
+                                    disabled={micTesting || micTestBusy}
                                     value={
                                       map["voice.input_source"] === "mic_and_system" ||
                                       map["voice.input_source"] === "system"
                                         ? String(map["voice.input_source"])
                                         : "mic"
                                     }
-                                    onChange={(event) =>
-                                      void updateSetting("voice.input_source", event.target.value)
-                                    }
+                                    onChange={(event) => {
+                                      setMicTestResult(null);
+                                      setMicTestError(null);
+                                      void updateSetting("voice.input_source", event.target.value);
+                                    }}
                                   >
                                     <option value="mic">仅麦克风</option>
                                     <option value="mic_and_system">麦克风 + 系统声音</option>
@@ -2128,6 +2255,116 @@ export function SettingsDrawer({
                                 <span className="sj-row-sub">
                                   戴耳机开会可选“麦克风 + 系统声音”，纯内录选“仅系统声音”
                                 </span>
+
+                                <div className="sj-row voice-test-row">
+                                  <span className="sj-row-title">麦克风与录音测试</span>
+                                  <span className="sj-row-right">
+                                    {micTesting ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="btn tiny primary"
+                                          aria-label="停止并试听测试录音"
+                                          disabled={micTestBusy}
+                                          onClick={() => void handleStopMicTest()}
+                                        >
+                                          停止试听
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn tiny"
+                                          aria-label="取消麦克风测试"
+                                          disabled={micTestBusy}
+                                          onClick={() => void handleCancelMicTest()}
+                                        >
+                                          取消
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className="btn tiny"
+                                        aria-label="测试麦克风"
+                                        disabled={micTestBusy || anyPackBusy}
+                                        onClick={() => void handleStartMicTest()}
+                                      >
+                                        {micTestBusy ? "准备中…" : "测试麦克风"}
+                                      </button>
+                                    )}
+                                  </span>
+                                </div>
+
+                                {micTesting ? (
+                                  <div
+                                    className="voice-test-box"
+                                    role="status"
+                                    aria-label="麦克风实时音量测试"
+                                  >
+                                    <div className="voice-test-meter" aria-hidden="true">
+                                      <div
+                                        className={`voice-test-fill ${
+                                          micTestLevel >= 0.08 ? "is-active" : ""
+                                        }`}
+                                        style={{
+                                          width: `${Math.max(
+                                            4,
+                                            Math.min(100, Math.round(micTestLevel * 100)),
+                                          )}%`,
+                                        }}
+                                      />
+                                    </div>
+                                    <div className="voice-test-meta">
+                                      <span
+                                        className={`voice-test-hint ${
+                                          micTestPeak >= 0.04 ? "is-ok" : ""
+                                        }`}
+                                      >
+                                        {micTestPeak >= 0.04
+                                          ? "已检测到声音输入"
+                                          : map["voice.input_source"] === "system"
+                                            ? "请播放系统声音…"
+                                            : "请对着麦克风说话…"}
+                                      </span>
+                                      <span className="voice-test-clock">
+                                        {Math.min(
+                                          Math.floor(micTestMaxMs / 1000),
+                                          Math.floor(micTestElapsedMs / 1000),
+                                        )}
+                                        s / {Math.max(1, Math.round(micTestMaxMs / 1000))}s
+                                      </span>
+                                    </div>
+                                  </div>
+                                ) : null}
+
+                                {micTestResult ? (
+                                  <div
+                                    className="voice-test-result"
+                                    role="status"
+                                    aria-label="麦克风测试结果"
+                                  >
+                                    <span
+                                      className={`voice-test-status ${
+                                        micTestResult.hasSignal ? "is-ok" : "is-warn"
+                                      }`}
+                                    >
+                                      {micTestResult.message}
+                                    </span>
+                                    {micTestResult.dataUrl ? (
+                                      <AudioPlayPill
+                                        compact
+                                        src={micTestResult.dataUrl}
+                                        durationMs={micTestResult.durationMs}
+                                        label="麦克风测试回放"
+                                      />
+                                    ) : null}
+                                  </div>
+                                ) : null}
+
+                                {micTestError ? (
+                                  <p className="inline-status error" role="alert">
+                                    {micTestError}
+                                  </p>
+                                ) : null}
                               </div>
                             ) : null}
                             {pack.installDir || pack.canRemove ? (

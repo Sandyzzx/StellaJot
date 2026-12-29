@@ -442,7 +442,8 @@ code {
   bottom: 16px;
   transform: translateX(-50%);
   z-index: 130;
-  width: min(92vw, 430px);
+  width: min(calc(100% - 16px), 430px);
+  box-sizing: border-box;
   pointer-events: none;
 }
 

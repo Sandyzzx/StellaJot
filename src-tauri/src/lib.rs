@@ -1026,6 +1026,8 @@ pub fn run() {
             commands::voice_resume_recording,
             commands::voice_stop_recording,
             commands::voice_cancel_recording,
+            commands::voice_start_test,
+            commands::voice_stop_test,
             commands::voice_import_audio_file,
             commands::voice_transcribe_attachment,
             commands::voice_import_pack_dir,
