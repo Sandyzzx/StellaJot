@@ -180,12 +180,13 @@ export default function App() {
   const completionSoundSetting = readSetting<unknown>(
     settings,
     "reminders.complete_sound_enabled",
-    false,
+    true,
   );
-  const completionSoundEnabled =
-    completionSoundSetting === true ||
-    completionSoundSetting === "true" ||
-    completionSoundSetting === 1;
+  const completionSoundEnabled = !(
+    completionSoundSetting === false ||
+    completionSoundSetting === "false" ||
+    completionSoundSetting === 0
+  );
 
   const colorConfig = useMemo(() => parseColorConfig(settings), [settings]);
   const memoryInputHintEnabled = useMemo(() => isInputHintEnabled(settings), [settings]);

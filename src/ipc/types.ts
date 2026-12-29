@@ -685,7 +685,8 @@ export type DomainEventName =
   | "external:db-changed"
   | "updater:status"
   | "voice:level"
-  | "packs:progress";
+  | "packs:progress"
+  | "settings:changed";
 
 export interface ExternalContentRevision {
   dbGeneration: number;
@@ -784,6 +785,7 @@ export interface OfflinePackStatus {
   name: string;
   description: string;
   installed: boolean;
+  enabled: boolean;
   bundled: boolean;
   runtimeReady: boolean;
   modelReady: boolean;

@@ -21,6 +21,7 @@ import { TagBar } from "../components/TagBar";
 import { PrivateVaultPanel } from "../components/PrivateVaultModal";
 import { SearchPanel } from "../components/SearchPanel";
 import { ToastBanner } from "../components/ToastBanner";
+import { CONFETTI_DURATION_MS, CompletionConfetti } from "../components/CompletionConfetti";
 import { TrashPanel } from "../components/TrashModal";
 import { hideActiveTooltip } from "../components/Tooltip";
 import { useToast } from "../hooks/useToast";
@@ -39,6 +40,7 @@ import {
   type MemoryTimelineEntry,
   type Note,
   type NoteSourceLink,
+  type OfflinePackStatus,
   type RecurringSeriesPreview,
   type ReminderView,
   type SearchHit,
@@ -437,7 +439,7 @@ type DepartingCard =
 export function MainDock({
   reduceMotion = false,
   initialDay,
-  completionSoundEnabled = false,
+  completionSoundEnabled = true,
   inputHintEnabled: inputHintEnabledProp,
   onSettingsChanged,
 }: MainDockProps) {
@@ -506,8 +508,8 @@ export function MainDock({
   const [upcomingItems, setUpcomingItems] = useState<Item[]>([]);
   const [upcomingLoading, setUpcomingLoading] = useState(false);
   const [settingsEntries, setSettingsEntries] = useState<SettingEntry[]>([]);
+  const [offlinePacks, setOfflinePacks] = useState<OfflinePackStatus[] | null>(null);
   const [colorConfig, setColorConfig] = useState<ColorConfig>(() => parseColorConfig([]));
-  const [showLegacyResident, setShowLegacyResident] = useState(false);
   const [completedOpen, setCompletedOpen] = useState(false);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingSnapshot, setEditingSnapshot] = useState<Note | null>(null);
@@ -631,15 +633,32 @@ export function MainDock({
     return entry.valueJson.trim().replace(/^"|"$/g, "") === "manual" ? "manual" : "time";
   }, [settingsEntries]);
   const memoryFlags = useMemo(() => resolveMemoryFlags(settingsEntries), [settingsEntries]);
+  const ocrFeatureEnabled = useMemo(() => {
+    const pack = offlinePacks?.find((p) => p.id === "ocr");
+    if (pack) return Boolean(pack.installed && pack.enabled);
+    const entry = settingsEntries.find((item) => item.key === "ocr.auto_enabled");
+    if (!entry) return true;
+    return entry.valueJson !== "false" && entry.valueJson !== "\"false\"";
+  }, [offlinePacks, settingsEntries]);
+  const memoryFeatureEnabled = useMemo(() => {
+    const pack = offlinePacks?.find((p) => p.id === "memory");
+    if (pack) return Boolean(pack.installed && pack.enabled);
+    return Boolean(memoryStatus?.installed && memoryFlags.enabled);
+  }, [offlinePacks, memoryStatus, memoryFlags.enabled]);
+  const voiceFeatureEnabled = useMemo(() => {
+    const pack = offlinePacks?.find((p) => p.id === "voice");
+    if (pack) return Boolean(pack.installed && pack.enabled);
+    const entry = settingsEntries.find((item) => item.key === "voice.enabled");
+    if (!entry) return true;
+    return entry.valueJson !== "false" && entry.valueJson !== "\"false\"";
+  }, [offlinePacks, settingsEntries]);
   const updaterAutoCheckEnabled = useMemo(
     () => isUpdaterAutoCheckEnabled(settingsEntries),
     [settingsEntries],
   );
-  const topicsAvailable = Boolean(
-    memoryStatus?.installed && memoryFlags.enabled && memoryFlags.recommendEnabled,
-  );
+  const topicsAvailable = Boolean(memoryFeatureEnabled && memoryFlags.recommendEnabled);
   const derivedInputHintEnabled =
-    memoryFlags.enabled && memoryFlags.recommendEnabled && memoryFlags.inputHintEnabled;
+    memoryFeatureEnabled && memoryFlags.recommendEnabled && memoryFlags.inputHintEnabled;
   const effectiveInputHintEnabled = inputHintEnabledProp ?? derivedInputHintEnabled;
 
   const markBusy = useCallback((key: string, busy: boolean) => {
@@ -763,7 +782,7 @@ export function MainDock({
         celebrationTimerRef.current = null;
         celebratingRef.current = false;
         setCelebration(null);
-      }, 500);
+      }, CONFETTI_DURATION_MS);
     },
     [reduceMotion],
   );
@@ -1324,6 +1343,16 @@ export function MainDock({
     } catch {
       if (aliveRef.current) setMemoryStatus(null);
     }
+    if (typeof api.packsGetStatus === "function") {
+      try {
+        const list = await api.packsGetStatus();
+        if (aliveRef.current && Array.isArray(list) && list.length > 0) {
+          setOfflinePacks(list);
+        }
+      } catch {
+        // 测试或无离线引擎包命令时回退设置键
+      }
+    }
   }, []);
 
   const loadClusters = useCallback(async () => {
@@ -1537,6 +1566,16 @@ export function MainDock({
           events.onItemChanged(handleEvent),
           events.onOcrDone(handleEvent),
           events.onPolicyChanged(handleEvent),
+          ...(typeof events.onSettingsChanged === "function"
+            ? [
+                events.onSettingsChanged(() => {
+                  if (alive) {
+                    void refreshSettings();
+                    void refreshMemoryStatus();
+                  }
+                }),
+              ]
+            : []),
           events.onExternalDbChanged((payload) => {
             if (alive) void applyExternalRevision(payload);
           }),
@@ -1674,24 +1713,6 @@ export function MainDock({
       return false;
     });
   }, [notes, selectedDay, today, carryOverNotesEnabled, todayView]);
-  const legacyNotes = useMemo(
-    () => notes.filter((note) => note.legacyResident && note.deletedAt == null),
-    [notes],
-  );
-  const legacyUnknown = useMemo(
-    () => legacyNotes.filter((note) => !note.day),
-    [legacyNotes],
-  );
-  const legacyGrouped = useMemo(() => {
-    const map = new Map<string, Note[]>();
-    for (const note of legacyNotes) {
-      const key = note.day ?? "";
-      const list = map.get(key) ?? [];
-      list.push(note);
-      map.set(key, list);
-    }
-    return Array.from(map.entries()).sort((a, b) => (b[0] || "").localeCompare(a[0] || ""));
-  }, [legacyNotes]);
 
   const dayHistoryItems = useMemo(
     () =>
@@ -2611,6 +2632,8 @@ export function MainDock({
                 colors={colorConfig.colors}
                 colorDisplay={colorConfig.display}
                 initialCursor={editingCursor}
+                ocrEnabled={ocrFeatureEnabled}
+                voiceEnabled={voiceFeatureEnabled}
                 onClose={closeEditor}
                 onChanged={() => {
                   void refresh(true);
@@ -2895,7 +2918,6 @@ export function MainDock({
                     </button>
                   ))}
                   {note.localOnly ? <span className="local-only-tag">仅本地</span> : null}
-                  {note.legacyResident ? <span className="legacy-tag">原常驻</span> : null}
                 </>
               )}
             </div>
@@ -4020,20 +4042,6 @@ export function MainDock({
                       待办 {taskCompletedCount}/{taskTotalCount}
                     </span>
                   ) : null}
-                  {showCelebration ? (
-                    <span
-                      className="count-confetti"
-                      aria-hidden="true"
-                      data-testid="completion-confetti"
-                    >
-                      {[0, 1, 2, 3, 4, 5, 6, 7].map((index) => (
-                        <i
-                          key={index}
-                          style={{ "--i": index } as React.CSSProperties}
-                        />
-                      ))}
-                    </span>
-                  ) : null}
                 </span>
               </div>
             </div>
@@ -4157,16 +4165,6 @@ export function MainDock({
             </button>
           </nav>
         </section>
-        {legacyNotes.length > 0 ? (
-          <button
-            type="button"
-            className={`legacy-filter ${showLegacyResident ? "active" : ""}`}
-            aria-pressed={showLegacyResident}
-            onClick={() => setShowLegacyResident((value) => !value)}
-          >
-            找回原常驻便签（{legacyNotes.length}）
-          </button>
-        ) : null}
 
         <section className="day-notes" aria-label={title}>
           {activeNoteCards.length > 0 ? (
@@ -4249,32 +4247,6 @@ export function MainDock({
               )}
             </ul>
           </details>
-        ) : null}
-
-        {showLegacyResident && legacyNotes.length > 0 ? (
-          <section className="legacy-resident-panel" aria-label="找回原常驻便签">
-            <header className="group-head">
-              <h3>
-                找回原常驻便签 <span className="count">{legacyNotes.length}</span>
-              </h3>
-              <button type="button" className="link-btn" onClick={() => setShowLegacyResident(false)}>
-                收起
-              </button>
-            </header>
-            {legacyGrouped.map(([day, list]) => (
-              <div key={day || "unknown"} className="legacy-group" data-legacy-day={day || "unknown"}>
-                <h4>
-                  {day || "未定日期"} <span className="count">{list.length}</span>
-                </h4>
-                <ul className="note-list">
-                  {list.map((note) => renderNoteCard(note))}
-                </ul>
-              </div>
-            ))}
-            {legacyUnknown.length > 0 ? (
-              <p className="muted small">日期不可判定的旧常驻记录归入「未定日期」。</p>
-            ) : null}
-          </section>
         ) : null}
       </div>
     );
@@ -4599,7 +4571,11 @@ export function MainDock({
               返回便签
             </button>
           </div>
-          <SearchPanel onOpenHit={handleOpenHit} />
+          <SearchPanel
+            onOpenHit={handleOpenHit}
+            showAttachmentFilter={ocrFeatureEnabled || voiceFeatureEnabled}
+            memoryEnabled={memoryFeatureEnabled}
+          />
         </section>
       ) : (
         <>
@@ -4618,6 +4594,7 @@ export function MainDock({
                 flushRef={privateFlushRef}
                 colors={colorConfig.colors}
                 colorDisplay={colorConfig.display}
+                voiceEnabled={voiceFeatureEnabled}
               />
             ) : dockView === "drafts" ? (
               <section className="dock-panel-root" aria-label="草稿">
@@ -4796,6 +4773,8 @@ export function MainDock({
               onTextPresenceChange={handleComposerPresence}
               onDraftStatusChange={handleDraftStatusChange}
               inputHintEnabled={effectiveInputHintEnabled}
+              ocrEnabled={ocrFeatureEnabled}
+              voiceEnabled={voiceFeatureEnabled}
               onOpenPrivateCompose={(hasDraft) => openPrivateVault("compose", hasDraft)}
               onOpenRelated={(record) => {
                 const targetNoteId =
@@ -5008,11 +4987,19 @@ export function MainDock({
           onSettingsChanged?.(entries);
           void refresh(true);
         }}
+        onPacksChanged={(next) => {
+          setOfflinePacks(next);
+          void refreshMemoryStatus();
+        }}
         onOpenTrash={() => {
           setSettingsOpen(false);
           void navigateDockView("trash");
         }}
       />
+
+      {celebration && allTasksDone && !reduceMotion && !dockCollapsed ? (
+        <CompletionConfetti key={celebration.key} />
+      ) : null}
 
       {toast && !toastConsumed && !dockCollapsed ? (
         <div className="toast-wrap dock-toast">

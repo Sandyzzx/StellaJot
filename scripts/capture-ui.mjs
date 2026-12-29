@@ -493,6 +493,57 @@ function buildMockInitScript(scenario) {
             case "preview_recurring_series":
               return { seriesId: "ser-demo-1", activeCount: 1, historyCount: 4 };
             case "query_today_view": {
+              if (SCENARIO.confettiDemo) {
+                const done = Boolean(window.__CONFETTI_DEMO_DONE__);
+                const demoItem = {
+                  id: "it-confetti-last",
+                  noteId: null,
+                  kind: "todo",
+                  title: "完成今日最后一项待办",
+                  originalDay: TODAY,
+                  planDay: TODAY,
+                  startsAt: null,
+                  endsAt: null,
+                  dueDay: null,
+                  dueAt: null,
+                  remindAt: null,
+                  remindOffsetMin: null,
+                  tz: "Asia/Shanghai",
+                  status: done ? "done" : "open",
+                  completedAt: done ? NOW : null,
+                  manualDefers: 0,
+                  seriesId: null,
+                  occurrenceKey: null,
+                  repeatRule: null,
+                  previousMissed: false,
+                  localOnly: false,
+                  searchable: true,
+                  version: done ? 2 : 1,
+                  createdAt: NOW - 3600000,
+                  updatedAt: NOW,
+                  deletedAt: null,
+                };
+                const entry = {
+                  item: demoItem,
+                  isCarryover: false,
+                  overdueDays: 0,
+                  originalPlanDay: TODAY,
+                };
+                return {
+                  today: TODAY,
+                  nowMs: NOW,
+                  tz: "Asia/Shanghai",
+                  rolloverHour: 4,
+                  carryOverEnabled: false,
+                  isAfterRollover: true,
+                  events: [],
+                  planned: done ? [] : [entry],
+                  dueToday: [],
+                  prep: [],
+                  pastIncomplete: [],
+                  completedToday: done ? [entry] : [],
+                };
+              }
               const v030Planned = SCENARIO.v030Samples ? [
                 {
                   item: {
@@ -576,6 +627,39 @@ function buildMockInitScript(scenario) {
                 completedToday: [],
               };
             }
+            case "complete_item": {
+              window.__CONFETTI_DEMO_DONE__ = true;
+              return {
+                id: args.id || "it-confetti-last",
+                noteId: null,
+                kind: "todo",
+                title: "完成今日最后一项待办",
+                originalDay: TODAY,
+                planDay: TODAY,
+                startsAt: null,
+                endsAt: null,
+                dueDay: null,
+                dueAt: null,
+                remindAt: null,
+                remindOffsetMin: null,
+                tz: "Asia/Shanghai",
+                status: "done",
+                completedAt: NOW,
+                manualDefers: 0,
+                seriesId: null,
+                occurrenceKey: null,
+                repeatRule: null,
+                previousMissed: false,
+                localOnly: false,
+                searchable: true,
+                version: (args.version || 1) + 1,
+                createdAt: NOW - 3600000,
+                updatedAt: NOW,
+                deletedAt: null,
+              };
+            }
+            case "play_completion_sound":
+              return true;
             case "list_notes":
               return demoNote ? [demoNote, ...notes] : notes;
             case "list_library_notes": {
@@ -1010,17 +1094,23 @@ function buildMockInitScript(scenario) {
             case "packs_get_status":
             case "packs_download":
             case "packs_select_dir":
-            case "packs_remove":
+            case "packs_set_enabled":
+            case "packs_remove": {
+              const ocrEnabled = SCENARIO.ocrEnabled !== false;
+              const memEnabled = Boolean(SCENARIO.memoryOn);
+              const voiceInstalled = SCENARIO.voicePackReady !== false;
+              const voiceEnabled = voiceInstalled && SCENARIO.voiceEnabled !== false;
               return [
                 {
                   id: "ocr",
                   name: "离线截图 OCR（PP-OCRv6 Tiny）",
                   description: "本地截图文字识别与搜索建索引",
                   installed: true,
+                  enabled: ocrEnabled,
                   bundled: true,
                   runtimeReady: true,
                   modelReady: true,
-                  approxSizeLabel: "约 16 MB",
+                  approxSizeLabel: "约 38 MB",
                   installedBytes: 16800000,
                   installDir: "C:\\\\Temp\\\\StellaJot-Demo\\\\ocr",
                   source: "bundled",
@@ -1031,6 +1121,7 @@ function buildMockInitScript(scenario) {
                   name: "本地语义记忆（BGE-small-zh INT8）",
                   description: "离线语义检索与相关记录回捞",
                   installed: true,
+                  enabled: memEnabled,
                   bundled: true,
                   runtimeReady: true,
                   modelReady: true,
@@ -1044,17 +1135,19 @@ function buildMockInitScript(scenario) {
                   id: "voice",
                   name: "离线语音转文字（SenseVoice-Small INT8）",
                   description: "120 分钟本地录音与多语种纯离线转写",
-                  installed: Boolean(SCENARIO.voicePackReady),
+                  installed: voiceInstalled,
+                  enabled: voiceEnabled,
                   bundled: false,
-                  runtimeReady: Boolean(SCENARIO.voicePackReady),
-                  modelReady: Boolean(SCENARIO.voicePackReady),
-                  approxSizeLabel: "约 235 MB",
-                  installedBytes: SCENARIO.voicePackReady ? 256000000 : 0,
-                  installDir: SCENARIO.voicePackReady ? "C:\\\\Temp\\\\StellaJot-Demo\\\\voice-pack" : null,
-                  source: SCENARIO.voicePackReady ? "downloaded" : null,
-                  canRemove: Boolean(SCENARIO.voicePackReady),
+                  runtimeReady: voiceInstalled,
+                  modelReady: voiceInstalled,
+                  approxSizeLabel: "约 245 MB",
+                  installedBytes: voiceInstalled ? 256000000 : 0,
+                  installDir: voiceInstalled ? "C:\\\\Temp\\\\StellaJot-Demo\\\\voice-pack" : null,
+                  source: voiceInstalled ? "downloaded" : null,
+                  canRemove: voiceInstalled,
                 },
               ];
+            }
             case "get_autostart_status":
               return { supported: true, enabled: false };
             case "get_shortcut_status":
@@ -2476,10 +2569,9 @@ async function main() {
         await new Promise(r => setTimeout(r, 100));
       }
       for (let i = 0; i < 40; i++) {
-        const manage = document.querySelector('button[aria-label="管理离线引擎包"]');
-        if (manage) {
-          manage.click();
-          await new Promise(r => setTimeout(r, 240));
+        const list = document.querySelector('ul[aria-label="离线引擎列表"]');
+        if (list) {
+          await new Promise(r => setTimeout(r, 180));
           if (typeof window.__MOCK_EMIT__ === "function") {
             window.__MOCK_EMIT__("packs:progress", {
               packId: "voice",
@@ -2499,8 +2591,43 @@ async function main() {
       return "packs-settings-missing";
     })()`;
     await captureScenario(cdp, url, "30-v050-voice-bar-320.png", 320, 780, { voicePackReady: true }, openVoiceBar);
-    await captureScenario(cdp, url, "30c-v050-settings-packs-320.png", 320, 780, { voicePackReady: false }, openSettingsPacks);
+    await captureScenario(cdp, url, "30c-v050-settings-packs-320.png", 320, 780, { voicePackReady: false, memoryOn: false }, openSettingsPacks);
     await captureScenario(cdp, url, "30d-v050-voice-split-menu-320.png", 320, 780, { voicePackReady: true }, openVoiceSplitMenu);
+    await captureScenario(
+      cdp,
+      url,
+      "30e-v050-engines-disabled-320.png",
+      320,
+      780,
+      { voicePackReady: false, ocrEnabled: false, memoryOn: false },
+      `(async () => {
+        await new Promise(r => setTimeout(r, 200));
+        const mic = document.querySelector('button[aria-label="语音输入"]');
+        return "disabled-state:hasMic=" + Boolean(mic);
+      })()`,
+    );
+
+    const triggerConfetti = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const cb = document.querySelector('input[type="checkbox"][aria-label="完成 完成今日最后一项待办"]');
+        if (cb) {
+          cb.click();
+          for (let j = 0; j < 40; j++) {
+            if (document.querySelector('[data-testid="completion-confetti"]')) {
+              await new Promise(r => setTimeout(r, 520));
+              const count = document.querySelectorAll('[data-testid="completion-confetti"] i.confetti-piece').length;
+              return "confetti-visible:" + count;
+            }
+            await new Promise(r => setTimeout(r, 40));
+          }
+          return "confetti-missing";
+        }
+        await new Promise(r => setTimeout(r, 80));
+      }
+      return "checkbox-missing";
+    })()`;
+    await captureScenario(cdp, url, "31-confetti-320.png", 320, 780, { theme: "porcelain", confettiDemo: true }, triggerConfetti);
+    await captureScenario(cdp, url, "31b-confetti-440.png", 440, 780, { theme: "dusk", confettiDemo: true }, triggerConfetti);
 
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {

@@ -60,7 +60,7 @@ function BellGlyph() {
  */
 export function ReminderWindow({
   soundEnabled = true,
-  completionSoundEnabled = false,
+  completionSoundEnabled = true,
   reduceMotion = false,
   stayMs = 15_000,
 }: ReminderWindowProps) {

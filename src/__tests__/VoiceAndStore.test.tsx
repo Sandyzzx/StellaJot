@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { setEventSubscriber } from "../ipc/client";
 import type { DomainEventName, VoiceStatus } from "../ipc/types";
 import { todayIso } from "../lib/format";
+import { AttachmentStrip } from "../components/AttachmentStrip";
 import { QuickBar } from "../windows/QuickBar";
 import { SettingsDrawer } from "../windows/SettingsDrawer";
 import { defaultSettings, installApi, makeAttachment, makeDraft, makeNote } from "./helpers";
@@ -79,7 +80,6 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
       clients: [],
       pendingProposals: 0,
     }),
-    getLegacyCredentialStatus: vi.fn().mockResolvedValue({ hasKeyringKey: false, hasSettingMask: false }),
     voiceGetStatus: vi.fn().mockResolvedValue(makeVoiceStatus()),
     voiceStartRecording: vi.fn().mockResolvedValue(makeVoiceStatus({ recording: true })),
     voicePauseRecording: vi.fn().mockResolvedValue(makeVoiceStatus({ recording: true, paused: true })),
@@ -128,6 +128,7 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
         name: "离线截图 OCR（PP-OCRv6 Tiny）",
         description: "本地截图文字识别与搜索建索引",
         installed: true,
+        enabled: true,
         bundled: true,
         runtimeReady: true,
         modelReady: true,
@@ -142,6 +143,7 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
         name: "本地语义记忆（BGE-small-zh INT8）",
         description: "离线语义检索与相关记录回捞",
         installed: false,
+        enabled: false,
         bundled: false,
         runtimeReady: true,
         modelReady: false,
@@ -156,6 +158,7 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
         name: "离线语音转文字（SenseVoice-Small INT8）",
         description: "120 分钟本地录音与多语种纯离线转写",
         installed: false,
+        enabled: false,
         bundled: false,
         runtimeReady: false,
         modelReady: false,
@@ -172,6 +175,7 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
         name: "离线截图 OCR（PP-OCRv6 Tiny）",
         description: "本地截图文字识别与搜索建索引",
         installed: true,
+        enabled: true,
         bundled: true,
         runtimeReady: true,
         modelReady: true,
@@ -186,6 +190,7 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
         name: "本地语义记忆（BGE-small-zh INT8）",
         description: "离线语义检索与相关记录回捞",
         installed: true,
+        enabled: true,
         bundled: false,
         runtimeReady: true,
         modelReady: true,
@@ -200,6 +205,7 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
         name: "离线语音转文字（SenseVoice-Small INT8）",
         description: "120 分钟本地录音与多语种纯离线转写",
         installed: true,
+        enabled: true,
         bundled: false,
         runtimeReady: true,
         modelReady: true,
@@ -212,12 +218,13 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
     ]),
     packsRemove: vi.fn().mockResolvedValue([]),
     packsCancelDownload: vi.fn().mockResolvedValue(true),
-    packsSelectDir: vi.fn().mockResolvedValue([
+    packsSetEnabled: vi.fn().mockResolvedValue([
       {
         id: "ocr",
         name: "离线截图 OCR（PP-OCRv6 Tiny）",
         description: "本地截图文字识别与搜索建索引",
         installed: true,
+        enabled: false,
         bundled: true,
         runtimeReady: true,
         modelReady: true,
@@ -232,6 +239,54 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
         name: "本地语义记忆（BGE-small-zh INT8）",
         description: "离线语义检索与相关记录回捞",
         installed: false,
+        enabled: false,
+        bundled: false,
+        runtimeReady: true,
+        modelReady: false,
+        approxSizeLabel: "约 23 MB",
+        installedBytes: 0,
+        installDir: null,
+        source: null,
+        canRemove: false,
+      },
+      {
+        id: "voice",
+        name: "离线语音转文字（SenseVoice-Small INT8）",
+        description: "120 分钟本地录音与多语种纯离线转写",
+        installed: false,
+        enabled: false,
+        bundled: false,
+        runtimeReady: false,
+        modelReady: false,
+        approxSizeLabel: "约 235 MB",
+        installedBytes: 0,
+        installDir: null,
+        source: null,
+        canRemove: false,
+      },
+    ]),
+    packsSelectDir: vi.fn().mockResolvedValue([
+      {
+        id: "ocr",
+        name: "离线截图 OCR（PP-OCRv6 Tiny）",
+        description: "本地截图文字识别与搜索建索引",
+        installed: true,
+        enabled: true,
+        bundled: true,
+        runtimeReady: true,
+        modelReady: true,
+        approxSizeLabel: "约 16 MB",
+        installedBytes: 16_000_000,
+        installDir: "D:/StellaJot/ocr",
+        source: "bundled",
+        canRemove: false,
+      },
+      {
+        id: "memory",
+        name: "本地语义记忆（BGE-small-zh INT8）",
+        description: "离线语义检索与相关记录回捞",
+        installed: false,
+        enabled: false,
         bundled: false,
         runtimeReady: true,
         modelReady: false,
@@ -246,6 +301,7 @@ function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
         name: "离线语音转文字（SenseVoice-Small INT8）",
         description: "120 分钟本地录音与多语种纯离线转写",
         installed: true,
+        enabled: true,
         bundled: false,
         runtimeReady: true,
         modelReady: true,
@@ -266,7 +322,7 @@ describe("v0.5 离线语音输入与 MSIX 商店合规 UI", () => {
   it("QuickBar 支持开始录音、暂停/继续、完成并插入转写文字，以及语音拆分菜单导入本地音频", async () => {
     const mocks = setupVoiceMocks();
     const user = userEvent.setup();
-    render(<QuickBar embedded />);
+    render(<QuickBar embedded voiceEnabled ocrEnabled />);
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
 
     // 启动录音
@@ -294,7 +350,30 @@ describe("v0.5 离线语音输入与 MSIX 商店合规 UI", () => {
     await waitFor(() => expect(mocks.voiceImportAudioFile).toHaveBeenCalledTimes(1));
   });
 
-  it("SettingsDrawer 高级页统一离线引擎包卡片，支持三源下载、选目录、进度条与取消下载", async () => {
+  it("引擎未启用时自动隐藏语音按钮及附件 OCR/转写操作条", async () => {
+    setupVoiceMocks();
+    render(<QuickBar embedded voiceEnabled={false} ocrEnabled={false} />);
+    await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
+    expect(screen.queryByRole("button", { name: "语音输入" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "更多语音方式" })).toBeNull();
+
+    render(
+      <AttachmentStrip
+        attachments={[
+          makeAttachment({ id: "img-1", relPath: "shot.png", ocrStatus: "done", ocrRaw: "截图文字" }),
+          makeAttachment({ id: "aud-1", relPath: "voice.wav", mediaKind: "audio", ocrStatus: "skipped" }),
+        ]}
+        onRefresh={() => undefined}
+        ocrEnabled={false}
+        voiceEnabled={false}
+      />,
+    );
+    expect(screen.queryByText("已提取文字")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重新识别" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "离线转文字" })).toBeNull();
+  });
+
+  it("SettingsDrawer 高级页统一离线引擎卡片，展示三态（未安装/未启用/已启用）、开关、三源下载、选目录与进度取消", async () => {
     const holder: {
       progressHandler: ((ev: unknown) => void) | null;
       resolveDownload: ((value: unknown) => void) | null;
@@ -318,14 +397,19 @@ describe("v0.5 离线语音输入与 MSIX 商店合规 UI", () => {
     render(<SettingsDrawer open onClose={() => undefined} settings={defaultSettings} />);
 
     await user.click(screen.getByRole("tab", { name: "高级" }));
-    // 独立的「离线语音转文字」卡片已整合进「离线引擎包」
     expect(screen.queryByRole("region", { name: "离线语音转文字" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "本地记忆增强" })).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "管理离线引擎包" }));
-    expect(screen.getByRole("list", { name: "离线引擎包列表" })).toBeInTheDocument();
-    // 统一状态文案为「已安装」，不区分随包内置/已下载
-    expect(screen.getByText("已安装")).toBeInTheDocument();
+    expect(await screen.findByRole("list", { name: "离线引擎列表" })).toBeInTheDocument();
+    // 统一状态文案为「已启用 / 未启用 / 未安装」
+    expect(screen.getByText("已启用")).toBeInTheDocument();
+    expect(screen.getAllByText("未安装").length).toBe(2);
     expect(screen.queryByText("随包内置")).toBeNull();
+
+    // 停用 OCR 切换为「未启用」
+    await user.click(screen.getByLabelText("启用 离线截图 OCR（PP-OCRv6 Tiny）"));
+    await waitFor(() => expect(mocks.packsSetEnabled).toHaveBeenCalledWith("ocr", false));
+    expect(await screen.findByText("未启用")).toBeInTheDocument();
 
     // 手动选择本地目录导入语音模型
     await user.click(

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MainDock, summarizeDay } from "../windows/MainDock";
@@ -25,17 +25,6 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
-
-function freshLegacyStatus() {
-  return {
-    service: "com.stellajot.desktop",
-    account: "ai.api_key",
-    hasKeyringSecret: false,
-    hasSettingsResidue: false,
-    present: false,
-    keyringError: null,
-  };
-}
 
 function cloudGuards() {
   const names = [
@@ -195,7 +184,6 @@ describe("第一阶段验收：内置云端助手退场", () => {
           "ai.auto_scope.background_prep": false,
         }),
       ),
-      getLegacyCredentialStatus: vi.fn().mockResolvedValue(freshLegacyStatus()),
       getShortcutStatus: vi.fn().mockResolvedValue({
         accelerator: "Alt+Space",
         registered: true,
@@ -233,7 +221,7 @@ describe("第一阶段验收：内置云端助手退场", () => {
     unmount();
 
     render(<SettingsDrawer open onClose={() => undefined} />);
-    await waitFor(() => expect(mocks.getLegacyCredentialStatus).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
     expect(screen.queryByRole("radio", { name: "智能模式" })).toBeNull();
     expect(screen.queryByRole("radio", { name: "按需模式（推荐）" })).toBeNull();
     expect(screen.queryByRole("radio", { name: "纯本地模式" })).toBeNull();
@@ -246,69 +234,6 @@ describe("第一阶段验收：内置云端助手退场", () => {
     expect(screen.queryByText(/静默开始/)).toBeNull();
     expect(screen.queryByText(/每日自动调用上限/)).toBeNull();
     expect(screen.queryByRole("region", { name: "旧助手凭据" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "清理旧凭据" })).toBeNull();
-    for (const guard of Object.values(guards)) {
-      expect(guard).not.toHaveBeenCalled();
-    }
-  });
-
-  it("旧库配置与旧凭据：残留旧 Key 时说明系统凭据库位置，仅主动点击才清理，全程无云端请求", async () => {
-    const legacy = {
-      service: "com.stellajot.desktop",
-      account: "ai.api_key",
-      hasKeyringSecret: true,
-      hasSettingsResidue: true,
-      present: true,
-      keyringError: null,
-    };
-    const cleared = freshLegacyStatus();
-    const clearLegacyCredentials = vi.fn().mockResolvedValue(cleared);
-    const guards = cloudGuards();
-    const today = todayIso();
-    const note = makeNote({ id: "note-legacy", day: today, body: "旧记录正文" });
-    const mocks = {
-      getSettings: vi.fn().mockResolvedValue(
-        makeSettingsMap({
-          "ai.mode": "smart",
-          "ai.auto_scope.history": true,
-          "ai.auto_scope.ocr_text": true,
-          "ai.auto_scope.background_prep": true,
-          "ai.key_ref": "ai.api_key",
-          "ai.key_mask": "sk-••••1234",
-          "window.theme": "starry",
-        }),
-      ),
-      getLegacyCredentialStatus: vi.fn().mockResolvedValue(legacy),
-      clearLegacyCredentials,
-      getShortcutStatus: vi.fn().mockResolvedValue({
-        accelerator: "Alt+Space",
-        registered: true,
-        error: null,
-        hint: "",
-      }),
-      listBackups: vi.fn().mockResolvedValue([]),
-      getNote: vi.fn().mockResolvedValue(note),
-      updateNote: vi.fn().mockResolvedValue(note),
-      ...guards,
-    };
-    installApi(mocks);
-    const user = userEvent.setup();
-    render(<SettingsDrawer open onClose={() => undefined} />);
-    await waitFor(() => expect(mocks.getLegacyCredentialStatus).toHaveBeenCalled());
-
-    const section = await screen.findByRole("region", { name: "旧助手凭据" });
-    expect(section).toHaveTextContent("系统凭据库 / Windows 凭据管理器");
-    expect(section).toHaveTextContent("com.stellajot.desktop");
-    expect(section).toHaveTextContent("ai.api_key");
-    expect(section).toHaveTextContent("不会静默删除");
-    expect(clearLegacyCredentials).not.toHaveBeenCalled();
-
-    await user.click(within(section).getByRole("button", { name: "清理旧凭据" }));
-    await waitFor(() => expect(clearLegacyCredentials).toHaveBeenCalledTimes(1));
-    expect(typeof clearLegacyCredentials.mock.calls[0]?.[0]).toBe("string");
-    expect(await screen.findByText(/已清理旧凭据/)).toHaveTextContent(
-      "删除系统凭据库中的旧 API Key",
-    );
     expect(screen.queryByRole("button", { name: "清理旧凭据" })).toBeNull();
     for (const guard of Object.values(guards)) {
       expect(guard).not.toHaveBeenCalled();
@@ -568,7 +493,7 @@ describe("第一阶段验收：记录量与完成感分离", () => {
     expect(await screen.findByTestId("completion-confetti")).toBeInTheDocument();
     expect(playCompletionSound).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByTestId("completion-confetti")).toBeNull(), {
-      timeout: 1500,
+      timeout: 3200,
     });
 
     // 勾选普通便签：保留个人勾选，不触发新的庆祝或音效，待办全部完成仍成立。

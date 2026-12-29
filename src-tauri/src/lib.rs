@@ -23,7 +23,6 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::credentials::LegacyCredentialService;
 use crate::error::{ApiError, Result};
 use crate::memory::MemoryService;
 use crate::ocr::{OcrConfig, OcrService};
@@ -46,8 +45,6 @@ pub struct AppState {
     pub shortcut_active_accel: Mutex<Option<String>>,
     /// v0.3.0 §4.1：设置页正在录制新热键时置 true，暂缓响应旧全局热键以免系统拦截唤窗。
     pub shortcut_recording: AtomicBool,
-    /// 旧内置云端助手凭据的只读状态检查与显式清理（不发起任何网络请求）。
-    pub credentials: Arc<LegacyCredentialService>,
     /// 第二阶段：可选本地记忆增强（增强包管理、后台增量索引与混合检索编码）。
     pub memory: Arc<MemoryService>,
     /// v0.2 P4：独立加密私密空间（仅内存会话密钥，锁定/锁屏/收边/退出/空闲自动清零）。
@@ -122,7 +119,6 @@ impl AppState {
             attachments_root: data_dir.join("attachments"),
             idle_timeout_sec: 90,
         }));
-        let credentials = Arc::new(LegacyCredentialService::production());
         let memory = Arc::new(MemoryService::with_bundled_pack(
             data_dir.clone(),
             Some(ocr_exe_for_memory),
@@ -213,7 +209,6 @@ impl AppState {
             shortcut: Mutex::new(ShortcutStatus::default()),
             shortcut_active_accel: Mutex::new(None),
             shortcut_recording: AtomicBool::new(false),
-            credentials,
             memory,
             vault,
             updater,
@@ -888,7 +883,6 @@ pub fn run() {
             commands::restore_from_trash,
             commands::purge_trash,
             commands::create_backup,
-            commands::restore_backup,
             commands::export_markdown,
             commands::parse_time,
             commands::add_attachment_bytes,
@@ -903,11 +897,7 @@ pub fn run() {
             commands::ack_note_handoff,
             commands::open_attachment_preview_window,
             commands::set_window_always_on_top,
-            commands::restore_windows_to_primary,
             commands::get_shortcut_status,
-            // 第一阶段：旧云端助手凭据状态检查与显式清理（不发起任何网络请求）
-            commands::get_legacy_credential_status,
-            commands::clear_legacy_credentials,
             // WP-05 收尾：提醒处置/检查与快捷浮窗自适应高度
             commands::snooze_reminder,
             commands::check_due_reminders,
@@ -939,7 +929,6 @@ pub fn run() {
             commands::reminder_set_expanded,
             commands::play_reminder_sound,
             commands::play_completion_sound,
-            commands::reset_dock_width,
             commands::reset_dock_handle_position,
             // 第二阶段：可选本地记忆增强与混合检索
             commands::get_memory_status,
@@ -1046,6 +1035,7 @@ pub fn run() {
             commands::packs_download,
             commands::packs_cancel_download,
             commands::packs_select_dir,
+            commands::packs_set_enabled,
             commands::packs_remove,
         ])
         .build(tauri::generate_context!())

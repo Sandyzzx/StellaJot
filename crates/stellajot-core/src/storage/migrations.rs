@@ -55,8 +55,8 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("migration.v13_migrated_at", "0"),
     // A.1：提醒音效开关（默认开启，仅播放短提示音，不调整系统音量）
     ("reminders.sound_enabled", "true"),
-    // A.3c：完成轻音效默认关闭，与提醒音效相互独立
-    ("reminders.complete_sound_enabled", "false"),
+    // A.3c：完成音效默认开启，与提醒音效相互独立
+    ("reminders.complete_sound_enabled", "true"),
     // 第二阶段：可选本地记忆增强（默认关闭；安装增强包后由用户显式启用）
     ("memory.enabled", "false"),
     ("memory.model_id", "\"bge-small-zh-v1.5-int8\""),
@@ -70,9 +70,11 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("mcp.consent_acked_at", "0"),
     // v0.2 P4：独立私密空间空闲自动锁定（分钟，默认 3，可选 1 / 3 / 10）
     ("vault.idle_timeout_min", "3"),
-    // v0.2.2：GitHub Releases 便携版自动更新（启动安静检查默认关闭；镜像前缀仅允许 https://）
+    // v0.2.2：GitHub Releases 便携版自动更新（启动安静检查默认关闭）
     ("updater.auto_check", "false"),
     ("updater.mirror_prefix", "\"\""),
+    // v0.5.0：离线语音转文字引擎开关（随包安装时默认开启；关闭或未安装时隐藏语音入口）
+    ("voice.enabled", "true"),
 ];
 
 pub const MAIN_TABLES: &[&str] = &[

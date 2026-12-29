@@ -67,39 +67,23 @@ fn build_chime_wav() -> Vec<u8> {
     encode_pcm_wav(&samples, SAMPLE_RATE)
 }
 
-/// 约 105 ms 的轻盈完成水滴/木琴双微音（G5 → C6）：清脆温润、幅度低、不刺耳。
+/// 内置八音盒完成音效（16-bit PCM WAV，遵守系统静音与音量，不修改系统音量）。
+#[cfg(windows)]
+const COMPLETION_CHIME_WAV: &[u8] = include_bytes!("../assets/completion-chime.wav");
+
+/// 返回内置完成音效 PCM WAV 字节流。
 #[cfg(windows)]
 pub fn build_completion_wav() -> Vec<u8> {
-    const SAMPLE_RATE: u32 = 44_100;
-    const DURATION: f32 = 0.105;
-    let count = (SAMPLE_RATE as f32 * DURATION).round() as usize;
-    let tail_fade = (SAMPLE_RATE as f32 * 0.015).round() as usize;
-    let mut samples: Vec<i16> = Vec::with_capacity(count);
-    for index in 0..count {
-        let t = index as f32 / SAMPLE_RATE as f32;
-        let pop1 = bell_voice(t, 783.99, 0.004, 38.0, 0.095);
-        let pop2 = bell_voice(t - 0.032, 1046.50, 0.004, 30.0, 0.09);
-        let tail = if index + tail_fade > count {
-            (count - index) as f32 / tail_fade as f32
-        } else {
-            1.0
-        };
-        let mixed = ((pop1 + pop2) * tail).clamp(-0.95, 0.95);
-        samples.push((mixed * i16::MAX as f32).round() as i16);
-    }
-    encode_pcm_wav(&samples, SAMPLE_RATE)
+    COMPLETION_CHIME_WAV.to_vec()
 }
 
-/// 播放约 0.1 秒完成轻音；失败静默返回 false，连续操作由前端合并后调用一次。
+/// 播放完成音效；失败静默返回 false，连续操作由前端合并后调用一次。
 #[cfg(windows)]
 pub fn play_completion_sound() -> bool {
-    use std::sync::OnceLock;
     use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-    static COMPLETION: OnceLock<Vec<u8>> = OnceLock::new();
-    let bytes = COMPLETION.get_or_init(build_completion_wav);
     let played = unsafe {
         PlaySoundW(
-            bytes.as_ptr() as *const u16,
+            COMPLETION_CHIME_WAV.as_ptr() as *const u16,
             std::ptr::null_mut(),
             SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
         )
@@ -157,15 +141,21 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn completion_wav_is_about_100ms_short_pcm_and_never_touches_system_volume() {
+    fn completion_wav_is_valid_16bit_pcm_chime_and_never_touches_system_volume() {
         let wav = build_completion_wav();
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
+        let audio_format = u16::from_le_bytes([wav[20], wav[21]]);
+        let channels = u16::from_le_bytes([wav[22], wav[23]]) as usize;
+        let sample_rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]) as f32;
+        let bits_per_sample = u16::from_le_bytes([wav[34], wav[35]]);
+        assert_eq!(audio_format, 1, "必须为 PlaySoundW 兼容的 PCM WAV");
+        assert_eq!(bits_per_sample, 16, "必须为 16-bit PCM WAV");
         let data_len = u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]) as usize;
         assert_eq!(data_len + 44, wav.len());
-        let samples = data_len / 2;
-        let seconds = samples as f32 / 44_100.0;
-        assert!((0.085..0.115).contains(&seconds), "应约 0.1 秒，实际 {seconds}");
+        let frames = data_len / (channels * 2);
+        let seconds = frames as f32 / sample_rate;
+        assert!((1.5..3.5).contains(&seconds), "八音盒完成音效时长异常，实际 {seconds}");
         let source = include_str!("sound.rs");
         let forbidden = ["waveOut", "SetVolume"].concat();
         assert!(!source.contains(&forbidden));

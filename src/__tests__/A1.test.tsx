@@ -832,9 +832,6 @@ describe("A.1 设置顶栏、四主题、提醒音效、版本与推荐宽度", 
     expect(await screen.findByText(/已播放提醒提示音/)).toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "数据" }));
     expect(await screen.findByText("0.1.7（开发版 · abc1234）")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "恢复推荐宽度（320）" }));
-    await waitFor(() => expect(mocks.resetDockWidth).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText(/已恢复推荐侧栏宽度 320/)).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
   });

@@ -258,14 +258,6 @@ describe("P2 截图标注、遮挡提示、未保存守卫与单文件 ZIP 备�
 
     installApi({
       getSettings: vi.fn().mockResolvedValue(makeSettingsMap({})),
-      getLegacyCredentialStatus: vi.fn().mockResolvedValue({
-        service: "com.stellajot.desktop",
-        account: "ai.api_key",
-        hasKeyringSecret: false,
-        hasSettingsResidue: false,
-        present: false,
-        keyringError: null,
-      }),
       ocrHealth: vi.fn().mockResolvedValue(makeOcrHealth()),
       listBackups: vi.fn().mockResolvedValue([
         {

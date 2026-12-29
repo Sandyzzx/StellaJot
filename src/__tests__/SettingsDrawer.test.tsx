@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { SettingsDrawer } from "../windows/SettingsDrawer";
-import { installApi, makeOcrHealth, makeSettingsMap } from "./helpers";
+import { installApi, makeSettingsMap } from "./helpers";
 import { TrashModal } from "../components/TrashModal";
 
 function setupSettingsMocks(overrides: Record<string, unknown> = {}) {
@@ -31,40 +31,14 @@ function setupSettingsMocks(overrides: Record<string, unknown> = {}) {
       key,
       valueJson,
     })),
-    getLegacyCredentialStatus: vi.fn().mockResolvedValue({
-      service: "com.stellajot.desktop",
-      account: "ai.api_key",
-      hasKeyringSecret: false,
-      hasSettingsResidue: false,
-      present: false,
-      keyringError: null,
-    }),
-    clearLegacyCredentials: vi.fn().mockResolvedValue({
-      service: "com.stellajot.desktop",
-      account: "ai.api_key",
-      hasKeyringSecret: false,
-      hasSettingsResidue: false,
-      present: false,
-      keyringError: null,
-    }),
-    ocrHealth: vi.fn().mockResolvedValue(makeOcrHealth({ elapsedMs: 12 })),
-    ocrUnload: vi.fn().mockResolvedValue(true),
-    rebuildSearchIndex: vi.fn().mockResolvedValue(42),
     listBackups: vi.fn().mockResolvedValue([backupEntry]),
     createBackup: vi.fn().mockResolvedValue({
-      backupDir: "D:\\StellaJot\\backups\\backup-new",
+      backupDir: "D:\\StellaJot\\backups\\backup-new.zip",
       createdAt: 1_795_000_500_000,
       schemaVersion: 1,
       attachmentCount: 3,
       totalBytes: 300_000,
       retained: 2,
-    }),
-    restoreBackup: vi.fn().mockResolvedValue({
-      restoredFrom: "D:\\StellaJot\\backups\\backup-20261220-160000-abcd1234",
-      targetDataDir: "D:\\RestoreTarget",
-      snapshotDir: "D:\\RestoreTarget\\pre-restore-20261220-161000",
-      schemaVersion: 1,
-      attachmentCount: 3,
     }),
     exportMarkdown: vi.fn().mockResolvedValue({
       exportDir: "D:\\StellaJot-export",
@@ -79,9 +53,39 @@ function setupSettingsMocks(overrides: Record<string, unknown> = {}) {
       error: null,
       hint: "默认 Alt+Space 唤起快捷输入",
     }),
-    restoreWindowsToPrimary: vi.fn().mockResolvedValue([
-      { label: "main-dock", geometry: { monitorId: "primary", x: 100, y: 100, width: 360, height: 780, adjusted: true } },
-      { label: "note-win-1", geometry: { monitorId: "primary", x: 200, y: 120, width: 300, height: 420, adjusted: true } },
+    packsGetStatus: vi.fn().mockResolvedValue([
+      {
+        id: "ocr",
+        name: "离线截图 OCR（PP-OCRv6 Tiny）",
+        description: "本地截图文字识别",
+        installed: true,
+        enabled: true,
+        bundled: true,
+        runtimeReady: true,
+        modelReady: true,
+        approxSizeLabel: "约 38 MB",
+        installedBytes: 16_000_000,
+        installDir: "D:\\StellaJot\\ocr",
+        source: "bundled",
+        canRemove: false,
+      },
+    ]),
+    packsSetEnabled: vi.fn().mockImplementation(async (packId: string, enabled: boolean) => [
+      {
+        id: packId,
+        name: "离线截图 OCR（PP-OCRv6 Tiny）",
+        description: "本地截图文字识别",
+        installed: true,
+        enabled,
+        bundled: true,
+        runtimeReady: true,
+        modelReady: true,
+        approxSizeLabel: "约 38 MB",
+        installedBytes: 16_000_000,
+        installDir: "D:\\StellaJot\\ocr",
+        source: "bundled",
+        canRemove: false,
+      },
     ]),
     ...overrides,
   };
@@ -90,105 +94,27 @@ function setupSettingsMocks(overrides: Record<string, unknown> = {}) {
 }
 
 describe("SettingsDrawer 设置抽屉", () => {
-  it("全新空库：不显示旧凭据入口，也无三档 AI 模式与模型配置表单", async () => {
+  it("不显示旧凭据、旧版备份文件夹、窗口重置或云端 AI 配置，且统一在高级页控制离线引擎开关", async () => {
     const mocks = setupSettingsMocks();
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
     await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
-    await waitFor(() => expect(mocks.getLegacyCredentialStatus).toHaveBeenCalled());
 
     expect(screen.queryByRole("radio", { name: "按需模式（推荐）" })).toBeNull();
-    expect(screen.queryByRole("radio", { name: "智能模式" })).toBeNull();
-    expect(screen.queryByRole("radio", { name: "纯本地模式" })).toBeNull();
     expect(screen.queryByLabelText("API Key")).toBeNull();
-    expect(screen.queryByLabelText("服务商")).toBeNull();
-    expect(screen.queryByLabelText("Base URL")).toBeNull();
-    expect(screen.queryByLabelText("模型名")).toBeNull();
-    expect(screen.queryByRole("button", { name: "测试连接" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "获取模型列表" })).toBeNull();
-    expect(screen.queryByText(/静默开始/)).toBeNull();
-    expect(screen.queryByText(/每日自动调用上限/)).toBeNull();
     expect(screen.queryByRole("region", { name: "旧助手凭据" })).toBeNull();
-    expect(screen.queryByRole("heading", { name: "旧助手凭据" })).toBeNull();
     expect(screen.queryByRole("button", { name: "清理旧凭据" })).toBeNull();
 
-    // 其他设置仍正常可操作（切到「记忆」标签切换自动离线 OCR）
+    // 高级页统一展示「离线引擎」，并支持启用/停用切换
     await user.click(screen.getByRole("tab", { name: "高级" }));
-    await user.click(screen.getByLabelText("自动离线 OCR"));
-    await waitFor(() =>
-      expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "ocr.auto_enabled", "false"),
-    );
+    const toggle = await screen.findByLabelText("启用 离线截图 OCR（PP-OCRv6 Tiny）");
+    expect(screen.getByText("已启用")).toBeInTheDocument();
+    await user.click(toggle);
+    await waitFor(() => expect(mocks.packsSetEnabled).toHaveBeenCalledWith("ocr", false));
+    expect(await screen.findByText("未启用")).toBeInTheDocument();
   });
 
-  it("旧凭据存在时说明系统凭据库保存位置，仅用户主动点击才清理并给出反馈", async () => {
-    const legacy = {
-      service: "com.stellajot.desktop",
-      account: "ai.api_key",
-      hasKeyringSecret: true,
-      hasSettingsResidue: true,
-      present: true,
-      keyringError: null,
-    };
-    const cleared = {
-      service: "com.stellajot.desktop",
-      account: "ai.api_key",
-      hasKeyringSecret: false,
-      hasSettingsResidue: false,
-      present: false,
-      keyringError: null,
-    };
-    const mocks = setupSettingsMocks({
-      getLegacyCredentialStatus: vi.fn().mockResolvedValue(legacy),
-      clearLegacyCredentials: vi.fn().mockResolvedValue(cleared),
-    });
-    const user = userEvent.setup();
-    render(<SettingsDrawer open onClose={() => undefined} />);
-    await waitFor(() => expect(mocks.getLegacyCredentialStatus).toHaveBeenCalled());
-
-    const section = await screen.findByRole("region", { name: "旧助手凭据" });
-    expect(section).toHaveTextContent("系统凭据库 / Windows 凭据管理器");
-    expect(section).toHaveTextContent("com.stellajot.desktop");
-    expect(section).toHaveTextContent("ai.api_key");
-    expect(section).toHaveTextContent("不会静默删除");
-    const clearButton = within(section).getByRole("button", { name: "清理旧凭据" });
-    // 仅展示不清理：页面打开本身不调用清理。
-    expect(mocks.clearLegacyCredentials).not.toHaveBeenCalled();
-
-    await user.click(clearButton);
-    await waitFor(() => expect(mocks.clearLegacyCredentials).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText(/已清理旧凭据/)).toHaveTextContent(
-      "删除系统凭据库中的旧 API Key",
-    );
-    expect(screen.getByText(/已清理旧凭据/)).toHaveTextContent("ai.key_ref / ai.key_mask");
-    expect(screen.queryByRole("button", { name: "清理旧凭据" })).toBeNull();
-  });
-
-  it("OCR 健康诊断展示引擎版本、PP-OCRv6Tiny、models_ok 与耗时；支持释放内存与重建索引", async () => {
-    const mocks = setupSettingsMocks();
-    const user = userEvent.setup();
-    render(<SettingsDrawer open onClose={() => undefined} />);
-    await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
-
-    await user.click(screen.getByRole("tab", { name: "高级" }));
-    await user.click(screen.getByRole("button", { name: "OCR 健康检查" }));
-    await waitFor(() => expect(mocks.ocrHealth).toHaveBeenCalled());
-    const health = await screen.findByLabelText("OCR 健康诊断结果");
-    expect(health).toHaveTextContent("RapidOcrNet 4.2.0");
-    expect(health).toHaveTextContent("PP-OCRv6Tiny");
-    expect(health).toHaveTextContent("pp-ocrv6-tiny");
-    expect(health).toHaveTextContent("models_ok=true");
-    expect(health).toHaveTextContent("12 ms");
-
-    await user.click(screen.getByRole("button", { name: "释放 OCR 内存" }));
-    await waitFor(() => expect(mocks.ocrUnload).toHaveBeenCalled());
-    expect(await screen.findByText("已释放 OCR 内存与子进程模型")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "重建中文检索索引" }));
-    await waitFor(() => expect(mocks.rebuildSearchIndex).toHaveBeenCalled());
-    expect(await screen.findByText("已重建中文检索索引：42 条投影")).toBeInTheDocument();
-  });
-
-  it("日程与 OCR 开关、外观与减少动效设置通过 setSetting 持久化", async () => {
+  it("日程开关、主题四色卡与减少动效设置通过 setSetting 持久化", async () => {
     const mocks = setupSettingsMocks();
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
@@ -245,18 +171,9 @@ describe("SettingsDrawer 设置抽屉", () => {
         "\"true\"",
       ),
     );
-    await user.click(screen.getByRole("tab", { name: "高级" }));
-    await user.click(screen.getByLabelText("自动离线 OCR"));
-    await waitFor(() =>
-      expect(mocks.setSetting).toHaveBeenCalledWith(
-        expect.any(String),
-        "ocr.auto_enabled",
-        "false",
-      ),
-    );
   });
 
-  it("备份列表、创建备份、恢复向导与 Markdown 导出（不暴露已退役的仅本地勾选项）", async () => {
+  it("备份列表、创建备份与 Markdown 导出精简干净（已移除旧版目录、恢复到独立目录与窗口重置）", async () => {
     const mocks = setupSettingsMocks();
     const onOpenTrash = vi.fn();
     const user = userEvent.setup();
@@ -272,25 +189,13 @@ describe("SettingsDrawer 设置抽屉", () => {
 
     await user.click(screen.getByRole("button", { name: "立即创建备份" }));
     await waitFor(() => expect(mocks.createBackup).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText(/已创建一致性备份/)).toHaveTextContent("backup-new");
+    expect(await screen.findByText(/已创建一致性备份/)).toHaveTextContent("backup-new.zip");
     await waitFor(() => expect(mocks.listBackups.mock.calls.length).toBeGreaterThanOrEqual(2));
 
-    // 恢复向导
-    const backupDirInput = screen.getByLabelText("备份目录") as HTMLInputElement;
-    expect(backupDirInput.value).toContain("backup-20261220-160000-abcd1234");
-    fireEvent.change(screen.getByLabelText("恢复目标目录"), {
-      target: { value: "D:\\RestoreTarget" },
-    });
-    await user.click(screen.getByRole("button", { name: "恢复到目标目录" }));
-    await waitFor(() =>
-      expect(mocks.restoreBackup).toHaveBeenCalledWith(
-        "D:\\StellaJot\\backups\\backup-20261220-160000-abcd1234",
-        "D:\\RestoreTarget",
-      ),
-    );
-    expect(await screen.findByText(/恢复自 D:\\StellaJot\\backups/)).toHaveTextContent(
-      "D:\\RestoreTarget\\pre-restore-20261220-161000",
-    );
+    // 已移除旧版备份文件夹、独立目标目录恢复和窗口重置
+    expect(screen.queryByRole("button", { name: "选择旧版备份文件夹" })).toBeNull();
+    expect(screen.queryByLabelText("恢复目标目录")).toBeNull();
+    expect(screen.queryByText("窗口与布局重置")).toBeNull();
 
     // Markdown 导出：不再展示已退役的「包含仅本地记录」复选框，默认传 false
     fireEvent.change(screen.getByLabelText("导出目录"), {
@@ -309,7 +214,7 @@ describe("SettingsDrawer 设置抽屉", () => {
     expect(onOpenTrash).toHaveBeenCalled();
   });
 
-  it("快捷键冲突在设置中提示用户自定义，并支持恢复所有窗口到主屏", async () => {
+  it("快捷键冲突在设置中提示用户自定义，且可正常关闭设置抽屉", async () => {
     const mocks = setupSettingsMocks({
       getShortcutStatus: vi.fn().mockResolvedValue({
         accelerator: "Alt+Space",
@@ -326,11 +231,6 @@ describe("SettingsDrawer 设置抽屉", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Alt+Space 注册失败");
     expect(screen.getByText(/或自定义快捷键/)).toBeInTheDocument();
     expect(screen.getByText(/未注册/)).toBeInTheDocument();
-
-    await user.click(screen.getByRole("tab", { name: "数据" }));
-    await user.click(screen.getByRole("button", { name: "恢复所有窗口到主屏" }));
-    await waitFor(() => expect(mocks.restoreWindowsToPrimary).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText(/已恢复 2 个窗口到可用工作区/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "关闭设置" }));
     expect(onClose).toHaveBeenCalled();

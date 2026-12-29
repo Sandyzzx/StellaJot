@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SearchPanel } from "../components/SearchPanel";
 import { SettingsDrawer } from "../windows/SettingsDrawer";
 import { formatBytes } from "../lib/format";
-import type { MemoryStatus, SearchHit, SearchResponse } from "../ipc/types";
+import type { SearchHit, SearchResponse } from "../ipc/types";
 import { installApi, makeMemoryStatus, makeSearchResponse, makeSettingsMap } from "./helpers";
 
 afterEach(() => {
@@ -50,180 +50,115 @@ function settingsMocks(
       commitCount: 2,
       display: "v0.1.2 · abcdef1",
     }),
-    getLegacyCredentialStatus: vi.fn().mockResolvedValue({
-      service: "com.stellajot.desktop",
-      account: "ai.api_key",
-      hasKeyringSecret: false,
-      hasSettingsResidue: false,
-      present: false,
-      keyringError: null,
-    }),
     ...overrides,
   };
   installApi(mocks);
   return mocks as unknown as Record<string, ReturnType<typeof vi.fn>>;
 }
 
-function installedStatus(overrides: Partial<MemoryStatus> = {}): MemoryStatus {
-  return makeMemoryStatus({
-    installed: true,
-    enabled: true,
-    packBytes: 25_000_000,
-    packSource: "hf-mirror",
-    installedAt: 1_795_000_000_000,
-    indexed: 12,
-    total: 20,
-    pending: 8,
-    indexing: true,
-    loaded: true,
-    state: "indexing",
+function memoryPack(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "memory",
+    name: "本地语义记忆（BGE-small-zh INT8）",
+    description: "离线语义检索与相关记录回捞",
+    installed: false,
+    enabled: false,
+    bundled: false,
+    runtimeReady: true,
+    modelReady: false,
+    approxSizeLabel: "约 23 MB",
+    installedBytes: 0,
+    installDir: null,
+    source: null,
+    canRemove: false,
     ...overrides,
-  });
+  };
 }
 
-describe("第二阶段验收：本地记忆增强设置", () => {
-  it("未安装态展示隐私说明、镜像下载与离线导入入口，仅用户主动操作才触发", async () => {
-    const status = makeMemoryStatus({ installed: false });
-    const downloadMemoryPack = vi.fn(async () => installedStatus());
+describe("第二阶段验收：离线引擎统一管理本地语义记忆", () => {
+  it("未安装态展示「未安装」状态与禁用开关，可按三源下载并自动启用", async () => {
+    let pack = memoryPack();
+    const packsDownload = vi.fn(async () => {
+      pack = memoryPack({
+        installed: true,
+        enabled: true,
+        modelReady: true,
+        installedBytes: 25_000_000,
+        installDir: "D:\\data\\memory-pack",
+        source: "hf-mirror",
+        canRemove: true,
+      });
+      return [pack];
+    });
     const mocks = settingsMocks({
-      getMemoryStatus: vi.fn(async () => status),
-      downloadMemoryPack,
+      packsGetStatus: vi.fn(async () => [pack]),
+      packsDownload,
+      getMemoryStatus: vi.fn(async () => makeMemoryStatus({ installed: pack.installed, enabled: pack.enabled })),
     });
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
-    await waitFor(() => expect(mocks.getMemoryStatus).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.packsGetStatus).toHaveBeenCalled());
     await user.click(screen.getByRole("tab", { name: "高级" }));
-    await user.click(screen.getByRole("button", { name: "管理本地记忆" }));
 
-    const section = await screen.findByRole("region", { name: "本地记忆增强" });
-    expect(section).toHaveTextContent(
-      "让星便签理解记录之间的关联，换一种说法也能找回原文。全程在本机运行，便签内容不会上传。",
-    );
-    expect(section).toHaveTextContent("model_quantized.onnx");
-    expect(section).toHaveTextContent("vocab.txt");
-    expect(downloadMemoryPack).not.toHaveBeenCalled();
+    const section = await screen.findByRole("region", { name: "离线引擎管理" });
+    expect(within(section).getByText("未安装")).toBeInTheDocument();
+    expect(within(section).getByLabelText("启用 本地语义记忆（BGE-small-zh INT8）")).toBeDisabled();
+    expect(packsDownload).not.toHaveBeenCalled();
 
-    const mirrorSelect = within(section).getByLabelText("模型下载镜像") as HTMLSelectElement;
-    expect(mirrorSelect.value).toBe("hf-mirror");
-    expect(within(section).getByRole("option", { name: "国内镜像 hf-mirror" })).toBeInTheDocument();
-    expect(within(section).getByRole("option", { name: "HuggingFace 官方" })).toBeInTheDocument();
-
-    await user.click(within(section).getByRole("button", { name: "下载并启用（约 24 MB）" }));
-    await waitFor(() => expect(downloadMemoryPack).toHaveBeenCalledWith("hf-mirror"));
-    expect(await within(section).findByLabelText("启用语义检索")).toBeInTheDocument();
-    expect(section).toHaveTextContent("已下载并启用本地记忆增强包");
+    const sourceSelect = within(section).getByLabelText("本地语义记忆（BGE-small-zh INT8） 下载源") as HTMLSelectElement;
+    expect(sourceSelect.value).toBe("mirror_site");
+    await user.click(within(section).getByRole("button", { name: "下载 本地语义记忆（BGE-small-zh INT8）" }));
+    await waitFor(() => expect(packsDownload).toHaveBeenCalledWith("memory", "mirror_site"));
+    expect(await within(section).findByText("已启用")).toBeInTheDocument();
   });
 
-  it("未安装态可选择 HuggingFace 官方镜像，并离线导入模型目录", async () => {
-    const status = makeMemoryStatus({ installed: false });
-    const downloadMemoryPack = vi.fn(async () => installedStatus());
-    const importMemoryPack = vi.fn(async () => installedStatus({ packSource: "import:D:\\models\\bge" }));
+  it("支持手动选目录导入模型，并在已安装态切换启用/停用与移除", async () => {
+    let pack = memoryPack({
+      installed: true,
+      enabled: true,
+      modelReady: true,
+      installedBytes: 25_000_000,
+      installDir: "D:\\data\\memory-pack",
+      source: "hf-mirror",
+      canRemove: true,
+    });
+    const packsSelectDir = vi.fn(async () => [pack]);
+    const packsSetEnabled = vi.fn(async (_id: string, enabled: boolean) => {
+      pack = { ...pack, enabled };
+      return [pack];
+    });
+    const packsRemove = vi.fn(async () => {
+      pack = memoryPack();
+      return [pack];
+    });
     const mocks = settingsMocks({
-      getMemoryStatus: vi.fn(async () => status),
-      downloadMemoryPack,
-      importMemoryPack,
+      packsGetStatus: vi.fn(async () => [pack]),
+      packsSelectDir,
+      packsSetEnabled,
+      packsRemove,
+      getMemoryStatus: vi.fn(async () => makeMemoryStatus({ installed: pack.installed, enabled: pack.enabled })),
     });
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
-    await waitFor(() => expect(mocks.getMemoryStatus).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.packsGetStatus).toHaveBeenCalled());
     await user.click(screen.getByRole("tab", { name: "高级" }));
-    await user.click(screen.getByRole("button", { name: "管理本地记忆" }));
-    const section = await screen.findByRole("region", { name: "本地记忆增强" });
 
-    await user.selectOptions(within(section).getByLabelText("模型下载镜像"), "huggingface");
-    await user.click(within(section).getByRole("button", { name: "下载并启用（约 24 MB）" }));
-    await waitFor(() => expect(downloadMemoryPack).toHaveBeenCalledWith("huggingface"));
-
-    // 重新渲染未安装态验证离线导入路径
-    cleanup();
-    installApi({
-      ...mocks,
-      getMemoryStatus: vi.fn(async () => status),
-      importMemoryPack,
-    });
-    render(<SettingsDrawer open onClose={() => undefined} />);
-    await user.click(screen.getByRole("tab", { name: "高级" }));
-    await user.click(screen.getByRole("button", { name: "管理本地记忆" }));
-    const importSection = await screen.findByRole("region", { name: "本地记忆增强" });
-    const importButton = within(importSection).getByRole("button", { name: "导入并启用" });
-    expect(importButton).toBeDisabled();
-    fireEvent.change(within(importSection).getByLabelText("离线导入模型目录"), {
-      target: { value: "D:\\models\\bge" },
-    });
-    await waitFor(() => expect(importButton).not.toBeDisabled());
-    await user.click(importButton);
-    await waitFor(() => expect(importMemoryPack).toHaveBeenCalledWith("D:\\models\\bge"));
-    expect(await within(importSection).findByText(/已离线导入并启用/)).toBeInTheDocument();
-  });
-
-  it("已安装态展示模型信息、磁盘占用与索引进度，支持开关、重建、释放内存与卸载", async () => {
-    let status = installedStatus();
-    const getMemoryStatus = vi.fn(async () => status);
-    const setMemoryEnabled = vi.fn(async (_op: string, enabled: boolean) => {
-      status = { ...status, enabled, state: enabled ? "pending" : "disabled" };
-      return status;
-    });
-    const rebuildMemoryIndex = vi.fn(async () => {
-      status = { ...status, indexed: 0, pending: status.total, indexing: true, state: "indexing" };
-      return status;
-    });
-    const unloadMemoryModel = vi.fn(async () => {
-      status = { ...status, loaded: false };
-      return true;
-    });
-    const uninstallMemoryPack = vi.fn(async () => {
-      status = makeMemoryStatus({ installed: false, enabled: false, state: "unavailable" });
-      return status;
-    });
-    const mocks = settingsMocks({
-      getMemoryStatus,
-      setMemoryEnabled,
-      rebuildMemoryIndex,
-      unloadMemoryModel,
-      uninstallMemoryPack,
-    });
-    const user = userEvent.setup();
-    render(<SettingsDrawer open onClose={() => undefined} />);
-    await waitFor(() => expect(mocks.getMemoryStatus).toHaveBeenCalled());
-    await user.click(screen.getByRole("tab", { name: "高级" }));
-    await user.click(screen.getByRole("button", { name: "管理本地记忆" }));
-
-    const section = await screen.findByRole("region", { name: "本地记忆增强" });
-    expect(section).toHaveTextContent("BGE-small-zh-v1.5 INT8");
-    expect(section).toHaveTextContent("bge-small-zh-v1.5-int8");
-    expect(section).toHaveTextContent("512 维");
+    const section = await screen.findByRole("region", { name: "离线引擎管理" });
     expect(section).toHaveTextContent(formatBytes(25_000_000));
-    expect(section).toHaveTextContent("已索引 12 / 20 条");
-    expect(section).toHaveTextContent("待索引 8 条");
-    expect(section).toHaveTextContent("正在建立索引");
-    expect(section).toHaveTextContent("已加载");
-    expect(section).toHaveTextContent("hf-mirror");
-    expect(section).toHaveTextContent("不会删除任何便签、附件或基础检索索引");
+    expect(within(section).getByText("已启用")).toBeInTheDocument();
 
-    const toggle = within(section).getByLabelText("启用语义检索") as HTMLInputElement;
+    await user.click(within(section).getByRole("button", { name: "为 本地语义记忆（BGE-small-zh INT8） 选择本地目录" }));
+    await waitFor(() => expect(packsSelectDir).toHaveBeenCalledWith("memory"));
+
+    const toggle = within(section).getByLabelText("启用 本地语义记忆（BGE-small-zh INT8）") as HTMLInputElement;
     expect(toggle.checked).toBe(true);
     await user.click(toggle);
-    await waitFor(() =>
-      expect(setMemoryEnabled).toHaveBeenCalledWith(expect.any(String), false),
-    );
-    expect(await within(section).findByText(/已关闭语义检索/)).toBeInTheDocument();
+    await waitFor(() => expect(packsSetEnabled).toHaveBeenCalledWith("memory", false));
+    expect(await within(section).findByText("未启用")).toBeInTheDocument();
 
-    await user.click(within(section).getByRole("button", { name: "重建向量索引" }));
-    await waitFor(() => expect(rebuildMemoryIndex).toHaveBeenCalledTimes(1));
-    expect(await within(section).findByText(/已清空并重建本地向量索引/)).toBeInTheDocument();
-
-    await user.click(within(section).getByRole("button", { name: "释放模型内存" }));
-    await waitFor(() => expect(unloadMemoryModel).toHaveBeenCalledTimes(1));
-    expect(await within(section).findByText("已释放本地记忆模型内存。")).toBeInTheDocument();
-    expect(section).toHaveTextContent("未加载");
-
-    await user.click(within(section).getByRole("button", { name: "卸载增强包" }));
-    await waitFor(() =>
-      expect(uninstallMemoryPack).toHaveBeenCalledWith(expect.any(String)),
-    );
-    expect(await within(section).findByText(/已卸载本地记忆增强包/)).toBeInTheDocument();
-    expect(await within(section).findByRole("button", { name: "下载并启用（约 24 MB）" })).toBeInTheDocument();
-    expect(within(section).getByText(/全程在本机运行，便签内容不会上传/)).toBeInTheDocument();
+    await user.click(within(section).getByRole("button", { name: "移除 本地语义记忆（BGE-small-zh INT8）" }));
+    await waitFor(() => expect(packsRemove).toHaveBeenCalledWith("memory"));
+    expect(await within(section).findByText("未安装")).toBeInTheDocument();
   });
 });
 

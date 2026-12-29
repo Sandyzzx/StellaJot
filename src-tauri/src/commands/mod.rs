@@ -5,7 +5,6 @@ use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::autostart::{self, AutostartStatus};
-use crate::credentials::LegacyCredentialStatus;
 use crate::error::{ApiError, Result};
 use crate::memory::cluster::MemoryClustersResponse;
 use crate::memory::related::{RelatedRecord, RelatedRecordsResponse};
@@ -18,13 +17,13 @@ use crate::storage::models::{
     Attachment, AttachmentOwnerInput, AttachmentPreview, BackupEntry, BackupInspection,
     BackupReport, Bootstrap, CreateItemInput, CreateNoteInput, Draft, ExportReport,
     InPlaceRestoreReport, Item, ItemFilter, ItemPatch, Job, MarkedDay, Note, NotePatch, OcrApplyOutcome,
-    OcrJobOutcome, PurgeReport, ReconcileReport, RestoreReport, SaveDraftInput, SearchQuery,
+    OcrJobOutcome, PurgeReport, ReconcileReport, SaveDraftInput, SearchQuery,
     SearchResponse, SettingEntry, TodayView, TrashEntry, TrashPage, TrashPurgePreview, UndoResult,
     WindowState,
 };
 use crate::storage::Database;
 use crate::util::DEFAULT_TZ;
-use crate::window::{DockActivityInput, RestoredWindow, ShortcutStatus};
+use crate::window::{DockActivityInput, ShortcutStatus};
 use crate::AppState;
 
 type SharedState<'a> = State<'a, Arc<AppState>>;
@@ -1042,36 +1041,10 @@ pub fn list_backups(
 }
 
 #[tauri::command]
-pub fn restore_backup(
-    state: SharedState<'_>,
-    backup_dir: String,
-    target_data_dir: String,
-) -> Result<RestoreReport> {
-    // 当前进程仍持有活动数据库连接，直接覆盖会破坏 WAL；恢复目标必须是独立目录，
-    // 由 WP-03 的恢复向导在下次启动前切换数据目录。
-    let active = state
-        .db
-        .data_dir()
-        .canonicalize()
-        .unwrap_or_else(|_| state.db.data_dir().to_path_buf());
-    let target_path = Path::new(&target_data_dir);
-    let target = target_path
-        .canonicalize()
-        .unwrap_or_else(|_| target_path.to_path_buf());
-    if active == target {
-        return Err(ApiError::new(
-            "RESTORE_ERROR",
-            "不能覆盖正在使用的数据目录；请选择空目录或新目录，重启前再切换数据目录。",
-        ));
-    }
-    Database::restore_backup(&backup_dir, &target_data_dir)
-}
-
-#[tauri::command]
 pub fn inspect_backup(backup_path: String) -> Result<BackupInspection> {
     let trimmed = backup_path.trim();
     if trimmed.is_empty() {
-        return Err(ApiError::validation("请先选择备份 ZIP 文件或旧版备份目录"));
+        return Err(ApiError::validation("请先选择备份 ZIP 文件"));
     }
     Database::inspect_backup(trimmed)
 }
@@ -1225,11 +1198,6 @@ pub fn set_window_always_on_top(
 }
 
 #[tauri::command]
-pub fn restore_windows_to_primary(app: AppHandle) -> Result<Vec<RestoredWindow>> {
-    crate::window::restore_windows_to_primary(&app)
-}
-
-#[tauri::command]
 pub fn get_shortcut_status(state: SharedState<'_>) -> Result<ShortcutStatus> {
     Ok(state
         .shortcut
@@ -1293,23 +1261,6 @@ pub fn parse_time(
             .unwrap_or_else(|| DEFAULT_TZ.to_string()),
     };
     parse_time_text(&text, reference_ms, Some(&tz_name))
-}
-
-// ---------------------------------------------------------------- 第一阶段：旧云端助手凭据检查与显式清理
-
-/// 只读检查系统凭据库与设置表中是否仍留有旧助手凭据痕迹（不含明文 Key，不发起任何请求）。
-#[tauri::command]
-pub fn get_legacy_credential_status(state: SharedState<'_>) -> Result<LegacyCredentialStatus> {
-    state.credentials.status(&state.db)
-}
-
-/// 仅由用户主动点击触发：删除系统凭据库中的旧 Key，并清空 ai.key_ref / ai.key_mask。
-#[tauri::command]
-pub fn clear_legacy_credentials(
-    state: SharedState<'_>,
-    operation_id: String,
-) -> Result<LegacyCredentialStatus> {
-    state.credentials.clear(&state.db, &operation_id)
 }
 
 // ---------------------------------------------------------------- WP-05 提醒与快捷浮窗
@@ -1420,12 +1371,6 @@ pub fn play_reminder_sound() -> bool {
 #[tauri::command]
 pub fn play_completion_sound() -> bool {
     crate::sound::play_completion_sound()
-}
-
-/// 恢复主面板推荐宽度 320（设置页「恢复推荐宽度」）。
-#[tauri::command]
-pub fn reset_dock_width(app: AppHandle) -> Result<f64> {
-    crate::window::reset_dock_width(&app)
 }
 
 #[tauri::command]
@@ -2408,7 +2353,7 @@ pub async fn voice_import_pack_dir(
             .filter(|s| !s.is_empty())
         {
             Some(p) => p.to_string(),
-            None => crate::platform_win::pick_backup_path("dir")?
+            None => crate::platform_win::pick_directory("选择离线语音模型目录")?
                 .ok_or_else(|| ApiError::validation("已取消选择模型目录"))?,
         };
         state.voice.import_pack_dir(std::path::Path::new(&dir))
@@ -2436,7 +2381,7 @@ pub async fn packs_download(
 ) -> Result<Vec<crate::packs::OfflinePackStatus>> {
     let state = state.inner().clone();
     let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let ver = crate::app_version::current().base_version;
         let mut emit_progress = |ev: crate::packs::PackDownloadProgressEvent| {
             let _ = app_handle.emit("packs:progress", ev);
@@ -2454,7 +2399,9 @@ pub async fn packs_download(
         )
     })
     .await
-    .map_err(|error| ApiError::internal(format!("下载离线引擎包线程异常：{error}")))?
+    .map_err(|error| ApiError::internal(format!("下载离线引擎包线程异常：{error}")))??;
+    let _ = app.emit("settings:changed", serde_json::json!({ "packChanged": true }));
+    Ok(result)
 }
 
 #[tauri::command]
@@ -2467,12 +2414,13 @@ pub fn packs_cancel_download(state: SharedState<'_>) -> bool {
 
 #[tauri::command]
 pub async fn packs_select_dir(
+    app: AppHandle,
     state: SharedState<'_>,
     pack_id: String,
     source_dir: Option<String>,
 ) -> Result<Vec<crate::packs::OfflinePackStatus>> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         crate::packs::select_pack_dir(
             &state.db,
             &state.ocr,
@@ -2483,18 +2431,47 @@ pub async fn packs_select_dir(
         )
     })
     .await
-    .map_err(|error| ApiError::internal(format!("选择离线引擎包目录线程异常：{error}")))?
+    .map_err(|error| ApiError::internal(format!("选择离线引擎包目录线程异常：{error}")))??;
+    let _ = app.emit("settings:changed", serde_json::json!({ "packChanged": true }));
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn packs_set_enabled(
+    app: AppHandle,
+    state: SharedState<'_>,
+    pack_id: String,
+    enabled: bool,
+) -> Result<Vec<crate::packs::OfflinePackStatus>> {
+    let state = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::packs::set_pack_enabled(
+            &state.db,
+            &state.ocr,
+            &state.memory,
+            &state.voice,
+            &pack_id,
+            enabled,
+        )
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("切换离线引擎开关线程异常：{error}")))??;
+    let _ = app.emit("settings:changed", serde_json::json!({ "packChanged": true }));
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn packs_remove(
+    app: AppHandle,
     state: SharedState<'_>,
     pack_id: String,
 ) -> Result<Vec<crate::packs::OfflinePackStatus>> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         crate::packs::remove_pack(&state.db, &state.ocr, &state.memory, &state.voice, &pack_id)
     })
     .await
-    .map_err(|error| ApiError::internal(format!("移除离线引擎包线程异常：{error}")))?
+    .map_err(|error| ApiError::internal(format!("移除离线引擎包线程异常：{error}")))??;
+    let _ = app.emit("settings:changed", serde_json::json!({ "packChanged": true }));
+    Ok(result)
 }

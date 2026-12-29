@@ -109,7 +109,6 @@ describe("HarmonyOS ArkWeb Bridge & Capabilities", () => {
       }),
       listBackups: vi.fn().mockResolvedValue([]),
       getAutostartStatus: vi.fn().mockResolvedValue({ supported: false, enabled: false }),
-      getLegacyCredentialStatus: vi.fn().mockResolvedValue({ present: false }),
       getShortcutStatus: vi.fn().mockResolvedValue({ registered: false, accelerator: "" }),
       ocrHealth: vi.fn().mockResolvedValue({ ready: true }),
       getMemoryStatus: vi.fn().mockResolvedValue({

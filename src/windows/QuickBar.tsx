@@ -108,6 +108,10 @@ export interface QuickBarProps {
   /** 从主面板「草稿」页点击「继续编辑」时直接传入待恢复草稿，避免跨窗/挂载竞态并自动聚焦。 */
   restoreRequest?: { ownerKey: string; draft?: Draft; token: number } | null;
   onRestoreHandled?: (token: number) => void;
+  /** OCR 离线引擎是否启用；未传入时自动查询本机引擎状态（默认 true）。 */
+  ocrEnabled?: boolean;
+  /** 离线语音引擎是否启用；未传入时自动查询本机引擎状态（默认 true），关闭时隐藏语音按钮。 */
+  voiceEnabled?: boolean;
 }
 
 interface DraftAttachmentView {
@@ -263,10 +267,51 @@ export function QuickBar({
   onOpenPrivateCompose,
   restoreRequest = null,
   onRestoreHandled,
+  ocrEnabled: ocrEnabledProp,
+  voiceEnabled: voiceEnabledProp,
 }: QuickBarProps) {
   const colors = colorConfig ?? defaultColorConfig();
   const caps = getPlatformCapabilities();
   const isOhos = caps.platform === "harmonyos-mobile" || caps.platform === "harmonyos-pc";
+  const [selfOcrEnabled, setSelfOcrEnabled] = useState(true);
+  const [selfVoiceEnabled, setSelfVoiceEnabled] = useState(true);
+  const effectiveOcrEnabled = ocrEnabledProp ?? selfOcrEnabled;
+  const effectiveVoiceEnabled = voiceEnabledProp ?? selfVoiceEnabled;
+
+  useEffect(() => {
+    if (ocrEnabledProp !== undefined && voiceEnabledProp !== undefined) return undefined;
+    let alive = true;
+    const syncPacks = () => {
+      if (typeof api.packsGetStatus !== "function") return;
+      void api
+        .packsGetStatus()
+        .then((list) => {
+          if (!alive || !Array.isArray(list) || list.length === 0) return;
+          const ocrPack = list.find((p) => p.id === "ocr");
+          const voicePack = list.find((p) => p.id === "voice");
+          if (ocrPack) setSelfOcrEnabled(Boolean(ocrPack.installed && ocrPack.enabled));
+          if (voicePack) setSelfVoiceEnabled(Boolean(voicePack.installed && voicePack.enabled));
+        })
+        .catch(() => undefined);
+    };
+    syncPacks();
+    let unlisten: (() => void) | null = null;
+    if (typeof events.onSettingsChanged === "function") {
+      void events
+        .onSettingsChanged(() => {
+          if (alive) syncPacks();
+        })
+        .then((off) => {
+          if (alive) unlisten = off;
+          else off();
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [ocrEnabledProp, voiceEnabledProp]);
   const initialDay = defaultDay === null ? "" : defaultDay ?? todayIso();
   const [entryDay, setEntryDay] = useState(initialDay || todayIso());
   const [ownerOverride, setOwnerOverride] = useState<string | null>(null);
@@ -3435,7 +3480,7 @@ export function QuickBar({
               </div>
             ) : null}
           </div>
-          {caps.supportsVoiceInput ? (
+          {caps.supportsVoiceInput && effectiveVoiceEnabled ? (
             privateMode ? (
               <Tip text={voiceRecording ? "结束并转写录音" : "私密语音输入（离线转写不落音频文件）"}>
                 <button
@@ -3934,6 +3979,8 @@ export function QuickBar({
             items={attachments}
             contextKey={`${draftOwner}:${draft?.id ?? "none"}:${composeTick}`}
             ocrMaxHeight={embedded ? 260 : 380}
+            ocrEnabled={effectiveOcrEnabled}
+            voiceEnabled={effectiveVoiceEnabled}
             onLayoutChange={() => syncQuickBarHeight()}
             onExpandedChange={(expanded) => setOcrExpanded(expanded)}
             onChanged={async () => {

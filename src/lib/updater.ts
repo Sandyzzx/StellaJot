@@ -6,7 +6,7 @@ import { parseJsonSafe } from "./errors";
 export const UPDATER_RELEASE_URL = "https://github.com/Sandyzzx/StellaJot/releases/latest";
 export const UPDATER_AUTO_CHECK_DELAY_MS = 8000;
 
-export type UpdaterSource = "auto" | "atomgit" | "github" | "custom";
+export type UpdaterSource = "auto" | "atomgit" | "github";
 
 function readSettingValue(entries: SettingEntry[], key: string): unknown {
   const entry = entries.find((item) => item.key === key);
@@ -20,7 +20,7 @@ export function isUpdaterAutoCheckEnabled(entries: SettingEntry[]): boolean {
 }
 
 export function normalizeUpdaterSource(raw: unknown): UpdaterSource {
-  if (raw === "atomgit" || raw === "github" || raw === "custom") return raw;
+  if (raw === "atomgit" || raw === "github") return raw;
   return "auto";
 }
 
@@ -30,10 +30,8 @@ export function updaterSourceLabel(source: string | null | undefined): string {
       return "AtomGit 国内镜像";
     case "github":
       return "GitHub 官方源";
-    case "custom":
-      return "自定义镜像";
     default:
-      return "自动（国内优先）";
+      return "自动优选（国内优先）";
   }
 }
 
@@ -96,27 +94,4 @@ export function updaterGuardMessage(status: UpdaterStatus): string {
     return "当前为开发态或工作区不干净，无法自动替换；请前往 GitHub Releases 页面手动下载覆盖。";
   }
   return "当前程序目录不可写，无法自动替换；请前往 GitHub Releases 页面手动下载覆盖。";
-}
-
-export function validateMirrorPrefixInput(
-  raw: string,
-): { ok: true; value: string } | { ok: false; message: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: true, value: "" };
-  if (
-    !trimmed.startsWith("https://") ||
-    trimmed.length > 512 ||
-    /\s/.test(trimmed) ||
-    /[\u0000-\u001f]/.test(trimmed)
-  ) {
-    return {
-      ok: false,
-      message: "下载加速镜像必须以 https:// 开头，且不能包含空白字符。",
-    };
-  }
-  const host = trimmed.slice("https://".length).split(/[/?#]/, 1)[0] ?? "";
-  if (!host) {
-    return { ok: false, message: "请输入有效的 https:// 镜像前缀地址。" };
-  }
-  return { ok: true, value: trimmed };
 }

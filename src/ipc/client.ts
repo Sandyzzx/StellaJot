@@ -30,7 +30,6 @@ import type {
   ItemFilter,
   ItemPatch,
   Job,
-  LegacyCredentialStatus,
   CreatedMcpClient,
   McpAuditEntry,
   McpScope,
@@ -69,8 +68,6 @@ import type {
   ReminderLocatePayload,
   ReminderResolution,
   ReminderView,
-  RestoreReport,
-  RestoredWindow,
   SaveDraftInput,
   VaultAttachmentChangedPayload,
   VaultInitResult,
@@ -487,27 +484,21 @@ const tauriApi = {
       confirmationDigest: confirmationDigest ?? null,
     }),
 
-  // 设置与旧助手凭据
+  // 设置
   getSettings: () => call<SettingEntry[]>("get_settings"),
   setSetting: (operationId: string, key: string, valueJson: string) =>
     call<SettingEntry>("set_setting", { operationId, key, valueJson }),
-  getLegacyCredentialStatus: () =>
-    call<LegacyCredentialStatus>("get_legacy_credential_status"),
-  clearLegacyCredentials: (operationId: string) =>
-    call<LegacyCredentialStatus>("clear_legacy_credentials", { operationId }),
 
   // 备份 / 恢复 / 导出
   createBackup: (backupRoot?: string) =>
     call<BackupReport>("create_backup", { backupRoot }),
   listBackups: (backupRoot?: string) =>
     call<BackupEntry[]>("list_backups", { backupRoot }),
-  restoreBackup: (backupDir: string, targetDataDir: string) =>
-    call<RestoreReport>("restore_backup", { backupDir, targetDataDir }),
   inspectBackup: (backupPath: string) =>
     call<BackupInspection>("inspect_backup", { backupPath }),
   stageInPlaceRestore: (backupPath: string, restartNow = false) =>
     call<InPlaceRestoreReport>("stage_in_place_restore", { backupPath, restartNow }),
-  pickBackupPath: (kind: "zip" | "dir") =>
+  pickBackupPath: (kind: "zip" = "zip") =>
     call<string | null>("pick_backup_path", { kind }),
   openInExplorer: (path: string) =>
     call<boolean>("open_in_explorer", { path }),
@@ -566,7 +557,6 @@ const tauriApi = {
     call<string>("open_attachment_preview_window", { attachmentId }),
   setWindowAlwaysOnTop: (label: string, onTop: boolean) =>
     call<boolean>("set_window_always_on_top", { label, onTop }),
-  restoreWindowsToPrimary: () => call<RestoredWindow[]>("restore_windows_to_primary"),
   getShortcutStatus: () => call<ShortcutStatus>("get_shortcut_status"),
   setShortcutRecording: (recording: boolean) =>
     call<boolean>("set_shortcut_recording", { recording }),
@@ -615,7 +605,6 @@ const tauriApi = {
     }),
   playReminderSound: () => call<boolean>("play_reminder_sound"),
   playCompletionSound: () => call<boolean>("play_completion_sound"),
-  resetDockWidth: () => call<number>("reset_dock_width"),
   resetDockHandlePosition: () => call<void>("reset_dock_handle_position"),
 
   // v0.2 P4：独立加密私密空间
@@ -832,6 +821,8 @@ const tauriApi = {
   packsCancelDownload: () => call<boolean>("packs_cancel_download"),
   packsSelectDir: (packId: OfflinePackId, sourceDir?: string | null) =>
     call<OfflinePackStatus[]>("packs_select_dir", { packId, sourceDir: sourceDir ?? null }),
+  packsSetEnabled: (packId: OfflinePackId, enabled: boolean) =>
+    call<OfflinePackStatus[]>("packs_set_enabled", { packId, enabled }),
   packsRemove: (packId: OfflinePackId) =>
     call<OfflinePackStatus[]>("packs_remove", { packId }),
 };
@@ -942,4 +933,6 @@ export const events = {
     activeSubscriber<VoiceLevelEvent>("voice:level", handler),
   onPackProgress: (handler: EventHandler<PackDownloadProgressEvent>) =>
     activeSubscriber<PackDownloadProgressEvent>("packs:progress", handler),
+  onSettingsChanged: (handler: EventHandler<unknown>) =>
+    activeSubscriber<unknown>("settings:changed", handler),
 };

@@ -908,9 +908,10 @@ describe("A.2 设置页按内容宽度排版", () => {
     expect(exportInput.value).toBe(longDir);
     expect(exportInput.readOnly).toBe(false);
     expect(exportInput.disabled).toBe(false);
-    const restoreInput = screen.getByLabelText("恢复目标目录") as HTMLInputElement;
-    expect(restoreInput.closest("label")).toHaveClass("field-row-stack");
-    expect(restoreInput.readOnly).toBe(false);
+    const backupInput = screen.getByLabelText("备份文件") as HTMLInputElement;
+    expect(backupInput.closest("label")).toHaveClass("field-row-stack");
+    expect(backupInput.readOnly).toBe(false);
+    expect(screen.queryByLabelText("恢复目标目录")).toBeNull();
     expect(screen.getByRole("button", { name: "立即创建备份" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "导出 Markdown" })).toBeInTheDocument();
   });

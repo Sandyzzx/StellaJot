@@ -48,6 +48,10 @@ export interface ComposerAttachmentsProps {
   onLayoutChange?: () => void;
   /** OCR 校对编辑器展开状态变化（快捷窗用于限幅自动伸展高度）。 */
   onExpandedChange?: (expanded: boolean) => void;
+  /** OCR 离线引擎是否已安装并启用；关闭时隐藏图片 OCR 识别与提取文字入口。 */
+  ocrEnabled?: boolean;
+  /** 离线语音引擎是否已安装并启用；关闭时隐藏音频离线转文字按钮。 */
+  voiceEnabled?: boolean;
 }
 
 const OCR_TEXTAREA_MIN_HEIGHT = 184;
@@ -104,6 +108,8 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
       ocrMaxHeight = 380,
       onLayoutChange,
       onExpandedChange,
+      ocrEnabled = true,
+      voiceEnabled = true,
     },
     ref,
   ) {
@@ -657,7 +663,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                         </button>
                       ) : null}
                     </span>
-                  ) : saved && attachment ? (
+                  ) : saved && attachment && (audio ? voiceEnabled : ocrEnabled) ? (
                     <>
                       {status === "queued" || status === "running" ? (
                         <span className="ocr-line" role="status">

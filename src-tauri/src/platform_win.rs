@@ -11,13 +11,17 @@ pub fn copy_png_to_clipboard(png_base64: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// 受控原生文件/文件夹选择器（Win32 GetOpenFileNameW / SHBrowseForFolderW，不放宽前端权限，§3.4）。
-/// `kind`: `"zip"` 选择单文件备份 ZIP；`"dir"` 选择旧版 `backup-*` 文件夹。
+/// 受控原生单文件备份 ZIP 选择器（Win32 GetOpenFileNameW，不放宽前端权限，§3.4）。
 pub fn pick_backup_path(kind: &str) -> Result<Option<String>> {
     match kind {
-        "zip" | "dir" => pick_backup_path_platform(kind),
-        other => Err(ApiError::validation(format!("未知选择类型：{other}"))),
+        "zip" => pick_backup_zip_platform(),
+        other => Err(ApiError::validation(format!("不支持的备份选择类型：{other}"))),
     }
+}
+
+/// 受控原生文件夹选择器（Win32 SHBrowseForFolderW，使用调用方传入的明确标题）。
+pub fn pick_directory(title: &str) -> Result<Option<String>> {
+    pick_directory_platform(title)
 }
 
 /// 受控原生本地音频文件选择器（支持 wav/m4a/mp3/aac/flac/ogg/webm/wma，供 128 MiB 流式导入与本地转文字）。
@@ -284,81 +288,92 @@ fn copy_png_bytes_platform(_png_bytes: &[u8]) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn pick_backup_path_platform(kind: &str) -> Result<Option<String>> {
+fn pick_backup_zip_platform() -> Result<Option<String>> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
-
-    if kind == "zip" {
-        use windows_sys::Win32::UI::Controls::Dialogs::{
-            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
-            OPENFILENAMEW,
-        };
-        let mut filter: Vec<u16> = "星便签备份 (*.zip)\0*.zip\0所有文件 (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
-        let title: Vec<u16> = "选择星便签备份 ZIP\0".encode_utf16().collect();
-        let mut buf = vec![0u16; 4096];
-        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-        ofn.lpstrFilter = filter.as_mut_ptr();
-        ofn.nFilterIndex = 1;
-        ofn.lpstrFile = buf.as_mut_ptr();
-        ofn.nMaxFile = buf.len() as u32;
-        ofn.lpstrTitle = title.as_ptr();
-        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        let ok = unsafe { GetOpenFileNameW(&mut ofn) };
-        if ok == 0 {
-            return Ok(None);
-        }
-        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        let path = OsString::from_wide(&buf[..end]).to_string_lossy().to_string();
-        if path.trim().is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(path))
-        }
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let mut filter: Vec<u16> = "星便签备份 (*.zip)\0*.zip\0所有文件 (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "选择星便签备份 ZIP\0".encode_utf16().collect();
+    let mut buf = vec![0u16; 4096];
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.lpstrFilter = filter.as_mut_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if ok == 0 {
+        return Ok(None);
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let path = OsString::from_wide(&buf[..end]).to_string_lossy().to_string();
+    if path.trim().is_empty() {
+        Ok(None)
     } else {
-        use windows_sys::Win32::System::Com::{
-            CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
-        };
-        use windows_sys::Win32::UI::Shell::{
-            SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
-            BROWSEINFOW,
-        };
-        let title: Vec<u16> = "选择旧版星便签备份文件夹\0".encode_utf16().collect();
-        let mut display = vec![0u16; 260];
-        let mut bi: BROWSEINFOW = unsafe { std::mem::zeroed() };
-        bi.pszDisplayName = display.as_mut_ptr();
-        bi.lpszTitle = title.as_ptr();
-        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+        Ok(Some(path))
+    }
+}
 
-        unsafe {
-            let co_hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
-            let pidl = SHBrowseForFolderW(&mut bi);
-            let mut result = None;
-            if !pidl.is_null() {
-                let mut out_buf = vec![0u16; 4096];
-                if SHGetPathFromIDListW(pidl, out_buf.as_mut_ptr()) != 0 {
-                    let end = out_buf.iter().position(|&c| c == 0).unwrap_or(out_buf.len());
-                    let path = OsString::from_wide(&out_buf[..end])
-                        .to_string_lossy()
-                        .to_string();
-                    if !path.trim().is_empty() {
-                        result = Some(path);
-                    }
+#[cfg(windows)]
+fn pick_directory_platform(dialog_title: &str) -> Result<Option<String>> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
+        BROWSEINFOW,
+    };
+    let title_str = if dialog_title.trim().is_empty() {
+        "选择文件夹"
+    } else {
+        dialog_title
+    };
+    let title: Vec<u16> = format!("{title_str}\0").encode_utf16().collect();
+    let mut display = vec![0u16; 260];
+    let mut bi: BROWSEINFOW = unsafe { std::mem::zeroed() };
+    bi.pszDisplayName = display.as_mut_ptr();
+    bi.lpszTitle = title.as_ptr();
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+
+    unsafe {
+        let co_hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let pidl = SHBrowseForFolderW(&mut bi);
+        let mut result = None;
+        if !pidl.is_null() {
+            let mut out_buf = vec![0u16; 4096];
+            if SHGetPathFromIDListW(pidl, out_buf.as_mut_ptr()) != 0 {
+                let end = out_buf.iter().position(|&c| c == 0).unwrap_or(out_buf.len());
+                let path = OsString::from_wide(&out_buf[..end])
+                    .to_string_lossy()
+                    .to_string();
+                if !path.trim().is_empty() {
+                    result = Some(path);
                 }
-                CoTaskMemFree(pidl as *const core::ffi::c_void);
             }
-            if co_hr >= 0 {
-                CoUninitialize();
-            }
-            Ok(result)
+            CoTaskMemFree(pidl as *const core::ffi::c_void);
         }
+        if co_hr >= 0 {
+            CoUninitialize();
+        }
+        Ok(result)
     }
 }
 
 #[cfg(not(windows))]
-fn pick_backup_path_platform(_kind: &str) -> Result<Option<String>> {
+fn pick_backup_zip_platform() -> Result<Option<String>> {
+    Ok(None)
+}
+
+#[cfg(not(windows))]
+fn pick_directory_platform(_dialog_title: &str) -> Result<Option<String>> {
     Ok(None)
 }
 

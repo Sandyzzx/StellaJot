@@ -8,17 +8,13 @@ import {
   type BackupInspection,
   type CreatedMcpClient,
   type InPlaceRestoreReport,
-  type LegacyCredentialStatus,
   type McpScope,
   type McpStatus,
-  type MemoryPackMirror,
   type MemoryStatus,
-  type OcrHealth,
   type OfflinePackId,
   type OfflinePackStatus,
   type PackDownloadProgressEvent,
   type PackDownloadSource,
-  type RestoreReport,
   type SettingEntry,
   type ShortcutStatus,
   type UpdaterStatus,
@@ -42,7 +38,6 @@ import {
   updaterGuardMessage,
   updaterProgressPercent,
   updaterSourceLabel,
-  validateMirrorPrefixInput,
 } from "../lib/updater";
 import { getPlatformCapabilities, nativeMobile } from "../platform/bridge";
 
@@ -58,6 +53,8 @@ export interface SettingsDrawerProps {
   focusHotkeyRequest?: number;
   /** 热键变更后通知主面板刷新状态与失败提示。 */
   onShortcutChanged?: (status: ShortcutStatus) => void;
+  /** 离线引擎安装、开关或卸载后立即同步主面板与相关功能显隐。 */
+  onPacksChanged?: (packs: OfflinePackStatus[]) => void;
 }
 
 type SettingMap = Record<string, unknown>;
@@ -109,18 +106,18 @@ function toEntries(map: SettingMap): SettingEntry[] {
   }));
 }
 
-function memoryStateLabel(status: MemoryStatus): string {
-  if (!status.installed) return "未安装";
-  if (!status.enabled) return "已关闭";
-  if (status.indexing) {
-    return status.ocrBusy ? "索引中（OCR 让路）" : "正在建立索引";
-  }
-  if (status.pending > 0) return "等待增量索引";
-  return "已就绪";
-}
-
 function mcpScopeLabel(scope: string): string {
   return scope === "read_write" ? "只读 + 写入" : "仅只读";
+}
+
+function packStateLabel(pack: OfflinePackStatus): { text: string; tone: "ok" | "warn" | "muted" } {
+  if (!pack.installed) {
+    return { text: "未安装", tone: "muted" };
+  }
+  if (!pack.enabled) {
+    return { text: "未启用", tone: "warn" };
+  }
+  return { text: "已启用", tone: "ok" };
 }
 
 export function SettingsDrawer({
@@ -132,21 +129,18 @@ export function SettingsDrawer({
   onOpenTrash,
   focusHotkeyRequest = 0,
   onShortcutChanged,
+  onPacksChanged,
 }: SettingsDrawerProps) {
   const caps = getPlatformCapabilities();
   const isOhos = caps.platform === "harmonyos-mobile" || caps.platform === "harmonyos-pc";
   const [widgetSyncNote, setWidgetSyncNote] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
-  const [advancedPacksOpen, setAdvancedPacksOpen] = useState(false);
-  const [advancedMemoryOpen, setAdvancedMemoryOpen] = useState(false);
   const [advancedMcpOpen, setAdvancedMcpOpen] = useState(false);
   const [recordingShortcut, setRecordingShortcut] = useState(false);
   const [shortcutBusy, setShortcutBusy] = useState(false);
   const [shortcutFormError, setShortcutFormError] = useState<string | null>(null);
   const hotkeyBtnRef = useRef<HTMLButtonElement | null>(null);
   const [map, setMap] = useState<SettingMap>(() => toMap(settings ?? []));
-  const mirrorPrefixValue =
-    typeof map["updater.mirror_prefix"] === "string" ? map["updater.mirror_prefix"] : "";
   const updaterSourceValue = normalizeUpdaterSource(map["updater.source"]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -156,9 +150,6 @@ export function SettingsDrawer({
     if (open) void api.dataLocation().then(setDataPath).catch(() => {});
   }, [open]);
 
-  const [ocrHealth, setOcrHealth] = useState<OcrHealth | null>(null);
-  const [ocrNote, setOcrNote] = useState<string | null>(null);
-  const [indexNote, setIndexNote] = useState<string | null>(null);
   const [backups, setBackups] = useState<BackupEntry[]>([]);
   const [backupNote, setBackupNote] = useState<string | null>(null);
   const [lastBackupPath, setLastBackupPath] = useState<string | null>(null);
@@ -168,20 +159,11 @@ export function SettingsDrawer({
   const [inPlaceRestoreReport, setInPlaceRestoreReport] = useState<InPlaceRestoreReport | null>(
     null,
   );
-  const [restoreTarget, setRestoreTarget] = useState("");
-  const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
   const [exportDir, setExportDir] = useState("");
   const [exportNote, setExportNote] = useState<string | null>(null);
   const [shortcut, setShortcut] = useState<ShortcutStatus | null>(null);
   const [busy, setBusy] = useState(false);
-  const [legacyCredential, setLegacyCredential] = useState<LegacyCredentialStatus | null>(null);
-  const [legacyCredentialNote, setLegacyCredentialNote] = useState<string | null>(null);
-  const [legacyCredentialBusy, setLegacyCredentialBusy] = useState(false);
   const [memoryStatus, setMemoryStatus] = useState<MemoryStatus | null>(null);
-  const [memoryNote, setMemoryNote] = useState<string | null>(null);
-  const [memoryBusy, setMemoryBusy] = useState(false);
-  const [memoryMirror, setMemoryMirror] = useState<MemoryPackMirror>("hf-mirror");
-  const [memoryImportPath, setMemoryImportPath] = useState("");
   const [offlinePacks, setOfflinePacks] = useState<OfflinePackStatus[]>([]);
   const [packSources, setPackSources] = useState<Record<string, PackDownloadSource>>({
     ocr: "update_site",
@@ -200,8 +182,6 @@ export function SettingsDrawer({
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
   const [updaterBusy, setUpdaterBusy] = useState(false);
   const [updaterError, setUpdaterError] = useState<string | null>(null);
-  const [mirrorDraft, setMirrorDraft] = useState("");
-  const [mirrorNote, setMirrorNote] = useState<string | null>(null);
   const [soundNote, setSoundNote] = useState<string | null>(null);
   const [completionSoundNote, setCompletionSoundNote] = useState<string | null>(null);
   const [mcpStatus, setMcpStatus] = useState<McpStatus | null>(null);
@@ -228,14 +208,9 @@ export function SettingsDrawer({
   }, [settings]);
 
   useEffect(() => {
-    if (open) setMirrorDraft(mirrorPrefixValue);
-  }, [open, mirrorPrefixValue]);
-
-  useEffect(() => {
     if (!open) return undefined;
     let alive = true;
     setUpdaterError(null);
-    setMirrorNote(null);
     void api
       .updaterGetStatus()
       .then((status) => {
@@ -309,6 +284,30 @@ export function SettingsDrawer({
     }
   }, []);
 
+  const applyPacksResult = useCallback(
+    async (next: OfflinePackStatus[]) => {
+      setOfflinePacks(next);
+      onPacksChanged?.(next);
+      const ocrPack = next.find((p) => p.id === "ocr");
+      const memPack = next.find((p) => p.id === "memory");
+      const voicePack = next.find((p) => p.id === "voice");
+      setMap((previous) => {
+        const merged = {
+          ...previous,
+          ...(ocrPack ? { "ocr.auto_enabled": ocrPack.enabled } : {}),
+          ...(memPack ? { "memory.enabled": memPack.enabled } : {}),
+          ...(voicePack ? { "voice.enabled": voicePack.enabled } : {}),
+        };
+        onSettingsChanged?.(toEntries(merged));
+        return merged;
+      });
+      if (typeof api.getMemoryStatus === "function") {
+        await api.getMemoryStatus().then(setMemoryStatus).catch(() => undefined);
+      }
+    },
+    [onPacksChanged, onSettingsChanged],
+  );
+
   const handleDownloadOfflinePack = async (packId: OfflinePackId) => {
     if (typeof api.packsDownload !== "function") return;
     const source: PackDownloadSource = packSources[packId] ?? "update_site";
@@ -329,10 +328,7 @@ export function SettingsDrawer({
     }));
     try {
       const next = await api.packsDownload(packId, source);
-      setOfflinePacks(next);
-      if (typeof api.getMemoryStatus === "function") {
-        await api.getMemoryStatus().then(setMemoryStatus).catch(() => undefined);
-      }
+      await applyPacksResult(next);
       const sourceText =
         source === "update_site"
           ? "更新站点"
@@ -375,16 +371,28 @@ export function SettingsDrawer({
     setError(null);
     try {
       const next = await api.packsSelectDir(packId);
-      setOfflinePacks(next);
-      if (typeof api.getMemoryStatus === "function") {
-        await api.getMemoryStatus().then(setMemoryStatus).catch(() => undefined);
-      }
-      setPacksNote("已导入本地引擎目录并完成校验");
+      await applyPacksResult(next);
+      setPacksNote("已更新本地引擎目录");
     } catch (err) {
       const msg = errorText(err);
       if (!msg.includes("已取消")) {
-        setPacksNote(`选择目录失败：${msg}`);
+        setPacksNote(`设置目录失败：${msg}`);
       }
+    } finally {
+      setPackBusyId(null);
+    }
+  };
+
+  const handleToggleOfflinePack = async (packId: OfflinePackId, enabled: boolean) => {
+    if (typeof api.packsSetEnabled !== "function") return;
+    setPackBusyId(packId);
+    setPacksNote(null);
+    setError(null);
+    try {
+      const next = await api.packsSetEnabled(packId, enabled);
+      await applyPacksResult(next);
+    } catch (err) {
+      setPacksNote(`切换引擎状态失败：${errorText(err)}`);
     } finally {
       setPackBusyId(null);
     }
@@ -397,10 +405,7 @@ export function SettingsDrawer({
     setError(null);
     try {
       const next = await api.packsRemove(packId);
-      setOfflinePacks(next);
-      if (typeof api.getMemoryStatus === "function") {
-        await api.getMemoryStatus().then(setMemoryStatus).catch(() => undefined);
-      }
+      await applyPacksResult(next);
       setPacksNote("已移除本地引擎包");
     } catch (err) {
       setPacksNote(`移除失败：${errorText(err)}`);
@@ -572,22 +577,9 @@ export function SettingsDrawer({
         // 测试或旧后端忽略
       }
       try {
-        const legacyStatus = await api.getLegacyCredentialStatus();
-        if (alive) {
-          setLegacyCredential(legacyStatus);
-          setLegacyCredentialNote(null);
-        }
-      } catch {
-        if (alive) {
-          setLegacyCredential(null);
-          setLegacyCredentialNote(null);
-        }
-      }
-      try {
         const memory = await api.getMemoryStatus();
         if (alive) {
           setMemoryStatus(memory);
-          setMemoryNote(null);
         }
       } catch {
         if (alive) setMemoryStatus(null);
@@ -598,30 +590,6 @@ export function SettingsDrawer({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
-
-  const shouldPollMemory = Boolean(
-    open &&
-      !suspended &&
-      memoryStatus &&
-      (memoryStatus.indexing || (memoryStatus.enabled && memoryStatus.pending > 0)),
-  );
-
-  useEffect(() => {
-    if (!shouldPollMemory) return undefined;
-    let alive = true;
-    const timer = window.setInterval(() => {
-      void api
-        .getMemoryStatus()
-        .then((next) => {
-          if (alive) setMemoryStatus(next);
-        })
-        .catch(() => undefined);
-    }, 1500);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [shouldPollMemory]);
 
   useEffect(() => {
     if (!open || suspended) return undefined;
@@ -700,24 +668,6 @@ export function SettingsDrawer({
       setUpdaterError(`重启更新失败：${errorText(err)}`);
     } finally {
       setUpdaterBusy(false);
-    }
-  };
-
-  const saveMirrorPrefix = async () => {
-    setMirrorNote(null);
-    const checked = validateMirrorPrefixInput(mirrorDraft);
-    if (!checked.ok) {
-      setMirrorNote(checked.message);
-      return;
-    }
-    const saved = await updateSetting("updater.mirror_prefix", checked.value);
-    if (saved) {
-      setMirrorDraft(checked.value);
-      setMirrorNote(
-        checked.value
-          ? "已保存镜像前缀；清单与更新包仍会验签并校验 SHA-256。"
-          : "已清空镜像前缀，将直接连接 GitHub。",
-      );
     }
   };
 
@@ -953,68 +903,6 @@ export function SettingsDrawer({
     void persistColors(next);
   };
 
-  const handleClearLegacyCredential = async () => {
-    setError(null);
-    setStatus(null);
-    setLegacyCredentialNote(null);
-    setLegacyCredentialBusy(true);
-    try {
-      const next = await api.clearLegacyCredentials(newOperationId());
-      setLegacyCredential(next);
-      setLegacyCredentialNote(
-        "已清理旧凭据：已删除系统凭据库中的旧 API Key，并清空本地设置里的 ai.key_ref / ai.key_mask。",
-      );
-    } catch (err) {
-      const message = `清理旧凭据失败：${errorText(err)}`;
-      setLegacyCredentialNote(message);
-      setError(message);
-    } finally {
-      setLegacyCredentialBusy(false);
-    }
-  };
-
-  const checkOcrHealth = async () => {
-    setError(null);
-    setOcrNote(null);
-    setBusy(true);
-    try {
-      const health = await api.ocrHealth();
-      setOcrHealth(health);
-      setOcrNote(health.modelsOk ? "OCR 引擎与模型就绪" : `OCR 模型异常：${health.modelStatus}`);
-    } catch (err) {
-      setOcrHealth(null);
-      setOcrNote(`OCR 健康检查失败：${errorText(err)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const unloadOcr = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const freed = await api.ocrUnload();
-      setOcrNote(freed ? "已释放 OCR 内存与子进程模型" : "OCR 当前未加载，无需释放");
-    } catch (err) {
-      setOcrNote(`释放 OCR 内存失败：${errorText(err)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const rebuildIndex = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const count = await api.rebuildSearchIndex();
-      setIndexNote(`已重建中文检索索引：${count} 条投影`);
-    } catch (err) {
-      setIndexNote(`重建检索索引失败：${errorText(err)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const createBackup = async () => {
     setBusy(true);
     setError(null);
@@ -1054,7 +942,7 @@ export function SettingsDrawer({
       const info = await api.inspectBackup(trimmed);
       setBackupInspection(info);
       setBackupNote(
-        `已校验备份信息：${info.format === "zip" ? "单文件 ZIP" : "旧版目录"} · ${formatDateTime(info.createdAt)} · v${info.appVersion}（Schema v${info.schemaVersion}）`,
+        `已校验备份 ZIP · ${formatDateTime(info.createdAt)} · v${info.appVersion}（Schema v${info.schemaVersion}）`,
       );
     } catch (err) {
       setBackupInspection(null);
@@ -1064,10 +952,10 @@ export function SettingsDrawer({
     }
   };
 
-  const pickBackupFile = async (kind: "zip" | "dir") => {
+  const pickBackupFile = async () => {
     setError(null);
     try {
-      const picked = await api.pickBackupPath(kind);
+      const picked = await api.pickBackupPath("zip");
       if (picked && picked.trim()) {
         setBackupDir(picked.trim());
         await inspectSelectedBackup(picked.trim());
@@ -1097,28 +985,6 @@ export function SettingsDrawer({
     }
   };
 
-  const runRestore = async () => {
-    setError(null);
-    setRestoreReport(null);
-    if (!backupDir.trim() || !restoreTarget.trim()) {
-      setBackupNote("请填写备份目录与恢复目标目录（必须是非活动目录）。");
-      return;
-    }
-    setBusy(true);
-    try {
-      const report = await api.restoreBackup(backupDir.trim(), restoreTarget.trim());
-      setRestoreReport(report);
-      setBackupNote(
-        `恢复完成：${report.restoredFrom} → ${report.targetDataDir}。切换前快照：${report.snapshotDir}；请重启并在下次启动前切换数据目录。`,
-      );
-    } catch (err) {
-      setBackupNote(`恢复备份失败：${errorText(err)}`);
-      setError(`恢复备份失败：${errorText(err)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const runExport = async () => {
     setError(null);
     setExportNote(null);
@@ -1139,39 +1005,6 @@ export function SettingsDrawer({
     }
   };
 
-  const restoreWindows = async () => {
-    setError(null);
-    setStatus(null);
-    try {
-      const list = await api.restoreWindowsToPrimary();
-      setStatus(`已恢复 ${list.length} 个窗口到可用工作区`);
-    } catch (err) {
-      setError(`恢复窗口失败：${errorText(err)}`);
-    }
-  };
-
-  const resetDockWidth = async () => {
-    setError(null);
-    setStatus(null);
-    try {
-      const width = await api.resetDockWidth();
-      setStatus(`已恢复推荐侧栏宽度 ${Math.round(Number(width) || 320)}`);
-    } catch (err) {
-      setError(`恢复推荐宽度失败：${errorText(err)}`);
-    }
-  };
-
-  const resetDockHandlePosition = async () => {
-    setError(null);
-    setStatus(null);
-    try {
-      await api.resetDockHandlePosition();
-      setStatus("已恢复拉手默认位置");
-    } catch (err) {
-      setError(`恢复拉手默认位置失败：${errorText(err)}`);
-    }
-  };
-
   const previewReminderSound = async () => {
     setError(null);
     setSoundNote(null);
@@ -1189,100 +1022,12 @@ export function SettingsDrawer({
     try {
       const played = await api.playCompletionSound();
       setCompletionSoundNote(
-        played ? "已播放完成轻音（约 0.1 秒）" : "未播放：当前无可用音频设备",
+        played ? "已播放完成音效" : "未播放：当前无可用音频设备",
       );
     } catch (err) {
       setCompletionSoundNote(`试听失败：${errorText(err)}`);
     }
   };
-
-  const runMemoryAction = async (
-    action: () => Promise<MemoryStatus>,
-    describe: (status: MemoryStatus) => string,
-  ) => {
-    setMemoryBusy(true);
-    setError(null);
-    setMemoryNote(null);
-    try {
-      const next = await action();
-      setMemoryStatus(next);
-      setMemoryNote(describe(next));
-      setMap((previous) => {
-        const merged = {
-          ...previous,
-          "memory.enabled": next.enabled,
-          ...(typeof next.recommendEnabled === "boolean"
-            ? { "memory.recommend_enabled": next.recommendEnabled }
-            : {}),
-          ...(typeof next.inputHintEnabled === "boolean"
-            ? { "memory.input_hint_enabled": next.inputHintEnabled }
-            : {}),
-        };
-        onSettingsChanged?.(toEntries(merged));
-        return merged;
-      });
-    } catch (err) {
-      const message = `本地记忆增强操作失败：${errorText(err)}`;
-      setMemoryNote(message);
-      setError(message);
-    } finally {
-      setMemoryBusy(false);
-    }
-  };
-
-  const handleDownloadMemoryPack = () =>
-    runMemoryAction(
-      () => api.downloadMemoryPack(memoryMirror),
-      () => "已下载并启用本地记忆增强包（约 24 MB），后台开始建立向量索引。",
-    );
-
-  const handleImportMemoryPack = () => {
-    const sourcePath = memoryImportPath.trim();
-    if (!sourcePath) {
-      setMemoryNote("请填写包含 model_quantized.onnx 与 vocab.txt 的模型目录路径。");
-      return;
-    }
-    void runMemoryAction(
-      () => api.importMemoryPack(sourcePath),
-      () => "已离线导入并启用本地记忆增强包，后台开始建立向量索引。",
-    );
-  };
-
-  const handleToggleMemory = (enabled: boolean) =>
-    runMemoryAction(
-      () => api.setMemoryEnabled(newOperationId(), enabled),
-      () => (enabled ? "已启用语义检索，后台将补齐向量索引。" : "已关闭语义检索，自动回退关键词检索。"),
-    );
-
-  const handleRebuildMemoryIndex = () =>
-    runMemoryAction(
-      () => api.rebuildMemoryIndex(),
-      () => "已清空并重建本地向量索引，后台正在增量生成。",
-    );
-
-  const handleUnloadMemoryModel = async () => {
-    setMemoryBusy(true);
-    setError(null);
-    setMemoryNote(null);
-    try {
-      const freed = await api.unloadMemoryModel();
-      const next = await api.getMemoryStatus();
-      setMemoryStatus(next);
-      setMemoryNote(freed ? "已释放本地记忆模型内存。" : "模型当前未加载，无需释放内存。");
-    } catch (err) {
-      const message = `释放本地记忆模型失败：${errorText(err)}`;
-      setMemoryNote(message);
-      setError(message);
-    } finally {
-      setMemoryBusy(false);
-    }
-  };
-
-  const handleUninstallMemoryPack = () =>
-    runMemoryAction(
-      () => api.uninstallMemoryPack(newOperationId()),
-      () => "已卸载本地记忆增强包并清空向量缓存；便签、附件与基础检索索引未受影响。",
-    );
 
   const updateMemoryToggle = async (
     field: "recommendEnabled" | "inputHintEnabled",
@@ -1639,45 +1384,6 @@ export function SettingsDrawer({
         {loading ? <p className="muted settings-banner">正在读取设置…</p> : null}
 
         <div className="settings-body">
-          {/* 旧助手凭据：仅检测到遗留痕迹或刚完成清理时出现 */}
-          {legacyCredential?.present || legacyCredentialNote ? (
-            <section className="settings-group sj-card" aria-label="旧助手凭据">
-              <h3>旧助手凭据</h3>
-              <p className="field-hint" role="note">
-                内置云端助手已退场，星便签不会再发起云端模型请求。
-              </p>
-              {legacyCredential?.present ? (
-                <>
-                  <p className="field-hint">
-                    检测到升级前遗留的旧 API Key（系统凭据库 / Windows 凭据管理器：
-                    <code>{legacyCredential.service}</code> ·{" "}
-                    <code>{legacyCredential.account}</code>）。启动与升级不会静默删除，需你主动点击清理。
-                  </p>
-                  {legacyCredential.keyringError ? (
-                    <p className="inline-warn" role="status">
-                      读取系统凭据库失败：{legacyCredential.keyringError}
-                    </p>
-                  ) : null}
-                  <div className="button-row">
-                    <button
-                      type="button"
-                      className="btn tiny danger"
-                      disabled={legacyCredentialBusy}
-                      onClick={() => void handleClearLegacyCredential()}
-                    >
-                      {legacyCredentialBusy ? "正在清理…" : "清理旧凭据"}
-                    </button>
-                  </div>
-                </>
-              ) : null}
-              {legacyCredentialNote ? (
-                <p className="inline-status" role="status">
-                  {legacyCredentialNote}
-                </p>
-              ) : null}
-            </section>
-          ) : null}
-
           {/* ======================== Tab 1: 常规 ======================== */}
           {activeTab === "general" ? (
             <div role="tabpanel" aria-label="常规" className="settings-panel">
@@ -2022,7 +1728,7 @@ export function SettingsDrawer({
                 ) : null}
 
                 <div className="sj-row">
-                  <span className="sj-row-title">完成待办轻音</span>
+                  <span className="sj-row-title">完成音效</span>
                   <span className="sj-row-right">
                     <button
                       type="button"
@@ -2037,8 +1743,8 @@ export function SettingsDrawer({
                       className="sj-switch"
                       aria-label="完成音效"
                       checked={
-                        map["reminders.complete_sound_enabled"] === true ||
-                        map["reminders.complete_sound_enabled"] === "true"
+                        map["reminders.complete_sound_enabled"] !== false &&
+                        map["reminders.complete_sound_enabled"] !== "false"
                       }
                       onChange={(event) =>
                         void updateSetting("reminders.complete_sound_enabled", event.target.checked)
@@ -2179,132 +1885,202 @@ export function SettingsDrawer({
             </div>
           ) : null}
 
-          {/* ======================== Tab 3: 高级（离线引擎包 + 本地记忆 + OCR + 连接 AI 助手） ======================== */}
+          {/* ======================== Tab 3: 高级（统一离线引擎 + 连接 AI 助手） ======================== */}
           {activeTab === "advanced" ? (
             <div role="tabpanel" aria-label="高级" className="settings-panel">
               {!isOhos ? (
-                <section className="settings-group sj-card" aria-label="离线引擎包管理">
-                  <div className="sj-card-head advanced-fold-head">
+                <section className="settings-group sj-card" aria-label="离线引擎管理">
+                  <div className="sj-card-head">
                     <div className="advanced-fold-title">
-                      <h3>离线引擎包</h3>
+                      <h3>离线引擎</h3>
                       <span className="sj-row-sub">
-                        OCR · 记忆 BGE · 语音 SenseVoice（最长 120 分钟 / ≤ 128 MiB）
+                        纯本地运行；关闭或未安装时自动隐藏对应功能入口
                       </span>
-                    </div>
-                    <div className="advanced-fold-right">
-                      <span
-                        className={`sj-pill ${
-                          offlinePacks.length > 0 && offlinePacks.every((p) => p.installed)
-                            ? "ok"
-                            : "muted"
-                        }`}
-                      >
-                        {offlinePacks.length > 0
-                          ? `${offlinePacks.filter((p) => p.installed).length}/${offlinePacks.length} 就绪`
-                          : "3 个模块"}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn tiny"
-                        aria-expanded={advancedPacksOpen}
-                        aria-label={advancedPacksOpen ? "收起离线引擎包" : "管理离线引擎包"}
-                        onClick={() => setAdvancedPacksOpen((open) => !open)}
-                      >
-                        {advancedPacksOpen ? "收起" : "管理"}
-                      </button>
                     </div>
                   </div>
-                  {advancedPacksOpen ? (
-                    <div className="offline-pack-body">
-                      <p className="sj-note">
-                        全程本地离线运行，不上传任何便签、图片或音频。支持从更新站点、镜像站点或源分发站点在线下载，也可点击「选目录」直接导入本机已有模型目录。
-                      </p>
-                      <ul className="offline-pack-list" aria-label="离线引擎包列表">
-                        {offlinePacks.map((pack) => {
-                          const pid = pack.id as OfflinePackId;
-                          const busyThis = packBusyId === pack.id;
-                          const selectedSource = packSources[pack.id] ?? "update_site";
-                          const prog = packProgress[pack.id];
-                          const showProgress = Boolean(
-                            busyThis ||
-                              (prog &&
-                                (prog.phase === "downloading" ||
-                                  prog.phase === "verifying" ||
-                                  prog.phase === "extracting")),
-                          );
-                          const pct =
-                            typeof prog?.percent === "number"
-                              ? Math.max(0, Math.min(100, Math.round(prog.percent)))
-                              : null;
-                          const byteText =
-                            prog && prog.totalBytes && prog.totalBytes > 0
-                              ? `${formatBytes(prog.downloadedBytes)} / ${formatBytes(prog.totalBytes)}`
-                              : prog && prog.downloadedBytes > 0
-                                ? formatBytes(prog.downloadedBytes)
-                                : "";
-                          return (
-                            <li key={pack.id} className="offline-pack-row">
-                              <div className="offline-pack-head">
-                                <div className="offline-pack-title-wrap">
-                                  <strong className="offline-pack-name">{pack.name}</strong>
-                                  <span className="sj-row-sub">
-                                    {pack.installed && pack.installedBytes > 0
-                                      ? formatBytes(pack.installedBytes)
-                                      : pack.approxSizeLabel}
-                                  </span>
-                                </div>
-                                <span
-                                  className={`sj-pill ${
-                                    pack.installed ? "ok" : pack.modelReady ? "warn" : "muted"
-                                  }`}
-                                >
-                                  {pack.installed
-                                    ? "已安装"
-                                    : pack.modelReady && !pack.runtimeReady
-                                      ? "缺运行库"
-                                      : "未安装"}
+                  <div className="offline-pack-body">
+                    <ul className="offline-pack-list" aria-label="离线引擎列表">
+                      {offlinePacks.map((pack) => {
+                        const pid = pack.id as OfflinePackId;
+                        const busyThis = packBusyId === pack.id;
+                        const selectedSource = packSources[pack.id] ?? "update_site";
+                        const stateBadge = packStateLabel(pack);
+                        const prog = packProgress[pack.id];
+                        const showProgress = Boolean(
+                          busyThis ||
+                            (prog &&
+                              (prog.phase === "downloading" ||
+                                prog.phase === "verifying" ||
+                                prog.phase === "extracting")),
+                        );
+                        const pct =
+                          typeof prog?.percent === "number"
+                            ? Math.max(0, Math.min(100, Math.round(prog.percent)))
+                            : null;
+                        const byteText =
+                          prog && prog.totalBytes && prog.totalBytes > 0
+                            ? `${formatBytes(prog.downloadedBytes)} / ${formatBytes(prog.totalBytes)}`
+                            : prog && prog.downloadedBytes > 0
+                              ? formatBytes(prog.downloadedBytes)
+                              : "";
+                        return (
+                          <li key={pack.id} className="offline-pack-row">
+                            <div className="offline-pack-head">
+                              <div className="offline-pack-title-wrap">
+                                <strong className="offline-pack-name">{pack.name}</strong>
+                                <span className="sj-row-sub">
+                                  {pack.installed && pack.installedBytes > 0
+                                    ? formatBytes(pack.installedBytes)
+                                    : pack.approxSizeLabel}
                                 </span>
                               </div>
-                              <div className="offline-pack-controls">
-                                <select
-                                  className="sj-select offline-pack-source"
-                                  aria-label={`${pack.name} 下载源`}
-                                  value={selectedSource}
-                                  disabled={packBusyId !== null}
-                                  onChange={(event) =>
-                                    setPackSources((prev) => ({
-                                      ...prev,
-                                      [pack.id]: event.target.value as PackDownloadSource,
-                                    }))
+                              <div className="offline-pack-head-right">
+                                <span className={`sj-pill ${stateBadge.tone}`}>
+                                  {stateBadge.text}
+                                </span>
+                                <input
+                                  type="checkbox"
+                                  className="sj-switch"
+                                  aria-label={`启用 ${pack.name}`}
+                                  title={
+                                    pack.installed
+                                      ? pack.enabled
+                                        ? "点击停用此引擎并隐藏对应功能"
+                                        : "点击启用此引擎"
+                                      : "请先下载或选择引擎目录"
                                   }
-                                >
-                                  <option value="update_site">更新站点</option>
-                                  <option value="mirror_site">镜像站点</option>
-                                  <option value="origin_site">源分发站点</option>
-                                </select>
-                                <button
-                                  type="button"
-                                  className={pack.installed ? "btn tiny" : "btn tiny primary"}
-                                  aria-label={`下载 ${pack.name}`}
-                                  disabled={packBusyId !== null}
-                                  onClick={() => void handleDownloadOfflinePack(pid)}
-                                >
-                                  {busyThis ? "下载中…" : pack.installed ? "重新下载" : "下载"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn tiny"
-                                  aria-label={`为 ${pack.name} 选择本地目录`}
-                                  title="手动选择本机已有模型目录"
-                                  disabled={packBusyId !== null}
-                                  onClick={() => void handleSelectOfflinePackDir(pid)}
-                                >
-                                  选目录
-                                </button>
+                                  checked={pack.installed && pack.enabled}
+                                  disabled={!pack.installed || packBusyId !== null}
+                                  onChange={(event) =>
+                                    void handleToggleOfflinePack(pid, event.target.checked)
+                                  }
+                                />
+                              </div>
+                            </div>
+                            <div className="offline-pack-controls">
+                              <select
+                                className="sj-select offline-pack-source"
+                                aria-label={`${pack.name} 下载源`}
+                                value={selectedSource}
+                                disabled={packBusyId !== null}
+                                onChange={(event) =>
+                                  setPackSources((prev) => ({
+                                    ...prev,
+                                    [pack.id]: event.target.value as PackDownloadSource,
+                                  }))
+                                }
+                              >
+                                <option value="update_site">更新站点</option>
+                                <option value="mirror_site">镜像站点</option>
+                                <option value="origin_site">源分发站点</option>
+                              </select>
+                              <button
+                                type="button"
+                                className={pack.installed ? "btn tiny" : "btn tiny primary"}
+                                aria-label={`下载 ${pack.name}`}
+                                disabled={packBusyId !== null}
+                                onClick={() => void handleDownloadOfflinePack(pid)}
+                              >
+                                {busyThis ? "下载中…" : pack.installed ? "重新下载" : "下载"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn tiny"
+                                aria-label={`为 ${pack.name} 选择本地目录`}
+                                title="手动设置本机引擎目录"
+                                disabled={packBusyId !== null}
+                                onClick={() => void handleSelectOfflinePackDir(pid)}
+                              >
+                                选目录
+                              </button>
+                            </div>
+                            {showProgress ? (
+                              <div
+                                className="pack-progress"
+                                role="progressbar"
+                                aria-label={`${pack.name} 下载进度`}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={pct ?? undefined}
+                              >
+                                <div className="updater-progress-track">
+                                  <div
+                                    className={`updater-progress-fill ${
+                                      pct === null ? "is-indeterminate" : ""
+                                    }`}
+                                    style={pct !== null ? { width: `${pct}%` } : undefined}
+                                  />
+                                </div>
+                                <div className="pack-progress-meta">
+                                  <span className="pack-progress-msg">
+                                    {pct !== null ? `${pct}% · ` : ""}
+                                    {byteText ? `${byteText} · ` : ""}
+                                    {prog?.message || "正在准备下载…"}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="btn tiny pack-cancel-btn"
+                                    aria-label={`取消下载 ${pack.name}`}
+                                    onClick={() => void handleCancelOfflinePack()}
+                                  >
+                                    取消
+                                  </button>
+                                </div>
+                              </div>
+                            ) : null}
+                            {pack.id === "memory" && pack.installed && pack.enabled ? (
+                              <div className="pack-sub-options">
+                                <label className="sj-row">
+                                  <span className="sj-row-title">查看便签时显示相关记录与脉络</span>
+                                  <input
+                                    type="checkbox"
+                                    className="sj-switch"
+                                    aria-label="查看便签时显示相关记录与脉络"
+                                    checked={recommendEnabled}
+                                    onChange={(event) =>
+                                      void updateMemoryToggle(
+                                        "recommendEnabled",
+                                        "memory.recommend_enabled",
+                                        event.target.checked,
+                                      )
+                                    }
+                                  />
+                                </label>
+                                <label className="sj-row">
+                                  <span className="sj-row-title">停笔轻提示（试用）</span>
+                                  <input
+                                    type="checkbox"
+                                    className="sj-switch"
+                                    aria-label="停笔时在输入框下方轻提示相关记录（试用）"
+                                    checked={inputHintEnabled}
+                                    disabled={!recommendEnabled}
+                                    onChange={(event) =>
+                                      void updateMemoryToggle(
+                                        "inputHintEnabled",
+                                        "memory.input_hint_enabled",
+                                        event.target.checked,
+                                      )
+                                    }
+                                  />
+                                </label>
+                              </div>
+                            ) : null}
+                            {pack.installDir || pack.canRemove ? (
+                              <div className="pack-foot-row">
+                                {pack.installDir ? (
+                                  <details className="pack-path-fold">
+                                    <summary>引擎目录</summary>
+                                    <div className="pack-path-body">
+                                      <code className="pack-path-code">{pack.installDir}</code>
+                                    </div>
+                                  </details>
+                                ) : (
+                                  <span />
+                                )}
                                 {pack.canRemove ? (
                                   <button
                                     type="button"
-                                    className="btn tiny trash-delete-ghost"
+                                    className="btn tiny trash-delete-ghost pack-remove-btn"
                                     aria-label={`移除 ${pack.name}`}
                                     disabled={packBusyId !== null}
                                     onClick={() => void handleRemoveOfflinePack(pid)}
@@ -2313,398 +2089,19 @@ export function SettingsDrawer({
                                   </button>
                                 ) : null}
                               </div>
-                              {showProgress ? (
-                                <div
-                                  className="pack-progress"
-                                  role="progressbar"
-                                  aria-label={`${pack.name} 下载进度`}
-                                  aria-valuemin={0}
-                                  aria-valuemax={100}
-                                  aria-valuenow={pct ?? undefined}
-                                >
-                                  <div className="updater-progress-track">
-                                    <div
-                                      className={`updater-progress-fill ${
-                                        pct === null ? "is-indeterminate" : ""
-                                      }`}
-                                      style={pct !== null ? { width: `${pct}%` } : undefined}
-                                    />
-                                  </div>
-                                  <div className="pack-progress-meta">
-                                    <span className="pack-progress-msg">
-                                      {pct !== null ? `${pct}% · ` : ""}
-                                      {byteText ? `${byteText} · ` : ""}
-                                      {prog?.message || "正在准备下载…"}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      className="btn tiny pack-cancel-btn"
-                                      aria-label={`取消下载 ${pack.name}`}
-                                      onClick={() => void handleCancelOfflinePack()}
-                                    >
-                                      取消
-                                    </button>
-                                  </div>
-                                </div>
-                              ) : null}
-                              <details className="pack-path-fold">
-                                <summary>位置与详情</summary>
-                                <div className="pack-path-body">
-                                  <p className="field-hint">{pack.description}</p>
-                                  {pack.id === "voice" ? (
-                                    <p className="field-hint">
-                                      运行库：
-                                      {pack.runtimeReady
-                                        ? "sherpa-onnx-c-api.dll 就绪"
-                                        : "未检测到 sherpa-onnx-c-api.dll（未装模型包时仍可正常录音并保存音频附件）"}
-                                    </p>
-                                  ) : null}
-                                  <p className="field-hint">
-                                    安装目录：
-                                    <code className="pack-path-code">
-                                      {pack.installDir || "尚未安装"}
-                                    </code>
-                                  </p>
-                                </div>
-                              </details>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                      {packsNote ? (
-                        <p className="inline-status" role="status">
-                          {packsNote}
-                        </p>
-                      ) : null}
-                    </div>
-                  ) : null}
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {packsNote ? (
+                      <p className="inline-status" role="status">
+                        {packsNote}
+                      </p>
+                    ) : null}
+                  </div>
                 </section>
               ) : null}
-
-              <section className="settings-group sj-card" aria-label="本地记忆增强">
-                <div className="sj-card-head advanced-fold-head">
-                  <div className="advanced-fold-title">
-                    <h3>本地记忆</h3>
-                    <span className="sj-row-sub">
-                      离线理解语义并串联相关旧记录，不上传任何内容
-                    </span>
-                  </div>
-                  <div className="advanced-fold-right">
-                    {memoryStatus ? (
-                      <span
-                        className={`sj-pill ${
-                          !memoryStatus.installed || !memoryStatus.enabled
-                            ? "muted"
-                            : memoryStatus.indexing || memoryStatus.pending > 0
-                              ? "warn"
-                              : "ok"
-                        }`}
-                      >
-                        {memoryStatus.installed && memoryStatus.enabled
-                          ? `${memoryStateLabel(memoryStatus)} · ${memoryStatus.indexed}/${memoryStatus.total}`
-                          : memoryStateLabel(memoryStatus)}
-                      </span>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      aria-expanded={advancedMemoryOpen}
-                      aria-label={advancedMemoryOpen ? "收起本地记忆" : "管理本地记忆"}
-                      onClick={() => setAdvancedMemoryOpen((open) => !open)}
-                    >
-                      {advancedMemoryOpen ? "收起" : "管理"}
-                    </button>
-                  </div>
-                </div>
-                {advancedMemoryOpen ? (
-                  <>
-                {memoryStatus?.lastError ? (
-                  <p className="inline-warn" role="alert">
-                    最近错误：{memoryStatus.lastError}
-                  </p>
-                ) : null}
-                {memoryNote ? (
-                  <p className="inline-status" role="status">
-                    {memoryNote}
-                  </p>
-                ) : null}
-
-                {!memoryStatus ? (
-                  <p className="field-hint">正在读取本地记忆增强状态…</p>
-                ) : !memoryStatus.installed ? (
-                  <>
-                    <p className="sj-note">
-                      让星便签理解记录之间的关联，换一种说法也能找回原文。全程在本机运行，便签内容不会上传。
-                    </p>
-                    <label className="sj-row">
-                      <span className="sj-row-title">模型下载镜像</span>
-                      <select
-                        className="sj-select"
-                        aria-label="模型下载镜像"
-                        value={memoryMirror}
-                        disabled={memoryBusy}
-                        onChange={(event) =>
-                          setMemoryMirror(event.target.value as MemoryPackMirror)
-                        }
-                      >
-                        <option value="hf-mirror">国内镜像 hf-mirror</option>
-                        <option value="huggingface">HuggingFace 官方</option>
-                      </select>
-                    </label>
-                    <button
-                      type="button"
-                      className="btn primary sj-full-btn"
-                      disabled={memoryBusy}
-                      onClick={() => void handleDownloadMemoryPack()}
-                    >
-                      {memoryBusy ? "处理中…" : "下载并启用（约 24 MB）"}
-                    </button>
-                    <details className="sj-fold sj-fold-inline">
-                      <summary>离线导入本地模型目录</summary>
-                      <div className="sj-fold-body">
-                        <label className="field-row field-row-stack">
-                          <span className="sj-row-sub">
-                            目录需包含 <code>model_quantized.onnx</code> 与 <code>vocab.txt</code>
-                          </span>
-                          <input
-                            aria-label="离线导入模型目录"
-                            placeholder="包含 model_quantized.onnx 与 vocab.txt 的目录"
-                            value={memoryImportPath}
-                            onChange={(event) => setMemoryImportPath(event.target.value)}
-                          />
-                        </label>
-                        <div className="button-row">
-                          <button
-                            type="button"
-                            className="btn tiny"
-                            disabled={memoryBusy || !memoryImportPath.trim()}
-                            onClick={() => void handleImportMemoryPack()}
-                          >
-                            导入并启用
-                          </button>
-                        </div>
-                      </div>
-                    </details>
-                  </>
-                ) : (
-                  <>
-                    <label className="sj-row">
-                      <span className="sj-row-left">
-                        <span className="sj-row-title">语义检索</span>
-                        <span className="sj-row-sub">关闭后自动回退关键词检索，全程离线</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        className="sj-switch"
-                        aria-label="启用语义检索"
-                        checked={memoryStatus.enabled}
-                        disabled={memoryBusy}
-                        onChange={(event) => void handleToggleMemory(event.target.checked)}
-                      />
-                    </label>
-
-                    <label className="sj-row memory-assoc-toggle">
-                      <span className="sj-row-left">
-                        <span className="sj-row-title">查看便签时显示相关记录与脉络</span>
-                        <span className="sj-row-sub">关闭后仅保留主动搜索</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        className="sj-switch"
-                        aria-label="查看便签时显示相关记录与脉络"
-                        checked={recommendEnabled}
-                        disabled={memoryBusy || !memoryStatus.enabled}
-                        onChange={(event) =>
-                          void updateMemoryToggle(
-                            "recommendEnabled",
-                            "memory.recommend_enabled",
-                            event.target.checked,
-                          )
-                        }
-                      />
-                    </label>
-
-                    <label className="sj-row memory-assoc-toggle">
-                      <span className="sj-row-left">
-                        <span className="sj-row-title">停笔轻提示（试用）</span>
-                        <span className="sj-row-sub">输入框下方安静提示，不抢焦点</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        className="sj-switch"
-                        aria-label="停笔时在输入框下方轻提示相关记录（试用）"
-                        checked={inputHintEnabled}
-                        disabled={memoryBusy || !memoryStatus.enabled || !recommendEnabled}
-                        onChange={(event) =>
-                          void updateMemoryToggle(
-                            "inputHintEnabled",
-                            "memory.input_hint_enabled",
-                            event.target.checked,
-                          )
-                        }
-                      />
-                    </label>
-
-                    <div className="sj-divider" />
-                    <details className="sj-fold sj-fold-inline">
-                      <summary>
-                        管理增强包（{formatBytes(memoryStatus.packBytes)} · {memoryStatus.modelName}）
-                      </summary>
-                      <div className="sj-fold-body">
-                        <dl className="health-grid memory-status-grid" aria-label="本地记忆增强状态">
-                          <dt>模型</dt>
-                          <dd>
-                            {memoryStatus.modelName} · {memoryStatus.modelId}（{memoryStatus.dim} 维）
-                          </dd>
-                          <dt>索引进度</dt>
-                          <dd>
-                            已索引 {memoryStatus.indexed} / {memoryStatus.total} 条 · 待索引{" "}
-                            {memoryStatus.pending} 条 · {memoryStateLabel(memoryStatus)}
-                          </dd>
-                          <dt>模型内存</dt>
-                          <dd>
-                            {memoryStatus.loaded ? "已加载" : "未加载（空闲约 90 秒释放）"}
-                          </dd>
-                          {memoryStatus.packSource ? (
-                            <>
-                              <dt>来源</dt>
-                              <dd>
-                                {memoryStatus.packSource === "bundled"
-                                  ? "随包内置（无需下载）"
-                                  : memoryStatus.packSource}
-                              </dd>
-                            </>
-                          ) : null}
-                        </dl>
-                        <div className="button-row">
-                          <button
-                            type="button"
-                            className="btn tiny"
-                            disabled={memoryBusy}
-                            onClick={() => void handleRebuildMemoryIndex()}
-                          >
-                            重建向量索引
-                          </button>
-                          <button
-                            type="button"
-                            className="btn tiny"
-                            disabled={memoryBusy}
-                            onClick={() => void handleUnloadMemoryModel()}
-                          >
-                            释放模型内存
-                          </button>
-                          {memoryStatus.packSource !== "bundled" ? (
-                            <button
-                              type="button"
-                              className="btn tiny danger"
-                              disabled={memoryBusy}
-                              onClick={() => void handleUninstallMemoryPack()}
-                            >
-                              卸载增强包
-                            </button>
-                          ) : null}
-                        </div>
-                        <p className="field-hint">
-                          {memoryStatus.packSource === "bundled"
-                            ? "本地语义模型已随应用内置，全程离线运行；关闭上方「语义检索」即可停用并释放内存。"
-                            : "卸载仅移除增强包与向量缓存，不会删除任何便签、附件或基础检索索引。"}
-                        </p>
-                      </div>
-                    </details>
-                  </>
-                )}
-                  </>
-                ) : null}
-              </section>
-
-              <section className="settings-group sj-card" aria-label="截图与检索">
-                <h3>离线截图 OCR</h3>
-                <label className="sj-row">
-                  <span className="sj-row-left">
-                    <span className="sj-row-title">截图后自动离线识别</span>
-                    <span className="sj-row-sub">已保存的截图文字会自动参与搜索与语义回捞</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    className="sj-switch"
-                    aria-label="自动离线 OCR"
-                    checked={Boolean(map["ocr.auto_enabled"] ?? true)}
-                    onChange={(event) =>
-                      void updateSetting("ocr.auto_enabled", event.target.checked)
-                    }
-                  />
-                </label>
-              </section>
-
-              <details className="sj-fold" open={Boolean(ocrHealth || ocrNote || indexNote)}>
-                <summary>检索与 OCR 维护</summary>
-                <div className="sj-fold-body">
-                  <div className="button-row">
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      disabled={busy}
-                      onClick={() => void checkOcrHealth()}
-                    >
-                      OCR 健康检查
-                    </button>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      disabled={busy}
-                      onClick={() => void unloadOcr()}
-                    >
-                      释放 OCR 内存
-                    </button>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      disabled={busy}
-                      onClick={() => void rebuildIndex()}
-                    >
-                      重建中文检索索引
-                    </button>
-                  </div>
-                  {ocrNote ? (
-                    <p className="inline-status" role="status">
-                      {ocrNote}
-                    </p>
-                  ) : null}
-                  {ocrHealth ? (
-                    <dl className="health-grid" aria-label="OCR 健康诊断结果">
-                      <dt>引擎</dt>
-                      <dd>
-                        {ocrHealth.engine} {ocrHealth.engineVersion}
-                      </dd>
-                      <dt>模型</dt>
-                      <dd>
-                        {ocrHealth.modelSet}（{ocrHealth.modelVersion}）
-                      </dd>
-                      <dt>状态</dt>
-                      <dd>
-                        {ocrHealth.modelsOk
-                          ? "模型就绪（models_ok=true）"
-                          : `模型异常：${ocrHealth.modelStatus}`}
-                      </dd>
-                      <dt>加载</dt>
-                      <dd>{ocrHealth.loaded ? "已加载" : "未加载"}</dd>
-                      <dt>耗时</dt>
-                      <dd>{ocrHealth.elapsedMs !== null ? `${ocrHealth.elapsedMs} ms` : "—"}</dd>
-                      {ocrHealth.modelErrors.length > 0 ? (
-                        <>
-                          <dt>错误</dt>
-                          <dd>{ocrHealth.modelErrors.join("；")}</dd>
-                        </>
-                      ) : null}
-                    </dl>
-                  ) : null}
-                  {indexNote ? (
-                    <p className="inline-status" role="status">
-                      {indexNote}
-                    </p>
-                  ) : null}
-                </div>
-              </details>
 
               <section className="settings-group sj-card mcp-group" aria-label="连接 AI 助手（MCP）">
                 <div className="sj-card-head advanced-fold-head">
@@ -3163,12 +2560,6 @@ export function SettingsDrawer({
                     ? `最近备份：${latestBackup.fileName || formatDateTime(latestBackup.createdAt)} · ${formatDateTime(latestBackup.createdAt)} · ${formatBytes(latestBackup.totalBytes)}（共 ${backups.length} 份）`
                     : `回收站保留 ${String(map["data.trash_retention_days"] ?? 30)} 天；尚未创建备份。`}
                 </p>
-                {typeof map["migration.v13_snapshot"] === "string" &&
-                map["migration.v13_snapshot"] ? (
-                  <p className="field-hint" aria-label="升级前安全快照">
-                    升级前快照：<code>{String(map["migration.v13_snapshot"])}</code>
-                  </p>
-                ) : null}
                 {backupNote ? (
                   <p className="inline-status" role="status">
                     {backupNote}
@@ -3211,7 +2602,7 @@ export function SettingsDrawer({
 
               <details
                 className="sj-fold"
-                open={Boolean(restoreReport || backupInspection || inPlaceRestoreReport)}
+                open={Boolean(backupInspection || inPlaceRestoreReport)}
               >
                 <summary>备份列表与恢复向导</summary>
                 <div className="sj-fold-body">
@@ -3235,9 +2626,8 @@ export function SettingsDrawer({
                             <strong>{formatDateTime(backup.createdAt)}</strong>
                             <span className="muted small">
                               {" "}
-                              · {backup.format === "zip" ? "ZIP" : "旧版目录"} ·{" "}
-                              {formatBytes(backup.totalBytes)} · {backup.attachmentCount} 个附件 ·{" "}
-                              {backup.noteCount} 条便签
+                              · ZIP · {formatBytes(backup.totalBytes)} · {backup.attachmentCount}{" "}
+                              个附件 · {backup.noteCount} 条便签
                             </span>
                           </div>
                           <div className="button-row">
@@ -3270,24 +2660,16 @@ export function SettingsDrawer({
                       type="button"
                       className="btn tiny primary"
                       disabled={busy}
-                      onClick={() => void pickBackupFile("zip")}
+                      onClick={() => void pickBackupFile()}
                     >
                       选择备份 ZIP
                     </button>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      disabled={busy}
-                      onClick={() => void pickBackupFile("dir")}
-                    >
-                      选择旧版备份文件夹
-                    </button>
                   </div>
                   <label className="field-row field-row-stack">
-                    <span>备份目录</span>
+                    <span>备份文件</span>
                     <input
-                      aria-label="备份目录"
-                      placeholder="选择备份 ZIP 或输入旧版备份目录路径"
+                      aria-label="备份文件"
+                      placeholder="选择星便签备份 ZIP 文件路径"
                       value={backupDir}
                       onChange={(event) => {
                         setBackupDir(event.target.value);
@@ -3313,68 +2695,8 @@ export function SettingsDrawer({
                       恢复到本机并重启
                     </button>
                   </div>
-                  <div className="sj-divider" />
-                  <p className="field-hint">
-                    高级选项：也可恢复到独立非活动目标目录，不覆盖当前运行数据。
-                  </p>
-                  <label className="field-row field-row-stack">
-                    <span>恢复目标目录</span>
-                    <input
-                      aria-label="恢复目标目录"
-                      placeholder="新的空目录或独立目录"
-                      value={restoreTarget}
-                      onChange={(event) => setRestoreTarget(event.target.value)}
-                    />
-                  </label>
-                  <div className="button-row">
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      disabled={busy}
-                      onClick={() => void runRestore()}
-                    >
-                      恢复到目标目录
-                    </button>
-                  </div>
-                  {restoreReport ? (
-                    <p className="inline-status" role="status">
-                      恢复自 {restoreReport.restoredFrom}，附件 {restoreReport.attachmentCount}{" "}
-                      个，切换前快照：{restoreReport.snapshotDir}
-                    </p>
-                  ) : null}
                 </div>
               </details>
-
-              {caps.supportsEdgeDock ? (
-                <details className="sj-fold">
-                  <summary>窗口与布局重置</summary>
-                  <div className="sj-fold-body">
-                    <div className="button-row">
-                      <button
-                        type="button"
-                        className="btn tiny"
-                        onClick={() => void resetDockWidth()}
-                      >
-                        恢复推荐宽度（320）
-                      </button>
-                      <button
-                        type="button"
-                        className="btn tiny"
-                        onClick={() => void resetDockHandlePosition()}
-                      >
-                        恢复默认位置
-                      </button>
-                      <button
-                        type="button"
-                        className="btn tiny"
-                        onClick={() => void restoreWindows()}
-                      >
-                        恢复所有窗口到主屏
-                      </button>
-                    </div>
-                  </div>
-                </details>
-              ) : null}
 
               <details className="sj-fold" open>
                 <summary>关于与数据目录</summary>
@@ -3441,7 +2763,6 @@ export function SettingsDrawer({
                         <option value="auto">自动优选</option>
                         <option value="atomgit">AtomGit</option>
                         <option value="github">GitHub</option>
-                        <option value="custom">自定义镜像</option>
                       </select>
                     </label>
                     <label className="sj-row">
@@ -3465,44 +2786,6 @@ export function SettingsDrawer({
                         {updaterError}
                       </p>
                     ) : null}
-                    <details className="sj-fold sj-fold-inline updater-mirror">
-                      <summary>下载加速镜像（可选）</summary>
-                      <div className="sj-fold-body">
-                        <label className="field-row field-row-stack">
-                          <span>镜像前缀（仅支持 https://）</span>
-                          <input
-                            aria-label="下载加速镜像地址"
-                            placeholder="例如 https://ghproxy.example/"
-                            value={mirrorDraft}
-                            onChange={(event) => setMirrorDraft(event.target.value)}
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter") {
-                                event.preventDefault();
-                                void saveMirrorPrefix();
-                              }
-                            }}
-                          />
-                        </label>
-                        <div className="button-row">
-                          <button
-                            type="button"
-                            className="btn tiny"
-                            onClick={() => void saveMirrorPrefix()}
-                          >
-                            保存镜像
-                          </button>
-                        </div>
-                        <p className="field-hint">
-                          将前缀拼在 GitHub 下载地址前（清单与更新包均适用）；本机仍使用内置 Ed25519
-                          公钥验签并校验 SHA-256，镜像无法篡改更新内容。清空后直接连接 GitHub。
-                        </p>
-                        {mirrorNote ? (
-                          <p className="field-hint" role="status">
-                            {mirrorNote}
-                          </p>
-                        ) : null}
-                      </div>
-                    </details>
                   </div>
                   ) : null}
                   {dataPath ? <code className="sj-path">{dataPath}</code> : null}

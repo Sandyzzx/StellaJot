@@ -10,6 +10,10 @@ export interface AttachmentStripProps {
   onError?: (message: string) => void;
   /** 桌面置顶贴纸态等极简容器：仅展示纯净缩略图与已标注角标，不显示 OCR 状态与识别操作条。 */
   minimal?: boolean;
+  /** OCR 离线引擎是否已安装并启用；关闭时隐藏图片 OCR 状态与识别操作条。 */
+  ocrEnabled?: boolean;
+  /** 离线语音引擎是否已安装并启用；关闭时隐藏音频离线转文字操作条（保留播放）。 */
+  voiceEnabled?: boolean;
 }
 
 interface PreviewState {
@@ -86,6 +90,8 @@ export function AttachmentStrip({
   onRefresh,
   onError,
   minimal = false,
+  ocrEnabled = true,
+  voiceEnabled = true,
 }: AttachmentStripProps) {
   const [previews, setPreviews] = useState<Record<string, PreviewState | "error">>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -374,15 +380,19 @@ export function AttachmentStrip({
                 </button>
               )}
               <div className="attachment-meta">
-                <span className={`ocr-badge ocr-${status}`}>
-                  {audio && status === "done" ? "已转写" : (STATUS_LABEL[status] ?? status)}
-                </span>
-                {attachment.modelVersion ? (
-                  <span className="attachment-model">{attachment.modelVersion}</span>
+                {(audio ? voiceEnabled : ocrEnabled) ? (
+                  <>
+                    <span className={`ocr-badge ocr-${status}`}>
+                      {audio && status === "done" ? "已转写" : (STATUS_LABEL[status] ?? status)}
+                    </span>
+                    {attachment.modelVersion ? (
+                      <span className="attachment-model">{attachment.modelVersion}</span>
+                    ) : null}
+                    {attachment.ocrEdited ? <span className="edited-badge">人工修订</span> : null}
+                  </>
                 ) : null}
-                {attachment.ocrEdited ? <span className="edited-badge">人工修订</span> : null}
                 {attachment.annotatedRelPath ? <span className="edited-badge">已标注</span> : null}
-                {attachment.ocrExternalBlocked ? (
+                {(audio ? voiceEnabled : ocrEnabled) && attachment.ocrExternalBlocked ? (
                   <>
                     <span className="edited-badge">已限制外发 OCR</span>
                     <button
@@ -398,7 +408,7 @@ export function AttachmentStrip({
               </div>
             </div>
 
-            {(status === "done" || hasText) && status !== "failed" ? (
+            {(audio ? voiceEnabled : ocrEnabled) && (status === "done" || hasText) && status !== "failed" ? (
               <div className="ocr-collapse">
                 <div className="ocr-bar">
                   <span className="ocr-bar-label">
@@ -467,7 +477,7 @@ export function AttachmentStrip({
               </div>
             ) : null}
 
-            {status === "failed" ? (
+            {(audio ? voiceEnabled : ocrEnabled) && status === "failed" ? (
               <div className="ocr-failure" role="alert">
                 <span>识别失败，原图已保留</span>
                 <div className="ocr-failure-actions">
@@ -521,7 +531,7 @@ export function AttachmentStrip({
               </div>
             ) : null}
 
-            {status === "skipped" || status === "cancelled" || status === "empty" ? (
+            {(audio ? voiceEnabled : ocrEnabled) && (status === "skipped" || status === "cancelled" || status === "empty") ? (
               <div className="ocr-bar">
                 <span className="ocr-bar-label">
                   {audio

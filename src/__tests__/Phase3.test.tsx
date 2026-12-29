@@ -740,14 +740,6 @@ function setupSettingsMocks(overrides: Record<string, unknown> = {}) {
       commitCount: 2,
       display: "v0.1.2 · abcdef1",
     }),
-    getLegacyCredentialStatus: vi.fn().mockResolvedValue({
-      service: "com.stellajot.desktop",
-      account: "ai.api_key",
-      hasKeyringSecret: false,
-      hasSettingsResidue: false,
-      present: false,
-      keyringError: null,
-    }),
     getMemoryStatus: vi.fn().mockResolvedValue(
       makeMemoryStatus({
         installed: true,
@@ -759,6 +751,23 @@ function setupSettingsMocks(overrides: Record<string, unknown> = {}) {
         state: "idle",
       }),
     ),
+    packsGetStatus: vi.fn().mockResolvedValue([
+      {
+        id: "memory",
+        name: "本地语义记忆（BGE-small-zh INT8）",
+        description: "离线语义检索",
+        installed: true,
+        enabled: true,
+        bundled: true,
+        runtimeReady: true,
+        modelReady: true,
+        approxSizeLabel: "约 23 MB",
+        installedBytes: 24_000_000,
+        installDir: "D:\\StellaJot\\memory-pack",
+        source: "bundled",
+        canRemove: false,
+      },
+    ]),
     ...overrides,
   };
   installApi(mocks);
@@ -766,13 +775,12 @@ function setupSettingsMocks(overrides: Record<string, unknown> = {}) {
 }
 
 describe("第三阶段验收：SettingsDrawer 两个独立开关", () => {
-  it("已安装区展示推荐与停笔轻提示独立勾选框并分别持久化，关闭推荐后轻提示开关禁用", async () => {
+  it("记忆引擎启用后展示推荐与停笔轻提示独立开关并分别持久化，关闭推荐后轻提示开关禁用", async () => {
     const mocks = setupSettingsMocks();
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
     await user.click(screen.getByRole("tab", { name: "高级" }));
-    await user.click(screen.getByRole("button", { name: "管理本地记忆" }));
-    const section = await screen.findByRole("region", { name: "本地记忆增强" });
+    const section = await screen.findByRole("region", { name: "离线引擎管理" });
     const recommendBox = (await within(section).findByLabelText(
       "查看便签时显示相关记录与脉络",
     )) as HTMLInputElement;
@@ -782,8 +790,6 @@ describe("第三阶段验收：SettingsDrawer 两个独立开关", () => {
     expect(recommendBox.checked).toBe(true);
     expect(hintBox.checked).toBe(false);
     expect(hintBox).not.toBeDisabled();
-    expect(within(section).getByText("关闭后仅保留主动搜索")).toBeInTheDocument();
-    expect(within(section).getByText("输入框下方安静提示，不抢焦点")).toBeInTheDocument();
 
     await user.click(hintBox);
     await waitFor(() =>

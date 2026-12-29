@@ -58,6 +58,8 @@ export interface PrivateVaultPanelProps {
   /** 复用主页用户色板（相同稳定 ID、顺序与标签名，不跨区共享数据）。 */
   colors?: ColorDef[];
   colorDisplay?: ColorDisplayMode;
+  /** 离线语音引擎是否已安装并启用；关闭时隐藏私密语音输入入口。 */
+  voiceEnabled?: boolean;
 }
 
 export interface PrivateVaultModalProps {
@@ -153,6 +155,7 @@ export function PrivateVaultPanel({
   hideHeaderLock = false,
   colors = DEFAULT_COLORS,
   colorDisplay = "dot",
+  voiceEnabled = true,
 }: PrivateVaultPanelProps) {
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [innerView, setInnerView] = useState<InnerView>("main");
@@ -2112,7 +2115,7 @@ export function PrivateVaultPanel({
                   }}
                 />
               </div>
-              {caps.supportsVoiceInput ? (
+              {caps.supportsVoiceInput && voiceEnabled ? (
                 <button
                   type="button"
                   className={`tool voice-btn ${voiceRecording ? "is-recording" : ""}`}

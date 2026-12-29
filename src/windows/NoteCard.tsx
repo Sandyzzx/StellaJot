@@ -257,6 +257,43 @@ export function NoteCard({
       .catch(() => undefined);
   }, []);
 
+  const [ocrFeatureEnabled, setOcrFeatureEnabled] = useState(true);
+  const [voiceFeatureEnabled, setVoiceFeatureEnabled] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    const syncPacks = () => {
+      if (typeof api.packsGetStatus !== "function") return;
+      void api
+        .packsGetStatus()
+        .then((list) => {
+          if (!alive || !Array.isArray(list) || list.length === 0) return;
+          const ocrPack = list.find((p) => p.id === "ocr");
+          const voicePack = list.find((p) => p.id === "voice");
+          if (ocrPack) setOcrFeatureEnabled(Boolean(ocrPack.installed && ocrPack.enabled));
+          if (voicePack) setVoiceFeatureEnabled(Boolean(voicePack.installed && voicePack.enabled));
+        })
+        .catch(() => undefined);
+    };
+    syncPacks();
+    let unlisten: (() => void) | null = null;
+    if (typeof events.onSettingsChanged === "function") {
+      void events
+        .onSettingsChanged(() => {
+          if (alive) syncPacks();
+        })
+        .then((off) => {
+          if (alive) unlisten = off;
+          else off();
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+
   useEffect(() => {
     refreshTagsCatalog();
   }, [refreshTagsCatalog]);
@@ -1999,6 +2036,8 @@ export function NoteCard({
         attachments={attachments}
         onRefresh={refreshAttachments}
         minimal={isMinimalPinned || (standalone && pinned)}
+        ocrEnabled={ocrFeatureEnabled}
+        voiceEnabled={voiceFeatureEnabled}
       />
 
       {!conflict && !isMinimalPinned && note.pinnedToLibrary && noteSources.length > 0 ? (

@@ -121,6 +121,7 @@ pub struct OfflinePackStatus {
     pub name: String,
     pub description: String,
     pub installed: bool,
+    pub enabled: bool,
     pub bundled: bool,
     pub runtime_ready: bool,
     pub model_ready: bool,
@@ -308,12 +309,22 @@ pub fn get_all_statuses(
             .unwrap_or(0);
     let v_user_exists = data_dir.join("voice-pack").is_dir();
 
+    let ocr_enabled = db
+        .get_setting_json("ocr.auto_enabled")?
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let voice_enabled = db
+        .get_setting_json("voice.enabled")?
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
     Ok(vec![
         OfflinePackStatus {
             id: "ocr".to_string(),
             name: "离线截图 OCR（PP-OCRv6 Tiny）".to_string(),
             description: "本地截图文字识别与搜索建索引，支持中英混排".to_string(),
             installed: ocr_installed,
+            enabled: ocr_installed && ocr_enabled,
             bundled: ocr_bundled,
             runtime_ready: ocr_runtime_ready,
             model_ready: ocr_model_ready,
@@ -334,6 +345,7 @@ pub fn get_all_statuses(
             name: "本地语义记忆（BGE-small-zh INT8）".to_string(),
             description: "离线语义检索、相关记录回捞与智能主题脉络".to_string(),
             installed: mem_status.installed,
+            enabled: mem_status.installed && mem_status.enabled,
             bundled: mem_bundled,
             runtime_ready: true,
             model_ready: mem_status.installed,
@@ -348,6 +360,7 @@ pub fn get_all_statuses(
             name: "离线语音转文字（SenseVoice-Small INT8）".to_string(),
             description: "最长 120 分钟本地录音 · 音频 ≤ 128 MiB 纯离线转写".to_string(),
             installed: v_status.pack_installed && v_status.runtime_available,
+            enabled: v_status.pack_installed && v_status.runtime_available && voice_enabled,
             bundled: v_bundled,
             runtime_ready: v_status.runtime_available,
             model_ready: v_status.pack_installed,
@@ -873,9 +886,14 @@ pub fn select_pack_dir(
     source_dir: Option<&str>,
 ) -> Result<Vec<OfflinePackStatus>> {
     let pack = PackId::parse(pack_id)?;
+    let dialog_title = match pack {
+        PackId::Ocr => "选择离线截图 OCR 模型目录",
+        PackId::Memory => "选择本地语义记忆模型目录",
+        PackId::Voice => "选择离线语音模型目录",
+    };
     let chosen = match source_dir.map(str::trim).filter(|s| !s.is_empty()) {
         Some(dir) => dir.to_string(),
-        None => match platform_win::pick_backup_path("dir")? {
+        None => match platform_win::pick_directory(dialog_title)? {
             Some(dir) => dir,
             None => return get_all_statuses(db, ocr, memory, voice),
         },
@@ -962,6 +980,37 @@ pub fn select_pack_dir(
                         fs::copy(&f, rt_dst.join(dll))?;
                     }
                 }
+            }
+        }
+    }
+    get_all_statuses(db, ocr, memory, voice)
+}
+
+pub fn set_pack_enabled(
+    db: &Database,
+    ocr: &OcrService,
+    memory: &MemoryService,
+    voice: &VoiceService,
+    pack_id: &str,
+    enabled: bool,
+) -> Result<Vec<OfflinePackStatus>> {
+    let pack = PackId::parse(pack_id)?;
+    let op_id = format!("pack-toggle-{}", uuid::Uuid::new_v4());
+    let val = if enabled { "true" } else { "false" };
+    match pack {
+        PackId::Ocr => {
+            db.set_setting(&op_id, "ocr.auto_enabled", val)?;
+            if !enabled {
+                ocr.shutdown();
+            }
+        }
+        PackId::Memory => {
+            let _ = memory.set_enabled(db, &op_id, enabled)?;
+        }
+        PackId::Voice => {
+            db.set_setting(&op_id, "voice.enabled", val)?;
+            if !enabled {
+                let _ = voice.cancel_recording();
             }
         }
     }

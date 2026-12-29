@@ -508,32 +508,6 @@ describe("MainDock v1.3 阶段 A", () => {
     await waitFor(() => expect(mocks.undoBatch).toHaveBeenCalled());
   });
 
-  it("旧常驻通过「找回原常驻便签」筛选按日期分组，日期不可判定进入未定日期", async () => {
-    const notes = [
-      makeNote({
-        id: "legacy-dated",
-        day: "2026-12-01",
-        body: "原创建日便签",
-        legacyResident: true,
-        legacyResidentAt: 1_796_000_000_000,
-      }),
-      makeNote({ id: "legacy-unknown", day: null, body: "未定日期便签", legacyResident: true }),
-    ];
-    setupMocks({ listNotes: vi.fn().mockResolvedValue(notes) });
-    const user = userEvent.setup();
-    render(<MainDock />);
-    const filter = await screen.findByRole("button", { name: "找回原常驻便签（2）" });
-    expect(filter).toHaveAttribute("aria-pressed", "false");
-    await user.click(filter);
-    expect(filter).toHaveAttribute("aria-pressed", "true");
-    const panel = screen.getByRole("region", { name: "找回原常驻便签" });
-    expect(within(panel).getByText("2026-12-01")).toBeInTheDocument();
-    expect(within(panel).getByText("未定日期")).toBeInTheDocument();
-    expect(within(panel).getByText("原创建日便签")).toBeInTheDocument();
-    expect(within(panel).getByText("未定日期便签")).toBeInTheDocument();
-    expect(panel.querySelector('[data-legacy-day="unknown"]')).not.toBeNull();
-  });
-
   it("草稿入口只在有草稿时显示数量，可按日期/入口找回草稿并恢复到输入框", async () => {
     const oldDay = "2026-12-18";
     const oldDraft = makeDraft({
@@ -727,6 +701,7 @@ describe("MainDock v1.3 阶段 A", () => {
         "policy:changed",
         "reminder:changed",
         "reminder:locate",
+        "settings:changed",
       ]);
     });
     await act(async () => {

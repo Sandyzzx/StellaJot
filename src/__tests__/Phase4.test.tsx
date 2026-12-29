@@ -61,14 +61,6 @@ function settingsMocks(overrides: Record<string, unknown> = {}) {
       commitCount: 10,
       display: "0.2.0（abc1234）",
     }),
-    getLegacyCredentialStatus: vi.fn().mockResolvedValue({
-      service: "com.stellajot.desktop",
-      account: "ai.api_key",
-      hasKeyringSecret: false,
-      hasSettingsResidue: false,
-      present: false,
-      keyringError: null,
-    }),
     getMemoryStatus: vi.fn().mockResolvedValue(makeMemoryStatus()),
     ...overrides,
   };

@@ -159,7 +159,7 @@ describe("SettingsDrawer 应用更新", () => {
     await waitFor(() => expect(mocks.updaterApplyAndRestart).toHaveBeenCalledTimes(1));
   });
 
-  it("启动安静检查开关与镜像前缀持久化，拒绝非 https:// 镜像", async () => {
+  it("启动安静检查开关与更新源切换持久化，且已移除自定义下载加速镜像", async () => {
     const mocks = setupUpdaterMocks();
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
@@ -180,6 +180,8 @@ describe("SettingsDrawer 应用更新", () => {
 
     const sourceSelect = screen.getByLabelText("更新源") as HTMLSelectElement;
     expect(sourceSelect.value).toBe("auto");
+    expect(screen.queryByRole("option", { name: "自定义镜像" })).toBeNull();
+    expect(screen.queryByText("下载加速镜像（可选）")).toBeNull();
     await user.selectOptions(sourceSelect, "atomgit");
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(
@@ -188,27 +190,6 @@ describe("SettingsDrawer 应用更新", () => {
         JSON.stringify("atomgit"),
       ),
     );
-
-    await user.click(screen.getByText("下载加速镜像（可选）"));
-    const mirrorInput = screen.getByLabelText("下载加速镜像地址") as HTMLInputElement;
-    await user.type(mirrorInput, "http://mirror.example/");
-    await user.click(screen.getByRole("button", { name: "保存镜像" }));
-    expect(await screen.findByText(/必须以 https:\/\/ 开头/)).toBeInTheDocument();
-    expect(
-      mocks.setSetting.mock.calls.some((call) => call[1] === "updater.mirror_prefix"),
-    ).toBe(false);
-
-    await user.clear(mirrorInput);
-    await user.type(mirrorInput, "https://mirror.example/");
-    await user.click(screen.getByRole("button", { name: "保存镜像" }));
-    await waitFor(() =>
-      expect(mocks.setSetting).toHaveBeenCalledWith(
-        expect.any(String),
-        "updater.mirror_prefix",
-        JSON.stringify("https://mirror.example/"),
-      ),
-    );
-    expect(await screen.findByText(/已保存镜像前缀/)).toBeInTheDocument();
   });
 
   it("开发态或程序目录不可写时就绪更新显示手动覆盖提示与打开发布页按钮", async () => {

@@ -54,6 +54,8 @@ export interface InlineNoteEditorProps {
   suspended?: boolean;
   onSaved: (note: Note, operationId: string, options?: { overwrite?: boolean }) => void;
   onDeleteUndo?: (operationId: string) => void;
+  ocrEnabled?: boolean;
+  voiceEnabled?: boolean;
 }
 
 function IconScan() {
@@ -108,6 +110,8 @@ export function InlineNoteEditor({
   suspended = false,
   onSaved,
   onDeleteUndo,
+  ocrEnabled = true,
+  voiceEnabled = true,
 }: InlineNoteEditorProps) {
   const ownerKey = `edit:${note.id}`;
   const baseNoteRef = useRef(note);
@@ -1553,6 +1557,8 @@ export function InlineNoteEditor({
         items={items}
         contextKey={`inline:${note.id}`}
         ocrMaxHeight={320}
+        ocrEnabled={ocrEnabled}
+        voiceEnabled={voiceEnabled}
         label="便签图片附件"
         onChanged={refreshAfterAttachmentChange}
         onInsertText={insertTextAtCursor}

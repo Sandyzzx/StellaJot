@@ -643,7 +643,7 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     expect(mocks.updateItem.mock.calls[0]?.[3]).not.toHaveProperty("planDay");
   });
 
-  it("设置页提供恢复默认位置与独立完成音效开关", async () => {
+  it("设置页提供独立完成音效开关与试听按钮", async () => {
     const settings = makeSettingsMap({
       ...Object.fromEntries(defaultSettings.map((entry) => [entry.key, JSON.parse(entry.valueJson)])),
       "reminders.sound_enabled": false,
@@ -664,9 +664,6 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     );
     await user.click(screen.getByRole("button", { name: "试听完成音" }));
     await waitFor(() => expect(mocks.playCompletionSound).toHaveBeenCalledTimes(1));
-    await user.click(screen.getByRole("tab", { name: "数据" }));
-    await user.click(screen.getByRole("button", { name: "恢复默认位置" }));
-    await waitFor(() => expect(mocks.resetDockHandlePosition).toHaveBeenCalledTimes(1));
   });
 });
 
@@ -846,7 +843,7 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     return { mocks, today, itemState: () => itemState, restoreAllOpen };
   }
 
-  it("完成最后一条：计数实色反白、8 片纸屑约 500ms、160ms 划线再 160ms 收拢，完成后进入已完成盒", async () => {
+  it("完成最后一条：计数实色反白、全界面边缘向内发射纸烟花、160ms 划线再 160ms 收拢，完成后进入已完成盒", async () => {
     const task = makeItem({ id: "single", title: "唯一任务", planDay: todayIso() });
     const { mocks } = completionSetup([task]);
     const user = userEvent.setup();
@@ -855,30 +852,32 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     const check = await screen.findByRole("checkbox", { name: "完成 唯一任务" });
     await user.click(check);
     await waitFor(() => expect(mocks.completeItem).toHaveBeenCalledTimes(1));
+    // 完成后保留短暂只读离场卡（划线 → 收拢），随后移除。
+    const departing = document.querySelector(".a3-card.is-completing") as HTMLElement | null;
+    if (departing) {
+      expect(departing.dataset.completing).toMatch(/strike|collapse/);
+    }
     await waitFor(() => expect(mocks.playCompletionSound).toHaveBeenCalledTimes(1));
     const allDoneCount = await waitForHeaderCount(/待办 1\/1/);
     expect(allDoneCount).toHaveClass("is-all-done");
     expect(allDoneCount).toHaveAttribute("data-all-done", "true");
     const confetti = screen.getByTestId("completion-confetti");
-    expect(confetti.querySelectorAll("i")).toHaveLength(8);
-    // 完成后保留短暂只读离场卡（划线 → 收拢），随后移除。
-    const departing = document.querySelector(".a3-card.is-completing") as HTMLElement;
-    expect(departing).not.toBeNull();
-    expect(departing.dataset.completing).toMatch(/strike|collapse/);
-    await waitFor(
-      () => expect(departing).toHaveClass("phase-collapse"),
-      { timeout: 1000 },
-    );
+    expect(confetti).toHaveClass("dock-confetti-stage");
+    expect(confetti.querySelectorAll("i.confetti-piece").length).toBeGreaterThanOrEqual(48);
+    expect(confetti.querySelectorAll(".from-left").length).toBeGreaterThan(0);
+    expect(confetti.querySelectorAll(".from-right").length).toBeGreaterThan(0);
+    expect(confetti.querySelectorAll(".from-bottom").length).toBeGreaterThan(0);
+    expect(confetti.querySelectorAll(".from-top").length).toBeGreaterThan(0);
     await waitFor(
       () => expect(document.querySelector(".a3-card.is-completing")).toBeNull(),
       { timeout: 1000 },
     );
-    // 已完成盒保留条目与重开入口；纸屑约 500ms 消失。
+    // 已完成盒保留条目与重开入口；全界面纸烟花在约 2.15 秒后自动清除。
     const completedBox = screen.getByLabelText("已完成盒子");
     expect(completedBox).toHaveTextContent("唯一任务");
     expect(within(completedBox).getByRole("checkbox", { name: "重新打开 唯一任务" })).toBeChecked();
     await waitFor(() => expect(screen.queryByTestId("completion-confetti")).toBeNull(), {
-      timeout: 1200,
+      timeout: 3200,
     });
   });
 

@@ -267,14 +267,6 @@ describe("v0.2.4 设置三标签与完整权限披露（§3）", () => {
   it("一级收敛为常规/数据/高级，高级页收起态展示全局授权状态与客户端数，展开后完整披露删除与附件删除权限", async () => {
     setRuntimeApi({
       getSettings: vi.fn().mockResolvedValue([]),
-      getLegacyCredentialStatus: vi.fn().mockResolvedValue({
-        service: "com.stellajot.desktop",
-        account: "ai.api_key",
-        hasKeyringSecret: false,
-        hasSettingsResidue: false,
-        present: false,
-        keyringError: null,
-      }),
       getAutostartStatus: vi.fn().mockResolvedValue({
         enabled: false,
         supported: true,

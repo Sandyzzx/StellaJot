@@ -6,6 +6,10 @@ import { errorText } from "../lib/errors";
 export interface SearchPanelProps {
   onOpenHit?: (hit: SearchHit) => void | Promise<void>;
   initialQuery?: string;
+  /** 当 OCR 与离线语音引擎均未启用时隐藏「附件文字」筛选。 */
+  showAttachmentFilter?: boolean;
+  /** 本地语义记忆是否已启用（影响空态引导文案）。 */
+  memoryEnabled?: boolean;
 }
 
 type SourceFilter = "all" | "note" | "item" | "attachment";
@@ -32,9 +36,19 @@ function hitBadge(hit: SearchHit): { label: string; className: string } | null {
   return null;
 }
 
-export function SearchPanel({ onOpenHit, initialQuery = "" }: SearchPanelProps) {
+export function SearchPanel({
+  onOpenHit,
+  initialQuery = "",
+  showAttachmentFilter = true,
+  memoryEnabled = true,
+}: SearchPanelProps) {
   const [text, setText] = useState(initialQuery);
   const [filter, setFilter] = useState<SourceFilter>("all");
+  const visibleFilters = showAttachmentFilter
+    ? FILTERS
+    : FILTERS.filter((item) => item.value !== "attachment");
+  const effectiveFilter: SourceFilter =
+    !showAttachmentFilter && filter === "attachment" ? "all" : filter;
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [result, setResult] = useState<SearchResponse | null>(null);
@@ -55,7 +69,7 @@ export function SearchPanel({ onOpenHit, initialQuery = "" }: SearchPanelProps) 
     try {
       const response = await api.search({
         text: queryText,
-        sourceKinds: filter === "all" ? null : [filter],
+        sourceKinds: effectiveFilter === "all" ? null : [effectiveFilter],
         dateFrom: dateFrom || null,
         dateTo: dateTo || null,
         limit: 30,
@@ -94,12 +108,12 @@ export function SearchPanel({ onOpenHit, initialQuery = "" }: SearchPanelProps) 
         </div>
         <div className="search-filters">
           <div className="chip-group" role="group" aria-label="来源类型筛选">
-            {FILTERS.map((item) => (
+            {visibleFilters.map((item) => (
               <button
                 key={item.value}
                 type="button"
-                className={`chip ${filter === item.value ? "active" : ""}`}
-                aria-pressed={filter === item.value}
+                className={`chip ${effectiveFilter === item.value ? "active" : ""}`}
+                aria-pressed={effectiveFilter === item.value}
                 onClick={() => setFilter(item.value)}
               >
                 {item.label}
@@ -191,7 +205,13 @@ export function SearchPanel({ onOpenHit, initialQuery = "" }: SearchPanelProps) 
         </div>
       ) : (
         <p className="empty-hint">
-          可搜索便签、待办和截图文字。开启本地记忆后，也能按大意查找。搜索全程在本机完成。
+          {memoryEnabled
+            ? showAttachmentFilter
+              ? "可搜索便签、待办和附件文字，并支持按大意语义查找。搜索全程在本机完成。"
+              : "可搜索便签和待办，并支持按大意语义查找。搜索全程在本机完成。"
+            : showAttachmentFilter
+              ? "可搜索便签、待办和附件文字。搜索全程在本机完成。"
+              : "可搜索便签和待办。搜索全程在本机完成。"}
         </p>
       )}
     </section>

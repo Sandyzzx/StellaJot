@@ -185,14 +185,6 @@ describe("v0.3.0 §4.1 设置页热键录制与后端暂停守卫", () => {
 
     setRuntimeApi({
       getSettings: vi.fn().mockResolvedValue([]),
-      getLegacyCredentialStatus: vi.fn().mockResolvedValue({
-        service: "s",
-        account: "a",
-        hasKeyringSecret: false,
-        hasSettingsResidue: false,
-        present: false,
-        keyringError: null,
-      }),
       getAutostartStatus: vi.fn().mockResolvedValue({
         enabled: false,
         supported: true,

@@ -2204,31 +2204,6 @@ pub fn reset_dock_handle_position(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
-/// 恢复右侧停靠的推荐宽度（A.1 默认 320），清除手调记忆并持久化。
-pub fn reset_dock_width(app: &AppHandle) -> Result<f64> {
-    let window = app
-        .get_webview_window("main-dock")
-        .ok_or_else(|| ApiError::not_found("主面板窗口尚未创建"))?;
-    {
-        let mut guard = dock_remembered()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = None;
-    }
-    let (_, work) = current_monitor_info(&window)?;
-    let rect = dock_right_rect(&work, MAIN_DOCK_WIDTH);
-    if dock_is_collapsed(app) || MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) {
-        dock_expand_right_with_width(app, Some(MAIN_DOCK_WIDTH))?;
-        return Ok(rect.width);
-    }
-    let _ = window.set_min_size(Some(LogicalSize::new(MAIN_DOCK_MIN_WIDTH, 360.0)));
-    let _ = window.set_max_size(Some(LogicalSize::new(MAIN_DOCK_MAX_WIDTH, 20_000.0)));
-    apply_dock_rect(&window, rect, false)?;
-    let _ = persist_window_geometry(app, "main-dock");
-    reposition_reminder_if_visible(app);
-    Ok(rect.width)
-}
-
 /// 恢复完整右侧停靠尺寸（宽恢复为记住的展开宽度 320–520，高占满工作区），始终置顶并广播 `dock:collapsed`（false）。
 pub fn dock_expand_right(app: &AppHandle) -> Result<()> {
     dock_expand_right_with_width(app, None)
