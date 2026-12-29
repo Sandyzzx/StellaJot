@@ -57,6 +57,20 @@ function ocrTextOf(attachment: Attachment): string {
   return attachment.ocrEdited ?? attachment.ocrRaw ?? "";
 }
 
+function isAudioAttachment(attachment?: Attachment, name?: string): boolean {
+  if (attachment?.mediaKind === "audio") return true;
+  const target = attachment?.relPath ?? name ?? "";
+  return /\.(wav|m4a|mp3|ogg|aac|webm|flac|wma|amr)$/i.test(target);
+}
+
+function formatAudioDuration(durationMs?: number | null): string {
+  if (!durationMs || durationMs <= 0) return "音频";
+  const totalSec = Math.max(1, Math.round(durationMs / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
 function parseLines(raw: string | null): Array<{ text: string; box: [number, number][] }> {
   const parsed = parseJsonSafe<unknown>(raw, []);
   if (!Array.isArray(parsed)) return [];
@@ -378,11 +392,20 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
         if (attachment.ocrStatus === "skipped" || attachment.ocrStatus === "cancelled") {
           setBusyId(attachment.id);
           try {
-            await api.triggerOcr(newOperationId(), attachment.id);
-            await api.runOcrJobs(4).catch(() => undefined);
-            await onChanged();
+            if (isAudioAttachment(attachment)) {
+              await api.voiceTranscribeAttachment(attachment.id);
+              await onChanged();
+            } else {
+              await api.triggerOcr(newOperationId(), attachment.id);
+              await api.runOcrJobs(4).catch(() => undefined);
+              await onChanged();
+            }
           } catch (err) {
-            setNote(`提取文字失败：${errorText(err)}`);
+            setNote(
+              isAudioAttachment(attachment)
+                ? `语音转文字失败：${errorText(err)}`
+                : `提取文字失败：${errorText(err)}`,
+            );
           } finally {
             setBusyId(null);
           }
@@ -401,13 +424,25 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
         setNote(null);
         setOcrSaveFailed(false);
         try {
-          await api.triggerOcr(newOperationId(), attachment.id);
-          await api.runOcrJobs(4).catch(() => undefined);
-          await onChanged();
-          markEdit(attachment.id, "");
-          savedTextRef.current[attachment.id] = "";
+          if (isAudioAttachment(attachment)) {
+            const updated = await api.voiceTranscribeAttachment(attachment.id);
+            await onChanged();
+            const nextText = ocrTextOf(updated);
+            markEdit(attachment.id, nextText);
+            savedTextRef.current[attachment.id] = nextText;
+          } else {
+            await api.triggerOcr(newOperationId(), attachment.id);
+            await api.runOcrJobs(4).catch(() => undefined);
+            await onChanged();
+            markEdit(attachment.id, "");
+            savedTextRef.current[attachment.id] = "";
+          }
         } catch (err) {
-          setNote(`重试识别失败：${errorText(err)}`);
+          setNote(
+            isAudioAttachment(attachment)
+              ? `语音转文字失败：${errorText(err)}`
+              : `重试识别失败：${errorText(err)}`,
+          );
         } finally {
           setBusyId(null);
         }
@@ -564,40 +599,50 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
           );
           const insertLabel = hasSelection ? "插入选中内容" : "插入全部";
           const canInsert = Boolean(attachment && currentText.trim());
+          const audio = isAudioAttachment(attachment, item.name);
           return (
             <article
               key={item.key}
-              className={`composer-attachment status-${item.status} ocr-${status ?? "none"}`}
+              className={`composer-attachment status-${item.status} ocr-${status ?? "none"}${audio ? " is-audio" : ""}`}
             >
               <div className="composer-attachment-main">
-                <button
-                  type="button"
-                  className="composer-thumb"
-                  aria-label={`查看原图 ${item.name}`}
-                  title="单击预览，双击放大到独立窗口"
-                  onClick={() => {
-                    if (previewData && attachment) {
-                      setViewer({
-                        dataUrl: previewData,
-                        name: item.name,
-                        id: attachment.id,
-                        openedAt: Date.now(),
-                      });
-                    }
-                  }}
-                  onDoubleClick={(event) => {
-                    event.stopPropagation();
-                    if (previewData && attachment) {
-                      openLargePreview(attachment.id);
-                    }
-                  }}
-                >
-                  {previewData ? (
-                    <img src={previewData} alt={item.name} />
-                  ) : (
-                    <span className="thumb-placeholder">图片</span>
-                  )}
-                </button>
+                {audio ? (
+                  <div className="composer-audio-chip" aria-label={`音频附件 ${item.name}`}>
+                    <span className="composer-audio-icon" aria-hidden="true">🎙</span>
+                    <span className="composer-audio-dur">
+                      {formatAudioDuration(attachment?.durationMs)}
+                    </span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="composer-thumb"
+                    aria-label={`查看原图 ${item.name}`}
+                    title="单击预览，双击放大到独立窗口"
+                    onClick={() => {
+                      if (previewData && attachment) {
+                        setViewer({
+                          dataUrl: previewData,
+                          name: item.name,
+                          id: attachment.id,
+                          openedAt: Date.now(),
+                        });
+                      }
+                    }}
+                    onDoubleClick={(event) => {
+                      event.stopPropagation();
+                      if (previewData && attachment) {
+                        openLargePreview(attachment.id);
+                      }
+                    }}
+                  >
+                    {previewData ? (
+                      <img src={previewData} alt={item.name} />
+                    ) : (
+                      <span className="thumb-placeholder">图片</span>
+                    )}
+                  </button>
+                )}
                 <div className="composer-attachment-meta">
                   {item.status === "saving" ? (
                     <span className="ocr-line" role="status">
@@ -641,7 +686,13 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                             aria-expanded={expanded}
                             onClick={() => void openEditor(attachment)}
                           >
-                            {expanded ? "收起文字" : "提取文字"}
+                            {expanded
+                              ? "收起文字"
+                              : audio
+                                ? currentText.trim()
+                                  ? "查看转写"
+                                  : "离线转文字"
+                                : "提取文字"}
                           </button>
                           {status === "empty" && !currentText.trim() && !expanded ? (
                             <span className="muted small">未识别到文字</span>

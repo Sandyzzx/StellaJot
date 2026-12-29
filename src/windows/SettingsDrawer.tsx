@@ -18,6 +18,7 @@ import {
   type SettingEntry,
   type ShortcutStatus,
   type UpdaterStatus,
+  type VoiceStatus,
 } from "../ipc/types";
 import { copyText } from "../lib/clipboard";
 import { errorText, parseJsonSafe } from "../lib/errors";
@@ -134,6 +135,7 @@ export function SettingsDrawer({
   const [widgetSyncNote, setWidgetSyncNote] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [advancedMemoryOpen, setAdvancedMemoryOpen] = useState(false);
+  const [advancedVoiceOpen, setAdvancedVoiceOpen] = useState(false);
   const [advancedMcpOpen, setAdvancedMcpOpen] = useState(false);
   const [recordingShortcut, setRecordingShortcut] = useState(false);
   const [shortcutBusy, setShortcutBusy] = useState(false);
@@ -177,6 +179,10 @@ export function SettingsDrawer({
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [memoryMirror, setMemoryMirror] = useState<MemoryPackMirror>("hf-mirror");
   const [memoryImportPath, setMemoryImportPath] = useState("");
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const [voiceImportPath, setVoiceImportPath] = useState("");
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [autostartNote, setAutostartNote] = useState<string | null>(null);
   const [autostartBusy, setAutostartBusy] = useState(false);
@@ -263,6 +269,52 @@ export function SettingsDrawer({
       // 旧后端或浏览器预览：保持空态，不影响其它设置
     }
   }, []);
+
+  const refreshVoiceStatus = useCallback(async () => {
+    if (typeof api.voiceGetStatus !== "function") return;
+    try {
+      setVoiceStatus(await api.voiceGetStatus());
+    } catch {
+      // 旧后端或浏览器预览：保持空态
+    }
+  }, []);
+
+  const handleImportVoicePack = async () => {
+    if (typeof api.voiceImportPackDir !== "function") return;
+    setVoiceBusy(true);
+    setVoiceNote(null);
+    setError(null);
+    try {
+      const next = await api.voiceImportPackDir(voiceImportPath.trim() || undefined);
+      setVoiceStatus(next);
+      setVoiceImportPath("");
+      setVoiceNote(
+        next.packInstalled
+          ? "离线语音模型包已导入就绪（SenseVoice-Small INT8）"
+          : "已完成目录检查，但未检测到完整模型文件",
+      );
+    } catch (err) {
+      setVoiceNote(`导入语音模型失败：${errorText(err)}`);
+    } finally {
+      setVoiceBusy(false);
+    }
+  };
+
+  const handleUninstallVoicePack = async () => {
+    if (typeof api.voiceUninstallPack !== "function") return;
+    setVoiceBusy(true);
+    setVoiceNote(null);
+    setError(null);
+    try {
+      const next = await api.voiceUninstallPack();
+      setVoiceStatus(next);
+      setVoiceNote("已卸载离线语音模型包，原始录音与已转写文字均保留。");
+    } catch (err) {
+      setVoiceNote(`卸载语音模型失败：${errorText(err)}`);
+    } finally {
+      setVoiceBusy(false);
+    }
+  };
 
   const stopShortcutRecording = useCallback(() => {
     setRecordingShortcut(false);
@@ -365,7 +417,8 @@ export function SettingsDrawer({
     setClientMenuId(null);
     setConfirmDeleteClientId(null);
     void refreshMcpData();
-  }, [open, refreshMcpData]);
+    void refreshVoiceStatus();
+  }, [open, refreshMcpData, refreshVoiceStatus]);
 
   // 切离「高级」选项卡或收起 MCP 管理区时立即清空一次性明文令牌与配置片段（v0.2.1 §4.2）。
   useEffect(() => {
@@ -2272,6 +2325,104 @@ export function SettingsDrawer({
                 ) : null}
               </section>
 
+              <section className="settings-group sj-card" aria-label="离线语音转文字">
+                <div className="sj-card-head advanced-fold-head">
+                  <div className="advanced-fold-title">
+                    <h3>离线语音转文字</h3>
+                    <span className="sj-row-sub">
+                      最长 120 分钟录音 · 本地音频最大 128 MiB
+                    </span>
+                  </div>
+                  <div className="advanced-fold-right">
+                    <span
+                      className={`sj-pill ${
+                        voiceStatus?.packInstalled && voiceStatus?.runtimeAvailable
+                          ? "ok"
+                          : voiceStatus?.packInstalled
+                            ? "warn"
+                            : "muted"
+                      }`}
+                    >
+                      {!voiceStatus
+                        ? "未检测"
+                        : voiceStatus.packInstalled && voiceStatus.runtimeAvailable
+                          ? "已就绪"
+                          : voiceStatus.packInstalled
+                            ? "缺少运行库"
+                            : "未装模型"}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      aria-expanded={advancedVoiceOpen}
+                      aria-label={advancedVoiceOpen ? "收起离线语音" : "管理离线语音"}
+                      onClick={() => setAdvancedVoiceOpen((open) => !open)}
+                    >
+                      {advancedVoiceOpen ? "收起" : "管理"}
+                    </button>
+                  </div>
+                </div>
+                {advancedVoiceOpen ? (
+                  <>
+                    <p className="sj-note">
+                      全程本地离线录音与转写（SenseVoice-Small INT8），不上传任何音频。未安装模型包时仍可正常录音并保存音频附件。
+                    </p>
+                    <dl className="health-grid" aria-label="离线语音状态">
+                      <dt>引擎模型</dt>
+                      <dd>{voiceStatus?.modelId ?? "SenseVoice-Small INT8"}</dd>
+                      <dt>模型包</dt>
+                      <dd>
+                        {voiceStatus?.packInstalled
+                          ? `已安装（${voiceStatus.packDir ?? "本地目录"}）`
+                          : "尚未安装"}
+                      </dd>
+                      <dt>运行库</dt>
+                      <dd>
+                        {voiceStatus?.runtimeAvailable
+                          ? "sherpa-onnx-c-api.dll 就绪"
+                          : "未检测到 sherpa-onnx-c-api.dll"}
+                      </dd>
+                    </dl>
+                    <label className="field-row field-row-stack">
+                      <span className="sj-row-sub">
+                        离线模型目录（需包含 <code>model.int8.onnx</code> 与 <code>tokens.txt</code>）
+                      </span>
+                      <input
+                        aria-label="离线语音模型目录"
+                        placeholder="留空点击下方按钮可弹出系统文件夹选择器"
+                        value={voiceImportPath}
+                        onChange={(event) => setVoiceImportPath(event.target.value)}
+                      />
+                    </label>
+                    <div className="button-row">
+                      <button
+                        type="button"
+                        className="btn tiny primary"
+                        disabled={voiceBusy}
+                        onClick={() => void handleImportVoicePack()}
+                      >
+                        {voiceBusy ? "处理中…" : "导入语音模型目录"}
+                      </button>
+                      {voiceStatus?.packInstalled ? (
+                        <button
+                          type="button"
+                          className="btn tiny danger"
+                          disabled={voiceBusy}
+                          onClick={() => void handleUninstallVoicePack()}
+                        >
+                          卸载语音模型
+                        </button>
+                      ) : null}
+                    </div>
+                    {voiceNote ? (
+                      <p className="inline-status" role="status">
+                        {voiceNote}
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
+              </section>
+
               <section className="settings-group sj-card" aria-label="截图与检索">
                 <h3>离线截图 OCR</h3>
                 <label className="sj-row">
@@ -3051,7 +3202,12 @@ export function SettingsDrawer({
                       Sandyzzx
                     </button>
                   </div>
-                  {caps.supportsInAppUpdater ? (
+                  {versionInfo?.isPackagedStore ? (
+                    <div className="sj-row" aria-label="应用更新">
+                      <span className="sj-row-title">应用更新</span>
+                      <span className="sj-row-sub">由 Microsoft Store 自动管理</span>
+                    </div>
+                  ) : caps.supportsInAppUpdater ? (
                     <div className="updater-block" aria-label="应用更新">
                     <div className="sj-row">
                       <span className="sj-row-left">

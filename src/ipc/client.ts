@@ -5,6 +5,7 @@ import type {
   ApiErrorShape,
   AppVersionInfo,
   Attachment,
+  AttachmentOwnerInput,
   AttachmentPreview,
   AutostartStatus,
   BackupEntry,
@@ -86,6 +87,9 @@ import type {
   TrashPurgePreview,
   UndoResult,
   UpdaterStatus,
+  VoiceLevelEvent,
+  VoiceStatus,
+  VoiceStopResult,
   WindowState,
 } from "./types";
 
@@ -783,6 +787,39 @@ const tauriApi = {
       scope,
       expectedOccurrenceKey: expectedOccurrenceKey ?? null,
     }),
+
+  // v0.5.0：本地语音输入、120 分钟长录音、128 MiB 音频导入与离线转文字
+  voiceGetStatus: () => call<VoiceStatus>("voice_get_status"),
+  voiceStartRecording: (mode: "quick" | "long" = "long", isPrivate = false) =>
+    call<VoiceStatus>("voice_start_recording", { mode, isPrivate }),
+  voicePauseRecording: () => call<VoiceStatus>("voice_pause_recording"),
+  voiceResumeRecording: () => call<VoiceStatus>("voice_resume_recording"),
+  voiceStopRecording: (
+    operationId: string,
+    owner?: AttachmentOwnerInput | null,
+    saveAudio = true,
+  ) =>
+    call<VoiceStopResult>("voice_stop_recording", {
+      operationId,
+      owner: owner ?? null,
+      saveAudio,
+    }),
+  voiceCancelRecording: () => call<VoiceStatus>("voice_cancel_recording"),
+  voiceImportAudioFile: (
+    operationId: string,
+    owner: AttachmentOwnerInput,
+    filePath?: string | null,
+  ) =>
+    call<Attachment | null>("voice_import_audio_file", {
+      operationId,
+      owner,
+      filePath: filePath ?? null,
+    }),
+  voiceTranscribeAttachment: (attachmentId: string) =>
+    call<Attachment>("voice_transcribe_attachment", { attachmentId }),
+  voiceImportPackDir: (sourceDir?: string | null) =>
+    call<VoiceStatus>("voice_import_pack_dir", { sourceDir: sourceDir ?? null }),
+  voiceUninstallPack: () => call<VoiceStatus>("voice_uninstall_pack"),
 };
 
 export type StellaJotApi = typeof tauriApi;
@@ -887,4 +924,6 @@ export const events = {
     activeSubscriber<ExternalContentRevision>("external:db-changed", handler),
   onUpdaterStatus: (handler: EventHandler<UpdaterStatus>) =>
     activeSubscriber<UpdaterStatus>("updater:status", handler),
+  onVoiceLevel: (handler: EventHandler<VoiceLevelEvent>) =>
+    activeSubscriber<VoiceLevelEvent>("voice:level", handler),
 };

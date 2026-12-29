@@ -20,6 +20,20 @@ pub fn pick_backup_path(kind: &str) -> Result<Option<String>> {
     }
 }
 
+/// 受控原生本地音频文件选择器（支持 wav/m4a/mp3/aac/flac/ogg/webm/wma，供 128 MiB 流式导入与本地转文字）。
+pub fn pick_audio_path() -> Result<Option<String>> {
+    pick_audio_path_platform()
+}
+
+/// 探测当前进程是否以 MSIX / Microsoft Store 打包身份运行。
+/// 编译开启 `msix-store` 特性时恒返回 `true`；否则通过 Win32 `GetCurrentPackageFullName` 动态探测。
+pub fn is_msix_packaged() -> bool {
+    if cfg!(feature = "msix-store") {
+        return true;
+    }
+    is_msix_packaged_platform()
+}
+
 /// 在系统文件管理器中定位并高亮指定文件或打开指定目录（§3.1）。
 pub fn open_in_explorer(path: &Path) -> Result<bool> {
     if !path.exists() {
@@ -398,4 +412,73 @@ fn open_external_url_platform(url: &str) -> Result<()> {
 #[cfg(not(windows))]
 fn open_external_url_platform(_url: &str) -> Result<()> {
     Ok(())
+}
+
+#[cfg(windows)]
+fn pick_audio_path_platform() -> Result<Option<String>> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+
+    let mut filter: Vec<u16> =
+        "音频文件 (*.wav;*.m4a;*.mp3;*.aac;*.flac;*.ogg;*.webm;*.wma)\0*.wav;*.m4a;*.mp3;*.aac;*.flac;*.ogg;*.webm;*.wma\0所有文件 (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+    let title: Vec<u16> = "选择本地音频文件（最大 128 MiB）\0".encode_utf16().collect();
+    let mut buf = vec![0u16; 4096];
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.lpstrFilter = filter.as_mut_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if ok == 0 {
+        return Ok(None);
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let path = OsString::from_wide(&buf[..end]).to_string_lossy().to_string();
+    if path.trim().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(path))
+    }
+}
+
+#[cfg(not(windows))]
+fn pick_audio_path_platform() -> Result<Option<String>> {
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn is_msix_packaged_platform() -> bool {
+    use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    type GetCurrentPackageFullNameFn = unsafe extern "system" fn(*mut u32, *mut u16) -> i32;
+
+    let kernel32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+    unsafe {
+        let module = GetModuleHandleW(kernel32.as_ptr());
+        if module.is_null() {
+            return false;
+        }
+        let proc = GetProcAddress(module, b"GetCurrentPackageFullName\0".as_ptr());
+        let Some(func) = proc else {
+            return false;
+        };
+        let get_pkg: GetCurrentPackageFullNameFn = std::mem::transmute(func);
+        let mut len: u32 = 0;
+        let rc = get_pkg(&mut len, std::ptr::null_mut());
+        rc == ERROR_INSUFFICIENT_BUFFER as i32 && len > 0
+    }
+}
+
+#[cfg(not(windows))]
+fn is_msix_packaged_platform() -> bool {
+    false
 }

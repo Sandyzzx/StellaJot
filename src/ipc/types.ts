@@ -683,7 +683,8 @@ export type DomainEventName =
   | "vault:changed"
   | "vault:attachment-changed"
   | "external:db-changed"
-  | "updater:status";
+  | "updater:status"
+  | "voice:level";
 
 export interface ExternalContentRevision {
   dbGeneration: number;
@@ -737,6 +738,41 @@ export interface AppVersionInfo {
   commit: string;
   commitCount: number;
   display: string;
+  isPackagedStore?: boolean;
+}
+
+export interface VoiceStatus {
+  supported: boolean;
+  packInstalled: boolean;
+  runtimeAvailable: boolean;
+  modelId: string;
+  packDir: string | null;
+  recording: boolean;
+  paused: boolean;
+  mode: "quick" | "long" | string | null;
+  isPrivate: boolean;
+  durationMs: number;
+  maxDurationMs: number;
+  message: string | null;
+}
+
+export interface VoiceLevelEvent {
+  level: number;
+  durationMs: number;
+  maxDurationMs: number;
+  paused: boolean;
+  mode: string;
+  isPrivate: boolean;
+}
+
+export interface VoiceStopResult {
+  durationMs: number;
+  transcript: string;
+  offlineEngineUsed: boolean;
+  savedAudio: boolean;
+  attachment: Attachment | null;
+  tempFilePath: string | null;
+  message: string | null;
 }
 
 // ---------------------------------------------------------------- v0.2.2：GitHub Releases 便携版自动更新

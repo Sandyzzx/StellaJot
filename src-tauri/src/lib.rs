@@ -8,6 +8,7 @@ pub mod ocr;
 pub mod platform_win;
 pub mod sound;
 pub mod updater;
+pub mod voice;
 pub mod window;
 
 // 复用纯跨平台领域核 crates/stellajot-core，保持既有 crate::* 模块路径与单测 100% 兼容。
@@ -52,6 +53,8 @@ pub struct AppState {
     pub vault: Arc<VaultService>,
     /// v0.2.2：GitHub Releases 便携版自动更新（WinHTTP + Ed25519 验签 + 安全回滚替换）。
     pub updater: Arc<UpdaterService>,
+    /// v0.5.0：本地语音输入、120 分钟长录音与离线 SenseVoice 转文字服务。
+    pub voice: Arc<voice::VoiceService>,
     /// 非阻塞唤醒后台 OCR 消费线程的通道（容量 1，写满即合并信号）。
     ocr_kick: SyncSender<()>,
     /// 非阻塞唤醒提醒调度线程（写事务提交后、醒来/恢复时重新计算最近提醒）。
@@ -84,6 +87,7 @@ impl AppState {
         std::fs::create_dir_all(&data_dir)?;
         // 启动静默清理应用更新遗留的 staging-* / rollback-* / download-* 临时目录。
         let updater = Arc::new(UpdaterService::new(data_dir.clone()));
+        let voice = Arc::new(voice::VoiceService::new(data_dir.clone()));
         let db = Arc::new(Database::open(data_dir.join("stellajot.db"), &data_dir)?);
         // 启动自检：中断的 OCR 作业回到 queued、agent 作业标记 interrupted、清理 .tmp 与孤立文件。
         let _report = db.reconcile_on_startup()?;
@@ -197,6 +201,7 @@ impl AppState {
             memory,
             vault,
             updater,
+            voice,
             ocr_kick,
             reminder_kick,
             reminder_rx: Mutex::new(Some(reminder_rx)),
@@ -246,6 +251,13 @@ impl EventSink for TauriEventSink {
 fn resolve_data_dir(app: &AppHandle) -> Result<PathBuf> {
     if let Ok(custom) = std::env::var("STELLAJOT_DATA_DIR") {
         if !custom.trim().is_empty() { return Ok(PathBuf::from(custom)); }
+    }
+    // MSIX / Microsoft Store 打包态：安装目录只读，直接使用系统虚拟化的 LocalState 目录。
+    if platform_win::is_msix_packaged() {
+        return app
+            .path()
+            .app_local_data_dir()
+            .map_err(|e| ApiError::internal(e.to_string()));
     }
     let legacy = app.path().app_data_dir().map_err(|e|ApiError::internal(e.to_string()))?;
     let exe=std::env::current_exe()?;
@@ -999,6 +1011,17 @@ pub fn run() {
             commands::reorder_notes,
             commands::delete_tags,
             commands::rename_tag,
+            // v0.5.0：本地语音输入、120 分钟长录音、128 MiB 音频导入与离线转文字
+            commands::voice_get_status,
+            commands::voice_start_recording,
+            commands::voice_pause_recording,
+            commands::voice_resume_recording,
+            commands::voice_stop_recording,
+            commands::voice_cancel_recording,
+            commands::voice_import_audio_file,
+            commands::voice_transcribe_attachment,
+            commands::voice_import_pack_dir,
+            commands::voice_uninstall_pack,
         ])
         .build(tauri::generate_context!())
         .expect("构建 StellaJot 失败")
@@ -1006,6 +1029,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
                     state.shutdown.store(true, Ordering::SeqCst);
+                    state.voice.cancel_recording();
                     state.vault.lock();
                     state.memory.shutdown();
                     state.ocr.shutdown();

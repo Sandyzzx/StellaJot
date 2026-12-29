@@ -1,0 +1,200 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { setEventSubscriber } from "../ipc/client";
+import type { DomainEventName, VoiceStatus } from "../ipc/types";
+import { todayIso } from "../lib/format";
+import { QuickBar } from "../windows/QuickBar";
+import { SettingsDrawer } from "../windows/SettingsDrawer";
+import { defaultSettings, installApi, makeAttachment, makeDraft, makeNote } from "./helpers";
+
+function makeVoiceStatus(overrides: Partial<VoiceStatus> = {}): VoiceStatus {
+  return {
+    supported: true,
+    packInstalled: false,
+    runtimeAvailable: false,
+    modelId: "sensevoice-small-int8",
+    packDir: "D:/data/voice-pack",
+    recording: false,
+    paused: false,
+    mode: null,
+    isPrivate: false,
+    durationMs: 0,
+    maxDurationMs: 120 * 60 * 1000,
+    message: null,
+    ...overrides,
+  };
+}
+
+function setupVoiceMocks(overrides: Record<string, unknown> = {}) {
+  setEventSubscriber(async <T,>(_event: DomainEventName, _handler: (payload: T) => void) => () => {});
+  const mocks = {
+    getDraft: vi.fn().mockResolvedValue(null),
+    saveDraft: vi.fn().mockResolvedValue(makeDraft({ id: "draft-v1" })),
+    deleteDraft: vi.fn().mockResolvedValue(undefined),
+    listDrafts: vi.fn().mockResolvedValue([]),
+    listTags: vi.fn().mockResolvedValue([]),
+    parseTime: vi.fn().mockResolvedValue({ candidates: [], text: "" }),
+    resizeQuickBar: vi.fn().mockResolvedValue(96),
+    hideQuickBar: vi.fn().mockResolvedValue(undefined),
+    quickBarTransformStart: vi.fn().mockResolvedValue(undefined),
+    setQuickBarAutoHeight: vi.fn().mockResolvedValue(true),
+    dockReportActivity: vi.fn().mockResolvedValue({}),
+    captureRegion: vi.fn().mockResolvedValue(null),
+    listAttachments: vi.fn().mockResolvedValue([]),
+    readAttachmentPreview: vi.fn().mockResolvedValue({ mimeType: "audio/wav", dataUrl: "", relPath: "a.wav" }),
+    createNote: vi.fn().mockResolvedValue(makeNote({ day: todayIso() })),
+    getSettings: vi.fn().mockResolvedValue(defaultSettings),
+    setSetting: vi.fn(async (_op: string, key: string, valueJson: string) => ({ key, valueJson })),
+    dataLocation: vi.fn().mockResolvedValue("D:/data"),
+    listBackups: vi.fn().mockResolvedValue([]),
+    getShortcutStatus: vi.fn().mockResolvedValue({ accelerator: "Alt+Space", registered: true, error: null, hint: "Alt+Space" }),
+    getAutostartStatus: vi.fn().mockResolvedValue({
+      enabled: false,
+      supported: true,
+      currentExe: "D:/StellaJot/stellajot.exe",
+      registeredCommand: null,
+      registeredExe: null,
+      pathMismatch: false,
+      message: "默认关闭",
+    }),
+    getAppVersion: vi.fn().mockResolvedValue({
+      version: "0.5.0",
+      baseVersion: "0.5.0",
+      dirty: false,
+      commit: "abc1234",
+      commitCount: 1,
+      display: "0.5.0",
+      isPackagedStore: false,
+    }),
+    updaterGetStatus: vi.fn().mockResolvedValue({
+      phase: "idle",
+      currentVersion: "0.5.0",
+      canApply: true,
+      activeSource: "atomgit",
+    }),
+    getMemoryStatus: vi.fn().mockResolvedValue(null),
+    getMcpStatus: vi.fn().mockResolvedValue({
+      policy: { readEnabled: false, writeEnabled: false },
+      clients: [],
+      pendingProposals: 0,
+    }),
+    getLegacyCredentialStatus: vi.fn().mockResolvedValue({ hasKeyringKey: false, hasSettingMask: false }),
+    voiceGetStatus: vi.fn().mockResolvedValue(makeVoiceStatus()),
+    voiceStartRecording: vi.fn().mockResolvedValue(makeVoiceStatus({ recording: true })),
+    voicePauseRecording: vi.fn().mockResolvedValue(makeVoiceStatus({ recording: true, paused: true })),
+    voiceResumeRecording: vi.fn().mockResolvedValue(makeVoiceStatus({ recording: true, paused: false })),
+    voiceStopRecording: vi.fn().mockResolvedValue({
+      durationMs: 12_500,
+      transcript: "明天上午十点同步评审",
+      offlineEngineUsed: true,
+      savedAudio: true,
+      attachment: makeAttachment({
+        id: "att-voice-1",
+        relPath: "2026/12/voice.wav",
+        mediaKind: "audio",
+        durationMs: 12_500,
+        ocrStatus: "done",
+        ocrRaw: "明天上午十点同步评审",
+      }),
+      tempFilePath: null,
+      message: null,
+    }),
+    voiceCancelRecording: vi.fn().mockResolvedValue(makeVoiceStatus()),
+    voiceImportAudioFile: vi.fn().mockResolvedValue(
+      makeAttachment({
+        id: "att-import-1",
+        relPath: "2026/12/meeting.m4a",
+        mediaKind: "audio",
+        ocrStatus: "skipped",
+      }),
+    ),
+    voiceTranscribeAttachment: vi.fn().mockResolvedValue(
+      makeAttachment({
+        id: "att-import-1",
+        relPath: "2026/12/meeting.m4a",
+        mediaKind: "audio",
+        ocrStatus: "done",
+        ocrRaw: "会议纪要转写完成",
+      }),
+    ),
+    voiceImportPackDir: vi.fn().mockResolvedValue(
+      makeVoiceStatus({ packInstalled: true, runtimeAvailable: true }),
+    ),
+    voiceUninstallPack: vi.fn().mockResolvedValue(makeVoiceStatus({ packInstalled: false })),
+    ...overrides,
+  };
+  installApi(mocks);
+  return mocks;
+}
+
+describe("v0.5 离线语音输入与 MSIX 商店合规 UI", () => {
+  it("QuickBar 支持开始录音、暂停/继续、完成并插入转写文字，以及导入本地音频", async () => {
+    const mocks = setupVoiceMocks();
+    const user = userEvent.setup();
+    render(<QuickBar embedded />);
+    await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
+
+    // 启动录音
+    await user.click(screen.getByRole("button", { name: "语音输入" }));
+    await waitFor(() => expect(mocks.voiceStartRecording).toHaveBeenCalledWith("long", false));
+    expect(screen.getByRole("region", { name: "语音录音控制条" })).toBeInTheDocument();
+    expect(screen.getByText("00:00 / 120:00")).toBeInTheDocument();
+
+    // 暂停与继续
+    await user.click(screen.getByRole("button", { name: "暂停" }));
+    await waitFor(() => expect(mocks.voicePauseRecording).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: "继续" }));
+    await waitFor(() => expect(mocks.voiceResumeRecording).toHaveBeenCalledTimes(1));
+
+    // 完成录音：自动插入转写文字
+    await user.click(screen.getByRole("button", { name: "完成" }));
+    await waitFor(() => expect(mocks.voiceStopRecording).toHaveBeenCalledTimes(1));
+    expect((screen.getByLabelText("快捷输入") as HTMLTextAreaElement).value).toContain(
+      "明天上午十点同步评审",
+    );
+
+    // 截图菜单中支持「导入本地音频」
+    await user.click(screen.getByRole("button", { name: "更多截图方式" }));
+    await user.click(screen.getByRole("menuitem", { name: "导入本地音频" }));
+    await waitFor(() => expect(mocks.voiceImportAudioFile).toHaveBeenCalledTimes(1));
+  });
+
+  it("SettingsDrawer 高级页展示离线语音模型卡并支持导入与卸载", async () => {
+    const mocks = setupVoiceMocks();
+    const user = userEvent.setup();
+    render(<SettingsDrawer open onClose={() => undefined} settings={defaultSettings} />);
+
+    await user.click(screen.getByRole("tab", { name: "高级" }));
+    expect(screen.getByRole("region", { name: "离线语音转文字" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "管理离线语音" }));
+    await user.click(screen.getByRole("button", { name: "导入语音模型目录" }));
+    await waitFor(() => expect(mocks.voiceImportPackDir).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/已就绪/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "卸载语音模型" }));
+    await waitFor(() => expect(mocks.voiceUninstallPack).toHaveBeenCalledTimes(1));
+  });
+
+  it("MSIX 商店打包态自动隐藏应用内更新器并提示由 Microsoft Store 管理", async () => {
+    setupVoiceMocks({
+      getAppVersion: vi.fn().mockResolvedValue({
+        version: "0.5.0",
+        baseVersion: "0.5.0",
+        dirty: false,
+        commit: "abc1234",
+        commitCount: 1,
+        display: "0.5.0",
+        isPackagedStore: true,
+      }),
+    });
+    const user = userEvent.setup();
+    render(<SettingsDrawer open onClose={() => undefined} settings={defaultSettings} />);
+
+    await user.click(screen.getByRole("tab", { name: "数据" }));
+    await waitFor(() =>
+      expect(screen.getByText("由 Microsoft Store 自动管理")).toBeInTheDocument(),
+    );
+    expect(screen.queryByRole("button", { name: "检查更新" })).toBeNull();
+  });
+});

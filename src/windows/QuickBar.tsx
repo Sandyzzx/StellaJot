@@ -32,7 +32,9 @@ import {
   type RepeatRule,
   type SaveDraftInput,
   type TagSummary,
+  type VoiceLevelEvent,
 } from "../ipc/types";
+import { getPlatformCapabilities, nativeMobile } from "../platform/bridge";
 import {
   clipboardImageName,
   errorText,
@@ -152,6 +154,22 @@ function LockGlyph() {
   );
 }
 
+function MicGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <rect x="7" y="2.8" width="6" height="9.4" rx="3" />
+      <path d="M4.5 9.8a5.5 5.5 0 0 0 11 0M10 15.3V18M7.5 18h5" />
+    </svg>
+  );
+}
+
+function formatVoiceTimer(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
 function buildContext(
   todo = false,
   extra: {
@@ -247,6 +265,8 @@ export function QuickBar({
   onRestoreHandled,
 }: QuickBarProps) {
   const colors = colorConfig ?? defaultColorConfig();
+  const caps = getPlatformCapabilities();
+  const isOhos = caps.platform === "harmonyos-mobile" || caps.platform === "harmonyos-pc";
   const initialDay = defaultDay === null ? "" : defaultDay ?? todayIso();
   const [entryDay, setEntryDay] = useState(initialDay || todayIso());
   const [ownerOverride, setOwnerOverride] = useState<string | null>(null);
@@ -314,6 +334,15 @@ export function QuickBar({
     recovered: boolean;
   } | null>(null);
   const privateAutoHideTimerRef = useRef<number | null>(null);
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [voicePaused, setVoicePaused] = useState(false);
+  const [voiceKeepAudio, setVoiceKeepAudio] = useState(true);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceElapsedMs, setVoiceElapsedMs] = useState(0);
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [voiceMaxDurationMs, setVoiceMaxDurationMs] = useState(120 * 60 * 1000);
+  const voiceRecordingRef = useRef(false);
+  voiceRecordingRef.current = voiceRecording;
   const { toast, show, dismiss } = useToast(4000);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -2582,6 +2611,206 @@ export function QuickBar({
     fileInputRef.current?.click();
   };
 
+  useEffect(() => {
+    if (!voiceRecording || isOhos) return undefined;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void events
+      .onVoiceLevel((payload: VoiceLevelEvent) => {
+        if (!alive) return;
+        setVoiceElapsedMs(payload.durationMs);
+        setVoiceLevel(payload.level);
+        setVoicePaused(payload.paused);
+        if (payload.maxDurationMs > 0) {
+          setVoiceMaxDurationMs(payload.maxDurationMs);
+          if (payload.durationMs >= payload.maxDurationMs) {
+            show("已达 120 分钟录音上限，点击完成可保存", { tone: "info" });
+          }
+        }
+      })
+      .then((off) => {
+        if (alive) unlisten = off;
+        else off();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [voiceRecording, isOhos, show]);
+
+  useEffect(() => {
+    return () => {
+      if (voiceRecordingRef.current && typeof api.voiceCancelRecording === "function") {
+        void api.voiceCancelRecording().catch(() => undefined);
+      }
+    };
+  }, []);
+
+  const startVoiceRecording = useCallback(async () => {
+    if (voiceBusy || voiceRecordingRef.current) return;
+    setDateOpen(false);
+    setShotMenuOpen(false);
+    setTodoCustomOpen(false);
+    setVoiceBusy(true);
+    setError(null);
+    try {
+      if (isOhos) {
+        const res = await nativeMobile.voiceStart({
+          isPrivate: privateModeRef.current,
+          keepAudio: voiceKeepAudio && !privateModeRef.current,
+          longMode: true,
+        });
+        if (!res?.started) {
+          show("请检查系统麦克风权限", { tone: "error" });
+          return;
+        }
+        setVoiceElapsedMs(0);
+        setVoiceLevel(0);
+        setVoicePaused(false);
+        setVoiceRecording(true);
+        return;
+      }
+      if (typeof api.voiceStartRecording !== "function") {
+        show("当前环境不支持语音录音", { tone: "error" });
+        return;
+      }
+      const status = await api.voiceStartRecording("long", privateModeRef.current);
+      setVoiceMaxDurationMs(status.maxDurationMs || 120 * 60 * 1000);
+      setVoiceElapsedMs(0);
+      setVoiceLevel(0);
+      setVoicePaused(false);
+      setVoiceRecording(true);
+    } catch (err) {
+      setError(`启动录音失败：${errorText(err)}`);
+    } finally {
+      setVoiceBusy(false);
+    }
+  }, [isOhos, show, voiceBusy]);
+
+  const toggleVoicePause = useCallback(async () => {
+    if (voiceBusy || !voiceRecordingRef.current || isOhos) return;
+    setVoiceBusy(true);
+    try {
+      const next = voicePaused
+        ? await api.voiceResumeRecording()
+        : await api.voicePauseRecording();
+      setVoicePaused(next.paused);
+    } catch (err) {
+      setError(`切换录音状态失败：${errorText(err)}`);
+    } finally {
+      setVoiceBusy(false);
+    }
+  }, [isOhos, voiceBusy, voicePaused]);
+
+  const cancelVoiceRecording = useCallback(async () => {
+    if (voiceBusy) return;
+    setVoiceBusy(true);
+    try {
+      if (isOhos) {
+        await nativeMobile.voiceStop();
+      } else if (typeof api.voiceCancelRecording === "function") {
+        await api.voiceCancelRecording();
+      }
+    } catch {
+      // 取消录音忽略已停止状态
+    } finally {
+      setVoiceRecording(false);
+      setVoicePaused(false);
+      setVoiceElapsedMs(0);
+      setVoiceLevel(0);
+      setVoiceBusy(false);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  }, [isOhos, voiceBusy]);
+
+  const finishVoiceRecording = useCallback(async () => {
+    if (voiceBusy || !voiceRecordingRef.current) return;
+    setVoiceBusy(true);
+    setError(null);
+    try {
+      if (isOhos) {
+        const res = await nativeMobile.voiceStop();
+        setVoiceRecording(false);
+        setVoicePaused(false);
+        setVoiceElapsedMs(0);
+        setVoiceLevel(0);
+        if (res?.transcript?.trim()) {
+          insertTextAtCursor(res.transcript.trim());
+        }
+        return;
+      }
+      const shouldKeepAudio = voiceKeepAudio && !privateModeRef.current;
+      let targetDraftId: string | null = null;
+      if (shouldKeepAudio) {
+        const targetDraft = await ensureDraft();
+        targetDraftId = targetDraft.id;
+      }
+      const result = await api.voiceStopRecording(
+        newOperationId(),
+        targetDraftId ? { draftId: targetDraftId } : null,
+        shouldKeepAudio,
+      );
+      setVoiceRecording(false);
+      setVoicePaused(false);
+      setVoiceElapsedMs(0);
+      setVoiceLevel(0);
+      const transcript = result.transcript.trim();
+      if (transcript) {
+        insertTextAtCursor(transcript);
+      }
+      if (result.attachment && targetDraftId) {
+        await refreshAttachments(targetDraftId);
+        onDraftChangedRef.current?.();
+      }
+      if (!transcript && result.message) {
+        show(result.message, { tone: "info" });
+      } else if (result.attachment && transcript) {
+        show("语音已转写并保留原声附件", { tone: "info" });
+      } else if (result.attachment) {
+        show("已保存录音附件", { tone: "info" });
+      }
+    } catch (err) {
+      setVoiceRecording(false);
+      setVoicePaused(false);
+      setError(`结束录音失败：${errorText(err)}`);
+    } finally {
+      setVoiceBusy(false);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  }, [ensureDraft, insertTextAtCursor, isOhos, refreshAttachments, show, voiceBusy, voiceKeepAudio]);
+
+  const importLocalAudio = useCallback(async () => {
+    if (privateModeRef.current) {
+      show("私密输入暂不支持直接导入本地音频", { tone: "info" });
+      return;
+    }
+    if (typeof api.voiceImportAudioFile !== "function") {
+      show("当前环境不支持导入本地音频", { tone: "error" });
+      return;
+    }
+    setDateOpen(false);
+    setTodoCustomOpen(false);
+    setQuickLateConfirm(null);
+    const fileDefer = beginDockDefer("file_dialog");
+    try {
+      const targetDraft = await ensureDraft();
+      const attachment = await api.voiceImportAudioFile(newOperationId(), {
+        draftId: targetDraft.id,
+      });
+      if (attachment) {
+        await refreshAttachments(targetDraft.id);
+        onDraftChangedRef.current?.();
+        show("已导入本地音频", { tone: "info" });
+      }
+    } catch (err) {
+      setError(`导入音频失败：${errorText(err)}`);
+    } finally {
+      fileDefer.end();
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  }, [ensureDraft, refreshAttachments, show]);
+
   const dayLabelText = relativeDayLabel(entryDay || todayIso());
   const todayRef = todayIso();
   const todoPlanDay = todoDay || todayRef;
@@ -2836,6 +3065,7 @@ export function QuickBar({
       shotMenuOpen ||
       todoCustomOpen ||
       privateMode ||
+      voiceRecording ||
       insertUndo ||
       cardFeedback ||
       savedFeedback,
@@ -3009,6 +3239,74 @@ export function QuickBar({
           ) : null}
         </div>
 
+        {voiceRecording ? (
+          <div className="voice-rec-bar" role="region" aria-label="语音录音控制条">
+            <div className="voice-rec-left">
+              <span
+                className={`voice-rec-dot ${voicePaused ? "is-paused" : ""}`}
+                aria-hidden="true"
+              />
+              <span className="voice-wave-bars" aria-hidden="true">
+                {[0.45, 0.85, 1.0, 0.7, 0.5].map((weight, idx) => (
+                  <span
+                    key={idx}
+                    className="voice-wave-bar"
+                    style={{
+                      transform: `scaleY(${
+                        voicePaused
+                          ? 0.22
+                          : Math.max(0.22, Math.min(1, 0.24 + voiceLevel * weight * 1.4))
+                      })`,
+                    }}
+                  />
+                ))}
+              </span>
+              <span className="voice-rec-timer" aria-live="off">
+                {formatVoiceTimer(voiceElapsedMs)} / {formatVoiceTimer(voiceMaxDurationMs)}
+              </span>
+            </div>
+            <div className="voice-rec-actions">
+              {!privateMode && !isOhos ? (
+                <label className="voice-keep-toggle" title="停止后同步保留原始音频文件">
+                  <input
+                    type="checkbox"
+                    checked={voiceKeepAudio}
+                    disabled={voiceBusy}
+                    onChange={(event) => setVoiceKeepAudio(event.target.checked)}
+                  />
+                  <span>保留原声</span>
+                </label>
+              ) : null}
+              {!isOhos ? (
+                <button
+                  type="button"
+                  className="btn tiny"
+                  disabled={voiceBusy}
+                  onClick={() => void toggleVoicePause()}
+                >
+                  {voicePaused ? "继续" : "暂停"}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="btn tiny"
+                disabled={voiceBusy}
+                onClick={() => void cancelVoiceRecording()}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn tiny primary"
+                disabled={voiceBusy}
+                onClick={() => void finishVoiceRecording()}
+              >
+                完成
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         <div
           ref={toolsRef}
           className={`composer-tools density-${density}`}
@@ -3104,9 +3402,44 @@ export function QuickBar({
                 >
                   选择本地图片
                 </button>
+                {!privateMode && caps.supportsVoiceInput ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShotMenuOpen(false);
+                      void importLocalAudio();
+                    }}
+                  >
+                    导入本地音频
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </div>
+          {caps.supportsVoiceInput ? (
+            <Tip text={voiceRecording ? "结束并转写录音" : "语音输入（最长 120 分钟）"}>
+              <button
+                type="button"
+                className={`tool voice-btn ${voiceRecording ? "is-recording" : ""}`}
+                aria-label={voiceRecording ? "结束录音" : "语音输入"}
+                aria-pressed={voiceRecording}
+                disabled={entryBusy || voiceBusy || !hydrated}
+                onClick={() => {
+                  if (voiceRecording) {
+                    void finishVoiceRecording();
+                  } else {
+                    void startVoiceRecording();
+                  }
+                }}
+              >
+                <MicGlyph />
+                {density === "wide" && measuredToolsWidth >= 520 ? (
+                  <span className="tool-label">{voiceRecording ? "录音中" : "语音"}</span>
+                ) : null}
+              </button>
+            </Tip>
+          ) : null}
           {!todo ? (
             <Tip text={showChecklistLabel ? null : "切换清单（行首 [] + 空格也可）"}>
               <button

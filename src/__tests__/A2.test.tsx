@@ -286,7 +286,7 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
     Object.defineProperty(HTMLElement.prototype, "clientWidth", {
       configurable: true,
       get(this: HTMLElement) {
-        return this.classList?.contains("composer-tools") ? 420 : 0;
+        return this.classList?.contains("composer-tools") ? 480 : 0;
       },
     });
     try {

@@ -4378,3 +4378,130 @@
   border: 1px solid var(--line) !important;
   box-shadow: none !important;
 }
+
+/* ======================== v0.5 离线语音录音与音频附件 ======================== */
+
+.tool.voice-btn.is-recording {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.voice-rec-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  margin: 0 8px 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface-muted));
+  border: 1px solid color-mix(in srgb, var(--danger) 24%, var(--line));
+}
+
+.voice-rec-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.voice-rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--danger);
+  flex: 0 0 auto;
+  animation: sj-voice-pulse 1.2s ease-in-out infinite;
+}
+
+.voice-rec-dot.is-paused {
+  background: var(--warn);
+  animation: none;
+}
+
+@keyframes sj-voice-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.84);
+  }
+}
+
+.voice-wave-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+}
+
+.voice-wave-bar {
+  width: 2.5px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--danger);
+  transform-origin: center;
+  transition: transform 90ms linear;
+}
+
+.voice-rec-timer {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.voice-rec-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.voice-keep-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ink-sub);
+  cursor: pointer;
+  user-select: none;
+  margin-right: 2px;
+}
+
+.voice-keep-toggle input {
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.composer-audio-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--primary) 10%, var(--surface-muted));
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--line));
+  color: var(--ink);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+
+.composer-audio-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.composer-audio-dur {
+  font-weight: 600;
+}
+
+:root[data-palette="porcelain"] .voice-rec-bar {
+  background: #fef2f2;
+  border-color: rgba(220, 38, 38, 0.24);
+}

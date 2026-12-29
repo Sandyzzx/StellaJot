@@ -52,6 +52,8 @@ pub struct AppVersionInfo {
     pub commit_count: u64,
     /// 设置页展示值（含开发版标识）。
     pub display: String,
+    /// 是否为 Microsoft Store MSIX 打包版本（商店版禁用应用内自更新）。
+    pub is_packaged_store: bool,
 }
 
 /// 统一构建版本：由 build.rs 读取 git rev-list --count HEAD 注入，设置/程序文件属性同源。
@@ -65,6 +67,7 @@ pub fn get_app_version() -> AppVersionInfo {
         commit: info.commit.to_string(),
         commit_count: env!("STELLAJOT_COMMIT_COUNT").parse::<u64>().unwrap_or(1),
         display: env!("STELLAJOT_VERSION_DISPLAY").to_string(),
+        is_packaged_store: crate::platform_win::is_msix_packaged(),
     }
 }
 
@@ -1717,6 +1720,7 @@ pub fn vault_unlock(
 
 #[tauri::command]
 pub fn vault_lock(state: SharedState<'_>, app: AppHandle) -> Result<crate::vault::VaultStatus> {
+    state.voice.abort_if_private();
     if state.vault.lock() {
         crate::window::close_vault_image_preview_window(&app);
         let _ = app.emit("vault:locked", ());
@@ -2239,4 +2243,181 @@ pub fn rename_tag(
     new_tag: String,
 ) -> Result<crate::storage::models::TagBatchResult> {
     state.db.rename_tag(&operation_id, &old_tag, &new_tag)
+}
+
+// ---------------------------------------------------------------- v0.5.0：语音输入、120 分钟长录音与本地音频转文字
+
+#[tauri::command]
+pub fn voice_get_status(state: SharedState<'_>) -> crate::voice::VoiceStatus {
+    state.voice.status()
+}
+
+#[tauri::command]
+pub fn voice_start_recording(
+    app: AppHandle,
+    state: SharedState<'_>,
+    mode: Option<String>,
+    is_private: Option<bool>,
+) -> Result<crate::voice::VoiceStatus> {
+    let app_handle = app.clone();
+    let on_level = std::sync::Arc::new(move |evt: crate::voice::VoiceLevelEvent| {
+        let _ = app_handle.emit("voice:level", evt);
+    });
+    state.voice.start_recording(
+        mode.as_deref().unwrap_or("long"),
+        is_private.unwrap_or(false),
+        on_level,
+    )
+}
+
+#[tauri::command]
+pub fn voice_pause_recording(state: SharedState<'_>) -> Result<crate::voice::VoiceStatus> {
+    state.voice.set_paused(true)
+}
+
+#[tauri::command]
+pub fn voice_resume_recording(state: SharedState<'_>) -> Result<crate::voice::VoiceStatus> {
+    state.voice.set_paused(false)
+}
+
+#[tauri::command]
+pub async fn voice_stop_recording(
+    state: SharedState<'_>,
+    operation_id: String,
+    owner: Option<AttachmentOwnerInput>,
+    save_audio: Option<bool>,
+) -> Result<crate::voice::VoiceStopResult> {
+    let state = state.inner().clone();
+    let keep_audio = save_audio.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (wav_path, duration_ms, is_private, transcript, offline_engine_used, message) =
+            state.voice.finish_recording()?;
+        let mut saved_attachment = None;
+        let mut saved_audio = false;
+        if keep_audio && !is_private {
+            if let Some(owner) = owner {
+                let store = AttachmentStore::new(state.db.data_dir())?;
+                let att = store.add_from_path_with_audio_meta(
+                    &state.db,
+                    &operation_id,
+                    owner,
+                    &wav_path,
+                    Some(duration_ms),
+                    (!transcript.trim().is_empty()).then_some(transcript.as_str()),
+                )?;
+                saved_attachment = Some(att);
+                saved_audio = true;
+            }
+        }
+        let _ = std::fs::remove_file(&wav_path);
+        Ok(crate::voice::VoiceStopResult {
+            duration_ms,
+            transcript,
+            offline_engine_used,
+            saved_audio,
+            attachment: saved_attachment,
+            temp_file_path: None,
+            message,
+        })
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("结束录音线程异常：{error}")))?
+}
+
+#[tauri::command]
+pub fn voice_cancel_recording(state: SharedState<'_>) -> crate::voice::VoiceStatus {
+    state.voice.cancel_recording()
+}
+
+#[tauri::command]
+pub async fn voice_import_audio_file(
+    state: SharedState<'_>,
+    operation_id: String,
+    owner: AttachmentOwnerInput,
+    file_path: Option<String>,
+) -> Result<Option<Attachment>> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let chosen = match file_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(p) => Some(p.to_string()),
+            None => crate::platform_win::pick_audio_path()?,
+        };
+        let Some(path_str) = chosen else {
+            return Ok(None);
+        };
+        let path = std::path::PathBuf::from(&path_str);
+        let (transcript, _used, _note) = state
+            .voice
+            .transcribe_audio_file(&path)
+            .unwrap_or_else(|_| (String::new(), false, None));
+        let store = AttachmentStore::new(state.db.data_dir())?;
+        let att = store.add_from_path_with_audio_meta(
+            &state.db,
+            &operation_id,
+            owner,
+            &path,
+            None,
+            (!transcript.trim().is_empty()).then_some(transcript.as_str()),
+        )?;
+        Ok(Some(att))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("导入本地音频线程异常：{error}")))?
+}
+
+#[tauri::command]
+pub async fn voice_transcribe_attachment(
+    state: SharedState<'_>,
+    attachment_id: String,
+) -> Result<Attachment> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let att = state.db.get_attachment(&attachment_id)?;
+        let store = AttachmentStore::new(state.db.data_dir())?;
+        let abs = store.absolute(&att.rel_path);
+        let (transcript, used, note) = state.voice.transcribe_audio_file(&abs)?;
+        if !used {
+            return Err(ApiError::validation(
+                note.unwrap_or_else(|| "离线语音模型尚未就绪".to_string()),
+            ));
+        }
+        state.db.set_attachment_audio_meta(
+            &attachment_id,
+            att.duration_ms,
+            Some(transcript.as_str()),
+        )
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("音频转文字线程异常：{error}")))?
+}
+
+#[tauri::command]
+pub async fn voice_import_pack_dir(
+    state: SharedState<'_>,
+    source_dir: Option<String>,
+) -> Result<crate::voice::VoiceStatus> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = match source_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(p) => p.to_string(),
+            None => crate::platform_win::pick_backup_path("dir")?
+                .ok_or_else(|| ApiError::validation("已取消选择模型目录"))?,
+        };
+        state.voice.import_pack_dir(std::path::Path::new(&dir))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("导入语音模型包线程异常：{error}")))?
+}
+
+#[tauri::command]
+pub fn voice_uninstall_pack(state: SharedState<'_>) -> Result<crate::voice::VoiceStatus> {
+    state.voice.uninstall_pack()
 }

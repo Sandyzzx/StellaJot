@@ -30,7 +30,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 function isAudioAttachment(attachment: Attachment): boolean {
   if (attachment.mediaKind === "audio") return true;
-  return /\.(wav|m4a|mp3|ogg|aac|webm)$/i.test(attachment.relPath);
+  return /\.(wav|m4a|mp3|ogg|aac|webm|flac|wma|amr)$/i.test(attachment.relPath);
 }
 
 function formatAudioDuration(durationMs?: number | null): string {
@@ -170,12 +170,20 @@ export function AttachmentStrip({
       setBusyId(attachment.id);
       setStatusNote(null);
       try {
-        await api.triggerOcr(newOperationId(), attachment.id);
-        await api.runOcrJobs(4).catch(() => undefined);
-        await onRefresh();
-        setStatusNote("已重新提交 OCR");
+        if (isAudioAttachment(attachment)) {
+          await api.voiceTranscribeAttachment(attachment.id);
+          await onRefresh();
+          setStatusNote("语音已完成离线转写");
+        } else {
+          await api.triggerOcr(newOperationId(), attachment.id);
+          await api.runOcrJobs(4).catch(() => undefined);
+          await onRefresh();
+          setStatusNote("已重新提交 OCR");
+        }
       } catch (err) {
-        const message = `重新识别失败：${errorText(err)}`;
+        const message = isAudioAttachment(attachment)
+          ? `语音转文字失败：${errorText(err)}`
+          : `重新识别失败：${errorText(err)}`;
         setStatusNote(message);
         onError?.(message);
       } finally {
@@ -393,7 +401,15 @@ export function AttachmentStrip({
             {(status === "done" || hasText) && status !== "failed" ? (
               <div className="ocr-collapse">
                 <div className="ocr-bar">
-                  <span className="ocr-bar-label">{hasText ? "已提取文字" : "无文字"}</span>
+                  <span className="ocr-bar-label">
+                    {audio
+                      ? hasText
+                        ? "已转写文字"
+                        : "无转写文字"
+                      : hasText
+                        ? "已提取文字"
+                        : "无文字"}
+                  </span>
                   <button
                     type="button"
                     className="link-btn"
@@ -414,7 +430,7 @@ export function AttachmentStrip({
                     disabled={busy}
                     onClick={() => void triggerRerun(attachment)}
                   >
-                    重新识别
+                    {audio ? "重新转写" : "重新识别"}
                   </button>
                 </div>
                 {expanded ? (
@@ -508,7 +524,13 @@ export function AttachmentStrip({
             {status === "skipped" || status === "cancelled" || status === "empty" ? (
               <div className="ocr-bar">
                 <span className="ocr-bar-label">
-                  {status === "empty" ? "未识别到文字" : status === "skipped" ? "自动 OCR 已关闭" : "识别已取消"}
+                  {audio
+                    ? "尚未离线转写"
+                    : status === "empty"
+                      ? "未识别到文字"
+                      : status === "skipped"
+                        ? "自动 OCR 已关闭"
+                        : "识别已取消"}
                 </span>
                 <button
                   type="button"
@@ -526,7 +548,7 @@ export function AttachmentStrip({
                   disabled={busy}
                   onClick={() => void triggerRerun(attachment)}
                 >
-                  重新识别
+                  {audio ? "离线转文字" : "重新识别"}
                 </button>
               </div>
             ) : null}

@@ -951,7 +951,50 @@ function buildMockInitScript(scenario) {
             case "today_ms":
               return NOW;
             case "get_app_version":
-              return { version: "0.2.1-dev.local", baseVersion: "0.2.1", commit: "local", commitCount: 1, dirty: true, display: "0.2.1 开发版" };
+              return { version: "0.5.0-dev.local", baseVersion: "0.5.0", commit: "local", commitCount: 1, dirty: true, display: "0.5.0 开发版", isPackagedStore: Boolean(SCENARIO.isPackagedStore) };
+            case "voice_get_status":
+              return {
+                supported: true,
+                packInstalled: Boolean(SCENARIO.voicePackReady),
+                runtimeAvailable: Boolean(SCENARIO.voicePackReady),
+                modelId: "sensevoice-small-int8",
+                packDir: "C:\\\\Temp\\\\StellaJot-Demo\\\\voice-pack",
+                recording: false,
+                paused: false,
+                mode: null,
+                isPrivate: false,
+                durationMs: 0,
+                maxDurationMs: 120 * 60 * 1000,
+                message: null,
+              };
+            case "voice_start_recording":
+              return {
+                supported: true,
+                packInstalled: true,
+                runtimeAvailable: true,
+                modelId: "sensevoice-small-int8",
+                packDir: "C:\\\\Temp\\\\StellaJot-Demo\\\\voice-pack",
+                recording: true,
+                paused: false,
+                mode: "long",
+                isPrivate: false,
+                durationMs: 15000,
+                maxDurationMs: 120 * 60 * 1000,
+                message: null,
+              };
+            case "voice_pause_recording":
+              return { supported: true, packInstalled: true, runtimeAvailable: true, modelId: "sensevoice-small-int8", packDir: null, recording: true, paused: true, mode: "long", isPrivate: false, durationMs: 15000, maxDurationMs: 120 * 60 * 1000, message: null };
+            case "voice_resume_recording":
+            case "voice_cancel_recording":
+              return { supported: true, packInstalled: true, runtimeAvailable: true, modelId: "sensevoice-small-int8", packDir: null, recording: false, paused: false, mode: null, isPrivate: false, durationMs: 0, maxDurationMs: 120 * 60 * 1000, message: null };
+            case "voice_stop_recording":
+              return { durationMs: 15000, transcript: "明天上午十点同步评审", offlineEngineUsed: true, savedAudio: false, attachment: null, tempFilePath: null, message: null };
+            case "voice_import_audio_file":
+            case "voice_transcribe_attachment":
+              return null;
+            case "voice_import_pack_dir":
+            case "voice_uninstall_pack":
+              return { supported: true, packInstalled: true, runtimeAvailable: true, modelId: "sensevoice-small-int8", packDir: "C:\\\\Temp\\\\StellaJot-Demo\\\\voice-pack", recording: false, paused: false, mode: null, isPrivate: false, durationMs: 0, maxDurationMs: 120 * 60 * 1000, message: null };
             case "get_autostart_status":
               return { supported: true, enabled: false };
             case "get_shortcut_status":
@@ -2322,6 +2365,44 @@ async function main() {
     await captureScenario(cdp, url, "29c-porcelain-home-440.png", 440, 780, { theme: "porcelain", v030Samples: true }, blurComposer);
     await captureScenario(cdp, url, "29d-porcelain-settings-320.png", 320, 780, { theme: "porcelain" }, openDarkSettings);
     await captureScenario(cdp, url, "29e-porcelain-notes-320.png", 320, 780, { theme: "porcelain", memoryOn: true }, openNotesTab);
+
+    // 30 v0.5.0 离线语音录音条与设置高级页语音模型卡
+    const openVoiceBar = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const mic = document.querySelector('.bento-compose-bottom button[aria-label="语音输入"]');
+        if (mic) {
+          mic.click();
+          await new Promise(r => setTimeout(r, 260));
+          return document.querySelector('.voice-rec-bar') ? "voice-bar-ready" : "voice-bar-missing";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "mic-missing";
+    })()`;
+    const openSettingsVoice = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const btn = Array.from(document.querySelectorAll('.dock-bottom-btn')).find(b => b.textContent && b.textContent.includes("设置"));
+        if (btn) { btn.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.textContent && b.textContent.trim() === "高级");
+        if (tab) { tab.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const manage = document.querySelector('button[aria-label="管理离线语音"]');
+        if (manage) {
+          manage.click();
+          await new Promise(r => setTimeout(r, 240));
+          return "voice-settings-ready";
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "voice-settings-missing";
+    })()`;
+    await captureScenario(cdp, url, "30-v050-voice-bar-320.png", 320, 780, { voicePackReady: true }, openVoiceBar);
+    await captureScenario(cdp, url, "30b-v050-settings-voice-320.png", 320, 780, { voicePackReady: true }, openSettingsVoice);
 
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {

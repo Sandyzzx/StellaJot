@@ -51,6 +51,7 @@ export interface OhosVoiceStopResult {
   transcript: string;
   durationMs: number;
   audioBase64?: string | null;
+  audioFilePath?: string | null;
   fileName?: string | null;
   mimeType?: string | null;
   offlineEngineUsed: boolean;
@@ -112,7 +113,7 @@ export const WINDOWS_CAPABILITIES: PlatformCapabilities = {
   supportsMcp: true,
   supportsScreenCapture: true,
   supportsCameraCapture: false,
-  supportsVoiceInput: false,
+  supportsVoiceInput: true,
   supportsWidgets: false,
   supportsLiveWindow: false,
   supportsXiaoyiIntents: false,

@@ -35,10 +35,10 @@ export function useElementWidth<T extends HTMLElement>(
   return width;
 }
 
-/** 根据实际容器宽度确定工具行紧凑等级：0 未测量；>380 宽；<=380 紧凑；<=305 更紧（编辑日期移入更多）。 */
+/** 根据实际容器宽度确定工具行紧凑等级：0 未测量；>440 宽；<=440 紧凑；<=305 更紧（编辑日期移入更多）。 */
 export function toolbarDensity(width: number): "wide" | "compact" | "tight" {
   if (width <= 0) return "wide";
   if (width <= 305) return "tight";
-  if (width <= 380) return "compact";
+  if (width <= 440) return "compact";
   return "wide";
 }

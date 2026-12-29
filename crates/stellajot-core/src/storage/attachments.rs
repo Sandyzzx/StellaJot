@@ -1,4 +1,6 @@
 use chrono::Utc;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::{ApiError, Result};
@@ -6,13 +8,34 @@ use crate::storage::models::{Attachment, AttachmentOwnerInput, AttachmentPreview
 use crate::storage::Database;
 use crate::util::{base64_decode, base64_encode, now_ms, sha256_hex};
 
-/// 前端粘贴/拖拽上传的单附件大小上限（解码后 64 MiB）。
+/// 前端粘贴/拖拽上传的单图片/通用附件大小上限（解码后 64 MiB）。
 pub const MAX_ATTACHMENT_BYTES: usize = 64 * 1024 * 1024;
+/// 音频附件专属大小上限（128 MiB，支持最长 120 分钟压缩录音及长语音文件导入）。
+pub const MAX_AUDIO_ATTACHMENT_BYTES: usize = 128 * 1024 * 1024;
+/// 长录音时长硬上限（120 分钟 = 7,200,000 ms）。
+pub const MAX_AUDIO_DURATION_MS: i64 = 120 * 60 * 1000;
 /// 截图标注合成图大小上限（解码后 32 MiB）与操作栈上限（§2.3）。
 pub const MAX_ANNOTATION_PNG_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_ANNOTATION_JSON_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_ANNOTATION_OPS: usize = 5000;
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+/// 按扩展名返回单附件字节上限：音频 128 MiB，图片/其他 64 MiB。
+pub fn max_bytes_for_extension(ext: &str) -> usize {
+    if is_audio_extension(ext) {
+        MAX_AUDIO_ATTACHMENT_BYTES
+    } else {
+        MAX_ATTACHMENT_BYTES
+    }
+}
+
+/// 判断扩展名（不含前导点）是否为受支持的本地音频格式。
+pub fn is_audio_extension(ext: &str) -> bool {
+    matches!(
+        ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str(),
+        "wav" | "m4a" | "mp3" | "ogg" | "aac" | "webm" | "flac" | "wma" | "amr"
+    )
+}
 
 pub struct AttachmentStore {
     root: PathBuf,
@@ -103,6 +126,8 @@ impl AttachmentStore {
         self.add_from_bytes(db, operation_id, owner, &bytes, &extension)
     }
 
+    /// 64 KiB 流式从本地路径导入附件（支持图片 ≤ 64 MiB、音频 ≤ 128 MiB），
+    /// 全程边读边算 SHA-256 并原子改名落盘，彻底避免大音频全量读入内存导致 OOM。
     pub fn add_from_path(
         &self,
         db: &Database,
@@ -117,12 +142,121 @@ impl AttachmentStore {
                 source.display()
             )));
         }
-        let bytes = std::fs::read(source)?;
-        let extension = source
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("bin");
-        self.add_from_bytes(db, operation_id, owner, &bytes, extension)
+        let extension = sanitize_extension(
+            source
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("bin"),
+        );
+        let limit_bytes = max_bytes_for_extension(&extension);
+        let limit_mib = limit_bytes / (1024 * 1024);
+        let meta_len = std::fs::metadata(source)?.len();
+        if meta_len == 0 {
+            return Err(ApiError::validation("附件为空，已拒绝保存"));
+        }
+        if meta_len > limit_bytes as u64 {
+            return Err(ApiError::validation(format!(
+                "附件超过 {limit_mib} MiB 上限，已拒绝保存"
+            )));
+        }
+
+        let now = Utc::now();
+        let relative_dir = format!("{}/{:02}", now.format("%Y"), now.format("%m"));
+        let target_dir = self
+            .root
+            .join(relative_dir.replace('/', std::path::MAIN_SEPARATOR_STR));
+        std::fs::create_dir_all(&target_dir)?;
+        let file_name = format!("{}.{}", uuid::Uuid::new_v4(), extension);
+        let rel_path = format!("{relative_dir}/{file_name}");
+        let target = target_dir.join(&file_name);
+        let tmp = self
+            .root
+            .join(".tmp")
+            .join(format!("{}.part", uuid::Uuid::new_v4()));
+
+        let copy_outcome = (|| -> Result<String> {
+            let mut reader = std::fs::File::open(source)?;
+            let mut writer = std::fs::File::create(&tmp)?;
+            let mut hasher = Sha256::new();
+            let mut buf = [0u8; 64 * 1024];
+            let mut total: u64 = 0;
+            loop {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                total = total.saturating_add(n as u64);
+                if total > limit_bytes as u64 {
+                    return Err(ApiError::validation(format!(
+                        "附件超过 {limit_mib} MiB 上限，已拒绝保存"
+                    )));
+                }
+                hasher.update(&buf[..n]);
+                writer.write_all(&buf[..n])?;
+            }
+            writer.flush()?;
+            if total == 0 {
+                return Err(ApiError::validation("附件为空，已拒绝保存"));
+            }
+            let digest_bytes = hasher.finalize();
+            let mut digest = String::with_capacity(64);
+            for b in digest_bytes {
+                use std::fmt::Write as _;
+                let _ = write!(&mut digest, "{b:02x}");
+            }
+            Ok(digest)
+        })();
+
+        let digest = match copy_outcome {
+            Ok(d) => d,
+            Err(error) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(error);
+            }
+        };
+
+        if let Err(error) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(ApiError::storage(error));
+        }
+
+        match db.add_attachment_record(operation_id, owner, &rel_path, &digest) {
+            Ok(attachment) => {
+                if attachment.rel_path != rel_path {
+                    let _ = std::fs::remove_file(&target);
+                }
+                Ok(attachment)
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&target);
+                Err(error)
+            }
+        }
+    }
+
+    /// 流式导入音频文件并写入时长与可选离线转写文本（自动同步全文与语义索引）。
+    pub fn add_from_path_with_audio_meta(
+        &self,
+        db: &Database,
+        operation_id: &str,
+        owner: AttachmentOwnerInput,
+        source: impl AsRef<Path>,
+        duration_ms: Option<i64>,
+        transcript_raw: Option<&str>,
+    ) -> Result<Attachment> {
+        let attachment = self.add_from_path(db, operation_id, owner, source)?;
+        if is_audio_extension(
+            attachment
+                .rel_path
+                .rsplit_once('.')
+                .map(|(_, ext)| ext)
+                .unwrap_or(""),
+        ) {
+            let clamped_duration = duration_ms.map(|ms| ms.clamp(0, MAX_AUDIO_DURATION_MS));
+            db.set_attachment_audio_meta(&attachment.id, clamped_duration, transcript_raw)
+        } else {
+            Ok(attachment)
+        }
     }
 
     pub fn copy_to(&self, rel_path: &str, destination: impl AsRef<Path>) -> Result<u64> {
@@ -236,7 +370,11 @@ fn extension_for_upload(file_name: &str, mime_hint: Option<&str>) -> String {
         "audio/mp4" | "audio/m4a" | "audio/x-m4a" => "m4a",
         "audio/mpeg" => "mp3",
         "audio/ogg" => "ogg",
+        "audio/aac" => "aac",
         "audio/webm" => "webm",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/x-ms-wma" => "wma",
+        "audio/amr" => "amr",
         _ => "bin",
     };
     mapped.to_string()
@@ -248,9 +386,10 @@ pub fn media_kind_for_rel_path(rel_path: &str) -> &'static str {
         .rsplit_once('.')
         .map(|(_, value)| value.to_ascii_lowercase())
         .unwrap_or_default();
-    match ext.as_str() {
-        "wav" | "m4a" | "mp3" | "ogg" | "aac" | "webm" => "audio",
-        _ => "image",
+    if is_audio_extension(&ext) {
+        "audio"
+    } else {
+        "image"
     }
 }
 
@@ -273,6 +412,9 @@ pub fn mime_type_for_rel_path(rel_path: &str) -> &'static str {
         "ogg" => "audio/ogg",
         "aac" => "audio/aac",
         "webm" => "audio/webm",
+        "flac" => "audio/flac",
+        "wma" => "audio/x-ms-wma",
+        "amr" => "audio/amr",
         "txt" => "text/plain",
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
@@ -1267,5 +1409,48 @@ mod tests {
             .expect("被占用 owner_key 的原稿应改名退回草稿箱");
         assert_eq!(recovered.body, "原稿文字");
         assert!(recovered.context_json.contains("coral"));
+    }
+
+    #[test]
+    fn streaming_audio_import_supports_extended_formats_and_audio_meta() {
+        let (dir, db, store) = setup();
+        assert_eq!(MAX_AUDIO_ATTACHMENT_BYTES, 128 * 1024 * 1024);
+        assert_eq!(MAX_AUDIO_DURATION_MS, 120 * 60 * 1000);
+        for ext in ["wav", "m4a", "mp3", "aac", "ogg", "webm", "flac", "wma", "amr"] {
+            assert!(is_audio_extension(ext), "{ext} 应识别为音频扩展名");
+            assert_eq!(max_bytes_for_extension(ext), MAX_AUDIO_ATTACHMENT_BYTES);
+        }
+        assert_eq!(max_bytes_for_extension("png"), MAX_ATTACHMENT_BYTES);
+
+        let note = db
+            .create_note(
+                "op-audio-note",
+                CreateNoteInput {
+                    body: "会议录音".into(),
+                    day: Some("2026-12-29".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let src = dir.path().join("meeting.flac");
+        std::fs::write(&src, b"fLaC\x00\x00\x00\x22synthetic-audio-stream").unwrap();
+        let att = store
+            .add_from_path_with_audio_meta(
+                &db,
+                "op-audio-import",
+                AttachmentOwnerInput {
+                    note_id: Some(note.id.clone()),
+                    draft_id: None,
+                },
+                &src,
+                Some(95_000),
+                Some("明天上午十点同步评审"),
+            )
+            .unwrap();
+        assert_eq!(att.media_kind, "audio");
+        assert_eq!(att.duration_ms, Some(95_000));
+        assert_eq!(att.ocr_status, "done");
+        assert_eq!(att.ocr_raw.as_deref(), Some("明天上午十点同步评审"));
+        assert!(att.rel_path.ends_with(".flac"));
     }
 }
