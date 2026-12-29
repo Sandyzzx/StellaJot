@@ -493,7 +493,7 @@ describe("第一阶段验收：记录量与完成感分离", () => {
     expect(await screen.findByTestId("completion-confetti")).toBeInTheDocument();
     expect(playCompletionSound).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByTestId("completion-confetti")).toBeNull(), {
-      timeout: 3200,
+      timeout: 3800,
     });
 
     // 勾选普通便签：保留个人勾选，不触发新的庆祝或音效，待办全部完成仍成立。

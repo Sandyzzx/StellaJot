@@ -170,7 +170,10 @@ export function SettingsDrawer({
     memory: "mirror_site",
     voice: "update_site",
   });
-  const [packBusyId, setPackBusyId] = useState<string | null>(null);
+  const [packAction, setPackAction] = useState<{
+    id: OfflinePackId;
+    kind: "download" | "select" | "toggle" | "remove";
+  } | null>(null);
   const [packProgress, setPackProgress] = useState<Record<string, PackDownloadProgressEvent>>({});
   const [packsNote, setPacksNote] = useState<string | null>(null);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
@@ -311,7 +314,7 @@ export function SettingsDrawer({
   const handleDownloadOfflinePack = async (packId: OfflinePackId) => {
     if (typeof api.packsDownload !== "function") return;
     const source: PackDownloadSource = packSources[packId] ?? "update_site";
-    setPackBusyId(packId);
+    setPackAction({ id: packId, kind: "download" });
     setPacksNote(null);
     setError(null);
     setPackProgress((prev) => ({
@@ -344,7 +347,7 @@ export function SettingsDrawer({
         setPacksNote(`下载失败：${msg}`);
       }
     } finally {
-      setPackBusyId(null);
+      setPackAction(null);
       setPackProgress((prev) => {
         if (!(packId in prev)) return prev;
         const next = { ...prev };
@@ -366,26 +369,36 @@ export function SettingsDrawer({
 
   const handleSelectOfflinePackDir = async (packId: OfflinePackId) => {
     if (typeof api.packsSelectDir !== "function") return;
-    setPackBusyId(packId);
+    const before = offlinePacks.find((item) => item.id === packId);
+    setPackAction({ id: packId, kind: "select" });
     setPacksNote(null);
     setError(null);
     try {
       const next = await api.packsSelectDir(packId);
       await applyPacksResult(next);
-      setPacksNote("已更新本地引擎目录");
+      const after = next.find((item) => item.id === packId);
+      const changed =
+        !before ||
+        !after ||
+        before.installDir !== after.installDir ||
+        before.installed !== after.installed ||
+        before.installedBytes !== after.installedBytes;
+      if (changed) {
+        setPacksNote("已更新本地引擎目录");
+      }
     } catch (err) {
       const msg = errorText(err);
       if (!msg.includes("已取消")) {
         setPacksNote(`设置目录失败：${msg}`);
       }
     } finally {
-      setPackBusyId(null);
+      setPackAction(null);
     }
   };
 
   const handleToggleOfflinePack = async (packId: OfflinePackId, enabled: boolean) => {
     if (typeof api.packsSetEnabled !== "function") return;
-    setPackBusyId(packId);
+    setPackAction({ id: packId, kind: "toggle" });
     setPacksNote(null);
     setError(null);
     try {
@@ -394,13 +407,13 @@ export function SettingsDrawer({
     } catch (err) {
       setPacksNote(`切换引擎状态失败：${errorText(err)}`);
     } finally {
-      setPackBusyId(null);
+      setPackAction(null);
     }
   };
 
   const handleRemoveOfflinePack = async (packId: OfflinePackId) => {
     if (typeof api.packsRemove !== "function") return;
-    setPackBusyId(packId);
+    setPackAction({ id: packId, kind: "remove" });
     setPacksNote(null);
     setError(null);
     try {
@@ -410,7 +423,7 @@ export function SettingsDrawer({
     } catch (err) {
       setPacksNote(`移除失败：${errorText(err)}`);
     } finally {
-      setPackBusyId(null);
+      setPackAction(null);
     }
   };
 
@@ -1902,12 +1915,16 @@ export function SettingsDrawer({
                     <ul className="offline-pack-list" aria-label="离线引擎列表">
                       {offlinePacks.map((pack) => {
                         const pid = pack.id as OfflinePackId;
-                        const busyThis = packBusyId === pack.id;
+                        const anyPackBusy = packAction !== null;
+                        const isDownloadingThis =
+                          packAction?.id === pack.id && packAction.kind === "download";
+                        const isSelectingThis =
+                          packAction?.id === pack.id && packAction.kind === "select";
                         const selectedSource = packSources[pack.id] ?? "update_site";
                         const stateBadge = packStateLabel(pack);
                         const prog = packProgress[pack.id];
                         const showProgress = Boolean(
-                          busyThis ||
+                          isDownloadingThis ||
                             (prog &&
                               (prog.phase === "downloading" ||
                                 prog.phase === "verifying" ||
@@ -1950,7 +1967,7 @@ export function SettingsDrawer({
                                       : "请先下载或选择引擎目录"
                                   }
                                   checked={pack.installed && pack.enabled}
-                                  disabled={!pack.installed || packBusyId !== null}
+                                  disabled={!pack.installed || anyPackBusy}
                                   onChange={(event) =>
                                     void handleToggleOfflinePack(pid, event.target.checked)
                                   }
@@ -1962,7 +1979,7 @@ export function SettingsDrawer({
                                 className="sj-select offline-pack-source"
                                 aria-label={`${pack.name} 下载源`}
                                 value={selectedSource}
-                                disabled={packBusyId !== null}
+                                disabled={anyPackBusy}
                                 onChange={(event) =>
                                   setPackSources((prev) => ({
                                     ...prev,
@@ -1978,20 +1995,20 @@ export function SettingsDrawer({
                                 type="button"
                                 className={pack.installed ? "btn tiny" : "btn tiny primary"}
                                 aria-label={`下载 ${pack.name}`}
-                                disabled={packBusyId !== null}
+                                disabled={anyPackBusy}
                                 onClick={() => void handleDownloadOfflinePack(pid)}
                               >
-                                {busyThis ? "下载中…" : pack.installed ? "重新下载" : "下载"}
+                                {isDownloadingThis ? "下载中…" : pack.installed ? "重新下载" : "下载"}
                               </button>
                               <button
                                 type="button"
                                 className="btn tiny"
                                 aria-label={`为 ${pack.name} 选择本地目录`}
                                 title="手动设置本机引擎目录"
-                                disabled={packBusyId !== null}
+                                disabled={anyPackBusy}
                                 onClick={() => void handleSelectOfflinePackDir(pid)}
                               >
-                                选目录
+                                {isSelectingThis ? "选择中…" : "选目录"}
                               </button>
                             </div>
                             {showProgress ? (
@@ -2082,7 +2099,7 @@ export function SettingsDrawer({
                                     type="button"
                                     className="btn tiny trash-delete-ghost pack-remove-btn"
                                     aria-label={`移除 ${pack.name}`}
-                                    disabled={packBusyId !== null}
+                                    disabled={anyPackBusy}
                                     onClick={() => void handleRemoveOfflinePack(pid)}
                                   >
                                     移除

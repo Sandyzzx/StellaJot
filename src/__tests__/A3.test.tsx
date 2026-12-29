@@ -863,21 +863,19 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     expect(allDoneCount).toHaveAttribute("data-all-done", "true");
     const confetti = screen.getByTestId("completion-confetti");
     expect(confetti).toHaveClass("dock-confetti-stage");
-    expect(confetti.querySelectorAll("i.confetti-piece").length).toBeGreaterThanOrEqual(48);
-    expect(confetti.querySelectorAll(".from-left").length).toBeGreaterThan(0);
-    expect(confetti.querySelectorAll(".from-right").length).toBeGreaterThan(0);
-    expect(confetti.querySelectorAll(".from-bottom").length).toBeGreaterThan(0);
-    expect(confetti.querySelectorAll(".from-top").length).toBeGreaterThan(0);
+    expect(confetti).toHaveAttribute("data-launch", "two-sides");
+    expect(Number(confetti.getAttribute("data-piece-count"))).toBeGreaterThanOrEqual(60);
+    expect(confetti.querySelector("canvas.dock-confetti-canvas")).not.toBeNull();
     await waitFor(
       () => expect(document.querySelector(".a3-card.is-completing")).toBeNull(),
       { timeout: 1000 },
     );
-    // 已完成盒保留条目与重开入口；全界面纸烟花在约 2.15 秒后自动清除。
+    // 已完成盒保留条目与重开入口；全界面纸烟花在约 2.85 秒后自动清除。
     const completedBox = screen.getByLabelText("已完成盒子");
     expect(completedBox).toHaveTextContent("唯一任务");
     expect(within(completedBox).getByRole("checkbox", { name: "重新打开 唯一任务" })).toBeChecked();
     await waitFor(() => expect(screen.queryByTestId("completion-confetti")).toBeNull(), {
-      timeout: 3200,
+      timeout: 3800,
     });
   });
 

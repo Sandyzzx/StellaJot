@@ -2607,18 +2607,19 @@ async function main() {
       })()`,
     );
 
-    const triggerConfetti = `(async () => {
+    const triggerConfettiAt = (delayMs) => `(async () => {
       for (let i = 0; i < 40; i++) {
         const cb = document.querySelector('input[type="checkbox"][aria-label="完成 完成今日最后一项待办"]');
         if (cb) {
           cb.click();
           for (let j = 0; j < 40; j++) {
-            if (document.querySelector('[data-testid="completion-confetti"]')) {
-              await new Promise(r => setTimeout(r, 520));
-              const count = document.querySelectorAll('[data-testid="completion-confetti"] i.confetti-piece').length;
-              return "confetti-visible:" + count;
+            const stage = document.querySelector('[data-testid="completion-confetti"]');
+            if (stage) {
+              await new Promise(r => setTimeout(r, ${delayMs}));
+              const hasCanvas = Boolean(stage.querySelector('canvas.dock-confetti-canvas'));
+              return "confetti-canvas:" + hasCanvas + ",count=" + stage.getAttribute("data-piece-count");
             }
-            await new Promise(r => setTimeout(r, 40));
+            await new Promise(r => setTimeout(r, 30));
           }
           return "confetti-missing";
         }
@@ -2626,8 +2627,9 @@ async function main() {
       }
       return "checkbox-missing";
     })()`;
-    await captureScenario(cdp, url, "31-confetti-320.png", 320, 780, { theme: "porcelain", confettiDemo: true }, triggerConfetti);
-    await captureScenario(cdp, url, "31b-confetti-440.png", 440, 780, { theme: "dusk", confettiDemo: true }, triggerConfetti);
+    await captureScenario(cdp, url, "31-confetti-launch-320.png", 320, 780, { theme: "porcelain", confettiDemo: true }, triggerConfettiAt(260));
+    await captureScenario(cdp, url, "31b-confetti-apex-320.png", 320, 780, { theme: "porcelain", confettiDemo: true }, triggerConfettiAt(760));
+    await captureScenario(cdp, url, "31c-confetti-fall-440.png", 440, 780, { theme: "dusk", confettiDemo: true }, triggerConfettiAt(1350));
 
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {

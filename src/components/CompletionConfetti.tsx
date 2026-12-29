@@ -1,290 +1,265 @@
-import type { CSSProperties } from "react";
+import { useEffect, useRef } from "react";
 
-export const CONFETTI_DURATION_MS = 2250;
+/** 整体持续时长（与 2.86 秒八音盒完成音效自然同步）。 */
+export const CONFETTI_DURATION_MS = 2850;
+export const CONFETTI_PIECE_COUNT = 84;
 
-type EdgeSource = "left" | "right" | "bottom" | "top";
-type PaperShape = "rect" | "ribbon" | "square" | "dot";
+type PaperShape = "rect" | "ribbon" | "circle";
 
-interface ConfettiPiece {
-  id: number;
-  edge: EdgeSource;
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  dragX: number;
+  gravity: number;
+  terminalVy: number;
+  delayMs: number;
+  ageMs: number;
+  lifeMs: number;
+  w: number;
+  h: number;
   shape: PaperShape;
-  style: CSSProperties;
+  color: string;
+  backColor: string;
+  angle: number;
+  spin: number;
+  tilt: number;
+  tiltSpeed: number;
+  swayPhase: number;
+  swayFreq: number;
+  swayAmp: number;
 }
 
-const PALETTE = [
-  "#6366F1", // Stella Indigo
-  "#FF4D79", // Festive Rose Coral
-  "#FBBF24", // Luminous Marigold Gold
-  "#10B981", // Vivid Emerald
-  "#38BDF8", // Bright Sky Cyan
-  "#A855F7", // Electric Violet
-  "#FB923C", // Bright Tangerine
-  "#F472B6", // Blossom Pink
-  "#FDE047", // Sunny Lemon
-] as const;
-
-function seeded(index: number, salt: number): number {
-  const x = Math.sin(index * 12.9898 + salt * 78.233) * 43758.5453;
-  return x - Math.floor(x);
-}
-
-function pickShape(index: number): PaperShape {
-  const mod = index % 10;
-  if (mod === 0 || mod === 3 || mod === 7) return "ribbon";
-  if (mod === 2 || mod === 6) return "square";
-  if (mod === 9) return "dot";
-  return "rect";
-}
-
-function shapeMetrics(shape: PaperShape, scale: number): { w: number; h: number; radius: string } {
-  switch (shape) {
-    case "ribbon":
-      return { w: +(16.5 * scale).toFixed(1), h: +(4.8 * scale).toFixed(1), radius: "2px" };
-    case "square": {
-      const size = +(8.2 * scale).toFixed(1);
-      return { w: size, h: size, radius: "2px" };
-    }
-    case "dot": {
-      const size = +(6.6 * scale).toFixed(1);
-      return { w: size, h: size, radius: "999px" };
-    }
-    case "rect":
-    default:
-      return { w: +(11.6 * scale).toFixed(1), h: +(6.2 * scale).toFixed(1), radius: "2px" };
-  }
-}
-
-interface CannonSpec {
-  edge: EdgeSource;
-  count: number;
-  originLeftPct: number;
-  originTopPct: number;
-  spreadLeftPct: number;
-  spreadTopPct: number;
-  /** Inward horizontal velocity range in vw */
-  dxMin: number;
-  dxMax: number;
-  /** Initial vertical launch arc in vh (negative = shoots upward) */
-  dyMin: number;
-  dyMax: number;
-  /** Gravity settle drift in vh */
-  fallMin: number;
-  fallMax: number;
-}
-
-const CANNONS: CannonSpec[] = [
-  // 左侧上炮口：向内上方/中部横扫顶部与列表上半区
-  {
-    edge: "left",
-    count: 14,
-    originLeftPct: -1,
-    originTopPct: 24,
-    spreadLeftPct: 0,
-    spreadTopPct: 20,
-    dxMin: 18,
-    dxMax: 66,
-    dyMin: -18,
-    dyMax: 4,
-    fallMin: 14,
-    fallMax: 32,
-  },
-  // 右侧上炮口：镜像向内横扫
-  {
-    edge: "right",
-    count: 14,
-    originLeftPct: 101,
-    originTopPct: 24,
-    spreadLeftPct: 0,
-    spreadTopPct: 20,
-    dxMin: -66,
-    dxMax: -18,
-    dyMin: -18,
-    dyMax: 4,
-    fallMin: 14,
-    fallMax: 32,
-  },
-  // 左侧下炮口：经典礼花筒斜向中心高抛
-  {
-    edge: "left",
-    count: 14,
-    originLeftPct: -1,
-    originTopPct: 72,
-    spreadLeftPct: 0,
-    spreadTopPct: 22,
-    dxMin: 18,
-    dxMax: 64,
-    dyMin: -36,
-    dyMax: -10,
-    fallMin: 14,
-    fallMax: 30,
-  },
-  // 右侧下炮口：经典礼花筒镜像斜向中心高抛
-  {
-    edge: "right",
-    count: 14,
-    originLeftPct: 101,
-    originTopPct: 72,
-    spreadLeftPct: 0,
-    spreadTopPct: 22,
-    dxMin: -64,
-    dxMax: -18,
-    dyMin: -36,
-    dyMax: -10,
-    fallMin: 14,
-    fallMax: 30,
-  },
-  // 底边左右双角炮口：向上向内冲天散开
-  {
-    edge: "bottom",
-    count: 12,
-    originLeftPct: 50,
-    originTopPct: 101,
-    spreadLeftPct: 88,
-    spreadTopPct: 0,
-    dxMin: -16,
-    dxMax: 16,
-    dyMin: -58,
-    dyMax: -28,
-    fallMin: 18,
-    fallMax: 36,
-  },
-  // 顶边彩纸倾泻：从顶部边缘向内洒下
-  {
-    edge: "top",
-    count: 10,
-    originLeftPct: 50,
-    originTopPct: -1,
-    spreadLeftPct: 84,
-    spreadTopPct: 0,
-    dxMin: -14,
-    dxMax: 14,
-    dyMin: 14,
-    dyMax: 34,
-    fallMin: 24,
-    fallMax: 44,
-  },
+const PALETTE: ReadonlyArray<{ front: string; back: string }> = [
+  { front: "#6366F1", back: "#4338CA" }, // Stella Indigo
+  { front: "#FF4D79", back: "#BE123C" }, // Festive Rose Coral
+  { front: "#FBBF24", back: "#D97706" }, // Marigold Gold
+  { front: "#10B981", back: "#047857" }, // Emerald Mint
+  { front: "#38BDF8", back: "#0284C7" }, // Sky Cyan
+  { front: "#A855F7", back: "#7E22CE" }, // Electric Violet
+  { front: "#FB923C", back: "#C2410C" }, // Tangerine
+  { front: "#F472B6", back: "#DB2777" }, // Blossom Pink
+  { front: "#FDE047", back: "#CA8A04" }, // Sunny Lemon
 ];
 
-function buildConfettiPieces(): ConfettiPiece[] {
-  const pieces: ConfettiPiece[] = [];
-  let id = 0;
+function randRange(min: number, max: number): number {
+  return min + Math.random() * (max - min);
+}
 
-  for (const cannon of CANNONS) {
-    for (let i = 0; i < cannon.count; i += 1) {
-      const r1 = seeded(id + 1, 1.37);
-      const r2 = seeded(id + 1, 2.81);
-      const r3 = seeded(id + 1, 4.19);
-      const r4 = seeded(id + 1, 5.73);
-      const r5 = seeded(id + 1, 7.29);
+function createSideParticles(width: number, height: number): Particle[] {
+  const particles: Particle[] = [];
+  const half = Math.floor(CONFETTI_PIECE_COUNT / 2);
+  const hScale = Math.max(0.65, Math.min(1.4, height / 780));
 
-      const t = cannon.count > 1 ? i / (cannon.count - 1) - 0.5 : 0;
-      const jitterL = (r1 - 0.5) * 0.14;
-      const jitterT = (r2 - 0.5) * 0.16;
+  for (let sideIndex = 0; sideIndex < 2; sideIndex += 1) {
+    const isLeft = sideIndex === 0;
+    const dir = isLeft ? 1 : -1;
 
-      const leftPct = cannon.originLeftPct + (t + jitterL) * cannon.spreadLeftPct;
-      const topPct = cannon.originTopPct + (t + jitterT) * cannon.spreadTopPct;
+    for (let i = 0; i < half; i += 1) {
+      // 两波紧密衔接：主礼花 0~55ms，补抛余韵 65~150ms
+      const isSecondWave = i >= Math.floor(half * 0.65);
+      const delayMs = isSecondWave ? randRange(65, 155) : randRange(0, 55);
 
-      let dx1: number;
-      if (cannon.edge === "bottom" || cannon.edge === "top") {
-        // 顶部和底部的纸片统一向中心收拢
-        const pullCenter = (50 - leftPct) * (0.34 + r2 * 0.42);
-        dx1 = pullCenter + (r5 - 0.5) * 14;
-      } else {
-        dx1 = cannon.dxMin + r2 * (cannon.dxMax - cannon.dxMin);
+      // 两侧中偏下自然炮口（42% ~ 74% 视口高度），向上向中间抛射形成柔和抛物线
+      const originX = isLeft ? -4 : width + 4;
+      const originY = height * randRange(0.42, 0.74);
+
+      // 根据空气阻力精确换算初速，使左右两侧抛出的彩纸自然汇聚到屏幕中间区域
+      const dragX = randRange(0.938, 0.954);
+      const targetReach = width * randRange(0.24, 0.68);
+      const vx = dir * targetReach * (1 - dragX);
+
+      // 向上抛物线初速：到达上中部顶点后失速转入飘落
+      const vy = -randRange(10.8, 17.6) * hScale;
+
+      const shapeRoll = Math.random();
+      let shape: PaperShape = "rect";
+      let w = randRange(7.5, 11.5);
+      let h = randRange(4.2, 6.2);
+      if (shapeRoll < 0.28) {
+        shape = "ribbon";
+        w = randRange(12.5, 17.5);
+        h = randRange(3.4, 4.8);
+      } else if (shapeRoll > 0.88) {
+        shape = "circle";
+        w = randRange(5.2, 7.2);
+        h = w;
       }
 
-      const dy1 = cannon.dyMin + r3 * (cannon.dyMax - cannon.dyMin);
-      const fall = cannon.fallMin + r4 * (cannon.fallMax - cannon.fallMin);
-      const sway = (r5 - 0.5) * 12;
+      const swatch = PALETTE[(i + sideIndex * 3 + Math.floor(Math.random() * 3)) % PALETTE.length]!;
 
-      const dx2 = dx1 * 1.24 + sway;
-      const dy2 = dy1 + fall * 0.56;
-      const dx3 = dx1 * 1.36 - sway * 0.55;
-      const dy3 = dy1 + fall * 1.25;
-
-      const shape = pickShape(id);
-      const scale = 0.88 + r4 * 0.34;
-      const { w, h, radius } = shapeMetrics(shape, scale);
-      const color = PALETTE[(id + Math.floor(r1 * PALETTE.length)) % PALETTE.length]!;
-
-      // 双波次齐射：主波 0~80ms 喷发，副波 100~220ms 补满层次
-      const delay = id % 3 === 0 ? 95 + Math.round(r5 * 125) : Math.round(r5 * 75);
-      const dur = 1480 + Math.round(r3 * 480);
-
-      const spinDir = id % 2 === 0 ? 1 : -1;
-      const r0 = Math.round((r1 - 0.5) * 80);
-      const rz1 = r0 + spinDir * (130 + Math.round(r2 * 160));
-      const rz2 = rz1 + spinDir * (120 + Math.round(r3 * 140));
-      const rz3 = rz2 + spinDir * (90 + Math.round(r4 * 120));
-      // 温和的 3D 翻面角度，既有纸片飘动立体感，又避免大面积侧刃消失
-      const rx1 = Math.round((r2 - 0.5) * 120);
-      const rx2 = rx1 + Math.round((r3 - 0.5) * 140);
-      const rx3 = rx2 + Math.round((r4 - 0.5) * 120);
-      const ry1 = Math.round((r5 - 0.5) * 130);
-      const ry2 = ry1 + Math.round((r1 - 0.5) * 140);
-      const ry3 = ry2 + Math.round((r2 - 0.5) * 120);
-
-      pieces.push({
-        id,
-        edge: cannon.edge,
+      particles.push({
+        x: originX,
+        y: originY,
+        vx,
+        vy,
+        dragX,
+        gravity: randRange(0.28, 0.38) * hScale,
+        terminalVy: randRange(1.75, 3.15) * hScale,
+        delayMs,
+        ageMs: 0,
+        lifeMs: randRange(2150, 2720),
+        w,
+        h,
         shape,
-        style: {
-          left: `${leftPct.toFixed(1)}%`,
-          top: `${topPct.toFixed(1)}%`,
-          width: `${w}px`,
-          height: `${h}px`,
-          borderRadius: radius,
-          backgroundColor: color,
-          "--dx1": `${dx1.toFixed(1)}vw`,
-          "--dy1": `${dy1.toFixed(1)}vh`,
-          "--dx2": `${dx2.toFixed(1)}vw`,
-          "--dy2": `${dy2.toFixed(1)}vh`,
-          "--dx3": `${dx3.toFixed(1)}vw`,
-          "--dy3": `${dy3.toFixed(1)}vh`,
-          "--r0": `${r0}deg`,
-          "--rz1": `${rz1}deg`,
-          "--rz2": `${rz2}deg`,
-          "--rz3": `${rz3}deg`,
-          "--rx1": `${rx1}deg`,
-          "--rx2": `${rx2}deg`,
-          "--rx3": `${rx3}deg`,
-          "--ry1": `${ry1}deg`,
-          "--ry2": `${ry2}deg`,
-          "--ry3": `${ry3}deg`,
-          "--delay": `${delay}ms`,
-          "--dur": `${dur}ms`,
-        } as CSSProperties,
+        color: swatch.front,
+        backColor: swatch.back,
+        angle: randRange(0, Math.PI * 2),
+        spin: randRange(-0.14, 0.14),
+        tilt: randRange(0, Math.PI * 2),
+        tiltSpeed: randRange(0.11, 0.24),
+        swayPhase: randRange(0, Math.PI * 2),
+        swayFreq: randRange(0.055, 0.105),
+        swayAmp: randRange(0.45, 1.35),
       });
-
-      id += 1;
     }
   }
 
-  return pieces;
+  return particles;
 }
 
-const CONFETTI_PIECES = buildConfettiPieces();
-export const CONFETTI_PIECE_COUNT = CONFETTI_PIECES.length;
-
 /**
- * 全界面四边向内发射的彩色纸烟花层。
- * 覆盖整个 StellaJot 视口（fixed inset:0，不拦截点击），支持减少动效时自动隐藏。
+ * 真实物理引擎驱动的纸烟花层（Canvas 60fps）：
+ * 从左右两侧边缘自然向上向内抛出彩色纸片，在中间弧顶失速后轻盈飘落。
  */
 export function CompletionConfetti() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof window === "undefined") return;
+    if (typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent)) return;
+    let ctx: CanvasRenderingContext2D | null = null;
+    try {
+      ctx = canvas.getContext("2d");
+    } catch {
+      ctx = null;
+    }
+    if (!ctx) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let width = Math.max(window.innerWidth || 320, 240);
+    let height = Math.max(window.innerHeight || 780, 320);
+
+    const resize = () => {
+      width = Math.max(window.innerWidth || 320, 240);
+      height = Math.max(window.innerHeight || 780, 320);
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+    window.addEventListener("resize", resize);
+
+    const particles = createSideParticles(width, height);
+    let rafId = 0;
+    let lastTs = performance.now();
+    let elapsedTotal = 0;
+
+    const tick = (now: number) => {
+      const dtMs = Math.min(Math.max(now - lastTs, 4), 40);
+      lastTs = now;
+      elapsedTotal += dtMs;
+      const dt60 = dtMs / 16.6667;
+
+      ctx!.clearRect(0, 0, width, height);
+
+      let aliveCount = 0;
+      for (const p of particles) {
+        if (elapsedTotal < p.delayMs) {
+          aliveCount += 1;
+          continue;
+        }
+        p.ageMs += dtMs;
+        if (p.ageMs >= p.lifeMs || p.y > height + 28) continue;
+        aliveCount += 1;
+
+        // 水平方向受空气阻力迅速衰减，使左右抛出的纸片自然停留在中间区域下落
+        p.vx *= Math.pow(p.dragX, dt60);
+
+        if (p.vy < 0) {
+          // 上升阶段：轻微空气阻力 + 真实重力减速至抛物线顶点
+          p.vy *= Math.pow(0.972, dt60);
+          p.vy += p.gravity * dt60;
+        } else {
+          // 下落阶段：重力平滑收敛到纸片终端飘落速度（空气浮力感）
+          p.vy += (p.terminalVy - p.vy) * Math.min(1, 0.085 * dt60);
+        }
+
+        // 进入顶点和下落阶段后呈现纸片轻盈的左右摇曳
+        const flutterWeight = Math.min(1, Math.max(0, (p.ageMs - 260) / 420));
+        p.swayPhase += p.swayFreq * dt60;
+        const swayDx = Math.sin(p.swayPhase) * p.swayAmp * flutterWeight * dt60;
+
+        p.x += p.vx * dt60 + swayDx;
+        p.y += p.vy * dt60;
+
+        p.angle += p.spin * (0.45 + 0.55 * flutterWeight) * dt60;
+        p.tilt += p.tiltSpeed * dt60;
+
+        // 末尾 650ms 柔和淡出，同时在接近底部边缘时平滑隐去
+        const remain = p.lifeMs - p.ageMs;
+        const timeAlpha = remain < 650 ? Math.max(0, remain / 650) : 1;
+        const edgeAlpha = p.y > height - 64 ? Math.max(0, (height + 16 - p.y) / 80) : 1;
+        const alpha = timeAlpha * edgeAlpha;
+        if (alpha <= 0.01) continue;
+
+        const cosTilt = Math.cos(p.tilt);
+        const scaleY = Math.max(0.18, Math.abs(cosTilt));
+
+        ctx!.save();
+        ctx!.globalAlpha = alpha;
+        ctx!.translate(p.x, p.y);
+        ctx!.rotate(p.angle);
+        ctx!.scale(1, scaleY);
+        ctx!.fillStyle = cosTilt >= 0 ? p.color : p.backColor;
+
+        if (p.shape === "circle") {
+          ctx!.beginPath();
+          ctx!.arc(0, 0, p.w * 0.5, 0, Math.PI * 2);
+          ctx!.fill();
+        } else if (p.shape === "ribbon") {
+          // 轻微弧形丝带纸条
+          const hw = p.w * 0.5;
+          const hh = p.h * 0.5;
+          ctx!.beginPath();
+          ctx!.moveTo(-hw, -hh);
+          ctx!.quadraticCurveTo(0, -hh - 2.2, hw, -hh + 0.6);
+          ctx!.lineTo(hw, hh + 0.6);
+          ctx!.quadraticCurveTo(0, hh - 2.2, -hw, hh);
+          ctx!.closePath();
+          ctx!.fill();
+        } else {
+          ctx!.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+        }
+        ctx!.restore();
+      }
+
+      if (aliveCount > 0 && elapsedTotal < CONFETTI_DURATION_MS + 150) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      window.removeEventListener("resize", resize);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, []);
+
   return (
     <div
       className="dock-confetti-stage"
       aria-hidden="true"
       data-testid="completion-confetti"
+      data-launch="two-sides"
+      data-piece-count={CONFETTI_PIECE_COUNT}
     >
-      {CONFETTI_PIECES.map((piece) => (
-        <i
-          key={piece.id}
-          className={`confetti-piece shape-${piece.shape} from-${piece.edge}`}
-          style={piece.style}
-        />
-      ))}
+      <canvas ref={canvasRef} className="dock-confetti-canvas" />
     </div>
   );
 }

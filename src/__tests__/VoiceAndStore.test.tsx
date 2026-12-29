@@ -377,8 +377,15 @@ describe("v0.5 离线语音输入与 MSIX 商店合规 UI", () => {
     const holder: {
       progressHandler: ((ev: unknown) => void) | null;
       resolveDownload: ((value: unknown) => void) | null;
-    } = { progressHandler: null, resolveDownload: null };
+      resolveSelectDir: ((value: unknown) => void) | null;
+    } = { progressHandler: null, resolveDownload: null, resolveSelectDir: null };
     const mocks = setupVoiceMocks({
+      packsSelectDir: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            holder.resolveSelectDir = resolve;
+          }),
+      ),
       packsDownload: vi.fn(
         () =>
           new Promise((resolve) => {
@@ -411,11 +418,66 @@ describe("v0.5 离线语音输入与 MSIX 商店合规 UI", () => {
     await waitFor(() => expect(mocks.packsSetEnabled).toHaveBeenCalledWith("ocr", false));
     expect(await screen.findByText("未启用")).toBeInTheDocument();
 
-    // 手动选择本地目录导入语音模型
-    await user.click(
-      screen.getByRole("button", { name: "为 离线语音转文字（SenseVoice-Small INT8） 选择本地目录" }),
-    );
+    // 手动选择本地目录导入语音模型：期间只显示「选择中…」，绝不误入「下载中…」或展示下载进度条
+    const selectVoiceBtn = screen.getByRole("button", {
+      name: "为 离线语音转文字（SenseVoice-Small INT8） 选择本地目录",
+    });
+    const downloadVoiceBtn = screen.getByRole("button", {
+      name: "下载 离线语音转文字（SenseVoice-Small INT8）",
+    });
+    await user.click(selectVoiceBtn);
     await waitFor(() => expect(mocks.packsSelectDir).toHaveBeenCalledWith("voice"));
+    expect(selectVoiceBtn).toHaveTextContent("选择中…");
+    expect(downloadVoiceBtn).not.toHaveTextContent("下载中");
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    holder.resolveSelectDir?.([
+      {
+        id: "ocr",
+        name: "离线截图 OCR（PP-OCRv6 Tiny）",
+        description: "本地截图文字识别与搜索建索引",
+        installed: true,
+        enabled: false,
+        bundled: true,
+        runtimeReady: true,
+        modelReady: true,
+        approxSizeLabel: "约 16 MB",
+        installedBytes: 16_000_000,
+        installDir: "D:/StellaJot/ocr",
+        source: "bundled",
+        canRemove: false,
+      },
+      {
+        id: "memory",
+        name: "本地语义记忆（BGE-small-zh INT8）",
+        description: "离线语义检索与相关记录回捞",
+        installed: false,
+        enabled: false,
+        bundled: false,
+        runtimeReady: true,
+        modelReady: false,
+        approxSizeLabel: "约 23 MB",
+        installedBytes: 0,
+        installDir: null,
+        source: null,
+        canRemove: false,
+      },
+      {
+        id: "voice",
+        name: "离线语音转文字（SenseVoice-Small INT8）",
+        description: "120 分钟本地录音与多语种纯离线转写",
+        installed: true,
+        enabled: true,
+        bundled: false,
+        runtimeReady: true,
+        modelReady: true,
+        approxSizeLabel: "约 235 MB",
+        installedBytes: 245_000_000,
+        installDir: "D:/custom/voice-pack",
+        source: "downloaded",
+        canRemove: true,
+      },
+    ]);
+    await waitFor(() => expect(selectVoiceBtn).toHaveTextContent("选目录"));
 
     // 切换镜像源并开始下载记忆包，展示实时进度条与取消按钮
     const memSource = screen.getByLabelText("本地语义记忆（BGE-small-zh INT8） 下载源");
