@@ -479,6 +479,26 @@ describe("v0.5 离线语音输入与 MSIX 商店合规 UI", () => {
     ]);
     await waitFor(() => expect(selectVoiceBtn).toHaveTextContent("选目录"));
 
+    // 语音引擎已安装且启用时显示「录音来源」设置，支持仅麦克风 / 麦克风 + 系统声音 / 仅系统声音切换
+    const voiceSourceSelect = (await screen.findByLabelText("录音来源")) as HTMLSelectElement;
+    expect(voiceSourceSelect.value).toBe("mic");
+    await user.selectOptions(voiceSourceSelect, "mic_and_system");
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "voice.input_source",
+        "\"mic_and_system\"",
+      ),
+    );
+    await user.selectOptions(voiceSourceSelect, "system");
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "voice.input_source",
+        "\"system\"",
+      ),
+    );
+
     // 切换镜像源并开始下载记忆包，展示实时进度条与取消按钮
     const memSource = screen.getByLabelText("本地语义记忆（BGE-small-zh INT8） 下载源");
     await user.selectOptions(memSource, "mirror_site");

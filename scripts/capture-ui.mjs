@@ -2635,8 +2635,34 @@ async function main() {
       }
       return "packs-settings-missing";
     })()`;
+    const openSettingsPacksReady = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const btn = Array.from(document.querySelectorAll('.dock-bottom-btn')).find(b => b.textContent && b.textContent.includes("设置"));
+        if (btn) { btn.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const tab = Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.textContent && b.textContent.trim() === "高级");
+        if (tab) { tab.click(); break; }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      for (let i = 0; i < 40; i++) {
+        const sel = document.querySelector('select[aria-label="录音来源"]');
+        if (sel) {
+          sel.value = "mic_and_system";
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+          sel.scrollIntoView({ block: "center" });
+          await new Promise(r => setTimeout(r, 180));
+          return "voice-source-ready:" + sel.value;
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "voice-source-missing";
+    })()`;
     await captureScenario(cdp, url, "30-v050-voice-bar-320.png", 320, 780, { voicePackReady: true }, openVoiceBar);
     await captureScenario(cdp, url, "30c-v050-settings-packs-320.png", 320, 780, { voicePackReady: false, memoryOn: false }, openSettingsPacks);
+    await captureScenario(cdp, url, "30f-v051-voice-source-settings-320.png", 320, 780, { voicePackReady: true, memoryOn: true }, openSettingsPacksReady);
+    await captureScenario(cdp, url, "30f-v051-voice-source-settings-440.png", 440, 780, { voicePackReady: true, memoryOn: true }, openSettingsPacksReady);
     await captureScenario(cdp, url, "30d-v050-voice-split-menu-320.png", 320, 780, { voicePackReady: true }, openVoiceSplitMenu);
     await captureScenario(
       cdp,

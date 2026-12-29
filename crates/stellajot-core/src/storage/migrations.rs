@@ -77,6 +77,8 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("updater.mirror_prefix", "\"\""),
     // v0.5.0：离线语音转文字引擎开关（随包安装时默认开启；关闭或未安装时隐藏语音入口）
     ("voice.enabled", "true"),
+    // v0.5.1：录音来源（mic=仅麦克风 / mic_and_system=麦克风+系统声音 / system=仅系统声音）
+    ("voice.input_source", "\"mic\""),
 ];
 
 pub const MAIN_TABLES: &[&str] = &[

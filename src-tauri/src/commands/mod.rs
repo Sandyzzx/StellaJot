@@ -2192,9 +2192,19 @@ pub fn rename_tag(
 
 // ---------------------------------------------------------------- v0.5.0：语音输入、120 分钟长录音与本地音频转文字
 
+fn current_voice_input_source(db: &crate::storage::Database) -> crate::voice::VoiceInputSource {
+    db.get_setting_json("voice.input_source")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(crate::voice::VoiceInputSource::parse))
+        .unwrap_or(crate::voice::VoiceInputSource::Mic)
+}
+
 #[tauri::command]
 pub fn voice_get_status(state: SharedState<'_>) -> crate::voice::VoiceStatus {
-    state.voice.status()
+    state
+        .voice
+        .status_with_default_source(current_voice_input_source(&state.db))
 }
 
 #[tauri::command]
@@ -2208,9 +2218,11 @@ pub fn voice_start_recording(
     let on_level = std::sync::Arc::new(move |evt: crate::voice::VoiceLevelEvent| {
         let _ = app_handle.emit("voice:level", evt);
     });
+    let input_source = current_voice_input_source(&state.db);
     state.voice.start_recording(
         mode.as_deref().unwrap_or("long"),
         is_private.unwrap_or(false),
+        input_source,
         on_level,
     )
 }

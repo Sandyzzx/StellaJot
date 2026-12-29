@@ -391,6 +391,7 @@ export function QuickBar({
   const [voiceElapsedMs, setVoiceElapsedMs] = useState(0);
   const [voiceLevel, setVoiceLevel] = useState(0);
   const [voiceMaxDurationMs, setVoiceMaxDurationMs] = useState(120 * 60 * 1000);
+  const [voiceActiveSource, setVoiceActiveSource] = useState<string>("mic");
   const voiceRecordingRef = useRef(false);
   voiceRecordingRef.current = voiceRecording;
   const { toast, show, dismiss } = useToast(4000);
@@ -2774,6 +2775,7 @@ export function QuickBar({
       }
       const status = await api.voiceStartRecording("long", privateModeRef.current);
       setVoiceMaxDurationMs(status.maxDurationMs || 120 * 60 * 1000);
+      setVoiceActiveSource(status.inputSource || "mic");
       setVoiceElapsedMs(0);
       setVoiceLevel(0);
       setVoicePaused(false);
@@ -3395,6 +3397,15 @@ export function QuickBar({
               <span className="voice-rec-timer" aria-live="off">
                 {formatVoiceTimer(voiceElapsedMs)} / {formatVoiceTimer(voiceMaxDurationMs)}
               </span>
+              {voiceActiveSource === "mic_and_system" ? (
+                <span className="voice-rec-source-pill" title="正在同时录制麦克风与系统声音">
+                  双录
+                </span>
+              ) : voiceActiveSource === "system" ? (
+                <span className="voice-rec-source-pill" title="正在内录系统声音">
+                  系统声
+                </span>
+              ) : null}
             </div>
             <div className="voice-rec-actions">
               {!privateMode && !isOhos ? (

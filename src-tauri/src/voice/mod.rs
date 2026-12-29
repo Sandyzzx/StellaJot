@@ -9,13 +9,17 @@
 //!   （`model.int8.onnx`、`tokens.txt`、`silero_vad.onnx`）作为按需增强包存放在 `<data_dir>/voice-pack/`；
 //! - **私密空间红线**：私密录音强制纯离线，绝不回退云端；锁定/退出瞬间中止采集并清理临时文件。
 
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+pub mod loopback;
+pub use loopback::VoiceInputSource;
 
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +47,7 @@ pub struct VoiceStatus {
     pub recording: bool,
     pub paused: bool,
     pub mode: Option<String>,
+    pub input_source: String,
     pub is_private: bool,
     pub duration_ms: i64,
     pub max_duration_ms: i64,
@@ -74,6 +79,7 @@ pub struct VoiceStopResult {
 
 struct ActiveRecording {
     mode: String,
+    input_source: VoiceInputSource,
     is_private: bool,
     max_duration_ms: i64,
     temp_wav_path: PathBuf,
@@ -209,6 +215,10 @@ impl VoiceService {
     }
 
     pub fn status(&self) -> VoiceStatus {
+        self.status_with_default_source(VoiceInputSource::Mic)
+    }
+
+    pub fn status_with_default_source(&self, default_source: VoiceInputSource) -> VoiceStatus {
         let inner = self.lock_inner();
         let resolved_model = self.resolve_model_dir();
         let pack_installed = resolved_model.is_some();
@@ -228,6 +238,7 @@ impl VoiceService {
                 recording: true,
                 paused: active.pause_flag.load(Ordering::SeqCst),
                 mode: Some(active.mode.clone()),
+                input_source: active.input_source.as_str().to_string(),
                 is_private: active.is_private,
                 duration_ms: dur,
                 max_duration_ms: active.max_duration_ms,
@@ -243,6 +254,7 @@ impl VoiceService {
                 recording: false,
                 paused: false,
                 mode: None,
+                input_source: default_source.as_str().to_string(),
                 is_private: false,
                 duration_ms: 0,
                 max_duration_ms: VOICE_LONG_MAX_MS,
@@ -291,11 +303,12 @@ impl VoiceService {
         Ok(self.status())
     }
 
-    /// 启动本地麦克风录音（流式写盘，支持 `quick` 60 秒 / `long` 120 分钟）。
+    /// 启动本地录音（流式写盘，支持 `quick` 60 秒 / `long` 120 分钟，以及麦克风/系统声音来源切换）。
     pub fn start_recording(
         &self,
         mode: &str,
         is_private: bool,
+        input_source: VoiceInputSource,
         on_level: Arc<dyn Fn(VoiceLevelEvent) + Send + Sync>,
     ) -> Result<VoiceStatus> {
         let normalized_mode = if mode.eq_ignore_ascii_case("quick") {
@@ -309,9 +322,11 @@ impl VoiceService {
             VOICE_LONG_MAX_MS
         };
 
-        let mut inner = self.lock_inner();
-        if inner.active.is_some() {
-            return Err(ApiError::validation("已有进行中的录音，请先停止或取消"));
+        {
+            let inner = self.lock_inner();
+            if inner.active.is_some() {
+                return Err(ApiError::validation("已有进行中的录音，请先停止或取消"));
+            }
         }
 
         let tmp_dir = self.data_dir.join(".voice-tmp");
@@ -321,6 +336,7 @@ impl VoiceService {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let pause_flag = Arc::new(AtomicBool::new(false));
         let duration_ms = Arc::new(Mutex::new(0i64));
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<()>>(1);
 
         let t_stop = stop_flag.clone();
         let t_pause = pause_flag.clone();
@@ -336,17 +352,42 @@ impl VoiceService {
                     max_duration_ms,
                     &t_mode,
                     is_private,
+                    input_source,
                     t_stop,
                     t_pause,
                     t_dur,
                     on_level,
+                    ready_tx,
                 )
             })
             .map_err(|e| ApiError::internal(format!("启动录音线程失败：{e}")))?;
 
+        match ready_rx.recv_timeout(Duration::from_secs(4)) {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                let _ = join.join();
+                let _ = fs::remove_file(&temp_wav_path);
+                return Err(err);
+            }
+            Err(_) => {
+                stop_flag.store(true, Ordering::SeqCst);
+                let _ = join.join();
+                let _ = fs::remove_file(&temp_wav_path);
+                return Err(ApiError::validation("音频采集设备启动超时，请检查录音或播放设备状态"));
+            }
+        }
+
+        let mut inner = self.lock_inner();
+        if inner.active.is_some() {
+            stop_flag.store(true, Ordering::SeqCst);
+            let _ = join.join();
+            let _ = fs::remove_file(&temp_wav_path);
+            return Err(ApiError::validation("已有进行中的录音，请先停止或取消"));
+        }
         inner.last_message = None;
         inner.active = Some(ActiveRecording {
             mode: normalized_mode,
+            input_source,
             is_private,
             max_duration_ms,
             temp_wav_path,
@@ -356,7 +397,7 @@ impl VoiceService {
             join: Some(join),
         });
         drop(inner);
-        Ok(self.status())
+        Ok(self.status_with_default_source(input_source))
     }
 
     pub fn set_paused(&self, paused: bool) -> Result<VoiceStatus> {
@@ -669,11 +710,57 @@ fn record_loop_platform(
     max_duration_ms: i64,
     mode: &str,
     is_private: bool,
+    input_source: VoiceInputSource,
     stop_flag: Arc<AtomicBool>,
     pause_flag: Arc<AtomicBool>,
     duration_ms: Arc<Mutex<i64>>,
     on_level: Arc<dyn Fn(VoiceLevelEvent) + Send + Sync>,
+    ready_tx: mpsc::SyncSender<Result<()>>,
 ) -> Result<i64> {
+    match input_source {
+        VoiceInputSource::System => record_loop_windows_system_only(
+            wav_path,
+            max_duration_ms,
+            mode,
+            is_private,
+            stop_flag,
+            pause_flag,
+            duration_ms,
+            on_level,
+            ready_tx,
+        ),
+        VoiceInputSource::Mic | VoiceInputSource::MicAndSystem => record_loop_windows_mic(
+            wav_path,
+            max_duration_ms,
+            mode,
+            is_private,
+            input_source == VoiceInputSource::MicAndSystem,
+            stop_flag,
+            pause_flag,
+            duration_ms,
+            on_level,
+            ready_tx,
+        ),
+    }
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn record_loop_windows_mic(
+    wav_path: &Path,
+    max_duration_ms: i64,
+    mode: &str,
+    is_private: bool,
+    mix_system_audio: bool,
+    stop_flag: Arc<AtomicBool>,
+    pause_flag: Arc<AtomicBool>,
+    duration_ms: Arc<Mutex<i64>>,
+    on_level: Arc<dyn Fn(VoiceLevelEvent) + Send + Sync>,
+    ready_tx: mpsc::SyncSender<Result<()>>,
+) -> Result<i64> {
+    use loopback::{
+        le_bytes_to_pcm16, mix_pcm16_in_place, pcm16_to_le_bytes, WasapiLoopbackCapture,
+    };
     use windows_sys::Win32::Media::Audio::{
         waveInAddBuffer, waveInClose, waveInOpen, waveInPrepareHeader, waveInReset, waveInStart,
         waveInStop, waveInUnprepareHeader, HWAVEIN, WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM,
@@ -683,9 +770,97 @@ fn record_loop_platform(
     const NUM_BUFFERS: usize = 4;
     const CHUNK_MS: usize = 100;
     const CHUNK_BYTES: usize = (VOICE_SAMPLE_RATE as usize * 2 * CHUNK_MS) / 1000; // 3200 bytes
+    const LOOPBACK_QUEUE_CAP: usize = VOICE_SAMPLE_RATE as usize; // 最多缓存 1 秒防漂移
 
-    let mut file = File::create(wav_path)?;
-    write_wav_header_placeholder(&mut file, VOICE_SAMPLE_RATE, 1)?;
+    let mut file = match File::create(wav_path) {
+        Ok(f) => f,
+        Err(err) => {
+            let api_err = ApiError::from(err);
+            let _ = ready_tx.send(Err(api_err.clone()));
+            return Err(api_err);
+        }
+    };
+    if let Err(err) = write_wav_header_placeholder(&mut file, VOICE_SAMPLE_RATE, 1) {
+        let _ = fs::remove_file(wav_path);
+        let _ = ready_tx.send(Err(err.clone()));
+        return Err(err);
+    }
+
+    // 若启用「麦克风 + 系统声音」，先启动 WASAPI Loopback 辅助线程并校验播放设备可用。
+    let loopback_stop = Arc::new(AtomicBool::new(false));
+    let loopback_queue: Arc<Mutex<VecDeque<i16>>> =
+        Arc::new(Mutex::new(VecDeque::with_capacity(4096)));
+    let loopback_join = if mix_system_audio {
+        let (lb_ready_tx, lb_ready_rx) = mpsc::sync_channel::<Result<()>>(1);
+        let lb_stop = loopback_stop.clone();
+        let lb_pause = pause_flag.clone();
+        let lb_global_stop = stop_flag.clone();
+        let lb_queue = loopback_queue.clone();
+        let handle = thread::Builder::new()
+            .name("stellajot-voice-loopback".to_string())
+            .spawn(move || {
+                let mut capture = match WasapiLoopbackCapture::open(VOICE_SAMPLE_RATE) {
+                    Ok(c) => {
+                        let _ = lb_ready_tx.send(Ok(()));
+                        c
+                    }
+                    Err(err) => {
+                        let _ = lb_ready_tx.send(Err(err));
+                        return;
+                    }
+                };
+                let mut scratch: Vec<i16> = Vec::with_capacity(2048);
+                while !lb_stop.load(Ordering::SeqCst) && !lb_global_stop.load(Ordering::SeqCst) {
+                    let paused = lb_pause.load(Ordering::SeqCst);
+                    scratch.clear();
+                    if capture.drain_16k_mono(&mut scratch, paused).is_err() {
+                        break;
+                    }
+                    if paused {
+                        let mut q = lb_queue.lock().unwrap_or_else(|p| p.into_inner());
+                        q.clear();
+                    } else if !scratch.is_empty() {
+                        let mut q = lb_queue.lock().unwrap_or_else(|p| p.into_inner());
+                        for &s in &scratch {
+                            q.push_back(s);
+                        }
+                        while q.len() > LOOPBACK_QUEUE_CAP {
+                            q.pop_front();
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            });
+        let handle = match handle {
+            Ok(h) => h,
+            Err(err) => {
+                let api_err = ApiError::internal(format!("启动系统声音内录线程失败：{err}"));
+                let _ = fs::remove_file(wav_path);
+                let _ = ready_tx.send(Err(api_err.clone()));
+                return Err(api_err);
+            }
+        };
+        match lb_ready_rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(Ok(())) => Some(handle),
+            Ok(Err(err)) => {
+                loopback_stop.store(true, Ordering::SeqCst);
+                let _ = handle.join();
+                let _ = fs::remove_file(wav_path);
+                let _ = ready_tx.send(Err(err.clone()));
+                return Err(err);
+            }
+            Err(_) => {
+                loopback_stop.store(true, Ordering::SeqCst);
+                let _ = handle.join();
+                let _ = fs::remove_file(wav_path);
+                let err = ApiError::validation("初始化系统声音内录超时，请检查默认播放设备");
+                let _ = ready_tx.send(Err(err.clone()));
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
 
     let wfx = WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,
@@ -700,10 +875,16 @@ fn record_loop_platform(
     let mut hwi: HWAVEIN = std::ptr::null_mut();
     let open_rc = unsafe { waveInOpen(&mut hwi, WAVE_MAPPER, &wfx, 0, 0, 0) };
     if open_rc != 0 || hwi.is_null() {
+        loopback_stop.store(true, Ordering::SeqCst);
+        if let Some(h) = loopback_join {
+            let _ = h.join();
+        }
         let _ = fs::remove_file(wav_path);
-        return Err(ApiError::validation(
+        let err = ApiError::validation(
             "无法打开系统麦克风，请检查麦克风连接或 Windows 隐私权限设置",
-        ));
+        );
+        let _ = ready_tx.send(Err(err.clone()));
+        return Err(err);
     }
 
     let mut buffers: Vec<Vec<u8>> = (0..NUM_BUFFERS).map(|_| vec![0u8; CHUNK_BYTES]).collect();
@@ -725,9 +906,13 @@ fn record_loop_platform(
     unsafe {
         waveInStart(hwi);
     }
+    let _ = ready_tx.send(Ok(()));
 
     let mut total_pcm_bytes: u64 = 0;
     let mut last_emit = Instant::now() - Duration::from_millis(200);
+    let mut mic_pcm: Vec<i16> = Vec::with_capacity(CHUNK_BYTES / 2);
+    let mut sys_pcm: Vec<i16> = Vec::with_capacity(CHUNK_BYTES / 2);
+    let mut mixed_bytes: Vec<u8> = Vec::with_capacity(CHUNK_BYTES);
 
     while !stop_flag.load(Ordering::SeqCst) {
         let mut any_done = false;
@@ -739,9 +924,29 @@ fn record_loop_platform(
                 let mut level = 0.0f32;
                 if recorded > 0 && !paused {
                     let slice = unsafe { std::slice::from_raw_parts(hdr.lpData, recorded) };
-                    file.write_all(slice)?;
-                    total_pcm_bytes = total_pcm_bytes.saturating_add(recorded as u64);
-                    level = compute_pcm16_rms(slice);
+                    if mix_system_audio {
+                        le_bytes_to_pcm16(slice, &mut mic_pcm);
+                        sys_pcm.clear();
+                        {
+                            let mut q = loopback_queue.lock().unwrap_or_else(|p| p.into_inner());
+                            let take = q.len().min(mic_pcm.len());
+                            for _ in 0..take {
+                                if let Some(s) = q.pop_front() {
+                                    sys_pcm.push(s);
+                                }
+                            }
+                        }
+                        mix_pcm16_in_place(&mut mic_pcm, &sys_pcm);
+                        pcm16_to_le_bytes(&mic_pcm, &mut mixed_bytes);
+                        file.write_all(&mixed_bytes)?;
+                        total_pcm_bytes =
+                            total_pcm_bytes.saturating_add(mixed_bytes.len() as u64);
+                        level = compute_pcm16_rms(&mixed_bytes);
+                    } else {
+                        file.write_all(slice)?;
+                        total_pcm_bytes = total_pcm_bytes.saturating_add(recorded as u64);
+                        level = compute_pcm16_rms(slice);
+                    }
                 }
                 let elapsed_ms = ((total_pcm_bytes / 2) * 1000 / u64::from(VOICE_SAMPLE_RATE)) as i64;
                 {
@@ -776,6 +981,7 @@ fn record_loop_platform(
         }
     }
 
+    loopback_stop.store(true, Ordering::SeqCst);
     unsafe {
         waveInStop(hwi);
         waveInReset(hwi);
@@ -784,10 +990,134 @@ fn record_loop_platform(
         }
         waveInClose(hwi);
     }
+    if let Some(h) = loopback_join {
+        let _ = h.join();
+    }
 
     let capped_u32 = total_pcm_bytes.min(u32::MAX as u64) as u32;
     finalize_wav_header(&mut file, capped_u32)?;
     let final_ms = ((total_pcm_bytes / 2) * 1000 / u64::from(VOICE_SAMPLE_RATE)) as i64;
+    Ok(final_ms)
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn record_loop_windows_system_only(
+    wav_path: &Path,
+    max_duration_ms: i64,
+    mode: &str,
+    is_private: bool,
+    stop_flag: Arc<AtomicBool>,
+    pause_flag: Arc<AtomicBool>,
+    duration_ms: Arc<Mutex<i64>>,
+    on_level: Arc<dyn Fn(VoiceLevelEvent) + Send + Sync>,
+    ready_tx: mpsc::SyncSender<Result<()>>,
+) -> Result<i64> {
+    use loopback::{pcm16_to_le_bytes, WasapiLoopbackCapture};
+
+    let mut file = match File::create(wav_path) {
+        Ok(f) => f,
+        Err(err) => {
+            let api_err = ApiError::from(err);
+            let _ = ready_tx.send(Err(api_err.clone()));
+            return Err(api_err);
+        }
+    };
+    if let Err(err) = write_wav_header_placeholder(&mut file, VOICE_SAMPLE_RATE, 1) {
+        let _ = fs::remove_file(wav_path);
+        let _ = ready_tx.send(Err(err.clone()));
+        return Err(err);
+    }
+
+    let mut capture = match WasapiLoopbackCapture::open(VOICE_SAMPLE_RATE) {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = fs::remove_file(wav_path);
+            let _ = ready_tx.send(Err(err.clone()));
+            return Err(err);
+        }
+    };
+    let _ = ready_tx.send(Ok(()));
+
+    let mut total_samples: u64 = 0;
+    let mut pcm_buf: Vec<i16> = Vec::with_capacity(4096);
+    let mut bytes_buf: Vec<u8> = Vec::with_capacity(8192);
+    let mut last_emit = Instant::now() - Duration::from_millis(200);
+    let mut last_packet_at = Instant::now();
+    let mut active_clock = Instant::now();
+    let mut active_accum_ms: u64 = 0;
+    let mut was_paused = false;
+
+    while !stop_flag.load(Ordering::SeqCst) {
+        let paused = pause_flag.load(Ordering::SeqCst);
+        if paused && !was_paused {
+            active_accum_ms = active_accum_ms.saturating_add(active_clock.elapsed().as_millis() as u64);
+            was_paused = true;
+        } else if !paused && was_paused {
+            active_clock = Instant::now();
+            last_packet_at = Instant::now();
+            was_paused = false;
+        }
+
+        pcm_buf.clear();
+        let src_frames = capture.drain_16k_mono(&mut pcm_buf, paused).unwrap_or(0);
+        let mut level = 0.0f32;
+
+        if !paused {
+            if src_frames > 0 {
+                last_packet_at = Instant::now();
+            }
+            if !pcm_buf.is_empty() {
+                pcm16_to_le_bytes(&pcm_buf, &mut bytes_buf);
+                file.write_all(&bytes_buf)?;
+                total_samples = total_samples.saturating_add(pcm_buf.len() as u64);
+                level = compute_pcm16_rms(&bytes_buf);
+            } else if last_packet_at.elapsed() >= Duration::from_millis(120) {
+                // 系统当前无播放声时 WASAPI Loopback 不发包，按经过时间补写静音帧保持时长连续。
+                let wall_ms = active_accum_ms
+                    .saturating_add(active_clock.elapsed().as_millis() as u64);
+                let target_samples = (wall_ms * u64::from(VOICE_SAMPLE_RATE)) / 1000;
+                if target_samples > total_samples {
+                    let missing = (target_samples - total_samples)
+                        .min(u64::from(VOICE_SAMPLE_RATE) / 4) as usize;
+                    if missing > 0 {
+                        bytes_buf.clear();
+                        bytes_buf.resize(missing * 2, 0u8);
+                        file.write_all(&bytes_buf)?;
+                        total_samples = total_samples.saturating_add(missing as u64);
+                    }
+                }
+            }
+        }
+
+        let elapsed_ms = ((total_samples * 1000) / u64::from(VOICE_SAMPLE_RATE)) as i64;
+        {
+            let mut d = duration_ms.lock().unwrap_or_else(|p| p.into_inner());
+            *d = elapsed_ms;
+        }
+        if last_emit.elapsed() >= Duration::from_millis(100) {
+            last_emit = Instant::now();
+            on_level(VoiceLevelEvent {
+                level,
+                duration_ms: elapsed_ms,
+                max_duration_ms,
+                paused,
+                mode: mode.to_string(),
+                is_private,
+            });
+        }
+        if elapsed_ms >= max_duration_ms {
+            stop_flag.store(true, Ordering::SeqCst);
+            break;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+
+    drop(capture);
+    let total_pcm_bytes = total_samples.saturating_mul(2);
+    let capped_u32 = total_pcm_bytes.min(u32::MAX as u64) as u32;
+    finalize_wav_header(&mut file, capped_u32)?;
+    let final_ms = ((total_samples * 1000) / u64::from(VOICE_SAMPLE_RATE)) as i64;
     Ok(final_ms)
 }
 
@@ -798,12 +1128,16 @@ fn record_loop_platform(
     _max_duration_ms: i64,
     _mode: &str,
     _is_private: bool,
+    _input_source: VoiceInputSource,
     _stop_flag: Arc<AtomicBool>,
     _pause_flag: Arc<AtomicBool>,
     _duration_ms: Arc<Mutex<i64>>,
     _on_level: Arc<dyn Fn(VoiceLevelEvent) + Send + Sync>,
+    ready_tx: mpsc::SyncSender<Result<()>>,
 ) -> Result<i64> {
-    Err(ApiError::validation("当前平台请使用系统原生语音引擎"))
+    let err = ApiError::validation("当前平台请使用系统原生语音引擎");
+    let _ = ready_tx.send(Err(err.clone()));
+    Err(err)
 }
 
     /// 通过 `sherpa-onnx-c-api.dll`（v1.13.8 ABI）动态执行 SenseVoice-Small INT8 离线识别。

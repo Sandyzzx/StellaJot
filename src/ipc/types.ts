@@ -752,6 +752,8 @@ export interface AppVersionInfo {
   isPackagedStore?: boolean;
 }
 
+export type VoiceInputSource = "mic" | "mic_and_system" | "system";
+
 export interface VoiceStatus {
   supported: boolean;
   packInstalled: boolean;
@@ -761,6 +763,7 @@ export interface VoiceStatus {
   recording: boolean;
   paused: boolean;
   mode: "quick" | "long" | string | null;
+  inputSource?: VoiceInputSource | string;
   isPrivate: boolean;
   durationMs: number;
   maxDurationMs: number;

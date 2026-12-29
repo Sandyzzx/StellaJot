@@ -4505,6 +4505,18 @@
   white-space: nowrap;
 }
 
+.voice-rec-source-pill {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .voice-rec-actions {
   display: inline-flex;
   align-items: center;

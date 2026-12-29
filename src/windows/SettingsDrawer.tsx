@@ -2103,6 +2103,33 @@ export function SettingsDrawer({
                                 </label>
                               </div>
                             ) : null}
+                            {pack.id === "voice" && pack.installed && pack.enabled ? (
+                              <div className="pack-sub-options">
+                                <label className="sj-row">
+                                  <span className="sj-row-title">录音来源</span>
+                                  <select
+                                    className="sj-select voice-source-select"
+                                    aria-label="录音来源"
+                                    value={
+                                      map["voice.input_source"] === "mic_and_system" ||
+                                      map["voice.input_source"] === "system"
+                                        ? String(map["voice.input_source"])
+                                        : "mic"
+                                    }
+                                    onChange={(event) =>
+                                      void updateSetting("voice.input_source", event.target.value)
+                                    }
+                                  >
+                                    <option value="mic">仅麦克风</option>
+                                    <option value="mic_and_system">麦克风 + 系统声音</option>
+                                    <option value="system">仅系统声音</option>
+                                  </select>
+                                </label>
+                                <span className="sj-row-sub">
+                                  戴耳机开会可选“麦克风 + 系统声音”，纯内录选“仅系统声音”
+                                </span>
+                              </div>
+                            ) : null}
                             {pack.installDir || pack.canRemove ? (
                               <div className="pack-foot-row">
                                 {pack.installDir ? (
