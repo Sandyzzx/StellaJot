@@ -115,8 +115,8 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
     const [note, setNote] = useState<string | null>(null);
     const [ocrSaveFailed, setOcrSaveFailed] = useState(false);
     const [undoDelete, setUndoDelete] = useState<
-      | { kind: "saved"; name: string; batchId: string }
-      | { kind: "local"; name: string; item: ComposerAttachmentItem; index: number }
+      | { kind: "saved"; name: string; noun: "图片" | "语音"; batchId: string }
+      | { kind: "local"; name: string; noun: "图片" | "语音"; item: ComposerAttachmentItem; index: number }
       | null
     >(null);
     const undoTimerRef = useRef<number | null>(null);
@@ -130,8 +130,8 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
     const showUndoDelete = useCallback(
       (
         entry:
-          | { kind: "saved"; name: string; batchId: string }
-          | { kind: "local"; name: string; item: ComposerAttachmentItem; index: number },
+          | { kind: "saved"; name: string; noun: "图片" | "语音"; batchId: string }
+          | { kind: "local"; name: string; noun: "图片" | "语音"; item: ComposerAttachmentItem; index: number },
       ) => {
         if (undoTimerRef.current !== null) {
           window.clearTimeout(undoTimerRef.current);
@@ -453,10 +453,11 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
     const deleteItem = useCallback(
       async (item: ComposerAttachmentItem, index: number) => {
         const attachment = item.attachment;
+        const noun: "图片" | "语音" = isAudioAttachment(attachment, item.name) ? "语音" : "图片";
         if (!attachment) {
           onRemoveLocal?.(item);
           if (onRestoreLocal) {
-            showUndoDelete({ kind: "local", name: item.name, item, index });
+            showUndoDelete({ kind: "local", name: item.name, noun, item, index });
           }
           return;
         }
@@ -480,7 +481,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
           try {
             const batchId = await api.getBatchForOperation(opId);
             if (batchId) {
-              showUndoDelete({ kind: "saved", name: item.name, batchId });
+              showUndoDelete({ kind: "saved", name: item.name, noun, batchId });
             }
           } catch {
             // 无历史批次时跳过撤销条
@@ -488,9 +489,9 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
         } catch (err) {
           if (isIpcCode(err, "VERSION_CONFLICT")) {
             await onChanged();
-            setNote("图片状态已更新，请重新查看后再删除。");
+            setNote(`${noun}状态已更新，请重新查看后再删除。`);
           } else {
-            setNote(`删除图片失败：${errorText(err)}`);
+            setNote(`删除${noun}失败：${errorText(err)}`);
           }
         } finally {
           setBusyId(null);
@@ -654,7 +655,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                     </span>
                   ) : item.status === "error" ? (
                     <span className="ocr-line error" role="alert">
-                      图片保存失败
+                      {audio ? "语音保存失败" : "图片保存失败"}
                       {onRetrySave ? (
                         <button type="button" className="link-btn" onClick={() => void onRetrySave(item)}>
                           重试
@@ -712,8 +713,8 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                       type="button"
                       className="composer-att-delete-btn"
                       disabled={busy}
-                      aria-label={`删除图片 ${item.name}`}
-                      title={`删除图片 ${item.name}`}
+                      aria-label={`删除${audio ? "语音" : "图片"} ${item.name}`}
+                      title={`删除${audio ? "语音" : "图片"} ${item.name}`}
                       onClick={() => void deleteItem(item, itemIndex)}
                     >
                       ✕
@@ -722,8 +723,8 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                     <button
                       type="button"
                       className="composer-att-delete-btn"
-                      aria-label={`移除图片 ${item.name}`}
-                      title={`移除图片 ${item.name}`}
+                      aria-label={`移除${audio ? "语音" : "图片"} ${item.name}`}
+                      title={`移除${audio ? "语音" : "图片"} ${item.name}`}
                       onClick={() => void deleteItem(item, itemIndex)}
                     >
                       ✕
@@ -809,7 +810,9 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
         })}
         {undoDelete ? (
           <p className="attachment-status-note attachment-undo-bar" role="status">
-            <span>已删除图片「{undoDelete.name}」</span>
+            <span>
+              已删除{undoDelete.noun}「{undoDelete.name}」
+            </span>
             <button
               type="button"
               className="link-btn"

@@ -51,6 +51,57 @@ export function AudioPlayPill({
     durationMs && durationMs > 0 ? durationMs / 1000 : 0,
   );
   const [playError, setPlayError] = useState(false);
+  const [resolvedSrc, setResolvedSrc] = useState<string | undefined>(() =>
+    src && !src.startsWith("data:") ? src : undefined,
+  );
+
+  // 将 data:audio/...;base64,... 转为 Blob URL：规避 WebView2 长 data URL 上限并获得完整进度拖动支持。
+  useEffect(() => {
+    if (!src) {
+      setResolvedSrc(undefined);
+      return undefined;
+    }
+    if (!src.startsWith("data:")) {
+      setResolvedSrc(src);
+      return undefined;
+    }
+    if (
+      typeof URL === "undefined" ||
+      typeof URL.createObjectURL !== "function" ||
+      typeof atob !== "function"
+    ) {
+      setResolvedSrc(src);
+      return undefined;
+    }
+    try {
+      const comma = src.indexOf(",");
+      if (comma < 0) {
+        setResolvedSrc(src);
+        return undefined;
+      }
+      const meta = src.slice(5, comma);
+      const isBase64 = /;base64/i.test(meta);
+      const mime = meta.split(";")[0] || "audio/wav";
+      const payload = src.slice(comma + 1);
+      if (!isBase64) {
+        setResolvedSrc(src);
+        return undefined;
+      }
+      const bin = atob(payload);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      setResolvedSrc(blobUrl);
+      return () => {
+        URL.revokeObjectURL(blobUrl);
+      };
+    } catch {
+      setResolvedSrc(src);
+      return undefined;
+    }
+  }, [src]);
 
   useEffect(() => {
     if (durationMs && durationMs > 0 && totalSec <= 0) {
@@ -185,7 +236,7 @@ export function AudioPlayPill({
 
       <audio
         ref={audioRef}
-        src={src || undefined}
+        src={resolvedSrc}
         preload="metadata"
         onLoadedMetadata={(event) => {
           const dur = event.currentTarget.duration;

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AudioPlayPill } from "../components/AudioPlayPill";
+import { ComposerAttachments } from "../components/ComposerAttachments";
 import { ReminderPicker, type ReminderPickerValue } from "../components/ReminderPicker";
 import { RemindersCenter } from "../components/RemindersCenter";
 import { ReminderWindow } from "../components/ReminderWindow";
@@ -9,7 +10,7 @@ import type { ReminderView } from "../ipc/types";
 import { parseChineseNlpReminder } from "../lib/nlpReminder";
 import { buildSmartQuickPresets, buildSnoozePresets } from "../lib/reminders";
 import { formatRepeatSummary } from "../lib/repeat";
-import { installApi, makeItem } from "./helpers";
+import { installApi, makeAttachment, makeItem } from "./helpers";
 
 describe("v0.5.1 中文自然语言提醒解析与动态快捷/推迟预设", () => {
   const fixedNow = new Date(2026, 11, 29, 10, 0, 0).getTime(); // 2026-12-29 10:00 周二
@@ -270,5 +271,41 @@ describe("v0.5.1 RemindersCenter 新版提醒中心", () => {
       title: "交报销单",
     });
     expect(onCreateReminder.mock.calls[0]?.[0]?.remindAt).toBeTruthy();
+  });
+
+  it("删除草稿中的语音附件时提示「已删除语音」而非「已删除图片」", async () => {
+    const deleteAttachment = vi.fn().mockResolvedValue(undefined);
+    const getBatchForOperation = vi.fn().mockResolvedValue("batch-audio-del");
+    const readAttachmentPreview = vi.fn().mockResolvedValue({
+      mimeType: "audio/wav",
+      dataUrl: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=",
+      relPath: "2026/12/voice-rec.wav",
+      version: 1,
+    });
+    installApi({ deleteAttachment, getBatchForOperation, readAttachmentPreview });
+
+    const att = makeAttachment({
+      id: "att-voice-1",
+      relPath: "2026/12/voice-rec.wav",
+      mediaKind: "audio",
+      durationMs: 9000,
+      ocrStatus: "done",
+      ocrRaw: "会议纪要测试",
+      version: 1,
+    });
+    const user = userEvent.setup();
+    render(
+      <ComposerAttachments
+        items={[{ key: att.id, status: "saved", name: "2026/12/voice-rec.wav", attachment: att }]}
+        onChanged={vi.fn()}
+        onInsertText={vi.fn()}
+      />,
+    );
+
+    const delBtn = await screen.findByRole("button", { name: "删除语音 2026/12/voice-rec.wav" });
+    await user.click(delBtn);
+    await waitFor(() => expect(deleteAttachment).toHaveBeenCalledWith(expect.any(String), "att-voice-1", 1));
+    expect(await screen.findByText(/已删除语音「2026\/12\/voice-rec\.wav」/)).toBeInTheDocument();
+    expect(screen.queryByText(/已删除图片/)).toBeNull();
   });
 });

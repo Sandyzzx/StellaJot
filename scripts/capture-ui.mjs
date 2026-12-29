@@ -2810,6 +2810,67 @@ async function main() {
         return "audio-pill-missing";
       })()`,
     );
+    await captureScenario(
+      cdp,
+      url,
+      "32e-v051-composer-audio-320.png",
+      320,
+      260,
+      {
+        hash: "quick-bar",
+        voicePackReady: true,
+        waitSelector: ".composer-attachment.is-audio",
+        draft: {
+          id: "draft-audio-320",
+          ownerKey: "new:quick-bar:2026-12-29",
+          body: "已录好会议纪要，稍后整理发群里。",
+          contextJson: "{}",
+          localOnly: false,
+          version: 1,
+          updatedAt: Date.now(),
+        },
+        attachments: [
+          {
+            id: "att-audio-320",
+            noteId: null,
+            draftId: "draft-audio-320",
+            relPath: "2026/12/meeting-memo.wav",
+            digest: "a".repeat(64),
+            ocrStatus: "done",
+            ocrRaw: "已录好会议纪要，稍后整理发群里。",
+            ocrEdited: null,
+            linesJson: null,
+            modelVersion: "sensevoice-small-int8",
+            version: 1,
+            createdAt: Date.now(),
+            deletedAt: null,
+            mediaKind: "audio",
+            durationMs: 24000,
+          },
+        ],
+        previews: {
+          "att-audio-320": {
+            mimeType: "audio/wav",
+            dataUrl: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=",
+            relPath: "2026/12/meeting-memo.wav",
+            version: 1,
+          },
+        },
+      },
+      `(async () => {
+        await new Promise(r => setTimeout(r, 180));
+        const pill = document.querySelector('.composer-attachment.is-audio .audio-play-pill');
+        const del = document.querySelector('.composer-attachment.is-audio .composer-att-delete-btn');
+        const btn = document.querySelector('.composer-attachment.is-audio .ocr-extract-btn');
+        if (!pill || !del || !btn) return "composer-audio-missing";
+        const pr = pill.getBoundingClientRect();
+        const dr = del.getBoundingClientRect();
+        const br = btn.getBoundingClientRect();
+        const overlapDelBtn = !(dr.right <= br.left || br.right <= dr.left || dr.bottom <= br.top || br.bottom <= dr.top);
+        const overlapPillDel = !(pr.right <= dr.left || dr.right <= pr.left || pr.bottom <= dr.top || dr.bottom <= pr.top);
+        return "composer-audio:overlapDelBtn=" + overlapDelBtn + ",overlapPillDel=" + overlapPillDel;
+      })()`,
+    );
 
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {

@@ -4575,19 +4575,58 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-width: 172px;
+  min-width: 0;
   max-width: 100%;
   width: 100%;
   padding: 6px 10px 6px 6px;
   border-radius: 999px;
   background: var(--bg-soft, rgba(99, 102, 241, 0.08));
   border: 1px solid var(--line);
+  box-sizing: border-box;
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 .audio-play-pill.is-compact {
-  min-width: 152px;
+  min-width: 0;
   padding: 4px 9px 4px 5px;
   gap: 7px;
+}
+
+/* 语音附件卡片两行排布：第一行「播放条 + 删除」，第二行「查看转写 / 离线转文字」，杜绝 320px 窄栏文字重叠 */
+.composer-attachment.is-audio .composer-attachment-main {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.composer-attachment.is-audio .composer-attachment-main > .audio-play-pill {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  order: 1;
+}
+.composer-attachment.is-audio .composer-attachment-actions {
+  flex: 0 0 auto;
+  align-items: center;
+  order: 2;
+}
+.composer-attachment.is-audio .composer-attachment-meta {
+  flex: 1 0 100%;
+  order: 3;
+}
+.composer-attachment.is-audio .composer-attachment-meta:empty {
+  display: none;
+}
+
+.attachment-item.is-audio .attachment-main {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.attachment-item.is-audio .attachment-main > .audio-play-pill {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.attachment-item.is-audio .attachment-meta {
+  flex: 1 0 100%;
 }
 .audio-play-pill.is-playing {
   border-color: var(--primary);

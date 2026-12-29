@@ -529,8 +529,12 @@ impl VoiceService {
             ));
         };
         let samples = read_wav_as_16k_mono_f32(wav_path)?;
-        if samples.is_empty() {
-            return Ok((String::new(), true, Some("录音为空白静音".to_string())));
+        if samples.is_empty() || loopback::is_silence_f32(&samples) {
+            return Ok((
+                String::new(),
+                true,
+                Some("未检测到有效语音（录音为静音），请确认播放或麦克风设备正常".to_string()),
+            ));
         }
         let text = run_sherpa_sensevoice_offline(&dll_path, &model_dir, &samples)?;
         Ok((text, true, None))

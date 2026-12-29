@@ -1,8 +1,10 @@
 //! v0.5.1：Windows WASAPI Loopback（系统声音内录）与麦克风双路实时混音。
 //!
 //! - 纯 `windows-sys` COM vtable 实现，零新增外部依赖；
-//! - 自动读取系统默认播放设备（`eRender` + `eConsole`）的原生 MixFormat（支持 32-bit IEEE Float /
-//!   16/24/32-bit PCM / `WAVE_FORMAT_EXTENSIBLE`），实时下混为单声道并状态化线性重采样至 16 kHz / 16-bit PCM；
+//! - 自动枚举并同时监听全部处于活动状态（`DEVICE_STATE_ACTIVE`）的系统播放设备（扬声器、蓝牙/USB 耳机、
+//!   通信设备 `eCommunications`、HDMI 显示器音频等），无播放声的端点零开销，任一端点发声即实时捕获并混音；
+//! - 自动适配 32-bit IEEE Float / 16·24·32-bit PCM / `WAVE_FORMAT_EXTENSIBLE`，实时下混为单声道并状态化
+//!   线性重采样至 16 kHz / 16-bit PCM；
 //! - 支持三种录音来源：
 //!   - `mic`：仅系统默认麦克风；
 //!   - `mic_and_system`：麦克风 + 系统声音实时混音（适合戴耳机开会录制双方发言）；
@@ -38,6 +40,22 @@ impl VoiceInputSource {
             Self::System => "system",
         }
     }
+}
+
+/// 静音能量门限：峰值低于约 -56 dBFS 视作纯静音，避免离线 ASR 对全零静音产生幻觉字符。
+pub fn is_silence_f32(samples: &[f32]) -> bool {
+    const SILENCE_PEAK_THRESHOLD: f32 = 0.0015;
+    let mut peak = 0.0f32;
+    for &s in samples {
+        let a = s.abs();
+        if a > peak {
+            peak = a;
+            if peak >= SILENCE_PEAK_THRESHOLD {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// 将交错多声道原始字节流解码并下混为单声道 `f32`（`[-1.0, 1.0]`）。
@@ -164,13 +182,24 @@ fn f32_to_pcm16(v: f32) -> i16 {
     (clamped * 32767.0).round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
-/// 将系统回环 PCM16 样本原地混入麦克风缓冲区（防溢出饱和限幅）。
-pub fn mix_pcm16_in_place(mic: &mut [i16], sys: &[i16]) {
-    let n = mic.len().min(sys.len());
+/// 将系统回环 PCM16 样本原地混入目标缓冲区（防溢出饱和限幅）。
+pub fn mix_pcm16_in_place(dst: &mut [i16], src: &[i16]) {
+    let n = dst.len().min(src.len());
     for i in 0..n {
-        let sum = i32::from(mic[i]) + i32::from(sys[i]);
-        mic[i] = sum.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let sum = i32::from(dst[i]) + i32::from(src[i]);
+        dst[i] = sum.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     }
+}
+
+/// 将一路回环 PCM16 样本混入可增长缓冲区（用于多播放端点并发回环求和）。
+pub fn accumulate_pcm16(dst: &mut Vec<i16>, src: &[i16]) {
+    if src.is_empty() {
+        return;
+    }
+    if dst.len() < src.len() {
+        dst.resize(src.len(), 0);
+    }
+    mix_pcm16_in_place(dst, src);
 }
 
 /// 将 `i16` 切片转为小端字节流写入缓冲区。
@@ -193,7 +222,7 @@ pub fn le_bytes_to_pcm16(raw: &[u8], out: &mut Vec<i16>) {
 }
 
 // =========================================================================
-// Windows WASAPI Loopback 原生 COM 封装（零外部 crate 依赖）
+// Windows WASAPI Loopback 原生 COM 封装（多活动端点并发回环，零外部 crate）
 // =========================================================================
 
 #[cfg(windows)]
@@ -215,6 +244,7 @@ mod win_wasapi {
 
     const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
     const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+    const DEVICE_STATE_ACTIVE: u32 = 0x0000_0001;
 
     // 核对自 Windows SDK 10.0.26100.0 mmdeviceapi.h & Audioclient.h
     const IID_IMMDEVICE_ENUMERATOR: GUID =
@@ -237,9 +267,30 @@ mod win_wasapi {
     }
 
     #[repr(C)]
+    struct IMMDeviceCollectionVtbl {
+        base: IUnknownVtbl,
+        get_count: unsafe extern "system" fn(*mut IMMDeviceCollection, *mut u32) -> HRESULT,
+        item: unsafe extern "system" fn(
+            *mut IMMDeviceCollection,
+            u32,
+            *mut *mut IMMDevice,
+        ) -> HRESULT,
+    }
+
+    #[repr(C)]
+    struct IMMDeviceCollection {
+        lp_vtbl: *const IMMDeviceCollectionVtbl,
+    }
+
+    #[repr(C)]
     struct IMMDeviceEnumeratorVtbl {
         base: IUnknownVtbl,
-        enum_audio_endpoints: *const c_void,
+        enum_audio_endpoints: unsafe extern "system" fn(
+            *mut IMMDeviceEnumerator,
+            EDataFlow,
+            u32,
+            *mut *mut IMMDeviceCollection,
+        ) -> HRESULT,
         get_default_audio_endpoint: unsafe extern "system" fn(
             *mut IMMDeviceEnumerator,
             EDataFlow,
@@ -445,12 +496,10 @@ mod win_wasapi {
         Ok((sample_rate, channels, bits, is_float))
     }
 
-    /// Windows WASAPI Loopback 实时系统声音采集器。
-    pub struct WasapiLoopbackCapture {
-        // 字段声明顺序决定 Drop 顺序：先停流释放 capture/client，最后再释放 COM 环境。
+    struct EndpointLoopback {
+        // 先释放 capture，再停并释放 client。
         capture: ComPtr<IAudioCaptureClient>,
         client: ComPtr<IAudioClient>,
-        _com: ComGuard,
         channels: usize,
         bits_per_sample: u16,
         is_float: bool,
@@ -458,46 +507,8 @@ mod win_wasapi {
         started: bool,
     }
 
-    impl WasapiLoopbackCapture {
-        pub fn open(target_sample_rate: u32) -> Result<Self> {
-            let com = ComGuard::init_mta()?;
-
-            let mut enumerator_raw: *mut c_void = ptr::null_mut();
-            let hr = unsafe {
-                CoCreateInstance(
-                    &MMDeviceEnumerator,
-                    ptr::null_mut(),
-                    CLSCTX_ALL,
-                    &IID_IMMDEVICE_ENUMERATOR,
-                    &mut enumerator_raw,
-                )
-            };
-            if hr < 0 {
-                return Err(ApiError::validation(format!(
-                    "无法创建 Windows 音频设备枚举器（0x{:08X}）",
-                    hr as u32
-                )));
-            }
-            let enumerator = ComPtr::new(enumerator_raw as *mut IMMDeviceEnumerator)
-                .ok_or_else(|| ApiError::internal("音频设备枚举器指针为空"))?;
-
-            let mut device_raw: *mut IMMDevice = ptr::null_mut();
-            let hr = unsafe {
-                ((*(*enumerator.as_ptr()).lp_vtbl).get_default_audio_endpoint)(
-                    enumerator.as_ptr(),
-                    eRender,
-                    eConsole,
-                    &mut device_raw,
-                )
-            };
-            if hr < 0 {
-                return Err(ApiError::validation(
-                    "未检测到可用的系统默认播放设备（扬声器/耳机），无法内录系统声音",
-                ));
-            }
-            let device = ComPtr::new(device_raw)
-                .ok_or_else(|| ApiError::validation("默认播放设备不可用"))?;
-
+    impl EndpointLoopback {
+        fn open_device(device: &ComPtr<IMMDevice>, target_sample_rate: u32) -> Result<Self> {
             let mut client_raw: *mut c_void = ptr::null_mut();
             let hr = unsafe {
                 ((*(*device.as_ptr()).lp_vtbl).activate)(
@@ -510,7 +521,7 @@ mod win_wasapi {
             };
             if hr < 0 {
                 return Err(ApiError::validation(format!(
-                    "无法激活默认播放设备进行系统声音内录（0x{:08X}）",
+                    "无法激活播放设备进行系统声音内录（0x{:08X}）",
                     hr as u32
                 )));
             }
@@ -522,16 +533,14 @@ mod win_wasapi {
                 ((*(*client.as_ptr()).lp_vtbl).get_mix_format)(client.as_ptr(), &mut mix_fmt_raw)
             };
             if hr < 0 || mix_fmt_raw.is_null() {
-                return Err(ApiError::validation(
-                    "无法读取系统默认播放设备的混音格式",
-                ));
+                return Err(ApiError::validation("无法读取播放设备的混音格式"));
             }
             let _mix_guard = CoTaskMemGuard(mix_fmt_raw);
             let (sample_rate, channels, bits_per_sample, is_float) =
                 unsafe { inspect_wave_format(mix_fmt_raw)? };
 
-            // 100 ms 缓冲（1_000_000 × 100ns），共享模式 + 回环标志。
-            let hr = unsafe {
+            // 优先申请 100 ms 缓冲；部分严格低延迟驱动拒绝固定缓冲时自动回退为 0（交由系统决定）。
+            let mut hr = unsafe {
                 ((*(*client.as_ptr()).lp_vtbl).initialize)(
                     client.as_ptr(),
                     AUDCLNT_SHAREMODE_SHARED,
@@ -542,6 +551,19 @@ mod win_wasapi {
                     ptr::null(),
                 )
             };
+            if hr < 0 {
+                hr = unsafe {
+                    ((*(*client.as_ptr()).lp_vtbl).initialize)(
+                        client.as_ptr(),
+                        AUDCLNT_SHAREMODE_SHARED,
+                        AUDCLNT_STREAMFLAGS_LOOPBACK,
+                        0,
+                        0,
+                        mix_fmt_raw,
+                        ptr::null(),
+                    )
+                };
+            }
             if hr < 0 {
                 return Err(ApiError::validation(format!(
                     "初始化系统声音回环采集失败（0x{:08X}），请确认播放设备未被其他程序独占",
@@ -577,7 +599,6 @@ mod win_wasapi {
             Ok(Self {
                 capture,
                 client,
-                _com: com,
                 channels,
                 bits_per_sample,
                 is_float,
@@ -586,10 +607,7 @@ mod win_wasapi {
             })
         }
 
-        /// 读取所有已就绪的系统回环音频包并转为目标采样率单声道 PCM16。
-        /// `discard = true` 时（暂停状态）仅排空驱动缓冲而不输出样本。
-        /// 返回本次从 WASAPI 读取到的原始帧总数（0 表示当前系统处于静默无数据包状态）。
-        pub fn drain_16k_mono(&mut self, out: &mut Vec<i16>, discard: bool) -> Result<usize> {
+        fn drain_16k_mono(&mut self, out: &mut Vec<i16>, discard: bool) -> Result<usize> {
             let mut total_src_frames = 0usize;
             loop {
                 let mut packet_frames: u32 = 0;
@@ -666,12 +684,155 @@ mod win_wasapi {
         }
     }
 
-    impl Drop for WasapiLoopbackCapture {
+    impl Drop for EndpointLoopback {
         fn drop(&mut self) {
             if self.started {
                 let _ = unsafe { ((*(*self.client.as_ptr()).lp_vtbl).stop)(self.client.as_ptr()) };
                 self.started = false;
             }
+        }
+    }
+
+    /// Windows WASAPI Loopback 多端点实时系统声音采集器：
+    /// 同时监听所有活动播放端点（扬声器、耳机、蓝牙通信设备、HDMI 等），避免会议软件输出到副设备时录成静音。
+    pub struct WasapiLoopbackCapture {
+        // 字段顺序保证先释放全部 EndpointLoopback，再释放 COM 环境。
+        streams: Vec<EndpointLoopback>,
+        scratch: Vec<i16>,
+        _com: ComGuard,
+    }
+
+    impl WasapiLoopbackCapture {
+        pub fn open(target_sample_rate: u32) -> Result<Self> {
+            let com = ComGuard::init_mta()?;
+
+            let mut enumerator_raw: *mut c_void = ptr::null_mut();
+            let hr = unsafe {
+                CoCreateInstance(
+                    &MMDeviceEnumerator,
+                    ptr::null_mut(),
+                    CLSCTX_ALL,
+                    &IID_IMMDEVICE_ENUMERATOR,
+                    &mut enumerator_raw,
+                )
+            };
+            if hr < 0 {
+                return Err(ApiError::validation(format!(
+                    "无法创建 Windows 音频设备枚举器（0x{:08X}）",
+                    hr as u32
+                )));
+            }
+            let enumerator = ComPtr::new(enumerator_raw as *mut IMMDeviceEnumerator)
+                .ok_or_else(|| ApiError::internal("音频设备枚举器指针为空"))?;
+
+            let mut streams = Vec::new();
+            let mut last_err: Option<ApiError> = None;
+
+            // 1. 枚举所有活动播放设备（涵盖 eConsole / eMultimedia / eCommunications 及蓝牙/USB 耳机）。
+            let mut col_raw: *mut IMMDeviceCollection = ptr::null_mut();
+            let enum_hr = unsafe {
+                ((*(*enumerator.as_ptr()).lp_vtbl).enum_audio_endpoints)(
+                    enumerator.as_ptr(),
+                    eRender,
+                    DEVICE_STATE_ACTIVE,
+                    &mut col_raw,
+                )
+            };
+            if enum_hr >= 0 {
+                if let Some(col) = ComPtr::new(col_raw) {
+                    let mut count: u32 = 0;
+                    let cnt_hr = unsafe {
+                        ((*(*col.as_ptr()).lp_vtbl).get_count)(col.as_ptr(), &mut count)
+                    };
+                    if cnt_hr >= 0 {
+                        for idx in 0..count {
+                            let mut dev_raw: *mut IMMDevice = ptr::null_mut();
+                            let item_hr = unsafe {
+                                ((*(*col.as_ptr()).lp_vtbl).item)(col.as_ptr(), idx, &mut dev_raw)
+                            };
+                            if item_hr >= 0 {
+                                if let Some(dev) = ComPtr::new(dev_raw) {
+                                    match EndpointLoopback::open_device(&dev, target_sample_rate) {
+                                        Ok(stream) => streams.push(stream),
+                                        Err(err) => last_err = Some(err),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. 兜底回退：若枚举未能打开任何流，尝试直接打开默认播放设备（eConsole）。
+            if streams.is_empty() {
+                let mut device_raw: *mut IMMDevice = ptr::null_mut();
+                let hr = unsafe {
+                    ((*(*enumerator.as_ptr()).lp_vtbl).get_default_audio_endpoint)(
+                        enumerator.as_ptr(),
+                        eRender,
+                        eConsole,
+                        &mut device_raw,
+                    )
+                };
+                if hr >= 0 {
+                    if let Some(device) = ComPtr::new(device_raw) {
+                        match EndpointLoopback::open_device(&device, target_sample_rate) {
+                            Ok(stream) => streams.push(stream),
+                            Err(err) => last_err = Some(err),
+                        }
+                    }
+                }
+            }
+
+            if streams.is_empty() {
+                return Err(last_err.unwrap_or_else(|| {
+                    ApiError::validation(
+                        "未检测到可用的系统播放设备（扬声器/耳机），无法内录系统声音",
+                    )
+                }));
+            }
+
+            Ok(Self {
+                streams,
+                scratch: Vec::with_capacity(4096),
+                _com: com,
+            })
+        }
+
+        /// 读取全部活动播放端点的回环音频包并混音为目标采样率单声道 PCM16。
+        /// `discard = true` 时（暂停状态）仅排空驱动缓冲而不输出样本。
+        /// 返回本次读取到的原始帧总数（0 表示当前所有播放设备均处于静默状态）。
+        pub fn drain_16k_mono(&mut self, out: &mut Vec<i16>, discard: bool) -> Result<usize> {
+            let mut total_src_frames = 0usize;
+            let mut dead_indices = Vec::new();
+            let mut last_err: Option<ApiError> = None;
+
+            for (idx, stream) in self.streams.iter_mut().enumerate() {
+                self.scratch.clear();
+                match stream.drain_16k_mono(&mut self.scratch, discard) {
+                    Ok(frames) => {
+                        total_src_frames = total_src_frames.saturating_add(frames);
+                        if !discard && !self.scratch.is_empty() {
+                            accumulate_pcm16(out, &self.scratch);
+                        }
+                    }
+                    Err(err) => {
+                        // 单个副设备在录音中途拔出/失效时剔除该流，不中断其余端点录制。
+                        dead_indices.push(idx);
+                        last_err = Some(err);
+                    }
+                }
+            }
+
+            for idx in dead_indices.into_iter().rev() {
+                self.streams.remove(idx);
+            }
+            if self.streams.is_empty() {
+                return Err(last_err.unwrap_or_else(|| {
+                    ApiError::internal("系统播放设备已断开，系统声音内录中止")
+                }));
+            }
+            Ok(total_src_frames)
         }
     }
 }
@@ -706,8 +867,15 @@ mod tests {
     }
 
     #[test]
+    fn silence_gate_detects_zero_and_passes_speech_amplitude() {
+        assert!(is_silence_f32(&[]));
+        assert!(is_silence_f32(&vec![0.0; 16_000]));
+        assert!(is_silence_f32(&[0.0002, -0.0005, 0.001]));
+        assert!(!is_silence_f32(&[0.0, 0.02, -0.01]));
+    }
+
+    #[test]
     fn decode_stereo_float32_and_pcm16_downmixes_accurately() {
-        // 2 帧立体声 float32：帧0 = (0.5, -0.5) -> 0.0；帧1 = (0.8, 0.4) -> 0.6
         let mut raw_f32 = Vec::new();
         for s in [0.5f32, -0.5, 0.8, 0.4] {
             raw_f32.extend_from_slice(&s.to_le_bytes());
@@ -717,7 +885,6 @@ mod tests {
         assert!(mono[0].abs() < 1e-5);
         assert!((mono[1] - 0.6).abs() < 1e-5);
 
-        // 2 帧立体声 pcm16：帧0 = (16384, 16384) -> 0.5；帧1 = (-32768, 0) -> -0.5
         let mut raw_i16 = Vec::new();
         for s in [16384i16, 16384, -32768, 0] {
             raw_i16.extend_from_slice(&s.to_le_bytes());
@@ -730,7 +897,6 @@ mod tests {
 
     #[test]
     fn linear_resampler_48k_and_44k1_to_16k_preserves_continuity_across_chunks() {
-        // 48 kHz -> 16 kHz（精确 3:1）：1 秒 = 48000 样本 -> 约 16000 样本
         let mut rs = LinearResampler::new(48_000, 16_000);
         let mut out = Vec::new();
         for _ in 0..100 {
@@ -742,7 +908,6 @@ mod tests {
             assert!((s - 8192).abs() <= 2);
         }
 
-        // 44.1 kHz -> 16 kHz 非整数倍分块重采样，验证总时长无漂移
         let mut rs2 = LinearResampler::new(44_100, 16_000);
         let mut out2 = Vec::new();
         for _ in 0..100 {
@@ -753,10 +918,14 @@ mod tests {
     }
 
     #[test]
-    fn mix_pcm16_in_place_adds_and_saturates_without_wraparound() {
+    fn mix_and_accumulate_pcm16_saturates_without_wraparound() {
         let mut mic = vec![10_000i16, 30_000, -30_000, 1234];
         let sys = vec![5_000i16, 20_000, -20_000];
         mix_pcm16_in_place(&mut mic, &sys);
         assert_eq!(mic, vec![15_000, i16::MAX, i16::MIN, 1234]);
+
+        let mut acc = vec![1000i16];
+        accumulate_pcm16(&mut acc, &[2000, 3000, -4000]);
+        assert_eq!(acc, vec![3000, 3000, -4000]);
     }
 }
