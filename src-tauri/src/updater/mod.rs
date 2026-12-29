@@ -1388,10 +1388,12 @@ fn fetch_https_file(
 
 fn initial_status() -> UpdaterStatus {
     let version = app_version::current();
+    let msix_store = crate::platform_win::is_msix_packaged();
     let dev_build = cfg!(debug_assertions) || version.dirty;
-    let install_dir_writable = current_exe_dir()
-        .map(|dir| probe_writable(&dir))
-        .unwrap_or(false);
+    let install_dir_writable = !msix_store
+        && current_exe_dir()
+            .map(|dir| probe_writable(&dir))
+            .unwrap_or(false);
     UpdaterStatus {
         phase: "idle".to_string(),
         current_version: version.base_version.to_string(),
@@ -1406,8 +1408,8 @@ fn initial_status() -> UpdaterStatus {
         ready: false,
         dev_build,
         install_dir_writable,
-        can_apply: !dev_build && install_dir_writable,
-        message: None,
+        can_apply: !msix_store && !dev_build && install_dir_writable,
+        message: msix_store.then(|| "Microsoft Store 版本由应用商店自动管理更新".to_string()),
         release_url: RELEASE_PAGE_URL.to_string(),
         active_source: None,
     }
@@ -1473,6 +1475,11 @@ impl UpdaterService {
         raw_mirror_prefix: &str,
         on_status: &(dyn Fn(&UpdaterStatus) + Send + Sync),
     ) -> Result<UpdaterStatus> {
+        if crate::platform_win::is_msix_packaged() {
+            return Err(ApiError::validation(
+                "Microsoft Store 版本由应用商店自动更新，无需手动检查",
+            ));
+        }
         let candidates = match resolve_check_candidates(source, Some(raw_mirror_prefix)) {
             Ok(candidates) => candidates,
             Err(error) => {
@@ -1661,6 +1668,11 @@ impl UpdaterService {
         raw_mirror_prefix: &str,
         on_status: &(dyn Fn(&UpdaterStatus) + Send + Sync),
     ) -> Result<UpdaterStatus> {
+        if crate::platform_win::is_msix_packaged() {
+            return Err(ApiError::validation(
+                "Microsoft Store 版本由应用商店自动更新",
+            ));
+        }
         let mirror = match validate_mirror_prefix(raw_mirror_prefix) {
             Ok(mirror) => mirror,
             Err(error) => {

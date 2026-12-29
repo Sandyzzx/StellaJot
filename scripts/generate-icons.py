@@ -171,6 +171,16 @@ def write_png(master: Image.Image, path: str, size: int) -> None:
     img.save(path, format="PNG", optimize=True)
 
 
+def write_wide_png(master: Image.Image, path: str, width: int = 310, height: int = 150) -> None:
+    """Center the supersampled icon on a transparent wide MSIX tile canvas."""
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    icon_size = min(width, height) - 18
+    tile = resized(master, icon_size)
+    offset = ((width - icon_size) // 2, (height - icon_size) // 2)
+    canvas.alpha_composite(tile, offset)
+    canvas.save(path, format="PNG", optimize=True)
+
+
 def write_ico(master: Image.Image, path: str) -> None:
     sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
     # Build each frame ourselves from the supersampled master so every ICO
@@ -237,6 +247,7 @@ def main() -> int:
     }
     for name, size in outputs.items():
         write_png(master, os.path.join(ICONS_DIR, name), size)
+    write_wide_png(master, os.path.join(ICONS_DIR, "Wide310x150Logo.png"), 310, 150)
     write_ico(master, os.path.join(ICONS_DIR, "icon.ico"))
     write_icns(master, os.path.join(ICONS_DIR, "icon.icns"))
 

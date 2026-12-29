@@ -20,6 +20,8 @@ serde_json = "1"
 [features]
 # 生产构建必须启用 custom-protocol 才会将 dist/ 静态资源内嵌到可执行文件，不依赖 localhost:1420。
 custom-protocol = ["tauri/custom-protocol"]
+# Microsoft Store MSIX 商店版特性：禁用应用内自更新、固定使用 LocalState 数据目录。
+msix-store = []
 
 [dependencies]
 stellajot-core = { path = "../crates/stellajot-core", features = ["ort-backend", "win-http", "mcp"] }
