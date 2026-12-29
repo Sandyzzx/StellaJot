@@ -32,6 +32,7 @@ src-tauri/gen/
 src-tauri/.tauri/
 src-tauri/resources/ocr/
 src-tauri/resources/memory-pack/
+src-tauri/resources/voice-pack/
 **/*.rs.bk
 *.pdb
 

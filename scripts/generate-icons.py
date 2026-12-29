@@ -225,6 +225,18 @@ def write_icns(master: Image.Image, path: str) -> None:
 
 def main() -> int:
     os.makedirs(ICONS_DIR, exist_ok=True)
+    # 保护现有品牌主图标（深靛底奶黄便签星标）：默认仅从现有 src-tauri/icons/icon.png 派生
+    # MSIX 所需宽磁贴 Wide310x150Logo.png；仅显式传 --regenerate-legacy 时才重绘旧版程序图标。
+    if "--regenerate-legacy" not in sys.argv:
+        brand_png = os.path.join(ICONS_DIR, "icon.png")
+        if not os.path.isfile(brand_png):
+            raise FileNotFoundError(f"Missing brand icon: {brand_png}")
+        with Image.open(brand_png) as img:
+            brand = img.convert("RGBA")
+            write_wide_png(brand, os.path.join(ICONS_DIR, "Wide310x150Logo.png"), 310, 150)
+        print(f"[icons] Derived Wide310x150Logo.png from brand icon -> {ICONS_DIR}")
+        return 0
+
     master = render_master(MASTER)
 
     outputs = {
