@@ -163,7 +163,6 @@ export function SettingsDrawer({
   const [restoreTarget, setRestoreTarget] = useState("");
   const [restoreReport, setRestoreReport] = useState<RestoreReport | null>(null);
   const [exportDir, setExportDir] = useState("");
-  const [includeLocalOnly, setIncludeLocalOnly] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
   const [shortcut, setShortcut] = useState<ShortcutStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -980,9 +979,9 @@ export function SettingsDrawer({
     }
     setBusy(true);
     try {
-      const report = await api.exportMarkdown(exportDir.trim(), includeLocalOnly);
+      const report = await api.exportMarkdown(exportDir.trim(), false);
       setExportNote(
-        `已导出 ${report.notes} 条便签、${report.attachments} 个附件到 ${report.exportDir}（包含仅本地记录：${report.includedLocalOnly ? "是" : "否"}）`,
+        `已导出 ${report.notes} 条便签、${report.attachments} 个附件到 ${report.exportDir}`,
       );
     } catch (err) {
       setExportNote(`导出失败：${errorText(err)}`);
@@ -2399,7 +2398,7 @@ export function SettingsDrawer({
                   <span className="sj-row-left">
                     <span className="sj-row-title">允许读取</span>
                     <span className="sj-row-sub">
-                      获授权的助手可查看允许访问的普通便签、待办及相关资料。仅本地、不可搜索、私密、草稿、回收站及其派生内容不可见。被遮挡保护的图片不提供原始识别文字。
+                      获授权的助手可查看普通便签、笔记、待办及相关资料；私密空间、草稿、回收站及其派生内容始终不可见，被遮挡保护的图片不提供原始识别文字。
                     </span>
                   </span>
                   <input
@@ -2844,15 +2843,6 @@ export function SettingsDrawer({
                       onChange={(event) => setExportDir(event.target.value)}
                     />
                   </label>
-                  <label className="check-row">
-                    <input
-                      type="checkbox"
-                      aria-label="包含仅本地记录"
-                      checked={includeLocalOnly}
-                      onChange={(event) => setIncludeLocalOnly(event.target.checked)}
-                    />
-                    <span>包含仅本地记录（明文写出，请确认风险）</span>
-                  </label>
                   <div className="button-row">
                     <button
                       type="button"
@@ -3141,7 +3131,7 @@ export function SettingsDrawer({
                   ) : null}
                   {dataPath ? <code className="sj-path">{dataPath}</code> : null}
                   <p className="field-hint">
-                    数据仅存本机，依赖操作系统账户权限保护；「仅本地」不表示加密。
+                    全部数据仅保存在本机，敏感内容请存放于独立加密的「私密空间」。
                   </p>
                   <p className="sj-dedication" aria-label="献词">
                     For my Stella

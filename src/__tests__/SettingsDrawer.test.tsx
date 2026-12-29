@@ -256,7 +256,7 @@ describe("SettingsDrawer 设置抽屉", () => {
     );
   });
 
-  it("备份列表、创建备份、恢复向导与 Markdown 导出（默认不勾选包含仅本地记录）", async () => {
+  it("备份列表、创建备份、恢复向导与 Markdown 导出（不暴露已退役的仅本地勾选项）", async () => {
     const mocks = setupSettingsMocks();
     const onOpenTrash = vi.fn();
     const user = userEvent.setup();
@@ -292,23 +292,18 @@ describe("SettingsDrawer 设置抽屉", () => {
       "D:\\RestoreTarget\\pre-restore-20261220-161000",
     );
 
-    // Markdown 导出：默认 includeLocalOnly=false
+    // Markdown 导出：不再展示已退役的「包含仅本地记录」复选框，默认传 false
     fireEvent.change(screen.getByLabelText("导出目录"), {
       target: { value: "D:\\StellaJot-export" },
     });
-    const localCheckbox = screen.getByLabelText("包含仅本地记录") as HTMLInputElement;
-    expect(localCheckbox.checked).toBe(false);
+    expect(screen.queryByLabelText("包含仅本地记录")).toBeNull();
     await user.click(screen.getByRole("button", { name: "导出 Markdown" }));
     await waitFor(() =>
       expect(mocks.exportMarkdown).toHaveBeenCalledWith("D:\\StellaJot-export", false),
     );
-    expect(await screen.findByText(/已导出 2 条便签/)).toHaveTextContent("包含仅本地记录：否");
-    // 勾选后再次导出传 true
-    await user.click(localCheckbox);
-    expect(localCheckbox.checked).toBe(true);
-    await user.click(screen.getByRole("button", { name: "导出 Markdown" }));
-    await waitFor(() => expect(mocks.exportMarkdown).toHaveBeenCalledTimes(2));
-    expect(mocks.exportMarkdown.mock.calls[1]).toEqual(["D:\\StellaJot-export", true]);
+    expect(await screen.findByText(/已导出 2 条便签/)).toHaveTextContent(
+      "已导出 2 条便签、1 个附件到 D:\\StellaJot-export",
+    );
 
     await user.click(screen.getByRole("button", { name: "打开回收站" }));
     expect(onOpenTrash).toHaveBeenCalled();
