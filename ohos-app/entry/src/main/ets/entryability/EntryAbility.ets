@@ -8,6 +8,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { coreBridgeService, type CoreDomainEvent } from '../services/CoreBridgeService';
 import { reminderService } from '../services/ReminderService';
+import { voiceService } from '../services/VoiceService';
 import { widgetSyncService } from '../services/WidgetSyncService';
 
 const LOG_DOMAIN = 0x534A;
@@ -23,6 +24,8 @@ interface ViewportChangedPayload {
   isFoldable: boolean;
   widthVp: number;
   heightVp: number;
+  safeTopVp: number;
+  safeBottomVp: number;
 }
 
 function foldStatusName(status: display.FoldStatus): string {
@@ -80,6 +83,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    void voiceService.stopIfPrivate();
     coreBridgeService.lockVaultImmediate();
     void this.setPrivacyMode(false);
   }
@@ -99,11 +103,23 @@ export default class EntryAbility extends UIAbility {
         const props = win.getWindowProperties();
         const wPx = widthPx ?? props.windowRect.width;
         const hPx = heightPx ?? props.windowRect.height;
+        let safeTopPx = 0;
+        let safeBottomPx = 0;
+        try {
+          const sysArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+          safeTopPx = Math.max(0, sysArea.topRect.height);
+          const navArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+          safeBottomPx = Math.max(0, navArea.bottomRect.height);
+        } catch {
+          // 模拟器或无避让区时回退 0
+        }
         const payload: ViewportChangedPayload = {
           foldStatus: status,
           isFoldable,
           widthVp: Math.round(wPx / density),
           heightVp: Math.round(hPx / density),
+          safeTopVp: Math.round(safeTopPx / density),
+          safeBottomVp: Math.round(safeBottomPx / density),
         };
         AppStorage.setOrCreate('lastViewport', JSON.stringify(payload));
         const event: CoreDomainEvent = {
@@ -122,6 +138,14 @@ export default class EntryAbility extends UIAbility {
       });
     } catch (err) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'windowSizeChange bind skipped: %{public}s', `${err}`);
+    }
+
+    try {
+      win.on('avoidAreaChange', () => {
+        emitViewport();
+      });
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'avoidAreaChange bind skipped: %{public}s', `${err}`);
     }
 
     try {

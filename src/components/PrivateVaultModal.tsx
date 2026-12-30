@@ -17,7 +17,7 @@ import {
   type PrivateNote,
   type VaultStatus,
 } from "../ipc/types";
-import { getPlatformCapabilities } from "../platform/bridge";
+import { getPlatformCapabilities, nativeMobile } from "../platform/bridge";
 import { VaultThumbnail } from "./VaultThumbnail";
 import { copyText } from "../lib/clipboard";
 import {
@@ -904,6 +904,19 @@ export function PrivateVaultPanel({
     setError(null);
     const defer = beginDockDefer("screenshot");
     try {
+      const capsNow = getPlatformCapabilities();
+      if (!capsNow.supportsScreenCapture && capsNow.supportsCameraCapture) {
+        const photo = await nativeMobile.capturePhoto({ isPrivate: true });
+        if (photo?.base64Data && mountedRef.current && sessionTokenRef.current > 0) {
+          const stamp = new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 14);
+          await attachEncryptedDataUrl(
+            photo.base64Data,
+            photo.fileName || `private-photo-${stamp}.jpg`,
+            target,
+          );
+        }
+        return;
+      }
       const dataUrl = await api.captureRegion();
       if (dataUrl && mountedRef.current && sessionTokenRef.current > 0) {
         const stamp = new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 14);

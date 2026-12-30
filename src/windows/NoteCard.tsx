@@ -1,4 +1,9 @@
-import { closeCurrentSurface, onSurfaceCloseRequested } from "../platform/bridge";
+import {
+  closeCurrentSurface,
+  getPlatformCapabilities,
+  nativeMobile,
+  onSurfaceCloseRequested,
+} from "../platform/bridge";
 import { Icon } from "../components/Tools";
 import {
   useCallback,
@@ -1788,6 +1793,18 @@ export function NoteCard({
     const screenshotDefer = beginDockDefer("screenshot");
     screenshotDeferRef.current = screenshotDefer;
     try {
+      const capsNow = getPlatformCapabilities();
+      if (!capsNow.supportsScreenCapture && capsNow.supportsCameraCapture) {
+        const photo = await nativeMobile.capturePhoto({ isPrivate: false });
+        if (photo?.base64Data) {
+          await uploadDataUrlToNote(
+            photo.base64Data,
+            photo.fileName ||
+              `photo-${new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 14)}.jpg`,
+          );
+        }
+        return;
+      }
       const dataUrl = await api.captureRegion();
       if (dataUrl) {
         await uploadDataUrlToNote(
@@ -1957,14 +1974,16 @@ export function NoteCard({
           <button
             type="button"
             className="tool shot-main"
-            aria-label="截图"
-            title="截图"
+            aria-label={getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照" : "截图"}
+            title={getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照" : "截图"}
             onClick={() => void startNoteScreenshot()}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
               <path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3M8 9h8m-4 0v7m-2 0h4" />
             </svg>
-            <span className="tool-label">截图</span>
+            <span className="tool-label">
+              {getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照" : "截图"}
+            </span>
           </button>
           <button
             type="button"
@@ -2560,28 +2579,30 @@ export function NoteCard({
             </button>
           ) : null}
 
-          {standalone ? (
-            <button
-              type="button"
-              className={`btn tiny ${pinned ? "active" : ""}`}
-              aria-label="置顶"
-              title={pinned ? "取消置顶" : "贴到桌面（置顶贴纸态）"}
-              aria-pressed={pinned}
-              onClick={() => void handleTogglePin()}
-            >
-              <Icon name="pin" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn tiny"
-              aria-label="弹为独立窗口"
-              title="弹为独立窗口"
-              onClick={() => void handleOpenStandalone()}
-            >
-              <Icon name="pop" />
-            </button>
-          )}
+          {getPlatformCapabilities().supportsMultiWindow ? (
+            standalone ? (
+              <button
+                type="button"
+                className={`btn tiny ${pinned ? "active" : ""}`}
+                aria-label="置顶"
+                title={pinned ? "取消置顶" : "贴到桌面（置顶贴纸态）"}
+                aria-pressed={pinned}
+                onClick={() => void handleTogglePin()}
+              >
+                <Icon name="pin" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn tiny"
+                aria-label="弹为独立窗口"
+                title="弹为独立窗口"
+                onClick={() => void handleOpenStandalone()}
+              >
+                <Icon name="pop" />
+              </button>
+            )
+          ) : null}
 
           {isMinimalPinned ? (
             <button

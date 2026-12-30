@@ -6,6 +6,7 @@ import { checklistStats, toggleChecklistLine } from "../lib/checklist";
 import { errorText } from "../lib/errors";
 import { msToIsoDate, todayIso } from "../lib/format";
 import { extractNoteHeading } from "../lib/markdown";
+import { getPlatformCapabilities } from "../platform/bridge";
 import { usePointerReorder } from "../hooks/usePointerReorder";
 import { LongNoteBody } from "./LongNoteBody";
 import { TagBar } from "./TagBar";
@@ -16,6 +17,10 @@ export type LibrarySortMode = "time" | "manual";
 
 const PAGE_SIZE = 50;
 const MAX_SELECT_FOR_DRAFT = 50;
+
+function splitPaneMinWidth(): number {
+  return getPlatformCapabilities().platform === "harmonyos-mobile" ? 620 : 760;
+}
 
 export interface NotesLibraryViewProps {
   colorConfig: ColorConfig;
@@ -415,7 +420,7 @@ export function NotesLibraryView({
       await loadData();
       onChanged();
       setActiveDesktopNoteId(created.id);
-      if (typeof window === "undefined" || window.innerWidth < 760) {
+      if (typeof window === "undefined" || window.innerWidth < splitPaneMinWidth()) {
         onOpenNoteWindow(created.id, true);
       }
       onToast("已新建笔记", "success");
@@ -536,7 +541,7 @@ export function NotesLibraryView({
       await loadData();
       onChanged();
       setActiveDesktopNoteId(drafted.id);
-      if (typeof window === "undefined" || window.innerWidth < 760) {
+      if (typeof window === "undefined" || window.innerWidth < splitPaneMinWidth()) {
         onOpenNoteWindow(drafted.id, true);
       }
       if (onDraftCompleted) {
@@ -627,7 +632,7 @@ export function NotesLibraryView({
 
   const handleOpenDerivedNote = (noteId: string) => {
     setActiveDesktopNoteId(noteId);
-    if (typeof window === "undefined" || window.innerWidth < 760) {
+    if (typeof window === "undefined" || window.innerWidth < splitPaneMinWidth()) {
       onOpenNoteWindow(noteId, true);
     }
   };
@@ -638,7 +643,7 @@ export function NotesLibraryView({
       return;
     }
     setActiveDesktopNoteId(note.id);
-    if (typeof window === "undefined" || window.innerWidth < 760) {
+    if (typeof window === "undefined" || window.innerWidth < splitPaneMinWidth()) {
       onOpenNoteWindow(note.id, mode === "notes");
     }
   };

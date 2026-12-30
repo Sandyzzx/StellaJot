@@ -2253,6 +2253,46 @@ async function main() {
       openDarkSettings,
     );
 
+    // 25b 鸿蒙折叠屏外屏（380×840 单栏，隐藏桌面收边按钮，底部输入与导航舒适留白）
+    await captureScenario(
+      cdp,
+      url,
+      "25b-ohos-fold-outer-380.png",
+      380,
+      840,
+      { platformOverride: "harmonyos-mobile" },
+      `(async () => {
+        await new Promise(r => setTimeout(r, 350));
+        const hasCollapse = !!document.querySelector('button[aria-label="收起到右侧"]');
+        return 'ohos-outer:hasCollapse=' + hasCollapse;
+      })()`,
+    );
+
+    // 25c 鸿蒙折叠屏展开内屏（720×780 笔记双栏自动释放：左 280px 列表 + 右长文工作台）
+    await captureScenario(
+      cdp,
+      url,
+      "25c-ohos-fold-expanded-720.png",
+      720,
+      780,
+      { platformOverride: "harmonyos-mobile" },
+      `(async () => {
+        for (let i = 0; i < 40; i++) {
+          const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "笔记");
+          if (btn) { btn.click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        for (let i = 0; i < 40; i++) {
+          const card = document.querySelector('.library-note-card');
+          if (card) { card.click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        await new Promise(r => setTimeout(r, 350));
+        const studio = !!document.querySelector('.notes-library-pane-studio .note-card');
+        return 'ohos-expanded:dualPane=' + studio;
+      })()`,
+    );
+
     // 26 v0.4.0 桌面置顶贴纸态（有标题放入 29px 顶栏 vs 无标题顶栏留白不重复）
     const stickyTitledNote = {
       id: "n-sticky-titled",

@@ -7,9 +7,10 @@ import {
   type OhosHostProxy,
 } from "../platform/bridge";
 import { AttachmentStrip } from "../components/AttachmentStrip";
+import { MainDock } from "../windows/MainDock";
 import { SettingsDrawer } from "../windows/SettingsDrawer";
 import { resetRuntime, setRuntimeApi } from "../ipc/client";
-import type { Attachment } from "../ipc/types";
+import type { Attachment, Note } from "../ipc/types";
 
 afterEach(() => {
   cleanup();
@@ -203,5 +204,125 @@ describe("HarmonyOS ArkWeb Bridge & Capabilities", () => {
     expect(screen.getByText("已转写")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "展开" }));
     expect(screen.getByDisplayValue("明天下午三点提交鸿蒙架构方案")).toBeInTheDocument();
+  });
+
+  it("hides desktop collapse button, opens in-app full-screen note sheet and closes on ohos:back-press", async () => {
+    const sentCommands: string[] = [];
+    const host: OhosHostProxy = {
+      platform: "harmonyos-mobile",
+      immediateReady: true,
+      postRequest: (raw) => {
+        const msg = JSON.parse(raw) as { requestId?: number; cmd?: string };
+        if (msg.cmd) sentCommands.push(msg.cmd);
+        if (typeof msg.requestId === "number") {
+          window.__STELLAJOT_OHOS_CALLBACK__?.(
+            JSON.stringify({ type: "rpc:response", requestId: msg.requestId, ok: true, data: null }),
+          );
+        }
+      },
+    };
+    window.__STELLAJOT_OHOS__ = host;
+
+    const note: Note = {
+      id: "ohos-note-1",
+      title: "折叠屏便签",
+      body: "支持外屏单栏与展开双栏",
+      day: "2026-12-30",
+      color: "none",
+      coverId: null,
+      localOnly: false,
+      searchable: true,
+      pinnedToLibrary: false,
+      tags: [],
+      completedAt: null,
+      deletedAt: null,
+      version: 1,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const openNoteWindow = vi.fn().mockResolvedValue("win-should-not-open");
+    setRuntimeApi({
+      getSettings: vi.fn().mockResolvedValue([]),
+      getDockCollapsed: vi.fn().mockResolvedValue(false),
+      getDockEdge: vi.fn().mockResolvedValue("right"),
+      listNotes: vi.fn().mockResolvedValue([note]),
+      listDayNotes: vi.fn().mockResolvedValue([note]),
+      getNote: vi.fn().mockResolvedValue(note),
+      listItems: vi.fn().mockResolvedValue([]),
+      listDrafts: vi.fn().mockResolvedValue([]),
+      listMarkedDays: vi.fn().mockResolvedValue([]),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([]),
+      listDerivedNotes: vi.fn().mockResolvedValue([]),
+      getRelatedRecords: vi.fn().mockResolvedValue({ enabled: false, items: [] }),
+      todayView: vi.fn().mockResolvedValue({
+        today: "2026-12-30",
+        nowMs: Date.now(),
+        tz: "Asia/Shanghai",
+        rolloverHour: 4,
+        carryOverEnabled: false,
+        isAfterRollover: true,
+        events: [],
+        planned: [],
+        dueToday: [],
+        prep: [],
+        pastIncomplete: [],
+        completedToday: [],
+      }),
+      reminderUnhandled: vi.fn().mockResolvedValue([]),
+      getMemoryStatus: vi.fn().mockResolvedValue({
+        installed: false,
+        enabled: false,
+        modelId: "",
+        modelName: "",
+        dim: 0,
+        packDir: "",
+        packBytes: 0,
+        packSource: "",
+        installedAt: null,
+        indexed: 0,
+        total: 0,
+        pending: 0,
+        indexing: false,
+        loaded: false,
+        state: "uninstalled",
+        lastError: null,
+        ocrBusy: false,
+        recommendEnabled: false,
+        inputHintEnabled: false,
+      }),
+      getShortcutStatus: vi.fn().mockResolvedValue({
+        accelerator: "",
+        registered: false,
+        error: null,
+        hint: "",
+      }),
+      getDraft: vi.fn().mockResolvedValue(null),
+      getExternalContentRevision: vi.fn().mockResolvedValue({ dbGeneration: 1, revision: 0 }),
+      openNoteWindow,
+    });
+
+    render(<MainDock />);
+    await screen.findByText("折叠屏便签");
+    // 鸿蒙移动端隐藏桌面收边按钮
+    expect(screen.queryByRole("button", { name: "收起到右侧" })).toBeNull();
+
+    // 模拟桌面万能卡片/小艺意图打开指定便签 -> 以应用内全屏详情层呈现而非调用桌面多窗
+    window.__STELLAJOT_OHOS_CALLBACK__?.(
+      JSON.stringify({
+        type: "event",
+        name: "ohos:launch-action",
+        payload: { action: "open_note", targetId: "ohos-note-1" },
+      }),
+    );
+    expect(await screen.findByRole("dialog", { name: "便签与笔记详情" })).toBeInTheDocument();
+    expect(openNoteWindow).not.toHaveBeenCalled();
+    await waitFor(() => expect(sentCommands).toContain("set_back_intercept"));
+
+    // 模拟系统侧滑返回手势 -> 逐层关闭全屏详情层
+    window.__STELLAJOT_OHOS_CALLBACK__?.(
+      JSON.stringify({ type: "event", name: "ohos:back-press", payload: null }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "便签与笔记详情" })).toBeNull());
   });
 });

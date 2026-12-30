@@ -4,6 +4,7 @@ import type { SettingEntry } from "./ipc/types";
 import { parseJsonSafe } from "./lib/errors";
 import { parseColorConfig } from "./lib/colors";
 import { isInputHintEnabled } from "./lib/memory";
+import { getPlatformCapabilities, isHarmonyOS, nativeMobile } from "./platform/bridge";
 import { MainDock } from "./windows/MainDock";
 import { NoteCard } from "./windows/NoteCard";
 import { QuickBar } from "./windows/QuickBar";
@@ -210,7 +211,36 @@ export default function App() {
     root.dataset.theme = effectiveTheme;
     root.dataset.palette = palette;
     root.dataset.reduceMotion = reduceMotion ? "true" : "false";
+    root.dataset.platform = getPlatformCapabilities().platform;
   }, [effectiveTheme, palette, reduceMotion]);
+
+  // 鸿蒙折叠屏内外屏尺寸、折叠状态与系统安全区（状态栏/手势条）实时同步至 CSS 变量。
+  useEffect(() => {
+    if (!isHarmonyOS() || typeof document === "undefined") return undefined;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void nativeMobile
+      .onViewportChanged((vp) => {
+        if (!alive || !vp) return;
+        const root = document.documentElement;
+        root.dataset.ohosFold = vp.foldStatus || "none";
+        if (typeof vp.safeTopVp === "number" && Number.isFinite(vp.safeTopVp)) {
+          root.style.setProperty("--ohos-safe-top", `${Math.max(0, vp.safeTopVp)}px`);
+        }
+        if (typeof vp.safeBottomVp === "number" && Number.isFinite(vp.safeBottomVp)) {
+          root.style.setProperty("--ohos-safe-bottom", `${Math.max(0, vp.safeBottomVp)}px`);
+        }
+      })
+      .then((off) => {
+        if (alive) unlisten = off;
+        else off();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
 
   if (route.kind === "quick-bar") {
     return (

@@ -1,6 +1,6 @@
 {
   "name": "entry",
-  "version": "0.3.1",
+  "version": "0.5.0",
   "description": "星便签 StellaJot 鸿蒙主入口模块（Stage 模型 + Rust Core N-API + 离线 ArkWeb + 万能卡片/实况窗/小艺意图）",
   "main": "",
   "author": "Sandyzzx",

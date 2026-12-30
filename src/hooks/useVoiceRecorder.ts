@@ -95,7 +95,7 @@ export function useVoiceRecorder({
   onErrorRef.current = onError;
 
   useEffect(() => {
-    if (!recording || isOhos) return undefined;
+    if (!recording) return undefined;
     let alive = true;
     let unlisten: (() => void) | null = null;
     if (typeof events.onVoiceLevel === "function") {
@@ -122,12 +122,15 @@ export function useVoiceRecorder({
       alive = false;
       unlisten?.();
     };
-  }, [recording, isOhos]);
+  }, [recording]);
 
   // 卸载时若仍在录音，立即释放系统麦克风/WASAPI 采集线程。
   useEffect(
     () => () => {
-      if (recordingRef.current && !isOhos && typeof api.voiceCancelRecording === "function") {
+      if (!recordingRef.current) return;
+      if (isOhos) {
+        void nativeMobile.voiceCancel().catch(() => undefined);
+      } else if (typeof api.voiceCancelRecording === "function") {
         void api.voiceCancelRecording().catch(() => undefined);
       }
     },
@@ -175,13 +178,20 @@ export function useVoiceRecorder({
   }, [busy, disabled, isOhos, isPrivate, voiceEnabled]);
 
   const togglePause = useCallback(async () => {
-    if (busy || !recordingRef.current || isOhos) return;
+    if (busy || !recordingRef.current) return;
     setBusy(true);
     try {
-      const next = paused
-        ? await api.voiceResumeRecording()
-        : await api.voicePauseRecording();
-      setPaused(next.paused);
+      if (isOhos) {
+        const next = paused
+          ? await nativeMobile.voiceResume()
+          : await nativeMobile.voicePause();
+        setPaused(next.paused);
+      } else {
+        const next = paused
+          ? await api.voiceResumeRecording()
+          : await api.voicePauseRecording();
+        setPaused(next.paused);
+      }
     } catch (err) {
       onErrorRef.current?.(`切换录音状态失败：${errorText(err)}`);
     } finally {
@@ -194,7 +204,7 @@ export function useVoiceRecorder({
     setBusy(true);
     try {
       if (isOhos) {
-        await nativeMobile.voiceStop().catch(() => undefined);
+        await nativeMobile.voiceCancel().catch(() => undefined);
       } else if (typeof api.voiceCancelRecording === "function") {
         await api.voiceCancelRecording();
       }
@@ -214,15 +224,35 @@ export function useVoiceRecorder({
     setBusy(true);
     try {
       if (isOhos) {
+        const wantAudio = keepAudioRef.current && !isPrivate;
+        const owner = wantAudio ? await resolveOwnerRef.current() : null;
         const res = await nativeMobile.voiceStop();
         setRecording(false);
         setPaused(false);
         setElapsedMs(0);
         setLevel(0);
         const transcript = (res?.transcript ?? "").trim();
+        let savedAudio = false;
+        if (wantAudio && owner && res?.audioFilePath && typeof api.addAttachment === "function") {
+          try {
+            const att = await api.addAttachment(newOperationId(), owner, res.audioFilePath);
+            await nativeMobile
+              .setAttachmentAudioMeta(att.id, res.durationMs || 0, transcript || null)
+              .catch(() => undefined);
+            savedAudio = true;
+            await onAttachmentSavedRef.current?.(att);
+          } catch {
+            // 流式保存原声失败不阻断已识别文字插入
+          }
+        }
         if (transcript) {
           onTranscriptRef.current?.(transcript);
-          onInfoRef.current?.("语音已转写并插入", "success");
+          onInfoRef.current?.(
+            savedAudio ? "语音已转写并保留原声附件" : "语音已转写并插入",
+            "success",
+          );
+        } else if (savedAudio) {
+          onInfoRef.current?.("录音已保存为语音附件", "success");
         } else {
           onInfoRef.current?.("未检测到有效语音", "info");
         }

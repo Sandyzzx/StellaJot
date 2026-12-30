@@ -51,6 +51,7 @@ import {
 } from "./ComposerAttachments";
 import { VoiceRecBar, VoiceSplitButton } from "./VoiceRecBar";
 import { useVoiceRecorder } from "../hooks/useVoiceRecorder";
+import { getPlatformCapabilities, nativeMobile } from "../platform/bridge";
 
 export interface InlineNoteEditorProps {
   note: Note;
@@ -717,6 +718,18 @@ export function InlineNoteEditor({
     const screenshotDefer = beginDockDefer("screenshot");
     screenshotDeferRef.current = screenshotDefer;
     try {
+      const capsNow = getPlatformCapabilities();
+      if (!capsNow.supportsScreenCapture && capsNow.supportsCameraCapture) {
+        const photo = await nativeMobile.capturePhoto({ isPrivate: false });
+        if (photo?.base64Data) {
+          await uploadInlineDataUrl(
+            photo.base64Data,
+            photo.fileName ||
+              `photo-${new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 14)}.jpg`,
+          );
+        }
+        return;
+      }
       const dataUrl = await api.captureRegion();
       if (dataUrl) {
         await uploadInlineDataUrl(

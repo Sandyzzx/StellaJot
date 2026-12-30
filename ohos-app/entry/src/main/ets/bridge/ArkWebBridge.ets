@@ -3,9 +3,11 @@
  */
 
 import { webview } from '@kit.ArkWeb';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import type common from '@ohos.app.ability.common';
-import { coreBridgeService, type CoreDomainEvent } from '../services/CoreBridgeService';
+import type { Want } from '@kit.AbilityKit';
+import { coreBridgeService, EmptyCoreArgs, type CoreDomainEvent } from '../services/CoreBridgeService';
 import { ocrService } from '../services/OcrService';
 import { cameraScanService } from '../services/CameraScanService';
 import { voiceService } from '../services/VoiceService';
@@ -21,6 +23,7 @@ export const VIRTUAL_ORIGIN = 'https://stellajot.local';
 export interface ArkWebBridgeCallbacks {
   onPrivacyModeChange: (enabled: boolean) => void;
   onCloseSurface: () => void;
+  onBackInterceptChange: (active: boolean) => void;
 }
 
 interface BridgeEnvelope {
@@ -95,6 +98,18 @@ interface ShortcutFallbackPayload {
   detail: string;
 }
 
+interface AddAttachmentArgs {
+  operationId: string;
+  owner: Object;
+  sourcePath: string;
+}
+
+interface SetSettingArgs {
+  operationId: string;
+  key: string;
+  valueJson: string;
+}
+
 interface VoiceStatusFallbackPayload {
   supported: boolean;
   packInstalled: boolean;
@@ -107,8 +122,35 @@ interface VoiceStatusFallbackPayload {
   isPrivate: boolean;
   durationMs: number;
   maxDurationMs: number;
+  inputSource: string;
   message: string | null;
 }
+
+interface OfflinePackPayload {
+  id: string;
+  name: string;
+  summary: string;
+  installed: boolean;
+  enabled: boolean;
+  source: string;
+  installDir: string | null;
+  approxMb: number;
+  downloadable: boolean;
+  removable: boolean;
+  statusText: string;
+}
+
+interface SettingRowShape {
+  key: string;
+  valueJson: string;
+}
+
+const DRAFT_MUTATORS = new Set<string>([
+  'save_draft',
+  'delete_draft',
+  'commit_draft_to_note',
+  'commit_draft_to_note_update',
+]);
 
 const REMINDER_AND_WIDGET_MUTATORS = new Set<string>([
   'create_note',
@@ -135,6 +177,7 @@ export class ArkWebBridge {
   private unsubscribeCore: (() => void) | null = null;
   private onPrivacyModeChange: (enabled: boolean) => void;
   private onCloseSurface: () => void;
+  private onBackInterceptChange: (active: boolean) => void;
 
   constructor(
     controller: webview.WebviewController,
@@ -147,6 +190,7 @@ export class ArkWebBridge {
     this.platformTag = platformTag;
     this.onPrivacyModeChange = callbacks.onPrivacyModeChange;
     this.onCloseSurface = callbacks.onCloseSurface;
+    this.onBackInterceptChange = callbacks.onBackInterceptChange;
   }
 
   attachSchemeHandler(): void {
@@ -231,6 +275,9 @@ export class ArkWebBridge {
     try {
       const data = await this.routeCommand(cmd, args);
       this.sendRpcResponse(requestId, true, data, null);
+      if (DRAFT_MUTATORS.has(cmd)) {
+        this.pushEventToWeb('draft:changed', null);
+      }
       if (REMINDER_AND_WIDGET_MUTATORS.has(cmd)) {
         void reminderService.syncUpcomingReminders();
         void widgetSyncService.syncAllWidgets(this.context);
@@ -253,6 +300,72 @@ export class ArkWebBridge {
         })) as Object;
       case 'voice_stop':
         return (await voiceService.stop()) as Object;
+      case 'voice_pause':
+      case 'voice_pause_recording':
+        return voiceService.pause() as Object;
+      case 'voice_resume':
+      case 'voice_resume_recording':
+        return voiceService.resume() as Object;
+      case 'voice_cancel':
+      case 'voice_cancel_recording':
+        await voiceService.cancel();
+        return true as Object;
+      case 'voice_import_audio_file': {
+        const pickedPath = await backupService.pickAudioForImport(this.context);
+        if (!pickedPath) {
+          return null;
+        }
+        try {
+          const addArgs: AddAttachmentArgs = {
+            operationId: String(args['operationId'] ?? `ohos_audio_${Date.now()}`),
+            owner: (args['owner'] ?? new EmptyCoreArgs()) as Object,
+            sourcePath: pickedPath,
+          };
+          return await coreBridgeService.invoke<Object | null>('add_attachment', addArgs);
+        } finally {
+          try {
+            fs.unlinkSync(pickedPath);
+          } catch {
+            // ignore temp cleanup
+          }
+        }
+      }
+      case 'packs_get_status':
+        return (await this.buildHarmonyPacksStatus()) as Object;
+      case 'packs_set_enabled': {
+        const packId = String(args['packId'] ?? '');
+        const enabled = Boolean(args['enabled']);
+        const key = packId === 'ocr' ? 'ocr.auto_enabled' : packId === 'voice' ? 'voice.enabled' : '';
+        if (key) {
+          const setArgs: SetSettingArgs = {
+            operationId: `ohos_pack_${Date.now()}`,
+            key,
+            valueJson: enabled ? 'true' : 'false',
+          };
+          await coreBridgeService.invoke<Object | null>('set_setting', setArgs);
+        }
+        const all = await this.buildHarmonyPacksStatus();
+        const found = all.find((p: OfflinePackPayload) => p.id === packId);
+        return (found ?? all[0]) as Object;
+      }
+      case 'play_completion_sound':
+        return true as Object;
+      case 'open_external_url': {
+        const rawUrl = String(args['url'] ?? '').trim();
+        if (!/^https?:\/\//i.test(rawUrl)) {
+          return false as Object;
+        }
+        const want: Want = {
+          action: 'ohos.want.action.viewData',
+          entities: ['entity.system.browsable'],
+          uri: rawUrl,
+        };
+        await this.context.startAbility(want);
+        return true as Object;
+      }
+      case 'set_back_intercept':
+        this.onBackInterceptChange(Boolean(args['active']));
+        return null;
       case 'widget_sync_all':
         await widgetSyncService.syncAllWidgets(this.context);
         return null;
@@ -299,12 +412,13 @@ export class ArkWebBridge {
           runtimeAvailable: true,
           modelId: 'harmonyos-core-speech-kit',
           packDir: '系统端侧离线语音引擎',
-          recording: false,
-          paused: false,
-          mode: null,
-          isPrivate: false,
-          durationMs: 0,
+          recording: voiceService.isRecording(),
+          paused: voiceService.isPaused(),
+          mode: voiceService.isRecording() ? 'long' : null,
+          isPrivate: voiceService.isPrivate(),
+          durationMs: voiceService.getDurationMs(),
           maxDurationMs: 7200000,
+          inputSource: 'mic',
           message: null,
         };
         return vStatus;
@@ -354,6 +468,52 @@ export class ArkWebBridge {
       default:
         return await coreBridgeService.invoke<Object | null>(cmd, args);
     }
+  }
+
+  private async buildHarmonyPacksStatus(): Promise<OfflinePackPayload[]> {
+    let ocrEnabled = true;
+    let voiceEnabled = true;
+    try {
+      const rows = await coreBridgeService.invoke<SettingRowShape[]>('get_settings', new EmptyCoreArgs());
+      if (Array.isArray(rows)) {
+        for (const row of rows) {
+          if (row.key === 'ocr.auto_enabled') {
+            ocrEnabled = row.valueJson !== 'false' && row.valueJson !== '0';
+          } else if (row.key === 'voice.enabled') {
+            voiceEnabled = row.valueJson !== 'false' && row.valueJson !== '0';
+          }
+        }
+      }
+    } catch {
+      // 默认开启端侧系统引擎
+    }
+    const ocrPack: OfflinePackPayload = {
+      id: 'ocr',
+      name: '端侧离线文字识别（Core Vision Kit）',
+      summary: '调用鸿蒙系统端侧离线 OCR 识别图片与扫描文档',
+      installed: true,
+      enabled: ocrEnabled,
+      source: 'system',
+      installDir: '系统内置端侧能力',
+      approxMb: 0,
+      downloadable: false,
+      removable: false,
+      statusText: ocrEnabled ? '已启用' : '未启用',
+    };
+    const voicePack: OfflinePackPayload = {
+      id: 'voice',
+      name: '端侧离线语音转文字（Core Speech Kit）',
+      summary: '支持最长 120 分钟流式录音与端侧离线语音转写',
+      installed: true,
+      enabled: voiceEnabled,
+      source: 'system',
+      installDir: '系统内置端侧能力',
+      approxMb: 0,
+      downloadable: false,
+      removable: false,
+      statusText: voiceEnabled ? '已启用' : '未启用',
+    };
+    return [ocrPack, voicePack];
   }
 
   private sendRpcResponse(
@@ -444,6 +604,11 @@ function mimeForAsset(path: string): string {
   if (lower.endsWith('.webp')) return 'image/webp';
   if (lower.endsWith('.woff2')) return 'font/woff2';
   if (lower.endsWith('.json')) return 'application/json';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.m4a') || lower.endsWith('.aac')) return 'audio/mp4';
+  if (lower.endsWith('.ogg')) return 'audio/ogg';
+  if (lower.endsWith('.flac')) return 'audio/flac';
   return 'application/octet-stream';
 }
 

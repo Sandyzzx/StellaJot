@@ -66,6 +66,15 @@ export interface OhosLiveWindowPayload {
   isPrivate?: boolean;
 }
 
+export interface OhosViewportEvent {
+  foldStatus: "folded" | "expanded" | "half_folded" | "none" | "unknown";
+  isFoldable: boolean;
+  widthVp: number;
+  heightVp: number;
+  safeTopVp?: number;
+  safeBottomVp?: number;
+}
+
 export interface OhosHostProxy {
   platform: "harmonyos-mobile" | "harmonyos-pc";
   /** ArkTS 侧通过 registerJavaScriptProxy / WebMessagePort 暴露的请求投递口。 */
@@ -470,12 +479,27 @@ export const nativeMobile = {
       keepAudio: options?.keepAudio ?? true,
       longMode: Boolean(options?.longMode),
     }),
+  voicePause: () => invokePlatform<{ paused: boolean; durationMs: number }>("voice_pause"),
+  voiceResume: () => invokePlatform<{ paused: boolean; durationMs: number }>("voice_resume"),
+  voiceCancel: () => invokePlatform<boolean>("voice_cancel"),
   voiceStop: () => invokePlatform<OhosVoiceStopResult>("voice_stop"),
+  setAttachmentAudioMeta: (
+    attachmentId: string,
+    durationMs: number | null,
+    transcriptRaw: string | null,
+  ) =>
+    invokePlatform<unknown>("set_attachment_audio_meta", {
+      attachmentId,
+      durationMs,
+      transcriptRaw,
+    }),
   voicePlay: (attachmentId: string, isPrivate = false) =>
     invokePlatform<void>("voice_play", { attachmentId, isPrivate }),
   widgetSyncAll: () => invokePlatform<void>("widget_sync_all"),
   setPrivacyMode: (enabled: boolean) =>
     invokePlatform<void>("set_privacy_mode", { enabled }),
+  setBackIntercept: (active: boolean) =>
+    invokePlatform<void>("set_back_intercept", { active }),
   liveWindowStart: (payload: OhosLiveWindowPayload) =>
     invokePlatform<void>("live_window_start", { payload }),
   liveWindowUpdate: (payload: OhosLiveWindowPayload) =>
@@ -483,6 +507,10 @@ export const nativeMobile = {
   liveWindowStop: (id: string) => invokePlatform<void>("live_window_stop", { id }),
   onVoiceTranscript: (handler: (event: OhosVoiceTranscriptEvent) => void) =>
     subscribePlatformEvent<OhosVoiceTranscriptEvent>("voice:transcript", handler),
+  onViewportChanged: (handler: (event: OhosViewportEvent) => void) =>
+    subscribePlatformEvent<OhosViewportEvent>("ohos:viewport-changed", handler),
+  onBackPress: (handler: () => void) =>
+    subscribePlatformEvent<unknown>("ohos:back-press", () => handler()),
   onLaunchAction: (handler: (payload: { action: string; targetId?: string }) => void) =>
     subscribePlatformEvent<{ action: string; targetId?: string }>("ohos:launch-action", handler),
 };

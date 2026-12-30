@@ -794,6 +794,20 @@
   }
 }
 
+@media (max-width: 900px) {
+  .notes-library-pane-studio .note-studio-footer {
+    gap: 6px;
+    padding: 7px 10px;
+  }
+  .notes-library-pane-studio .note-studio-footer .note-attach-toolbar {
+    padding-left: 6px;
+    gap: 4px;
+  }
+  .notes-library-pane-studio .note-studio-footer .tool-label {
+    display: none;
+  }
+}
+
 .md-format-wrap {
   position: relative;
 }
@@ -1773,6 +1787,66 @@ body.is-pointer-reordering {
   }
 
   .notes-library-pane-studio .note-card.is-studio {
+    height: 100%;
+    min-height: 520px;
+  }
+}
+
+/* 鸿蒙手机 / 折叠屏内外屏专项适配（状态栏/手势安全区 + 折叠展开 ≥ 620px 双栏 + 全屏详情层） */
+:root[data-platform="harmonyos-mobile"] .main-dock {
+  padding-top: var(--ohos-safe-top, 0px);
+  padding-bottom: var(--ohos-safe-bottom, 0px);
+}
+
+:root[data-platform="harmonyos-mobile"] .dock-foot {
+  padding-bottom: calc(8px + var(--ohos-safe-bottom, 0px));
+}
+
+:root[data-platform="harmonyos-mobile"] .ohos-note-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: var(--bg);
+  padding-top: var(--ohos-safe-top, 0px);
+  padding-bottom: var(--ohos-safe-bottom, 0px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+:root[data-platform="harmonyos-mobile"] .ohos-note-sheet-backdrop .note-card {
+  flex: 1 1 auto;
+  height: 100%;
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
+}
+
+@media (min-width: 620px) {
+  :root[data-platform="harmonyos-mobile"] .notes-library-view {
+    flex-direction: row;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  :root[data-platform="harmonyos-mobile"] .notes-library-pane-list {
+    flex: 0 0 280px;
+    max-width: 280px;
+    overflow-y: auto;
+    padding-right: 4px;
+    border-right: 1px solid var(--line);
+  }
+
+  :root[data-platform="harmonyos-mobile"] .notes-library-pane-studio {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  :root[data-platform="harmonyos-mobile"] .notes-library-pane-studio .note-card.is-studio {
     height: 100%;
     min-height: 520px;
   }

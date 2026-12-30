@@ -25,6 +25,8 @@ import { AudioPlayPill } from "../components/AudioPlayPill";
 import { CONFETTI_DURATION_MS, CompletionConfetti } from "../components/CompletionConfetti";
 import { TrashPanel } from "../components/TrashModal";
 import { hideActiveTooltip } from "../components/Tooltip";
+import { getPlatformCapabilities, isHarmonyOS, nativeMobile } from "../platform/bridge";
+import { NoteCard } from "./NoteCard";
 import { useToast } from "../hooks/useToast";
 import { usePointerReorder } from "../hooks/usePointerReorder";
 import { api, events, IpcError } from "../ipc/client";
@@ -537,6 +539,8 @@ export function MainDock({
   } | null>(null);
   const pendingRestoreEditRef = useRef<Note | null>(null);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
+  const [mobileOpenNoteId, setMobileOpenNoteId] = useState<string | null>(null);
+  const platformCaps = getPlatformCapabilities();
 
   const drag = useRef<{
     pointerId: number;
@@ -2374,6 +2378,10 @@ export function MainDock({
   }, [pendingLocate, openNoteById]);
 
   const openStandalone = async (noteId: string, large = false) => {
+    if (!getPlatformCapabilities().supportsMultiWindow) {
+      setMobileOpenNoteId(noteId);
+      return;
+    }
     try {
       if (large) {
         await api.openNoteWindow(noteId, false, true);
@@ -2384,6 +2392,101 @@ export function MainDock({
       show("打开独立窗口失败", { tone: "error", detail: errorText(err) });
     }
   };
+
+  // 鸿蒙端消费桌面万能卡片 / 小艺语音意图快捷入口（ohos:launch-action）
+  useEffect(() => {
+    if (!isHarmonyOS()) return undefined;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void nativeMobile
+      .onLaunchAction((payload) => {
+        if (!alive || !payload?.action) return;
+        if (payload.action === "open_note" && payload.targetId) {
+          setMobileOpenNoteId(payload.targetId);
+        } else if (payload.action === "quick_private") {
+          setViewMode("main");
+          setVaultInitialView("compose");
+          void navigateDockView("private");
+        } else if (payload.action === "quick_capture" || payload.action === "voice_capture") {
+          setViewMode("main");
+          setScheduleRange("day");
+          void navigateDockView("schedule");
+          requestAnimationFrame(() => {
+            const el = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="快捷输入"]');
+            el?.focus();
+          });
+        }
+      })
+      .then((off) => {
+        if (alive) unlisten = off;
+        else off();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [navigateDockView]);
+
+  // 鸿蒙端系统返回手势拦截：存在浮层/二级页时逐层关闭，避免误退出应用
+  const ohosHasOverlay = Boolean(
+    mobileOpenNoteId ||
+      previewModal ||
+      settingsOpen ||
+      viewMode === "search" ||
+      dockView === "drafts" ||
+      dockView === "trash" ||
+      editingNoteId,
+  );
+  useEffect(() => {
+    if (!isHarmonyOS()) return;
+    void nativeMobile.setBackIntercept(ohosHasOverlay).catch(() => undefined);
+  }, [ohosHasOverlay]);
+
+  useEffect(() => {
+    if (!isHarmonyOS()) return undefined;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void nativeMobile
+      .onBackPress(() => {
+        if (!alive) return;
+        if (previewModal) {
+          setPreviewModal(null);
+        } else if (mobileOpenNoteId) {
+          setMobileOpenNoteId(null);
+          void refresh(true);
+          setNotesRefreshKey((k) => k + 1);
+        } else if (settingsOpen) {
+          setSettingsOpen(false);
+          void refreshSettings();
+        } else if (viewMode === "search") {
+          setViewMode("main");
+        } else if (dockView === "drafts" || dockView === "trash") {
+          void navigateDockView("schedule");
+        } else if (editingNoteId) {
+          closeEditor();
+        }
+      })
+      .then((off) => {
+        if (alive) unlisten = off;
+        else off();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [
+    dockView,
+    editingNoteId,
+    mobileOpenNoteId,
+    navigateDockView,
+    previewModal,
+    refresh,
+    refreshSettings,
+    settingsOpen,
+    viewMode,
+  ]);
 
   const handleOpenHit = async (hit: SearchHit) => {
     if (hit.sourceKind === "note") {
@@ -4509,15 +4612,17 @@ export function MainDock({
           >
             <SearchGlyph />
           </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title="收起到右侧"
-            aria-label="收起到右侧"
-            onClick={() => void handleCollapseRight()}
-          >
-            <CollapseRightGlyph />
-          </button>
+          {platformCaps.supportsEdgeDock ? (
+            <button
+              type="button"
+              className="icon-btn"
+              title="收起到右侧"
+              aria-label="收起到右侧"
+              onClick={() => void handleCollapseRight()}
+            >
+              <CollapseRightGlyph />
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -4956,6 +5061,36 @@ export function MainDock({
               </button>
             </div>
           </section>
+        </div>
+      ) : null}
+
+      {mobileOpenNoteId ? (
+        <div
+          className="ohos-note-sheet-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="便签与笔记详情"
+        >
+          <NoteCard
+            key={mobileOpenNoteId}
+            noteId={mobileOpenNoteId}
+            standalone
+            embedded
+            expandedKeepTint={expandedKeepTint}
+            reduceMotion={reduceMotion}
+            colorConfig={colorConfig}
+            onClose={() => {
+              setMobileOpenNoteId(null);
+              void refresh(true);
+              setNotesRefreshKey((k) => k + 1);
+            }}
+            onDeleted={() => {
+              setMobileOpenNoteId(null);
+              void refresh(true);
+              setNotesRefreshKey((k) => k + 1);
+            }}
+            onSwitchedNote={(nextId) => setMobileOpenNoteId(nextId)}
+          />
         </div>
       ) : null}
 

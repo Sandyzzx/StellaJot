@@ -42,6 +42,19 @@ export interface VoiceTranscriptPayload {
   durationMs: number;
 }
 
+export interface VoiceLevelPayload {
+  mode: string;
+  durationMs: number;
+  level: number;
+  paused: boolean;
+  maxDurationMs: number;
+}
+
+export interface VoicePauseResult {
+  paused: boolean;
+  durationMs: number;
+}
+
 export interface VoiceStopPayload {
   transcript: string;
   durationMs: number;
@@ -56,11 +69,15 @@ class VoiceServiceImpl {
   private engine: speechRecognizer.SpeechRecognitionEngine | null = null;
   private capturer: audio.AudioCapturer | null = null;
   private active: boolean = false;
+  private paused: boolean = false;
   private isPrivateSession: boolean = false;
   private keepAudio: boolean = true;
   private longMode: boolean = true;
   private offlineEngineUsed: boolean = true;
   private startedAtMs: number = 0;
+  private activeElapsedMs: number = 0;
+  private lastResumeAtMs: number = 0;
+  private lastLevelEmitMs: number = 0;
   private segmentStartedAtMs: number = 0;
   private segmentIndex: number = 0;
   private sessionId: string = '';
@@ -69,6 +86,76 @@ class VoiceServiceImpl {
   private tempWavPath: string | null = null;
   private tempFile: fileIo.File | null = null;
   private writtenPcmBytes: number = 0;
+
+  isRecording(): boolean {
+    return this.active;
+  }
+
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  isPrivate(): boolean {
+    return this.isPrivateSession;
+  }
+
+  getDurationMs(): number {
+    if (!this.active) {
+      return 0;
+    }
+    if (this.paused) {
+      return Math.min(MAX_DURATION_MS, this.activeElapsedMs);
+    }
+    return Math.min(MAX_DURATION_MS, this.activeElapsedMs + Math.max(0, Date.now() - this.lastResumeAtMs));
+  }
+
+  pause(): VoicePauseResult {
+    if (this.active && !this.paused) {
+      this.activeElapsedMs += Math.max(0, Date.now() - this.lastResumeAtMs);
+      this.paused = true;
+      this.emitLevel(0, true);
+    }
+    const res: VoicePauseResult = { paused: this.paused, durationMs: this.getDurationMs() };
+    return res;
+  }
+
+  resume(): VoicePauseResult {
+    if (this.active && this.paused) {
+      this.lastResumeAtMs = Date.now();
+      this.paused = false;
+      this.emitLevel(0, false);
+    }
+    const res: VoicePauseResult = { paused: this.paused, durationMs: this.getDurationMs() };
+    return res;
+  }
+
+  async cancel(): Promise<void> {
+    this.keepAudio = false;
+    await this.stop();
+  }
+
+  async stopIfPrivate(): Promise<void> {
+    if (this.active && this.isPrivateSession) {
+      await this.cancel();
+    }
+  }
+
+  private emitLevel(level: number, force: boolean): void {
+    const now = Date.now();
+    if (!force && now - this.lastLevelEmitMs < 110) {
+      return;
+    }
+    this.lastLevelEmitMs = now;
+    const payload: VoiceLevelPayload = {
+      mode: this.longMode ? 'long' : 'quick',
+      durationMs: this.getDurationMs(),
+      level,
+      paused: this.paused,
+      maxDurationMs: MAX_DURATION_MS,
+    };
+    const event: CoreDomainEvent = { name: 'voice:level', payload };
+    coreBridgeService.emitLocal(event);
+  }
 
   async ensureMicrophonePermission(context: common.UIAbilityContext): Promise<boolean> {
     const atManager = abilityAccessCtrl.createAtManager();
@@ -91,10 +178,14 @@ class VoiceServiceImpl {
     }
 
     this.active = true;
+    this.paused = false;
     this.isPrivateSession = options.isPrivate;
     this.keepAudio = options.keepAudio;
     this.longMode = options.longMode;
     this.startedAtMs = Date.now();
+    this.activeElapsedMs = 0;
+    this.lastResumeAtMs = this.startedAtMs;
+    this.lastLevelEmitMs = 0;
     this.segmentStartedAtMs = this.startedAtMs;
     this.segmentIndex = 0;
     this.sessionId = `sj_voice_${this.startedAtMs}_0`;
@@ -139,11 +230,12 @@ class VoiceServiceImpl {
     };
     this.capturer = await audio.createAudioCapturer(capturerOptions);
     this.capturer.on('readData', (buffer: ArrayBuffer) => {
-      if (!this.active) {
+      if (!this.active || this.paused) {
         return;
       }
       const now = Date.now();
-      const elapsedMs = now - this.startedAtMs;
+      const elapsedMs = this.getDurationMs();
+      this.emitLevel(computePcmRmsLevel(buffer), false);
       if (elapsedMs >= MAX_DURATION_MS) {
         void this.stop();
         return;
@@ -283,8 +375,9 @@ class VoiceServiceImpl {
       };
       return empty;
     }
+    const durationMs = this.getDurationMs();
     this.active = false;
-    const durationMs = Math.min(MAX_DURATION_MS, Math.max(0, Date.now() - this.startedAtMs));
+    this.paused = false;
 
     try {
       if (this.capturer) {
@@ -381,6 +474,23 @@ function buildWavHeader(pcmLen: number, sampleRate: number, channels: number): U
   writeAscii(header, 36, 'data');
   view.setUint32(40, pcmLen, true);
   return header;
+}
+
+function computePcmRmsLevel(buffer: ArrayBuffer): number {
+  const samples = new Int16Array(buffer);
+  if (samples.length === 0) {
+    return 0;
+  }
+  let sumSq = 0;
+  const step = Math.max(1, Math.floor(samples.length / 256));
+  let count = 0;
+  for (let i = 0; i < samples.length; i += step) {
+    const norm = samples[i] / 32768.0;
+    sumSq += norm * norm;
+    count += 1;
+  }
+  const rms = Math.sqrt(sumSq / Math.max(1, count));
+  return Math.min(1, Math.max(0, rms * 3.2));
 }
 
 function writeAscii(target: Uint8Array, offset: number, text: string): void {

@@ -12,6 +12,7 @@ import { coreBridgeService } from '../services/CoreBridgeService';
 struct Index {
   private webController: webview.WebviewController = new webview.WebviewController();
   private bridge: ArkWebBridge | null = null;
+  private interceptBack: boolean = false;
   @StorageProp('platformTag') platformTag: 'harmonyos-mobile' | 'harmonyos-pc' = 'harmonyos-mobile';
 
   aboutToAppear(): void {
@@ -29,6 +30,9 @@ struct Index {
       onCloseSurface: () => {
         this.bridge?.pushEventToWeb('surface:close', null);
       },
+      onBackInterceptChange: (active: boolean) => {
+        this.interceptBack = active;
+      },
     };
     this.bridge = new ArkWebBridge(this.webController, ctx, this.platformTag, callbacks);
   }
@@ -39,6 +43,10 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.interceptBack && this.bridge) {
+      this.bridge.pushEventToWeb('ohos:back-press', null);
+      return true;
+    }
     if (this.webController.accessBackward()) {
       this.webController.backward();
       return true;

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { hasRichContent, parseNoteLines, type LineSegment } from "../lib/checklist";
 import { hasMarkdownFormatting, parseInlineMarkdown, type InlineToken } from "../lib/markdown";
+import { getPlatformCapabilities } from "../platform/bridge";
 
 export interface LongNoteBodyProps {
   text: string;
@@ -520,7 +521,7 @@ export function LongNoteBody({
                   onOpenWindow(true);
                 }}
               >
-                独立窗打开
+                {getPlatformCapabilities().supportsMultiWindow ? "独立窗打开" : "全屏查看"}
               </button>
             </>
           ) : null}

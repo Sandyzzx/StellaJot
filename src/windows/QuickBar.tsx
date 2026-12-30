@@ -1696,6 +1696,18 @@ export function QuickBar({
     const screenshotDefer = beginDockDefer("screenshot");
     screenshotDeferRef.current = screenshotDefer;
     try {
+      const capsNow = getPlatformCapabilities();
+      if (!capsNow.supportsScreenCapture && capsNow.supportsCameraCapture) {
+        const photo = await nativeMobile.capturePhoto({ isPrivate: privateModeRef.current });
+        if (photo?.base64Data) {
+          await uploadDataUrlRef.current(
+            photo.base64Data,
+            photo.fileName ||
+              `photo-${new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 14)}.jpg`,
+          );
+        }
+        return;
+      }
       const dataUrl = await api.captureRegion();
       if (dataUrl) {
         await uploadDataUrlRef.current(
@@ -2701,7 +2713,7 @@ export function QuickBar({
   };
 
   useEffect(() => {
-    if (!voiceRecording || isOhos) return undefined;
+    if (!voiceRecording) return undefined;
     let alive = true;
     let unlisten: (() => void) | null = null;
     void events
@@ -2780,13 +2792,20 @@ export function QuickBar({
   }, [isOhos, show, voiceBusy]);
 
   const toggleVoicePause = useCallback(async () => {
-    if (voiceBusy || !voiceRecordingRef.current || isOhos) return;
+    if (voiceBusy || !voiceRecordingRef.current) return;
     setVoiceBusy(true);
     try {
-      const next = voicePaused
-        ? await api.voiceResumeRecording()
-        : await api.voicePauseRecording();
-      setVoicePaused(next.paused);
+      if (isOhos) {
+        const next = voicePaused
+          ? await nativeMobile.voiceResume()
+          : await nativeMobile.voicePause();
+        setVoicePaused(next.paused);
+      } else {
+        const next = voicePaused
+          ? await api.voiceResumeRecording()
+          : await api.voicePauseRecording();
+        setVoicePaused(next.paused);
+      }
     } catch (err) {
       setError(`切换录音状态失败：${errorText(err)}`);
     } finally {
@@ -2799,7 +2818,7 @@ export function QuickBar({
     setVoiceBusy(true);
     try {
       if (isOhos) {
-        await nativeMobile.voiceStop();
+        await nativeMobile.voiceCancel();
       } else if (typeof api.voiceCancelRecording === "function") {
         await api.voiceCancelRecording();
       }
@@ -2821,13 +2840,46 @@ export function QuickBar({
     setError(null);
     try {
       if (isOhos) {
+        const shouldKeepAudio = voiceKeepAudio && !privateModeRef.current;
+        let targetDraftId: string | null = null;
+        if (shouldKeepAudio) {
+          const targetDraft = await ensureDraft();
+          targetDraftId = targetDraft.id;
+        }
         const res = await nativeMobile.voiceStop();
         setVoiceRecording(false);
         setVoicePaused(false);
         setVoiceElapsedMs(0);
         setVoiceLevel(0);
-        if (res?.transcript?.trim()) {
-          insertTextAtCursor(res.transcript.trim());
+        const transcript = (res?.transcript ?? "").trim();
+        let savedAudio = false;
+        if (
+          shouldKeepAudio &&
+          targetDraftId &&
+          res?.audioFilePath &&
+          typeof api.addAttachment === "function"
+        ) {
+          try {
+            const att = await api.addAttachment(
+              newOperationId(),
+              { draftId: targetDraftId },
+              res.audioFilePath,
+            );
+            await nativeMobile
+              .setAttachmentAudioMeta(att.id, res.durationMs || 0, transcript || null)
+              .catch(() => undefined);
+            savedAudio = true;
+            await refreshAttachments(targetDraftId);
+            onDraftChangedRef.current?.();
+          } catch {
+            // 原声落盘失败不影响已识别文字插入
+          }
+        }
+        if (transcript) {
+          insertTextAtCursor(transcript);
+          show(savedAudio ? "语音已转写并保留原声附件" : "语音已转写并插入", { tone: "info" });
+        } else if (savedAudio) {
+          show("已保存录音附件", { tone: "info" });
         }
         return;
       }
