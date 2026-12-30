@@ -93,11 +93,45 @@ async function ensureAtomGitRelease(atomgitRepo, tag, name, body, headers) {
   return created;
 }
 
+function putFileViaCurl(presignedUrl, putHeaders, filePath) {
+  const args = [
+    "--silent",
+    "--show-error",
+    "--location",
+    "--connect-timeout",
+    "30",
+    "--max-time",
+    "1800",
+    "--retry",
+    "2",
+    "--retry-delay",
+    "5",
+    "-X",
+    "PUT",
+    "-T",
+    filePath,
+    "-w",
+    "\n__HTTP_STATUS__:%{http_code}",
+  ];
+  for (const [k, v] of Object.entries(putHeaders)) {
+    args.push("-H", `${k}: ${v}`);
+  }
+  args.push(presignedUrl);
+  const out = execFileSync("curl", args, {
+    encoding: "utf8",
+    maxBuffer: 10 * 1024 * 1024,
+  });
+  const marker = "\n__HTTP_STATUS__:";
+  const idx = out.lastIndexOf(marker);
+  const body = idx >= 0 ? out.slice(0, idx) : out;
+  const status = idx >= 0 ? Number(out.slice(idx + marker.length).trim()) : 0;
+  return { status, body };
+}
+
 async function uploadAtomGitAsset(atomgitRepo, tag, releaseId, filePath, fileName, headers) {
   const stat = fs.statSync(filePath);
   const encodedTag = encodeURIComponent(tag);
   const encodedName = encodeURIComponent(fileName);
-  const fileBuffer = fs.readFileSync(filePath);
 
   // 1) AtomGit / GitCode OpenAPI v5 标准两步直传：GET .../releases/:tag/upload_url -> PUT OBS 预签名地址
   const uploadUrlEndpoint = `${ATOMGIT_API}/repos/${atomgitRepo}/releases/${encodedTag}/upload_url?file_name=${encodedName}&file_size=${stat.size}`;
@@ -112,6 +146,14 @@ async function uploadAtomGitAsset(atomgitRepo, tag, releaseId, filePath, fileNam
     if (!presignedUrl) {
       throw new Error(`AtomGit upload_url missing url for ${fileName}: ${urlText.slice(0, 300)}`);
     }
+    const host = (() => {
+      try {
+        return new URL(presignedUrl).host;
+      } catch {
+        return "unknown";
+      }
+    })();
+    console.log(`[atomgit] upload_url ok for ${fileName} (${stat.size} bytes) -> ${host}`);
     const extraHeaders =
       parsed.headers && typeof parsed.headers === "object" ? parsed.headers : {};
     const putHeaders = { ...extraHeaders };
@@ -121,22 +163,20 @@ async function uploadAtomGitAsset(atomgitRepo, tag, releaseId, filePath, fileNam
     if (!hasContentType) {
       putHeaders["Content-Type"] = "application/octet-stream";
     }
-    const putRes = await fetch(presignedUrl, {
-      method: "PUT",
-      headers: putHeaders,
-      body: fileBuffer,
-    });
-    const putText = await putRes.text();
-    if (!putRes.ok) {
+    const startedAt = Date.now();
+    const { status, body } = putFileViaCurl(presignedUrl, putHeaders, filePath);
+    if (status < 200 || status >= 300) {
       throw new Error(
-        `AtomGit OBS PUT failed for ${fileName} (${putRes.status}): ${putText.slice(0, 300)}`,
+        `AtomGit OBS PUT failed for ${fileName} (HTTP ${status}): ${body.slice(0, 300)}`,
       );
     }
-    console.log(`[atomgit] uploaded via presigned PUT: ${fileName} (${stat.size} bytes)`);
-    return putText && putText.trim().startsWith("{") ? JSON.parse(putText) : {};
+    const sec = ((Date.now() - startedAt) / 1000).toFixed(1);
+    console.log(`[atomgit] uploaded via presigned PUT: ${fileName} (${stat.size} bytes, ${sec}s)`);
+    return body && body.trim().startsWith("{") ? JSON.parse(body) : {};
   }
 
   // 2) 回退旧式 multipart 直传：优先使用 tag，其次才使用 releaseId
+  const fileBuffer = fs.readFileSync(filePath);
   const refKey = releaseId != null && releaseId !== "" ? encodeURIComponent(String(releaseId)) : encodedTag;
   const form = new FormData();
   const blob = new Blob([fileBuffer]);
@@ -268,7 +308,11 @@ async function main() {
       }
     }
 
-    for (const name of [fullName, coreName, "SHA256SUMS.txt", ...presentOptionalPacks]) {
+    // 按文件从小到大上传，优先快速验证小文件链路并规避大文件超时阻塞
+    const uploadQueue = ["SHA256SUMS.txt", coreName, ...presentOptionalPacks, fullName].sort(
+      (a, b) => fs.statSync(localFiles.get(a)).size - fs.statSync(localFiles.get(b)).size,
+    );
+    for (const name of uploadQueue) {
       if (uploadedUrls.has(name)) {
         console.log(`[atomgit] asset already exists, skipping upload: ${name} -> ${uploadedUrls.get(name)}`);
         continue;
