@@ -2355,6 +2355,22 @@
 .a3-more-menu button.danger {
   color: var(--danger);
 }
+.note-card-title {
+  margin: 0 0 3px;
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--ink);
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.note-card.is-completed .note-card-title {
+  text-decoration: line-through;
+  color: var(--ink-faint);
+}
 .a3-card-foot {
   display: flex;
   align-items: center;
@@ -5091,10 +5107,15 @@
   font-weight: 600;
 }
 .rc-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 10px 11px;
+}
+.rc-card.is-menu-open,
+.a3-card:has(.a3-more-menu) {
+  z-index: 65;
 }
 .rc-card.is-urgent {
   border-left: 3px solid var(--danger);

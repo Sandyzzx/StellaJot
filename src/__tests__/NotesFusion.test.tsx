@@ -169,7 +169,7 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
       expect(container.querySelector(".note-card")?.getAttribute("data-studio-mode")).toBe("true"),
     );
     expect(container.querySelector(".note-studio-accent-bar")).not.toBeNull();
-    expect(screen.getByLabelText("笔记标题")).toHaveValue("星便签 v0.4 架构设计");
+    expect(screen.getByLabelText("便签标题")).toHaveValue("星便签 v0.4 架构设计");
 
     // 向下滚动超过标题后，42px 顶栏吸顶标题淡入
     const scrollBox = container.querySelector(".note-studio-scroll") as HTMLDivElement;
@@ -187,6 +187,7 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
         expect.objectContaining({ pinnedToLibrary: true }),
       ),
     );
+    expect(await screen.findByLabelText("笔记标题")).toHaveValue("星便签 v0.4 架构设计");
     unmount();
 
     // 2. 无标题桌面贴纸态：顶栏留白不重复抄正文第一句
@@ -534,5 +535,109 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
     expect(container.querySelectorAll(".note-rich-spacer").length).toBe(2);
     expect(container.textContent).toContain("第一段正文");
     expect(container.textContent).toContain("第二段正文");
+  });
+
+  it("笔记卡片「⋯」更多菜单支持独立窗口打开、管理标签、转为便签与移入回收站", async () => {
+    const formal = makeNote({
+      id: "lib-more-1",
+      title: "季度产品路线图",
+      body: "核心目标与里程碑",
+      pinnedToLibrary: true,
+      tags: ["规划"],
+    });
+    const onOpenNoteWindow = vi.fn();
+    const onChanged = vi.fn();
+    const updateNote = vi.fn().mockResolvedValue({ ...formal, pinnedToLibrary: false, version: 2 });
+    const deleteNote = vi.fn().mockResolvedValue(undefined);
+    installApi({
+      listLibraryNotes: vi.fn().mockResolvedValue([formal]),
+      listTags: vi.fn().mockResolvedValue([{ tag: "规划", count: 1 }]),
+      listDerivedNotes: vi.fn().mockResolvedValue([]),
+      updateNote,
+      deleteNote,
+    });
+
+    const user = userEvent.setup();
+    render(
+      <NotesLibraryView
+        colorConfig={defaultColorConfig()}
+        onOpenNoteWindow={onOpenNoteWindow}
+        onOpenExternalUrl={vi.fn()}
+        onChanged={onChanged}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("季度产品路线图")).toBeInTheDocument();
+
+    // 在独立窗口打开
+    await user.click(screen.getByRole("button", { name: "更多 季度产品路线图" }));
+    await user.click(screen.getByRole("menuitem", { name: "在独立窗口打开" }));
+    expect(onOpenNoteWindow).toHaveBeenCalledWith("lib-more-1", true);
+
+    // 转为便签
+    await user.click(screen.getByRole("button", { name: "更多 季度产品路线图" }));
+    await user.click(screen.getByRole("menuitem", { name: "转为便签" }));
+    await waitFor(() => expect(updateNote).toHaveBeenCalledTimes(1));
+    expect(updateNote.mock.calls[0]?.[3]).toMatchObject({ pinnedToLibrary: false });
+
+    // 移入回收站
+    await user.click(screen.getByRole("button", { name: "更多 季度产品路线图" }));
+    await user.click(screen.getByRole("menuitem", { name: "移入回收站" }));
+    await waitFor(() => expect(deleteNote).toHaveBeenCalledTimes(1));
+  });
+
+  it("独立窗口打开便签提示「无标题便签（可选）」，保存时彻底清理残留 edit 草稿", async () => {
+    const sticky = makeNote({
+      id: "sticky-win-1",
+      title: "",
+      body: "test",
+      pinnedToLibrary: false,
+      version: 1,
+    });
+    const staleDraft = {
+      id: "draft-stale-1",
+      ownerKey: "edit:sticky-win-1",
+      body: "test",
+      contextJson: "{}",
+      localOnly: false,
+      version: 2,
+      updatedAt: Date.now(),
+    };
+    const updateNote = vi.fn().mockResolvedValue({
+      ...sticky,
+      title: "便签新标题",
+      version: 2,
+    });
+    const deleteDraft = vi.fn().mockResolvedValue(undefined);
+    // 模拟首次加载时无草稿、保存时数据库已有 edit 草稿（例如外部/防抖竞态残留）
+    const getDraft = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(staleDraft);
+
+    installApi({
+      getNote: vi.fn().mockResolvedValue(sticky),
+      getDraft,
+      saveDraft: vi.fn().mockResolvedValue(staleDraft),
+      deleteDraft,
+      listAttachments: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([]),
+      listDerivedNotes: vi.fn().mockResolvedValue([]),
+      getRelatedRecords: vi.fn().mockResolvedValue({ enabled: false, items: [] }),
+      updateNote,
+    });
+
+    const user = userEvent.setup();
+    render(<NoteCard noteId={sticky.id} standalone />);
+    const titleInput = await screen.findByLabelText("便签标题");
+    expect(titleInput).toHaveAttribute("placeholder", "无标题便签（可选）");
+
+    await user.type(titleInput, "便签新标题");
+    await user.click(screen.getByRole("button", { name: "保存便签" }));
+
+    await waitFor(() => expect(updateNote).toHaveBeenCalledTimes(1));
+    expect(updateNote.mock.calls[0]?.[3]).toMatchObject({ title: "便签新标题", body: "test" });
+    await waitFor(() => expect(deleteDraft).toHaveBeenCalledWith(expect.any(String), "draft-stale-1", 2));
   });
 });

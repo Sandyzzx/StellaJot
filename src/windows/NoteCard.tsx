@@ -781,6 +781,38 @@ export function NoteCard({
   const persistDraftRef = useRef(persistDraft);
   persistDraftRef.current = persistDraft;
 
+  const cleanupEditDraft = useCallback(async (targetNoteId: string) => {
+    let pendingDraft = draftRef.current;
+    if (!pendingDraft && typeof api.getDraft === "function") {
+      try {
+        pendingDraft = await api.getDraft(`edit:${targetNoteId}`);
+      } catch {
+        pendingDraft = null;
+      }
+    }
+    if (!pendingDraft) {
+      setHasDraft(false);
+      return;
+    }
+    try {
+      await api.deleteDraft(newOperationId(), pendingDraft.id, pendingDraft.version);
+    } catch {
+      // 版本若刚被其他防抖刷新递增，重查最新版本再清理一次，避免残留「有未保存的修改」
+      if (typeof api.getDraft === "function") {
+        try {
+          const latestDraft = await api.getDraft(`edit:${targetNoteId}`);
+          if (latestDraft) {
+            await api.deleteDraft(newOperationId(), latestDraft.id, latestDraft.version);
+          }
+        } catch {
+          // 忽略二次清理失败
+        }
+      }
+    }
+    draftRef.current = null;
+    setHasDraft(false);
+  }, []);
+
   const saveNow = useCallback(
     (force = false): Promise<void> => {
       clearTimers();
@@ -798,6 +830,7 @@ export function NoteCard({
           last.body === nextBody &&
           last.version === currentNote.version
         ) {
+          await cleanupEditDraft(currentNote.id);
           dirtyRef.current = false;
           setSaveState("saved");
           setReading(true);
@@ -820,14 +853,7 @@ export function NoteCard({
             body: nextBody,
             version: updated.version,
           };
-          const pendingDraft = draftRef.current;
-          if (pendingDraft) {
-            await api
-              .deleteDraft(newOperationId(), pendingDraft.id, pendingDraft.version)
-              .catch(() => undefined);
-            draftRef.current = null;
-            setHasDraft(false);
-          }
+          await cleanupEditDraft(currentNote.id);
           setLastSavedOpId(opId);
           setSaveError(null);
           setReading(true);
@@ -872,7 +898,7 @@ export function NoteCard({
       });
       return task;
     },
-    [clearTimers, runSaveTask, setConflictState],
+    [cleanupEditDraft, clearTimers, runSaveTask, setConflictState],
   );
 
   const saveNowRef = useRef(saveNow);
@@ -2099,8 +2125,8 @@ export function NoteCard({
           <input
             type="text"
             className="note-studio-title-input"
-            aria-label="笔记标题"
-            placeholder="无标题笔记（可选）"
+            aria-label={note.pinnedToLibrary ? "笔记标题" : "便签标题"}
+            placeholder={note.pinnedToLibrary ? "无标题笔记（可选）" : "无标题便签（可选）"}
             value={title || (extractedHeading.fromBodyFirstLine ? extractedHeading.heading ?? "" : "")}
             onChange={handleTitleChange}
             onBlur={flushOnBlur}
@@ -2583,7 +2609,11 @@ export function NoteCard({
                 ⋯
               </button>
               {moreMenuOpen ? (
-                <div className="studio-more-menu" role="menu" aria-label="笔记更多操作">
+                <div
+                  className="studio-more-menu"
+                  role="menu"
+                  aria-label={note.pinnedToLibrary ? "笔记更多操作" : "便签更多操作"}
+                >
                   <button
                     type="button"
                     role="menuitem"

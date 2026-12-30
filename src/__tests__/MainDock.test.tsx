@@ -182,8 +182,8 @@ describe("MainDock v1.3 阶段 A", () => {
     expect(screen.getByText("当日便签")).toBeInTheDocument();
     expect(await screen.findByText("另一天的便签")).toBeInTheDocument();
     expect(screen.queryByText("今天的记录")).toBeNull();
-    // 去标题：只显示正文，旧标题不单独显示
-    expect(screen.queryByText("另一天旧标题")).toBeNull();
+    // 显式编辑的便签标题应直接展示在便签卡片顶部
+    expect(screen.getByRole("heading", { name: "另一天旧标题" })).toBeInTheDocument();
 
     const todayButton = screen.getByRole("button", { name: "回今天" });
     expect(todayButton).toHaveTextContent("回今天");
@@ -694,6 +694,7 @@ describe("MainDock v1.3 阶段 A", () => {
         "dock:collapse-prepare",
         "dock:collapsed",
         "dock:edge",
+        "draft:changed",
         "external:db-changed",
         "item:changed",
         "note:changed",

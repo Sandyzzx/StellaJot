@@ -273,6 +273,69 @@ describe("v0.5.1 RemindersCenter 新版提醒中心", () => {
     expect(onCreateReminder.mock.calls[0]?.[0]?.remindAt).toBeTruthy();
   });
 
+  it("提醒卡片「⋯」更多菜单支持标记重要、跳至所属日期、停止重复与删除", async () => {
+    const onToggleUrgent = vi.fn().mockResolvedValue(undefined);
+    const onStopRepeat = vi.fn().mockResolvedValue(undefined);
+    const onDeleteItem = vi.fn().mockResolvedValue(undefined);
+    const onJumpToDay = vi.fn();
+    const today = "2026-12-29";
+    const singleItem = makeItem({
+      id: "item-single",
+      title: "提交季度总结",
+      planDay: today,
+      remindAt: new Date(2026, 11, 29, 18, 0, 0).getTime(),
+      urgent: false,
+    });
+    const repeatItem = makeItem({
+      id: "item-repeat-menu",
+      title: "每周一例会",
+      planDay: "2026-12-30",
+      remindAt: new Date(2026, 11, 30, 10, 0, 0).getTime(),
+      repeatRule: { freq: "weekly", interval: 1, byWeekday: [1], localTime: "10:00", tz: "Asia/Shanghai" },
+    });
+
+    const user = userEvent.setup();
+    render(
+      <RemindersCenter
+        today={today}
+        items={[singleItem, repeatItem]}
+        unhandledReminders={[]}
+        loading={false}
+        busyKeys={new Set()}
+        onCreateReminder={vi.fn().mockResolvedValue(undefined)}
+        onCompleteItem={vi.fn().mockResolvedValue(undefined)}
+        onReopenItem={vi.fn().mockResolvedValue(undefined)}
+        onSnoozeItem={vi.fn().mockResolvedValue(undefined)}
+        onUpdateReminder={vi.fn().mockResolvedValue(undefined)}
+        onSkipRecurring={vi.fn().mockResolvedValue(undefined)}
+        onToggleUrgent={onToggleUrgent}
+        onStopRepeat={onStopRepeat}
+        onDeleteItem={onDeleteItem}
+        onDismissUnhandled={vi.fn().mockResolvedValue(undefined)}
+        onJumpToDay={onJumpToDay}
+        onOpenSource={vi.fn()}
+      />,
+    );
+
+    // 单次提醒更多菜单：设为重要 + 删除提醒
+    await user.click(screen.getByRole("button", { name: "更多 提交季度总结" }));
+    await user.click(screen.getByRole("menuitem", { name: "设为重要" }));
+    expect(onToggleUrgent).toHaveBeenCalledWith(singleItem);
+
+    await user.click(screen.getByRole("button", { name: "更多 提交季度总结" }));
+    await user.click(screen.getByRole("menuitem", { name: "删除提醒" }));
+    expect(onDeleteItem).toHaveBeenCalledWith(singleItem);
+
+    // 重复提醒更多菜单：停止重复 + 跳至所属日期
+    await user.click(screen.getByRole("button", { name: "更多 每周一例会" }));
+    await user.click(screen.getByRole("menuitem", { name: "停止重复" }));
+    expect(onStopRepeat).toHaveBeenCalledWith(repeatItem);
+
+    await user.click(screen.getByRole("button", { name: "更多 每周一例会" }));
+    await user.click(screen.getByRole("menuitem", { name: "跳至所属日期" }));
+    expect(onJumpToDay).toHaveBeenCalledWith("2026-12-30");
+  });
+
   it("删除草稿中的语音附件时提示「已删除语音」而非「已删除图片」", async () => {
     const deleteAttachment = vi.fn().mockResolvedValue(undefined);
     const getBatchForOperation = vi.fn().mockResolvedValue("batch-audio-del");

@@ -1971,9 +1971,30 @@ pub fn dock_collapse_to_edge(app: &AppHandle, edge: DockEdge) -> Result<()> {
         let _ = window.set_resizable(true);
         return Err(err);
     }
+    let dock_was_focused = window.is_focused().unwrap_or(false);
     let _ = window.set_always_on_top(true);
-    let _ = window.show();
+    #[cfg(windows)]
+    {
+        if let Ok(hwnd) = window.hwnd() {
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    hwnd.0 as _,
+                    windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+                );
+            }
+        } else {
+            let _ = window.show();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window.show();
+    }
     MAIN_DOCK_COLLAPSED.store(true, Ordering::SeqCst);
+    // 主面板收边不应连带埋没/隐藏已打开的独立编辑窗口（note-win-*）。
+    if dock_was_focused {
+        keep_open_note_windows_visible(app);
+    }
     // P4 §5.2：收边立即锁定私密空间并清零会话密钥。
     if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
         if state.vault.lock() {
@@ -2346,9 +2367,10 @@ pub fn setup_main_dock(app: &AppHandle, autostart: bool) -> Result<()> {
     Ok(())
 }
 
-/// 隐藏主面板到托盘（保留展开几何与草稿；可由托盘或 `show_main_dock` 恢复）。
+/// 隐藏主面板到托盘（保留展开几何与草稿；绝不隐藏独立编辑窗口，可由托盘或 `show_main_dock` 恢复）。
 pub fn hide_main_dock(app: &AppHandle) -> Result<()> {
     if let Some(window) = app.get_webview_window("main-dock") {
+        let dock_was_focused = window.is_focused().unwrap_or(false);
         dock_guard_on_show(false);
         if !window_is_collapsed(&window) {
             let _ = persist_window_geometry(app, "main-dock");
@@ -2356,6 +2378,9 @@ pub fn hide_main_dock(app: &AppHandle) -> Result<()> {
         window
             .hide()
             .map_err(|error| ApiError::internal(format!("隐藏主面板失败：{error}")))?;
+        if dock_was_focused {
+            keep_open_note_windows_visible(app);
+        }
         // P4 §5.2：隐藏至托盘立即锁定私密空间并清零会话密钥。
         if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
             if state.vault.lock() {
@@ -3279,6 +3304,44 @@ pub fn show_quick_bar(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
+/// 根据记录标题与类型生成独立编辑窗任务栏标题（不泄露正文，清晰区分便签与笔记）。
+fn note_window_title(raw_title: &str, is_formal_note: bool) -> String {
+    let trimmed = raw_title.trim();
+    if trimmed.is_empty() {
+        if is_formal_note {
+            "独立笔记 · 星便签".to_string()
+        } else {
+            "独立便签 · 星便签".to_string()
+        }
+    } else {
+        let short: String = trimmed.chars().take(28).collect();
+        if trimmed.chars().count() > 28 {
+            format!("{short}… · 星便签")
+        } else {
+            format!("{short} · 星便签")
+        }
+    }
+}
+
+/// 当主面板收边或隐藏到托盘前正处于激活态时，保留并置前可见的独立编辑窗口（`note-win-*`），
+/// 防止 Windows 将焦点退回底层全屏应用导致独立编辑窗看起来随主面板一起消失。
+fn keep_open_note_windows_visible(app: &AppHandle) {
+    let mut note_windows: Vec<(String, WebviewWindow)> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, win)| {
+            label.starts_with("note-win-")
+                && win.is_visible().unwrap_or(false)
+                && !win.is_minimized().unwrap_or(false)
+        })
+        .collect();
+    note_windows.sort_by(|a, b| a.0.cmp(&b.0));
+    if let Some((_, win)) = note_windows.last() {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
 pub fn open_note_window(
     app: &AppHandle,
     note_id: &str,
@@ -3364,14 +3427,20 @@ pub fn open_note_window(
         (344.0, 436.0, 280.0, 230.0, None)
     };
 
+    let window_title = app
+        .try_state::<Arc<AppState>>()
+        .and_then(|state| state.db.get_note(note_id).ok())
+        .map(|n| note_window_title(&n.title, n.pinned_to_library))
+        .unwrap_or_else(|| note_window_title("", is_large));
+
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url_str.into()))
-        .title("星便签")
+        .title(&window_title)
         .decorations(false)
         .inner_size(init_w, init_h)
         .min_inner_size(min_w, min_h)
         .resizable(true)
         .always_on_top(on_top)
-        .skip_taskbar(true);
+        .skip_taskbar(false);
     if let Some((x, y)) = init_pos {
         builder = builder.position(x, y);
     }
@@ -4866,5 +4935,16 @@ mod tests {
             evaluate_auto_collapse(&mut runtime, IdleCollapseMode::Instant, 2_060, false, false),
             AutoCollapseOutcome::Request(1)
         );
+    }
+
+    #[test]
+    fn note_window_title_distinguishes_sticky_vs_formal_note_and_truncates() {
+        assert_eq!(note_window_title("", false), "独立便签 · 星便签");
+        assert_eq!(note_window_title("   ", true), "独立笔记 · 星便签");
+        assert_eq!(note_window_title("周会纪要", false), "周会纪要 · 星便签");
+        let long = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉";
+        let formatted = note_window_title(long, true);
+        assert!(formatted.ends_with("… · 星便签"));
+        assert_eq!(formatted.chars().count(), 28 + "… · 星便签".chars().count());
     }
 }

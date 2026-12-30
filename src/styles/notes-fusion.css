@@ -990,6 +990,21 @@
   border-color: color-mix(in srgb, var(--primary) 42%, var(--line));
 }
 
+.library-note-card.is-menu-open {
+  z-index: 65;
+}
+
+.library-note-card:hover .a3-more-btn,
+.library-note-card:focus-within .a3-more-btn,
+.library-note-card.is-menu-open .a3-more-btn {
+  opacity: 1;
+}
+
+.library-card-more {
+  flex: 0 0 auto;
+  margin-left: 2px;
+}
+
 .library-note-card.is-selected-pane,
 .library-note-card.is-checked-select {
   border-color: var(--primary);

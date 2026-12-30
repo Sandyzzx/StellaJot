@@ -885,6 +885,8 @@ export const api: StellaJotApi = new Proxy({} as StellaJotApi, {
 export const events = {
   onNoteChanged: (handler: EventHandler<ChangeEvent>) =>
     activeSubscriber("note:changed", handler),
+  onDraftChanged: (handler: EventHandler<unknown>) =>
+    activeSubscriber<unknown>("draft:changed", handler),
   onItemChanged: (handler: EventHandler<ChangeEvent>) =>
     activeSubscriber("item:changed", handler),
   onOcrDone: (handler: EventHandler<ChangeEvent>) => activeSubscriber("ocr:done", handler),

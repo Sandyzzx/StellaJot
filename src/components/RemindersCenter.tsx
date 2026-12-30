@@ -26,6 +26,11 @@ export interface RemindersCenterProps {
   onSnoozeItem: (item: Item, minutes: number, unhandledKey?: string) => Promise<void>;
   onUpdateReminder: (item: Item, next: ReminderPickerValue) => Promise<void>;
   onSkipRecurring: (item: Item) => Promise<void>;
+  onToggleUrgent?: (item: Item) => Promise<void>;
+  onStopRepeat?: (item: Item) => Promise<void>;
+  onDeleteItem?: (item: Item) => Promise<void>;
+  onDeleteOccurrence?: (item: Item) => Promise<void>;
+  onDeleteSeries?: (item: Item) => Promise<void>;
   onDismissUnhandled: (reminder: ReminderView) => Promise<void>;
   onJumpToDay: (day: string) => void;
   onOpenSource: (item: Item) => void;
@@ -60,6 +65,11 @@ export function RemindersCenter({
   onSnoozeItem,
   onUpdateReminder,
   onSkipRecurring,
+  onToggleUrgent,
+  onStopRepeat,
+  onDeleteItem,
+  onDeleteOccurrence,
+  onDeleteSeries,
   onDismissUnhandled,
   onJumpToDay,
   onOpenSource,
@@ -70,6 +80,7 @@ export function RemindersCenter({
   const [nlpIgnoredFor, setNlpIgnoredFor] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [snoozeOpenId, setSnoozeOpenId] = useState<string | null>(null);
+  const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
@@ -78,6 +89,32 @@ export function RemindersCenter({
     const timer = window.setInterval(() => setNowTick(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  // 点击外部或按 Esc 自动收起「更多」菜单与推迟菜单
+  useEffect(() => {
+    if (!moreMenuId && !snoozeOpenId) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (moreMenuId && !target?.closest(".a3-card-more")) {
+        setMoreMenuId(null);
+      }
+      if (snoozeOpenId && !target?.closest(".rc-snooze-wrap")) {
+        setSnoozeOpenId(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMoreMenuId(null);
+        setSnoozeOpenId(null);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [moreMenuId, snoozeOpenId]);
 
   const parsedNlp = useMemo(() => {
     const trimmed = quickText.trim();
@@ -286,6 +323,7 @@ export function RemindersCenter({
     const busy = busyKeys.has(`item:${item.id}`);
     const repeatLabel = item.repeatRule ? formatRepeatSummary(item.repeatRule) : null;
     const isEditing = editingId === item.id;
+    const moreOpen = moreMenuId === item.id;
     const itemDay = effectiveItemDay(item) ?? today;
     const countdown =
       showCountdown && item.remindAt !== null ? formatRelativeCountdown(item.remindAt, nowTick) : "";
@@ -293,7 +331,9 @@ export function RemindersCenter({
     return (
       <li
         key={item.id}
-        className={`a3-card rc-card${item.urgent ? " is-urgent" : ""}${isPending ? " is-pending" : ""}`}
+        className={`a3-card rc-card${item.urgent ? " is-urgent" : ""}${isPending ? " is-pending" : ""}${
+          moreOpen || snoozeOpenId === item.id ? " is-menu-open" : ""
+        }`}
         data-testid={unhandled ? `reminder-${item.id}` : `rc-item-${item.id}`}
       >
         <div className="rc-card-top">
@@ -349,20 +389,140 @@ export function RemindersCenter({
             </div>
           </div>
 
-          <button
-            type="button"
-            className="link-btn upcoming-jump-btn"
-            aria-label={`定位 ${item.title}`}
-            title={item.noteId ? "查看关联便签" : "跳转到当日"}
-            onClick={() => {
-              if (item.noteId) onOpenSource(item);
-              else onJumpToDay(itemDay);
-            }}
-          >
-            <span className="upcoming-chev" aria-hidden="true">
-              ›
-            </span>
-          </button>
+          <div className="a3-card-more">
+            <button
+              type="button"
+              className="icon-btn note-more-btn a3-more-btn"
+              aria-label={`更多 ${item.title}`}
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              disabled={busy}
+              onClick={(event) => {
+                event.stopPropagation();
+                setSnoozeOpenId(null);
+                setMoreMenuId((cur) => (cur === item.id ? null : item.id));
+              }}
+            >
+              ⋯
+            </button>
+            {moreOpen ? (
+              <div
+                className="note-more-menu a3-more-menu"
+                role="menu"
+                aria-label={`提醒操作 ${item.title}`}
+                onClick={(event) => event.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuId(null);
+                    setEditingId((cur) => (cur === item.id ? null : item.id));
+                  }}
+                >
+                  修改提醒与时间
+                </button>
+                {onToggleUrgent ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuId(null);
+                      void onToggleUrgent(item);
+                    }}
+                  >
+                    {item.urgent ? "取消重要" : "设为重要"}
+                  </button>
+                ) : null}
+                {item.noteId ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuId(null);
+                      onOpenSource(item);
+                    }}
+                  >
+                    查看关联便签
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuId(null);
+                    onJumpToDay(itemDay);
+                  }}
+                >
+                  跳至所属日期
+                </button>
+                {item.repeatRule ? (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreMenuId(null);
+                        void onSkipRecurring(item);
+                      }}
+                    >
+                      跳过本次
+                    </button>
+                    {onStopRepeat ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreMenuId(null);
+                          void onStopRepeat(item);
+                        }}
+                      >
+                        停止重复
+                      </button>
+                    ) : null}
+                    {onDeleteOccurrence ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="danger"
+                        onClick={() => {
+                          setMoreMenuId(null);
+                          void onDeleteOccurrence(item);
+                        }}
+                      >
+                        只删本次
+                      </button>
+                    ) : null}
+                    {onDeleteSeries ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="danger"
+                        onClick={() => {
+                          setMoreMenuId(null);
+                          void onDeleteSeries(item);
+                        }}
+                      >
+                        删除整个系列…
+                      </button>
+                    ) : null}
+                  </>
+                ) : onDeleteItem ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="danger"
+                    onClick={() => {
+                      setMoreMenuId(null);
+                      void onDeleteItem(item);
+                    }}
+                  >
+                    删除提醒
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </div>
 
         {isPending || item.repeatRule ? (
@@ -661,8 +821,13 @@ export function RemindersCenter({
           <ul className="upcoming-list">
             {doneList.map((item) => {
               const busy = busyKeys.has(`item:${item.id}`);
+              const doneMoreOpen = moreMenuId === item.id;
+              const itemDay = effectiveItemDay(item) ?? today;
               return (
-                <li key={item.id} className="a3-card rc-card is-done">
+                <li
+                  key={item.id}
+                  className={`a3-card rc-card is-done${doneMoreOpen ? " is-menu-open" : ""}`}
+                >
                   <div className="rc-card-top">
                     <input
                       type="checkbox"
@@ -677,6 +842,64 @@ export function RemindersCenter({
                         <span className="rc-badge is-repeat">
                           ↻ {formatRepeatSummary(item.repeatRule)}
                         </span>
+                      ) : null}
+                    </div>
+                    <div className="a3-card-more">
+                      <button
+                        type="button"
+                        className="icon-btn note-more-btn a3-more-btn"
+                        aria-label={`更多 ${item.title}`}
+                        aria-haspopup="menu"
+                        aria-expanded={doneMoreOpen}
+                        disabled={busy}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setMoreMenuId((cur) => (cur === item.id ? null : item.id));
+                        }}
+                      >
+                        ⋯
+                      </button>
+                      {doneMoreOpen ? (
+                        <div
+                          className="note-more-menu a3-more-menu"
+                          role="menu"
+                          aria-label={`已完成提醒操作 ${item.title}`}
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuId(null);
+                              void onReopenItem(item);
+                            }}
+                          >
+                            重新打开
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuId(null);
+                              onJumpToDay(itemDay);
+                            }}
+                          >
+                            跳至所属日期
+                          </button>
+                          {onDeleteItem ? (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="danger"
+                              onClick={() => {
+                                setMoreMenuId(null);
+                                void onDeleteItem(item);
+                              }}
+                            >
+                              删除提醒
+                            </button>
+                          ) : null}
+                        </div>
                       ) : null}
                     </div>
                   </div>

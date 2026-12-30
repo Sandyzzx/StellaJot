@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { resetRuntime, setRuntimeApi } from "../ipc/client";
+import { resetRuntime, setEventSubscriber, setRuntimeApi } from "../ipc/client";
 import type { Item, Note, TodayView, TrashEntry } from "../ipc/types";
 import { addDays, todayIso } from "../lib/format";
 import { TrashPanel } from "../components/TrashModal";
@@ -150,8 +150,9 @@ describe("v0.3.1 用户体验增强回归", () => {
     expect(screen.getByText("更远计划")).toBeInTheDocument();
     expect(screen.getByText("十天后远期事项")).toBeInTheDocument();
 
-    // 点击跳转到明天
-    await user.click(screen.getByRole("button", { name: "定位 明天演示材料" }));
+    // 通过「⋯」更多菜单跳转到明天
+    await user.click(screen.getByRole("button", { name: "更多 明天演示材料" }));
+    await user.click(screen.getByRole("menuitem", { name: "跳至所属日期" }));
     await waitFor(() => expect(screen.getByRole("tab", { name: "便签" })).toHaveAttribute("aria-selected", "true"));
   });
 
@@ -376,5 +377,93 @@ describe("v0.3.1 用户体验增强回归", () => {
     await waitFor(() =>
       expect(screen.getByLabelText("快捷输入")).toHaveValue("从快捷窗留下的灵感草稿"),
     );
+  });
+
+  it("便签页卡片展示显式标题，且收到 draft:changed 后立即清除「有未保存的修改」", async () => {
+    const today = todayIso();
+    const titledSticky: Note = {
+      id: "n-titled-1",
+      title: "独立窗编辑的便签标题",
+      body: "test",
+      day: today,
+      color: "none",
+      coverId: null,
+      localOnly: false,
+      searchable: true,
+      completedAt: null,
+      deletedAt: null,
+      version: 2,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const editDraft = {
+      id: "d-edit-titled",
+      ownerKey: `edit:${titledSticky.id}`,
+      body: "test",
+      contextJson: JSON.stringify({ day: today, color: "none" }),
+      localOnly: false,
+      version: 1,
+      updatedAt: Date.now(),
+    };
+    let draftsNow = [editDraft];
+    const draftHandlers: Array<() => void> = [];
+    setEventSubscriber(async (event, handler) => {
+      if (event === "draft:changed") {
+        draftHandlers.push(() => (handler as (payload: unknown) => void)({}));
+      }
+      return () => undefined;
+    });
+
+    setRuntimeApi({
+      getSettings: vi.fn().mockResolvedValue([]),
+      getDockCollapsed: vi.fn().mockResolvedValue(false),
+      listNotes: vi.fn().mockResolvedValue([titledSticky]),
+      listDayNotes: vi.fn().mockResolvedValue([titledSticky]),
+      listItems: vi.fn().mockResolvedValue([]),
+      todayView: vi.fn().mockResolvedValue(makeEmptyToday(today)),
+      reminderUnhandled: vi.fn().mockResolvedValue([]),
+      listDrafts: vi.fn(async () => draftsNow),
+      listMarkedDays: vi.fn().mockResolvedValue([]),
+      getMemoryStatus: vi.fn().mockResolvedValue({
+        installed: false,
+        enabled: false,
+        modelId: "",
+        modelName: "",
+        dim: 0,
+        packDir: "",
+        packBytes: 0,
+        packSource: "",
+        installedAt: null,
+        indexed: 0,
+        total: 0,
+        pending: 0,
+        indexing: false,
+        loaded: false,
+        state: "uninstalled",
+        lastError: null,
+        ocrBusy: false,
+        recommendEnabled: false,
+        inputHintEnabled: false,
+      }),
+      getShortcutStatus: vi.fn().mockResolvedValue({
+        accelerator: "Alt+Space",
+        registered: true,
+        error: null,
+        hint: "",
+      }),
+      getDraft: vi.fn().mockResolvedValue(null),
+      getExternalContentRevision: vi.fn().mockResolvedValue({ dbGeneration: 1, revision: 0 }),
+    });
+
+    render(<MainDock />);
+    expect(await screen.findByRole("heading", { name: "独立窗编辑的便签标题" })).toBeInTheDocument();
+    expect(await screen.findByText("有未保存的修改")).toBeInTheDocument();
+
+    // 独立窗口完成保存并删除 edit 草稿后，后端广播 draft:changed，主面板立即清除残留提示
+    draftsNow = [];
+    await act(async () => {
+      for (const fn of draftHandlers) fn();
+    });
+    await waitFor(() => expect(screen.queryByText("有未保存的修改")).toBeNull());
   });
 });

@@ -478,11 +478,14 @@ pub fn query_today_view(
 
 #[tauri::command]
 pub fn save_draft(
+    app: AppHandle,
     state: SharedState<'_>,
     operation_id: String,
     input: SaveDraftInput,
 ) -> Result<Draft> {
-    state.db.save_draft(&operation_id, input)
+    let draft = state.db.save_draft(&operation_id, input)?;
+    let _ = app.emit("draft:changed", &draft.owner_key);
+    Ok(draft)
 }
 
 #[tauri::command]
@@ -492,16 +495,20 @@ pub fn get_draft(state: SharedState<'_>, owner_key: String) -> Result<Option<Dra
 
 #[tauri::command]
 pub fn delete_draft(
+    app: AppHandle,
     state: SharedState<'_>,
     operation_id: String,
     draft_id: String,
     base_version: i64,
 ) -> Result<()> {
-    state.db.delete_draft(&operation_id, &draft_id, base_version)
+    state.db.delete_draft(&operation_id, &draft_id, base_version)?;
+    let _ = app.emit("draft:changed", &draft_id);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn commit_draft_to_note(
+    app: AppHandle,
     state: SharedState<'_>,
     operation_id: String,
     draft_id: String,
@@ -513,6 +520,7 @@ pub fn commit_draft_to_note(
         .commit_draft_to_note(&operation_id, &draft_id, base_version, input)?;
     // 草稿转存后非阻塞唤醒后台 OCR 消费（ocr.auto_enabled=false 时队列为空，自动无操作）。
     state.kick_ocr();
+    let _ = app.emit("draft:changed", &draft_id);
     Ok(note)
 }
 
@@ -523,6 +531,7 @@ pub fn list_drafts(state: SharedState<'_>) -> Result<Vec<Draft>> {
 
 #[tauri::command]
 pub fn commit_draft_to_note_update(
+    app: AppHandle,
     state: SharedState<'_>,
     operation_id: String,
     draft_id: String,
@@ -540,6 +549,7 @@ pub fn commit_draft_to_note_update(
         patch,
     )?;
     state.kick_ocr();
+    let _ = app.emit("draft:changed", &draft_id);
     Ok(note)
 }
 

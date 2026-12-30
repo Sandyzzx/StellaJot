@@ -1550,7 +1550,11 @@ export function MainDock({
     const unlisteners: Array<() => void> = [];
     let alive = true;
     const handleEvent = () => {
-      if (alive) void refresh(true);
+      if (!alive) return;
+      void refresh(true);
+      if (dockViewRef.current === "notes") {
+        setNotesRefreshKey((k) => k + 1);
+      }
     };
     const applyExternalRevision = async (incoming?: { dbGeneration: number; revision: number }) => {
       if (!alive) return;
@@ -1576,6 +1580,15 @@ export function MainDock({
       try {
         const bindings = await Promise.all([
           events.onNoteChanged(handleEvent),
+          ...(typeof events.onDraftChanged === "function"
+            ? [
+                events.onDraftChanged(() => {
+                  if (alive && dockViewRef.current !== "private") {
+                    void refreshDrafts();
+                  }
+                }),
+              ]
+            : []),
           events.onItemChanged(handleEvent),
           events.onOcrDone(handleEvent),
           events.onPolicyChanged(handleEvent),
@@ -1617,7 +1630,11 @@ export function MainDock({
       }
     };
     const onFocus = () => {
-      if (alive) void applyExternalRevision();
+      if (!alive) return;
+      void applyExternalRevision();
+      if (dockViewRef.current !== "private") {
+        void refreshDrafts();
+      }
     };
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("focus", onFocus);
@@ -2598,7 +2615,9 @@ export function MainDock({
     const noteDraft = draftList.find((draft) => draft.ownerKey === `edit:${note.id}`) ?? null;
     const clStats = checklistStats(note.body);
     const savedFeedback = !ghost && inlineSaved?.noteId === note.id ? inlineSaved : null;
-    const displayBody = note.body.trim()
+    const explicitTitle = note.title.trim();
+    const hasBodyText = note.body.trim().length > 0;
+    const displayBody = hasBodyText
       ? note.body
       : note.coverId
         ? "图片便签"
@@ -2724,17 +2743,22 @@ export function MainDock({
                     }
               }
             >
-              <LongNoteBody
-                text={displayBody}
-                ghost={Boolean(ghost)}
-                interactiveChecklist={!ghost && !editing && !busy}
-                onToggleChecklistLine={(lineIndex) =>
-                  void handleToggleNoteChecklist(note, noteDraft, lineIndex)
-                }
-                allowUrls={!ghost && !editing}
-                onOpenUrl={handleOpenExternalUrl}
-                onOpenWindow={(large) => void openStandalone(note.id, large)}
-              />
+              {explicitTitle ? (
+                <h4 className="note-card-title">{explicitTitle}</h4>
+              ) : null}
+              {hasBodyText || !explicitTitle ? (
+                <LongNoteBody
+                  text={displayBody}
+                  ghost={Boolean(ghost)}
+                  interactiveChecklist={!ghost && !editing && !busy}
+                  onToggleChecklistLine={(lineIndex) =>
+                    void handleToggleNoteChecklist(note, noteDraft, lineIndex)
+                  }
+                  allowUrls={!ghost && !editing}
+                  onOpenUrl={handleOpenExternalUrl}
+                  onOpenWindow={(large) => void openStandalone(note.id, large)}
+                />
+              ) : null}
               {note.coverId && !ghost ? (
                 <NoteCover
                   key={note.coverId}
@@ -3904,6 +3928,43 @@ export function MainDock({
         } finally {
           markBusy(key, false);
         }
+      }}
+      onToggleUrgent={async (item) => {
+        const key = `item:${item.id}`;
+        if (busyKeysRef.current.has(key)) return;
+        markBusy(key, true);
+        try {
+          const nextUrgent = !item.urgent;
+          const opId = newOperationId();
+          await api.updateItem(opId, item.id, item.version, { urgent: nextUrgent });
+          await refresh(true);
+          await refreshUpcoming();
+          show(nextUrgent ? "已标记为重要提醒" : "已取消重要标记", {
+            tone: "success",
+            durationMs: 2400,
+            action: undoAction(opId),
+          });
+        } catch (err) {
+          show("更新重要标记失败", { tone: "error", detail: errorText(err) });
+          if (isIpcCode(err, "VERSION_CONFLICT")) await refreshUpcoming();
+        } finally {
+          markBusy(key, false);
+        }
+      }}
+      onStopRepeat={async (item) => {
+        await handleStopRepeat(item);
+        await refreshUpcoming();
+      }}
+      onDeleteItem={async (item) => {
+        await handleDeleteItem(item);
+        await refreshUpcoming();
+      }}
+      onDeleteOccurrence={async (item) => {
+        await handleDeleteOccurrence(item);
+        await refreshUpcoming();
+      }}
+      onDeleteSeries={async (item) => {
+        await handlePromptDeleteSeries(item);
       }}
       onDismissUnhandled={dismissReminderView}
       onJumpToDay={(day) => {

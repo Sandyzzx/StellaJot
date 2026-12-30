@@ -668,6 +668,7 @@ export type DockEdge = "right" | "left" | "top";
 
 export type DomainEventName =
   | "note:changed"
+  | "draft:changed"
   | "item:changed"
   | "ocr:done"
   | "policy:changed"

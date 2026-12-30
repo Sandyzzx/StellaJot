@@ -4,10 +4,11 @@ import { newOperationId, type Note, type NoteSourceLink, type TagSummary } from 
 import { resolveColorDef, type ColorConfig } from "../lib/colors";
 import { checklistStats, toggleChecklistLine } from "../lib/checklist";
 import { errorText } from "../lib/errors";
-import { msToIsoDate } from "../lib/format";
+import { msToIsoDate, todayIso } from "../lib/format";
 import { extractNoteHeading } from "../lib/markdown";
 import { usePointerReorder } from "../hooks/usePointerReorder";
 import { LongNoteBody } from "./LongNoteBody";
+import { TagBar } from "./TagBar";
 import { NoteCard } from "../windows/NoteCard";
 
 export type NotesLibrarySubTab = "notes" | "tags" | "topics";
@@ -111,6 +112,29 @@ export function NotesLibraryView({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [drafting, setDrafting] = useState(false);
   const [activeDesktopNoteId, setActiveDesktopNoteId] = useState<string | null>(focusedNoteId);
+  const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
+  const [tagEditingNoteId, setTagEditingNoteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!moreMenuId) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest(".a3-card-more")) {
+        setMoreMenuId(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMoreMenuId(null);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [moreMenuId]);
 
   useEffect(() => {
     if (initialTag) {
@@ -416,6 +440,66 @@ export function NotesLibraryView({
     }
   };
 
+  const handleTogglePinKind = async (note: Note) => {
+    const nextPinned = !note.pinnedToLibrary;
+    const opId = newOperationId();
+    try {
+      await api.updateNote(opId, note.id, note.version, {
+        pinnedToLibrary: nextPinned,
+        ...(!nextPinned && !note.day
+          ? { day: msToIsoDate(note.createdAt) || todayIso() }
+          : {}),
+      });
+      if (!nextPinned && activeDesktopNoteId === note.id) {
+        setActiveDesktopNoteId(null);
+      }
+      await loadData();
+      onChanged();
+      const msg = nextPinned
+        ? "已转为笔记（可在「笔记」页查看）"
+        : "已转为便签（可在「便签」页查看）";
+      if (onUndoableToast) onUndoableToast(msg, opId);
+      else onToast(msg, "success");
+    } catch (err) {
+      onToast(nextPinned ? "转为笔记失败" : "转为便签失败", "error", errorText(err));
+    }
+  };
+
+  const handleDeleteLibraryNote = async (note: Note) => {
+    const opId = newOperationId();
+    try {
+      await api.deleteNote(opId, note.id, note.version);
+      if (activeDesktopNoteId === note.id) {
+        setActiveDesktopNoteId(null);
+      }
+      if (tagEditingNoteId === note.id) {
+        setTagEditingNoteId(null);
+      }
+      await loadData();
+      onChanged();
+      const msg = "已移入回收站";
+      if (onUndoableToast) onUndoableToast(msg, opId);
+      else onToast(msg, "success");
+    } catch (err) {
+      onToast("移入回收站失败", "error", errorText(err));
+    }
+  };
+
+  const handleUpdateCardTags = async (note: Note, nextTags: string[]) => {
+    try {
+      const updated = await api.updateNote(newOperationId(), note.id, note.version, {
+        tags: nextTags,
+      });
+      setAllFormalNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      setTagFormalNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      setTagStickies((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      await loadData();
+      onChanged();
+    } catch (err) {
+      onToast("更新标签失败", "error", errorText(err));
+    }
+  };
+
   const toggleSelectId = (id: string) => {
     setSelectedIds((prev) => {
       if (prev.includes(id)) {
@@ -598,6 +682,9 @@ export function NotesLibraryView({
             enableDrag &&
             notesReorder.dropTarget?.id === note.id &&
             notesReorder.dropTarget.position === "after";
+          const moreOpen = moreMenuId === note.id;
+          const cardLabel =
+            extracted.heading || (mode === "notes" ? "无标题笔记" : "便签");
           return (
             <li
               key={note.id}
@@ -608,7 +695,7 @@ export function NotesLibraryView({
                 mode === "stickies" && note.completedAt != null ? "is-sticky-completed" : ""
               } ${isDraggingThis ? "is-dragging-source" : ""} ${
                 isDropBefore ? "is-drop-before" : ""
-              } ${isDropAfter ? "is-drop-after" : ""}`}
+              } ${isDropAfter ? "is-drop-after" : ""} ${moreOpen ? "is-menu-open" : ""}`}
               style={
                 colorHex
                   ? ({ "--note-tint": colorHex } as React.CSSProperties)
@@ -648,6 +735,76 @@ export function NotesLibraryView({
                 ) : null}
                 {mode === "stickies" && selecting && derivedList.length > 0 ? (
                   <span className="library-organized-badge">已整理</span>
+                ) : null}
+                {!(mode === "stickies" && selecting) ? (
+                  <div
+                    className="a3-card-more library-card-more"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      className="icon-btn note-more-btn a3-more-btn"
+                      aria-label={`更多 ${cardLabel}`}
+                      aria-haspopup="menu"
+                      aria-expanded={moreOpen}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setMoreMenuId((cur) => (cur === note.id ? null : note.id));
+                      }}
+                    >
+                      ⋯
+                    </button>
+                    {moreOpen ? (
+                      <div
+                        className="note-more-menu a3-more-menu"
+                        role="menu"
+                        aria-label={`${mode === "notes" ? "笔记" : "便签"}操作 ${cardLabel}`}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMoreMenuId(null);
+                            onOpenNoteWindow(note.id, mode === "notes");
+                          }}
+                        >
+                          在独立窗口打开
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMoreMenuId(null);
+                            setTagEditingNoteId((cur) => (cur === note.id ? null : note.id));
+                          }}
+                        >
+                          管理标签
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMoreMenuId(null);
+                            void handleTogglePinKind(note);
+                          }}
+                        >
+                          {mode === "notes" ? "转为便签" : "转为笔记"}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="danger"
+                          onClick={() => {
+                            setMoreMenuId(null);
+                            void handleDeleteLibraryNote(note);
+                          }}
+                        >
+                          移入回收站
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
 
@@ -696,6 +853,28 @@ export function NotesLibraryView({
                   </span>
                 ) : null}
               </div>
+
+              {tagEditingNoteId === note.id ? (
+                <div
+                  className="card-inline-tag-editor"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <TagBar
+                    tags={note.tags ?? []}
+                    suggestions={tags}
+                    editable
+                    compact
+                    onChange={(nextTags) => void handleUpdateCardTags(note, nextTags)}
+                  />
+                  <button
+                    type="button"
+                    className="link-btn card-tag-done-btn"
+                    onClick={() => setTagEditingNoteId(null)}
+                  >
+                    完成
+                  </button>
+                </div>
+              ) : null}
 
               {derivedList.length > 0 ? (
                 <div
