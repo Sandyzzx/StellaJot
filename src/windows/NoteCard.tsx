@@ -16,7 +16,9 @@ import { ConflictBanner, type ConflictData } from "../components/ConflictBanner"
 import { MarkdownView } from "../components/MarkdownView";
 import { TagBar } from "../components/TagBar";
 import { ToastBanner } from "../components/ToastBanner";
+import { VoiceRecBar, VoiceSplitButton } from "../components/VoiceRecBar";
 import { useToast } from "../hooks/useToast";
+import { useVoiceRecorder } from "../hooks/useVoiceRecorder";
 import { api, events, IpcError } from "../ipc/client";
 import {
   newOperationId,
@@ -1534,6 +1536,128 @@ export function NoteCard({
   };
 
   const noteFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [insertUndo, setInsertUndo] = useState<{
+    before: string;
+    caretBefore: number;
+  } | null>(null);
+  const insertUndoTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (insertUndoTimerRef.current !== null) {
+        window.clearTimeout(insertUndoTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const insertTextAtCursor = useCallback((insertion: string) => {
+    const clean = insertion.trim();
+    if (!clean) return;
+    setReading(false);
+    const ta = bodyTextareaRef.current;
+    const current = bodyRef.current;
+    const start = ta ? (ta.selectionStart ?? current.length) : current.length;
+    const end = ta ? (ta.selectionEnd ?? start) : current.length;
+    const prefix = start > 0 && !/[\s\n]$/.test(current.slice(0, start)) ? " " : "";
+    const next = current.slice(0, start) + prefix + clean + current.slice(end);
+    const nextCaret = start + prefix.length + clean.length;
+    bodyRef.current = next;
+    setBody(next);
+    dirtyRef.current = true;
+    setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
+    setInsertUndo({ before: current, caretBefore: start });
+    if (insertUndoTimerRef.current !== null) {
+      window.clearTimeout(insertUndoTimerRef.current);
+    }
+    insertUndoTimerRef.current = window.setTimeout(() => {
+      insertUndoTimerRef.current = null;
+      setInsertUndo(null);
+    }, 6000);
+    requestAnimationFrame(() => {
+      const el = bodyTextareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.selectionStart = nextCaret;
+      el.selectionEnd = nextCaret;
+    });
+  }, []);
+
+  const handleUndoInsert = useCallback(() => {
+    if (!insertUndo) return;
+    if (insertUndoTimerRef.current !== null) {
+      window.clearTimeout(insertUndoTimerRef.current);
+      insertUndoTimerRef.current = null;
+    }
+    const { before, caretBefore } = insertUndo;
+    setInsertUndo(null);
+    bodyRef.current = before;
+    setBody(before);
+    dirtyRef.current = true;
+    setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
+    requestAnimationFrame(() => {
+      const el = bodyTextareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.selectionStart = caretBefore;
+      el.selectionEnd = caretBefore;
+    });
+  }, [insertUndo]);
+
+  const handleDeleteNoteAttachment = useCallback(
+    async (attachment: Attachment) => {
+      const isAudio =
+        attachment.mediaKind === "audio" ||
+        /\.(wav|m4a|mp3|ogg|aac|webm|flac|wma|amr)$/i.test(attachment.relPath);
+      const noun = isAudio ? "语音" : "图片";
+      const opId = newOperationId();
+      try {
+        await api.deleteAttachment(opId, attachment.id, attachment.version);
+        await refreshAttachments();
+        show(`已删除${noun}`, {
+          tone: "success",
+          durationMs: 5000,
+          action: {
+            label: "撤销",
+            onClick: async () => {
+              try {
+                const ok = await undoOperation(opId);
+                if (ok) await refreshAttachments();
+              } catch (err) {
+                show(`撤销删除${noun}失败`, { tone: "error", detail: errorText(err) });
+              }
+            },
+          },
+        });
+      } catch (err) {
+        show(`删除${noun}失败`, { tone: "error", detail: errorText(err) });
+      }
+    },
+    [refreshAttachments, show],
+  );
+
+  const voice = useVoiceRecorder({
+    voiceEnabled: voiceFeatureEnabled,
+    isPrivate: false,
+    disabled: Boolean(conflict) || busyAction,
+    resolveOwner: async () => ({ noteId: activeIdRef.current }),
+    onBeforeStart: () => {
+      setReading(false);
+    },
+    onTranscript: (transcript) => {
+      insertTextAtCursor(transcript);
+    },
+    onAttachmentSaved: async () => {
+      await refreshAttachments();
+    },
+    onInfo: (message, tone) => {
+      show(message, { tone: tone ?? "info", durationMs: 3000 });
+    },
+    onError: (message) => {
+      show(message, { tone: "error" });
+    },
+  });
+
   const uploadDataUrlToNote = useCallback(
     async (dataUrl: string, name: string) => {
       const key = `upload-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -1761,7 +1885,10 @@ export function NoteCard({
             title="截图"
             onClick={() => void startNoteScreenshot()}
           >
-            截图
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+              <path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3M8 9h8m-4 0v7m-2 0h4" />
+            </svg>
+            <span className="tool-label">截图</span>
           </button>
           <button
             type="button"
@@ -1787,6 +1914,13 @@ export function NoteCard({
             ▾
           </button>
         </div>
+        {voiceFeatureEnabled ? (
+          <VoiceSplitButton
+            voice={voice}
+            disabled={Boolean(conflict) || busyAction}
+            showLabel={isStudioMode}
+          />
+        ) : null}
         <button
           type="button"
           className="tool checklist-btn"
@@ -2032,9 +2166,22 @@ export function NoteCard({
         </div>
       ) : null}
 
+      <VoiceRecBar voice={voice} />
+
+      {insertUndo ? (
+        <div className="insert-feedback" role="status">
+          <span>已插入识别文字</span>
+          <button type="button" className="link-btn" onClick={handleUndoInsert}>
+            撤销插入
+          </button>
+        </div>
+      ) : null}
+
       <AttachmentStrip
         attachments={attachments}
         onRefresh={refreshAttachments}
+        onInsertText={insertTextAtCursor}
+        onDeleteAttachment={handleDeleteNoteAttachment}
         minimal={isMinimalPinned || (standalone && pinned)}
         ocrEnabled={ocrFeatureEnabled}
         voiceEnabled={voiceFeatureEnabled}

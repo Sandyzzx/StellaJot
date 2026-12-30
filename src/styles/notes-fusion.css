@@ -784,6 +784,16 @@
   white-space: nowrap;
 }
 
+@media (max-width: 540px) {
+  .note-studio-footer {
+    gap: 6px;
+    padding: 7px 10px;
+  }
+  .note-studio-footer .tool-label {
+    display: none;
+  }
+}
+
 .md-format-wrap {
   position: relative;
 }

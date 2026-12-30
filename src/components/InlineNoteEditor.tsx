@@ -40,6 +40,8 @@ import {
   type ComposerAttachmentItem,
   type ComposerAttachmentsHandle,
 } from "./ComposerAttachments";
+import { VoiceRecBar, VoiceSplitButton } from "./VoiceRecBar";
+import { useVoiceRecorder } from "../hooks/useVoiceRecorder";
 
 export interface InlineNoteEditorProps {
   note: Note;
@@ -1210,6 +1212,25 @@ export function InlineNoteEditor({
     setPendingItems((previous) => previous.filter((item) => item.status === "saving" || item.status === "error"));
   }, [loadAttachments]);
 
+  const voice = useVoiceRecorder({
+    voiceEnabled,
+    isPrivate: false,
+    disabled: saving || !hydrated,
+    resolveOwner: async () => {
+      const currentDraft = await ensureDraft();
+      return { draftId: currentDraft.id };
+    },
+    onTranscript: (transcript) => {
+      insertTextAtCursor(transcript);
+    },
+    onAttachmentSaved: async () => {
+      await loadAttachments(draftRef.current?.id ?? null);
+    },
+    onError: (message) => {
+      setError(message);
+    },
+  });
+
   const removeExistingLocal = useCallback((item: ComposerAttachmentItem) => {
     setPendingItems((previous) => previous.filter((entry) => entry.key !== item.key));
   }, []);
@@ -1449,6 +1470,13 @@ export function InlineNoteEditor({
             ▾
           </button>
         </div>
+        {voiceEnabled ? (
+          <VoiceSplitButton
+            voice={voice}
+            disabled={saving || !hydrated}
+            showLabel={density === "wide"}
+          />
+        ) : null}
         <button
           type="button"
           className="tool checklist-btn"
@@ -1551,6 +1579,8 @@ export function InlineNoteEditor({
           />
         </div>
       ) : null}
+
+      <VoiceRecBar voice={voice} />
 
       <ComposerAttachments
         ref={composerRef}

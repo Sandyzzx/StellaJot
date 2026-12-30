@@ -458,7 +458,7 @@ export function PrivateVaultPanel({
     let unlisten: (() => void) | null = null;
     void events
       .onVoiceLevel((payload) => {
-        if (!alive) return;
+        if (!alive || payload.mode === "test") return;
         setVoiceLevel(payload.level);
         setVoiceElapsedMs(payload.durationMs);
         setVoicePaused(payload.paused);

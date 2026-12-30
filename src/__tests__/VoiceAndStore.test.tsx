@@ -6,6 +6,7 @@ import type { DomainEventName, VoiceStatus } from "../ipc/types";
 import { todayIso } from "../lib/format";
 import { AttachmentStrip } from "../components/AttachmentStrip";
 import { QuickBar } from "../windows/QuickBar";
+import { NoteCard } from "../windows/NoteCard";
 import { SettingsDrawer } from "../windows/SettingsDrawer";
 import { defaultSettings, installApi, makeAttachment, makeDraft, makeNote } from "./helpers";
 
@@ -575,5 +576,124 @@ describe("v0.5 离线语音输入与 MSIX 商店合规 UI", () => {
       expect(screen.getByText("由 Microsoft Store 自动管理")).toBeInTheDocument(),
     );
     expect(screen.queryByRole("button", { name: "检查更新" })).toBeNull();
+  });
+
+  it("笔记大窗 NoteCard 接入语音输入、导入音频、转写插入正文与删除语音附件", async () => {
+    const note = {
+      id: "note-studio-voice",
+      title: "产品例会笔记",
+      body: "议题一：语音输入对齐。",
+      day: "2026-12-30",
+      color: "none",
+      localOnly: false,
+      searchable: true,
+      pinnedToLibrary: true,
+      tags: ["产品"],
+      version: 1,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      deletedAt: null,
+    };
+    const voiceAtt = makeAttachment({
+      id: "att-note-voice-1",
+      noteId: note.id,
+      draftId: null,
+      relPath: "2026/12/note-rec.wav",
+      mediaKind: "audio",
+      durationMs: 11_000,
+      ocrStatus: "done",
+      ocrRaw: "补充：笔记和便签保持一致体验。",
+      version: 1,
+    });
+    let currentAttachments: ReturnType<typeof makeAttachment>[] = [];
+    const deleteAttachment = vi.fn(async () => {
+      currentAttachments = [];
+    });
+    const mocks = setupVoiceMocks({
+      getNote: vi.fn().mockResolvedValue(note),
+      listAttachments: vi.fn(async () => currentAttachments),
+      listNoteSources: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([]),
+      getRelatedRecords: vi.fn().mockResolvedValue({ items: [], status: "disabled", reason: "" }),
+      listDrafts: vi.fn().mockResolvedValue([]),
+      readAttachmentPreview: vi.fn().mockResolvedValue({
+        mimeType: "audio/wav",
+        dataUrl: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=",
+        relPath: voiceAtt.relPath,
+        version: 1,
+      }),
+      deleteAttachment,
+      voiceStopRecording: vi.fn(async () => {
+        currentAttachments = [voiceAtt];
+        return {
+          durationMs: 11_000,
+          transcript: "补充：笔记和便签保持一致体验。",
+          offlineEngineUsed: true,
+          savedAudio: true,
+          attachment: voiceAtt,
+          tempFilePath: null,
+          message: null,
+        };
+      }),
+      packsGetStatus: vi.fn().mockResolvedValue([
+        {
+          id: "ocr",
+          name: "离线截图 OCR",
+          description: "",
+          installed: true,
+          enabled: true,
+          bundled: true,
+          runtimeReady: true,
+          modelReady: true,
+          approxSizeLabel: "16 MB",
+          installedBytes: 16_000_000,
+          installDir: "D:/ocr",
+          source: "bundled",
+          canRemove: false,
+        },
+        {
+          id: "voice",
+          name: "离线语音转文字",
+          description: "",
+          installed: true,
+          enabled: true,
+          bundled: true,
+          runtimeReady: true,
+          modelReady: true,
+          approxSizeLabel: "244 MB",
+          installedBytes: 244_000_000,
+          installDir: "D:/voice",
+          source: "bundled",
+          canRemove: false,
+        },
+      ]),
+    });
+
+    const user = userEvent.setup();
+    render(<NoteCard noteId={note.id} standalone />);
+
+    const voiceBtn = await screen.findByRole("button", { name: "语音输入" });
+    await user.click(voiceBtn);
+    await waitFor(() => expect(mocks.voiceStartRecording).toHaveBeenCalledWith("long", false));
+    expect(screen.getByRole("region", { name: "语音录音控制条" })).toBeInTheDocument();
+
+    // 完成录音：转写文字自动插入笔记正文，音频附件可删除并支持一键插入正文
+    await user.click(screen.getByRole("button", { name: "完成" }));
+    await waitFor(() =>
+      expect(mocks.voiceStopRecording).toHaveBeenCalledWith(
+        expect.any(String),
+        { noteId: note.id },
+        true,
+      ),
+    );
+    const bodyInput = screen.getByLabelText("便签正文") as HTMLTextAreaElement;
+    expect(bodyInput.value).toContain("补充：笔记和便签保持一致体验。");
+    expect(screen.getByRole("button", { name: "撤销插入" })).toBeInTheDocument();
+
+    const delVoiceBtn = await screen.findByRole("button", {
+      name: `删除语音 ${voiceAtt.relPath}`,
+    });
+    await user.click(delVoiceBtn);
+    await waitFor(() => expect(deleteAttachment).toHaveBeenCalledTimes(1));
   });
 });

@@ -9,6 +9,10 @@ export interface AttachmentStripProps {
   attachments: Attachment[];
   onRefresh: () => void | Promise<void>;
   onError?: (message: string) => void;
+  /** 把识别/转写文字一键插入正文光标处（笔记大窗/独立便签窗支持） */
+  onInsertText?: (text: string) => void;
+  /** 删除附件（图片或语音），由外层执行删除并提示撤销 */
+  onDeleteAttachment?: (attachment: Attachment) => void | Promise<void>;
   /** 桌面置顶贴纸态等极简容器：仅展示纯净缩略图与已标注角标，不显示 OCR 状态与识别操作条。 */
   minimal?: boolean;
   /** OCR 离线引擎是否已安装并启用；关闭时隐藏图片 OCR 状态与识别操作条。 */
@@ -82,6 +86,8 @@ export function AttachmentStrip({
   attachments,
   onRefresh,
   onError,
+  onInsertText,
+  onDeleteAttachment,
   minimal = false,
   ocrEnabled = true,
   voiceEnabled = true,
@@ -382,6 +388,18 @@ export function AttachmentStrip({
                   </>
                 ) : null}
               </div>
+              {onDeleteAttachment ? (
+                <button
+                  type="button"
+                  className="composer-att-delete-btn attachment-delete-btn"
+                  disabled={busy}
+                  aria-label={`删除${audio ? "语音" : "图片"} ${attachment.relPath}`}
+                  title={`删除${audio ? "语音" : "图片"}`}
+                  onClick={() => void onDeleteAttachment(attachment)}
+                >
+                  ✕
+                </button>
+              ) : null}
             </div>
 
             {(audio ? voiceEnabled : ocrEnabled) && (status === "done" || hasText) && status !== "failed" ? (
@@ -396,6 +414,19 @@ export function AttachmentStrip({
                         ? "已提取文字"
                         : "无文字"}
                   </span>
+                  {onInsertText && hasText ? (
+                    <button
+                      type="button"
+                      className="link-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        onInsertText(editText[attachment.id] ?? text);
+                        setStatusNote("已插入正文");
+                      }}
+                    >
+                      插入正文
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="link-btn"
@@ -436,9 +467,23 @@ export function AttachmentStrip({
                       }
                     />
                     <div className="ocr-editor-actions">
+                      {onInsertText ? (
+                        <button
+                          type="button"
+                          className="btn tiny primary"
+                          disabled={busy || !(editText[attachment.id] ?? text).trim()}
+                          onClick={() => {
+                            onInsertText(editText[attachment.id] ?? text);
+                            setExpandedId(null);
+                            setStatusNote("已插入正文");
+                          }}
+                        >
+                          插入正文
+                        </button>
+                      ) : null}
                       <button
                         type="button"
-                        className="btn tiny primary"
+                        className={onInsertText ? "btn tiny" : "btn tiny primary"}
                         disabled={busy}
                         onClick={() => void saveEdit(attachment)}
                       >
