@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.stellajot.harmony",
     "vendor": "Sandyzzx",
-    "versionCode": 30100,
-    "versionName": "0.3.1",
+    "versionCode": 50000,
+    "versionName": "0.5.0",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }
