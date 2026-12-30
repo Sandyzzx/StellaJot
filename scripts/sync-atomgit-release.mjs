@@ -70,7 +70,7 @@ async function ensureAtomGitRelease(atomgitRepo, tag, name, body, headers) {
   );
   if (existingRes.ok) {
     const data = await existingRes.json();
-    console.log(`[atomgit] reusing existing release id=${data.id} for ${tag}`);
+    console.log(`[atomgit] reusing existing release tag=${data.tag_name ?? tag} id=${data.id ?? "n/a"}`);
     return data;
   }
   const createRes = await fetch(`${ATOMGIT_API}/repos/${atomgitRepo}/releases`, {
@@ -89,16 +89,60 @@ async function ensureAtomGitRelease(atomgitRepo, tag, name, body, headers) {
     throw new Error(`Create AtomGit release failed (${createRes.status}): ${text.slice(0, 400)}`);
   }
   const created = JSON.parse(text);
-  console.log(`[atomgit] created release id=${created.id} for ${tag}`);
+  console.log(`[atomgit] created release tag=${created.tag_name ?? tag} id=${created.id ?? "n/a"}`);
   return created;
 }
 
-async function uploadAtomGitAsset(atomgitRepo, releaseId, filePath, fileName, headers) {
+async function uploadAtomGitAsset(atomgitRepo, tag, releaseId, filePath, fileName, headers) {
+  const stat = fs.statSync(filePath);
+  const encodedTag = encodeURIComponent(tag);
+  const encodedName = encodeURIComponent(fileName);
+  const fileBuffer = fs.readFileSync(filePath);
+
+  // 1) AtomGit / GitCode OpenAPI v5 标准两步直传：GET .../releases/:tag/upload_url -> PUT OBS 预签名地址
+  const uploadUrlEndpoint = `${ATOMGIT_API}/repos/${atomgitRepo}/releases/${encodedTag}/upload_url?file_name=${encodedName}&file_size=${stat.size}`;
+  const urlRes = await fetch(uploadUrlEndpoint, {
+    method: "GET",
+    headers: { ...headers, Accept: "application/json" },
+  });
+  const urlText = await urlRes.text();
+  if (urlRes.ok) {
+    const parsed = urlText ? JSON.parse(urlText) : {};
+    const presignedUrl = parsed.url || parsed.upload_url || parsed.data?.url;
+    if (!presignedUrl) {
+      throw new Error(`AtomGit upload_url missing url for ${fileName}: ${urlText.slice(0, 300)}`);
+    }
+    const extraHeaders =
+      parsed.headers && typeof parsed.headers === "object" ? parsed.headers : {};
+    const putHeaders = { ...extraHeaders };
+    const hasContentType = Object.keys(putHeaders).some(
+      (k) => k.toLowerCase() === "content-type",
+    );
+    if (!hasContentType) {
+      putHeaders["Content-Type"] = "application/octet-stream";
+    }
+    const putRes = await fetch(presignedUrl, {
+      method: "PUT",
+      headers: putHeaders,
+      body: fileBuffer,
+    });
+    const putText = await putRes.text();
+    if (!putRes.ok) {
+      throw new Error(
+        `AtomGit OBS PUT failed for ${fileName} (${putRes.status}): ${putText.slice(0, 300)}`,
+      );
+    }
+    console.log(`[atomgit] uploaded via presigned PUT: ${fileName} (${stat.size} bytes)`);
+    return putText && putText.trim().startsWith("{") ? JSON.parse(putText) : {};
+  }
+
+  // 2) 回退旧式 multipart 直传：优先使用 tag，其次才使用 releaseId
+  const refKey = releaseId != null && releaseId !== "" ? encodeURIComponent(String(releaseId)) : encodedTag;
   const form = new FormData();
-  const blob = new Blob([fs.readFileSync(filePath)]);
+  const blob = new Blob([fileBuffer]);
   form.append("file", blob, fileName);
   const res = await fetch(
-    `${ATOMGIT_API}/repos/${atomgitRepo}/releases/${releaseId}/attach_files`,
+    `${ATOMGIT_API}/repos/${atomgitRepo}/releases/${refKey}/attach_files`,
     {
       method: "POST",
       headers,
@@ -107,22 +151,9 @@ async function uploadAtomGitAsset(atomgitRepo, releaseId, filePath, fileName, he
   );
   const text = await res.text();
   if (!res.ok) {
-    // 兼容部分 AtomGit OpenAPI 版本使用 `/attach` 路径
-    const altRes = await fetch(
-      `${ATOMGIT_API}/repos/${atomgitRepo}/releases/${releaseId}/attach`,
-      {
-        method: "POST",
-        headers,
-        body: form,
-      },
+    throw new Error(
+      `Upload ${fileName} failed (upload_url=${urlRes.status}: ${urlText.slice(0, 200)} | attach_files=${res.status}: ${text.slice(0, 200)})`,
     );
-    const altText = await altRes.text();
-    if (!altRes.ok) {
-      throw new Error(
-        `Upload ${fileName} failed (${res.status}/${altRes.status}): ${text.slice(0, 200)} | ${altText.slice(0, 200)}`,
-      );
-    }
-    return altText ? JSON.parse(altText) : {};
   }
   return text ? JSON.parse(text) : {};
 }
@@ -229,11 +260,22 @@ async function main() {
       atomHeaders,
     );
     const releaseId = atomRelease.id;
+    const existingAssets = Array.isArray(atomRelease.assets) ? atomRelease.assets : [];
     const uploadedUrls = new Map();
+    for (const asset of existingAssets) {
+      if (asset?.name && asset?.browser_download_url && asset?.type !== "source") {
+        uploadedUrls.set(asset.name, asset.browser_download_url);
+      }
+    }
 
     for (const name of [fullName, coreName, "SHA256SUMS.txt", ...presentOptionalPacks]) {
+      if (uploadedUrls.has(name)) {
+        console.log(`[atomgit] asset already exists, skipping upload: ${name} -> ${uploadedUrls.get(name)}`);
+        continue;
+      }
       const uploaded = await uploadAtomGitAsset(
         atomgitRepo,
+        tag,
         releaseId,
         localFiles.get(name),
         name,
@@ -282,8 +324,12 @@ async function main() {
     fs.writeFileSync(cnManifestPath, cnManifestBytes);
     fs.writeFileSync(cnSigPath, cnSigHex, "ascii");
 
-    await uploadAtomGitAsset(atomgitRepo, releaseId, cnManifestPath, "latest-cn.json", atomHeaders);
-    await uploadAtomGitAsset(atomgitRepo, releaseId, cnSigPath, "latest-cn.json.sig", atomHeaders);
+    if (!uploadedUrls.has("latest-cn.json")) {
+      await uploadAtomGitAsset(atomgitRepo, tag, releaseId, cnManifestPath, "latest-cn.json", atomHeaders);
+    }
+    if (!uploadedUrls.has("latest-cn.json.sig")) {
+      await uploadAtomGitAsset(atomgitRepo, tag, releaseId, cnSigPath, "latest-cn.json.sig", atomHeaders);
+    }
 
     pushUpdaterMirrorBranch(atomgitRepo, atomgitToken, workDir, cnManifestPath, cnSigPath, tag);
 

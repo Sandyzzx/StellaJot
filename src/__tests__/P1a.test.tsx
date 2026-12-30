@@ -261,9 +261,10 @@ describe("P1a 验收 A3 & A4：统一按键（便签 Enter/Ctrl+Enter 保存、S
 
     // 继续输入前缀过滤并点击胶囊吸收
     fireEvent.change(editor, { target: { value: "推进需求 #架", selectionStart: 7, selectionEnd: 7 } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "#发布清单" })).toBeNull());
     const chip = await screen.findByRole("button", { name: "#架构设计" });
     fireEvent.mouseDown(chip);
-    expect(editor.value).toBe("推进需求");
+    await waitFor(() => expect(editor.value).toBe("推进需求"));
     expect(screen.queryByRole("listbox", { name: "已有标签补全" })).toBeNull();
     expect(screen.getByRole("button", { name: "移除标签 架构设计" })).toBeInTheDocument();
     inlineView.unmount();
