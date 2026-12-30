@@ -198,10 +198,14 @@ async function uploadAtomGitAsset(atomgitRepo, tag, releaseId, filePath, fileNam
   return text ? JSON.parse(text) : {};
 }
 
-async function probeAnonymousUrl(url, label) {
+async function probeAnonymousUrl(url, label, useRange = true) {
+  const headers = {
+    "User-Agent": "StellaJot-Updater/0.5.0",
+    ...(useRange ? { Range: "bytes=0-0" } : {}),
+  };
   const res = await fetch(url, {
     method: "GET",
-    headers: { Range: "bytes=0-0" },
+    headers,
     redirect: "follow",
   });
   if (!res.ok && res.status !== 206) {
@@ -226,7 +230,9 @@ function pushUpdaterMirrorBranch(atomgitRepo, atomgitToken, workDir, manifestPat
   runGit(["checkout", "--orphan", "updater-mirror"]);
   fs.copyFileSync(manifestPath, path.join(repoDir, "latest-cn.json"));
   fs.copyFileSync(sigPath, path.join(repoDir, "latest-cn.json.sig"));
-  runGit(["add", "latest-cn.json", "latest-cn.json.sig"]);
+  // raw.atomgit.com 仅预览常见文本后缀（.json/.txt），.sig 会返回「暂不支持预览」，同步写入 .txt 副本供直连验签
+  fs.copyFileSync(sigPath, path.join(repoDir, "latest-cn.sig.txt"));
+  runGit(["add", "latest-cn.json", "latest-cn.json.sig", "latest-cn.sig.txt"]);
   runGit(["commit", "-m", `chore(mirror): update latest-cn.json for ${tag}`]);
   runGit(["push", "--force", remoteUrl, "HEAD:refs/heads/updater-mirror"]);
   console.log(`[atomgit] pushed updater-mirror branch for ${tag}`);
@@ -377,13 +383,24 @@ async function main() {
 
     pushUpdaterMirrorBranch(atomgitRepo, atomgitToken, workDir, cnManifestPath, cnSigPath, tag);
 
-    const rawManifestUrl = `https://raw.atomgit.com/${atomgitRepo}/raw/updater-mirror/latest-cn.json`;
-    const rawSigUrl = `https://raw.atomgit.com/${atomgitRepo}/raw/updater-mirror/latest-cn.json.sig`;
-    await probeAnonymousUrl(rawManifestUrl, "latest-cn.json");
-    await probeAnonymousUrl(rawSigUrl, "latest-cn.json.sig");
-    await probeAnonymousUrl(cnManifest.full.url, fullName);
+    const releaseManifestUrl = `https://atomgit.com/${atomgitRepo}/releases/download/${tag}/latest-cn.json`;
+    const releaseSigUrl = `https://atomgit.com/${atomgitRepo}/releases/download/${tag}/latest-cn.json.sig`;
+    await probeAnonymousUrl(releaseManifestUrl, "release latest-cn.json", false);
+    await probeAnonymousUrl(releaseSigUrl, "release latest-cn.json.sig", false);
+    await probeAnonymousUrl(cnManifest.full.url, fullName, true);
     if (cnManifest.core?.url) {
-      await probeAnonymousUrl(cnManifest.core.url, coreName);
+      await probeAnonymousUrl(cnManifest.core.url, coreName, true);
+    }
+    // raw.atomgit.com 在海外 CI 出口偶发 WAF 403（国内直连正常 200），探活仅记录不阻断已验证的 Release 同步
+    for (const [label, rawUrl] of [
+      ["raw latest-cn.json", `https://raw.atomgit.com/${atomgitRepo}/raw/updater-mirror/latest-cn.json`],
+      ["raw latest-cn.sig.txt", `https://raw.atomgit.com/${atomgitRepo}/raw/updater-mirror/latest-cn.sig.txt`],
+    ]) {
+      try {
+        await probeAnonymousUrl(rawUrl, label, false);
+      } catch (err) {
+        console.warn(`[probe] WARN (non-fatal from CI egress) ${label}: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
     console.log(`[sync] AtomGit domestic mirror verified and published for ${tag}`);
   } finally {
