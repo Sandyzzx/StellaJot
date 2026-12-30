@@ -46,7 +46,8 @@ import { ColorPicker } from "../components/ColorPicker";
 import { sortByTimeline, sourceKindLabel } from "../lib/memory";
 import {
   BODY_KEY_HINT,
-  isCtrlNewlineKey,
+  NOTE_KEY_HINT,
+  isCtrlEnterSubmitKey,
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
 } from "../lib/editorKeys";
@@ -60,10 +61,16 @@ import {
 import {
   absorbTrailingTagToken,
   applyMarkdownFormat,
+  detectActiveTagQuery,
   extractNoteHeading,
   normalizeTags,
   type MarkdownFormatAction,
 } from "../lib/markdown";
+import {
+  InlineTagSuggest,
+  applyInlineTagReplacement,
+  type ActiveTagQuery,
+} from "../components/InlineTagSuggest";
 
 export interface NoteCardProps {
   noteId: string;
@@ -149,6 +156,7 @@ export function NoteCard({
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [derivedNotes, setDerivedNotes] = useState<NoteSourceLink[]>([]);
   const [allTags, setAllTags] = useState<TagSummary[]>([]);
+  const [activeTagQuery, setActiveTagQuery] = useState<ActiveTagQuery | null>(null);
   const [scrolledPastTitle, setScrolledPastTitle] = useState(false);
   const [formatMenuOpen, setFormatMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -1079,6 +1087,40 @@ export function NoteCard({
     [applyPatch],
   );
 
+  const syncActiveTagQuery = (element: HTMLTextAreaElement) => {
+    const start = element.selectionStart ?? 0;
+    const end = element.selectionEnd ?? 0;
+    if (!composingRef.current && start === end) {
+      setActiveTagQuery(detectActiveTagQuery(element.value, start));
+    } else {
+      setActiveTagQuery(null);
+    }
+  };
+
+  const applyTagSuggestion = useCallback(
+    (tag: string) => {
+      const q = activeTagQuery;
+      if (!q) return;
+      const { nextText, nextCaret } = applyInlineTagReplacement(bodyRef.current, q);
+      bodyRef.current = nextText;
+      setBody(nextText);
+      setActiveTagQuery(null);
+      dirtyRef.current = true;
+      setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
+      const currentTags = noteRef.current?.tags ?? [];
+      const nextTags = normalizeTags([...currentTags, tag]);
+      void applyPatch({ tags: nextTags });
+      requestAnimationFrame(() => {
+        const el = bodyTextareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.selectionStart = nextCaret;
+        el.selectionEnd = nextCaret;
+      });
+    },
+    [activeTagQuery, applyPatch],
+  );
+
   const handleBodyChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const rawValue = event.target.value;
     const rawCaret = event.target.selectionStart ?? rawValue.length;
@@ -1088,12 +1130,18 @@ export function NoteCard({
       ? autoConvertChecklistShorthand(bodyRef.current, rawValue, rawCaret)
       : null;
     const value = shorthand ? shorthand.nextValue : rawValue;
+    const nextCaret = shorthand ? shorthand.caret : rawCaret;
+    const nextEnd = shorthand ? nextCaret : (event.target.selectionEnd ?? value.length);
     bodyRef.current = value;
     setBody(value);
     dirtyRef.current = true;
     setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
+    if (!composing && nextCaret === nextEnd) {
+      setActiveTagQuery(detectActiveTagQuery(value, nextCaret));
+    } else {
+      setActiveTagQuery(null);
+    }
     if (shorthand) {
-      const nextCaret = shorthand.caret;
       requestAnimationFrame(() => {
         const el = bodyTextareaRef.current;
         if (!el) return;
@@ -1131,6 +1179,7 @@ export function NoteCard({
 
   const flushOnBlur = () => {
     composingRef.current = false;
+    setActiveTagQuery(null);
     compositionDeferRef.current?.end();
     compositionDeferRef.current = null;
     if (conflictRef.current) return;
@@ -1145,6 +1194,10 @@ export function NoteCard({
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (activeTagQuery) {
+        setActiveTagQuery(null);
+        return;
+      }
       collapseKeepingDraft();
       return;
     }
@@ -1158,6 +1211,7 @@ export function NoteCard({
           event.preventDefault();
           bodyRef.current = absorbed.nextText;
           setBody(absorbed.nextText);
+          setActiveTagQuery(null);
           dirtyRef.current = true;
           setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
           const currentTags = noteRef.current?.tags ?? [];
@@ -1171,7 +1225,15 @@ export function NoteCard({
         }
       }
     }
-    if (isShiftNewlineKey(event)) {
+    const isFormalNote = Boolean(noteRef.current?.pinnedToLibrary);
+    if (isCtrlEnterSubmitKey(event)) {
+      event.preventDefault();
+      if (event.repeat) return;
+      setActiveTagQuery(null);
+      void saveNowRef.current(false);
+      return;
+    }
+    if (isShiftNewlineKey(event) || (isFormalNote && isPlainEnterSubmitKey(event))) {
       const target = event.currentTarget;
       const start = target.selectionStart ?? bodyRef.current.length;
       const lineStart = bodyRef.current.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
@@ -1187,6 +1249,7 @@ export function NoteCard({
       const { nextValue, caret } = insertSmartNewline(target, bodyRef.current);
       bodyRef.current = nextValue;
       setBody(nextValue);
+      setActiveTagQuery(null);
       dirtyRef.current = true;
       setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
       requestAnimationFrame(() => {
@@ -1195,23 +1258,10 @@ export function NoteCard({
       });
       return;
     }
-    if (isCtrlNewlineKey(event)) {
-      event.preventDefault();
-      const target = event.currentTarget;
-      const { nextValue, caret } = insertSmartNewline(target, bodyRef.current);
-      bodyRef.current = nextValue;
-      setBody(nextValue);
-      dirtyRef.current = true;
-      setSaveState((previous) => (previous === "conflict" ? previous : "dirty"));
-      requestAnimationFrame(() => {
-        target.selectionStart = caret;
-        target.selectionEnd = caret;
-      });
-      return;
-    }
-    if (isPlainEnterSubmitKey(event)) {
+    if (!isFormalNote && isPlainEnterSubmitKey(event)) {
       event.preventDefault();
       if (event.repeat) return;
+      setActiveTagQuery(null);
       void saveNowRef.current(false);
     }
   };
@@ -2114,30 +2164,44 @@ export function NoteCard({
           )}
         </div>
       ) : (
-        <textarea
-          ref={bodyTextareaRef}
-          className={`note-body-input ${isStudioMode ? "is-studio-textarea" : ""}`}
-          aria-label="便签正文"
-          placeholder="记下想法、支持 Markdown 与 #标签，或直接粘贴截图…"
-          value={body}
-          rows={isStudioMode ? Math.max(12, body.split("\n").length + 2) : Math.min(14, Math.max(3, body.split("\n").length + 1))}
-          onChange={handleBodyChange}
-          onKeyDown={handleBodyKeyDown}
-          onBlur={flushOnBlur}
-          onCompositionStart={() => {
-            composingRef.current = true;
-            if (!compositionDeferRef.current) {
-              compositionDeferRef.current = beginDockDefer("composing");
-            }
-            clearTimers();
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-            compositionDeferRef.current?.end();
-            compositionDeferRef.current = null;
-            setComposeTick((tick) => tick + 1);
-          }}
-        />
+        <>
+          <textarea
+            ref={bodyTextareaRef}
+            className={`note-body-input ${isStudioMode ? "is-studio-textarea" : ""}`}
+            aria-label="便签正文"
+            placeholder="记下想法、支持 Markdown 与 #标签，或直接粘贴截图…"
+            value={body}
+            rows={isStudioMode ? Math.max(12, body.split("\n").length + 2) : Math.min(14, Math.max(3, body.split("\n").length + 1))}
+            onChange={handleBodyChange}
+            onKeyDown={handleBodyKeyDown}
+            onKeyUp={(event) => syncActiveTagQuery(event.currentTarget)}
+            onClick={(event) => syncActiveTagQuery(event.currentTarget)}
+            onSelect={(event) => syncActiveTagQuery(event.currentTarget)}
+            onBlur={flushOnBlur}
+            onCompositionStart={() => {
+              composingRef.current = true;
+              setActiveTagQuery(null);
+              if (!compositionDeferRef.current) {
+                compositionDeferRef.current = beginDockDefer("composing");
+              }
+              clearTimers();
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              compositionDeferRef.current?.end();
+              compositionDeferRef.current = null;
+              setComposeTick((tick) => tick + 1);
+            }}
+          />
+          {!isStudioMode ? (
+            <InlineTagSuggest
+              query={activeTagQuery}
+              allTags={allTags}
+              existingTags={note.tags ?? []}
+              onSelect={applyTagSuggestion}
+            />
+          ) : null}
+        </>
       )}
 
       {pendingUploads.length > 0 ? (
@@ -2462,7 +2526,7 @@ export function NoteCard({
               type="button"
               className="btn tiny primary"
               aria-label="保存便签"
-              title={BODY_KEY_HINT}
+              title={note.pinnedToLibrary ? NOTE_KEY_HINT : BODY_KEY_HINT}
               disabled={saveState === "saving" || saveState === "conflict"}
               onClick={() => void saveNowRef.current(false)}
             >
@@ -2597,6 +2661,15 @@ export function NoteCard({
           >
             <div className="note-studio-sheet">{renderMainContent()}</div>
           </div>
+          {!reading ? (
+            <InlineTagSuggest
+              className="in-note-studio"
+              query={activeTagQuery}
+              allTags={allTags}
+              existingTags={note.tags ?? []}
+              onSelect={applyTagSuggestion}
+            />
+          ) : null}
           {renderAttributesAndTools()}
         </>
       ) : (

@@ -380,7 +380,7 @@ export function autoConvertChecklistShorthand(
 }
 
 /**
- * 遵守全局键位（Enter 保存，Ctrl+Enter / Shift+Enter 换行）：
+ * 遵守全局键位（便签：Enter / Ctrl+Enter 保存，Shift+Enter 换行；正式笔记：Ctrl+Enter 保存，Enter / Shift+Enter 换行）：
  * - 在非空清单行换行时续出 `- [ ] `；
  * - 在空清单行换行时移除空标记并退出清单；
  * - 其他情况普通换行。

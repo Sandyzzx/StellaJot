@@ -58,7 +58,7 @@ import {
 } from "../lib/reminders";
 import {
   BODY_KEY_HINT,
-  isCtrlNewlineKey,
+  isCtrlEnterSubmitKey,
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
 } from "../lib/editorKeys";
@@ -79,6 +79,11 @@ import { NONE_COLOR, defaultColorConfig, type ColorConfig } from "../lib/colors"
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { clearEmergencyDraft, loadEmergencyDraft, saveEmergencyDraft } from "../lib/emergencyDraft";
 import { sourceKindLabel } from "../lib/memory";
+import {
+  InlineTagSuggest,
+  applyInlineTagReplacement,
+  type ActiveTagQuery,
+} from "../components/InlineTagSuggest";
 import { toolbarDensity, useElementWidth } from "../lib/useContainerWidth";
 
 export interface QuickBarProps {
@@ -346,7 +351,7 @@ export function QuickBar({
   const [allTags, setAllTags] = useState<TagSummary[]>([]);
   const [tagPickerOpen, setTagPickerOpen] = useState(false);
   const [tagInput, setTagInput] = useState("");
-  const [activeTagQuery, setActiveTagQuery] = useState<{ query: string; start: number; end: number } | null>(null);
+  const [activeTagQuery, setActiveTagQuery] = useState<ActiveTagQuery | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [restoredLocalOnly, setRestoredLocalOnly] = useState(false);
@@ -1900,10 +1905,16 @@ export function QuickBar({
     }
     textRef.current = value;
     setText(value);
+    const nextEnd = shorthand ? nextCaret : (event.target.selectionEnd ?? value.length);
     lastCursorRef.current = {
       start: nextCaret,
-      end: shorthand ? nextCaret : (event.target.selectionEnd ?? value.length),
+      end: nextEnd,
     };
+    if (!composing && !privateModeRef.current && !todoRef.current && nextCaret === nextEnd) {
+      setActiveTagQuery(detectActiveTagQuery(value, nextCaret));
+    } else {
+      setActiveTagQuery(null);
+    }
     const element = event.target;
     if (shorthand) {
       requestAnimationFrame(() => {
@@ -1974,11 +1985,7 @@ export function QuickBar({
         togglePendingTag(tag);
         return;
       }
-      const before = textRef.current.slice(0, q.start).replace(/[ \u3000]$/, "");
-      const after = textRef.current.slice(q.end);
-      const spacer = before.length > 0 && after.length > 0 && !/^\s/.test(after) ? " " : "";
-      const nextText = `${before}${spacer}${after}`;
-      const nextCaret = before.length + spacer.length;
+      const { nextText, nextCaret } = applyInlineTagReplacement(textRef.current, q);
       const nextTags = normalizeTags([...pendingTagsRef.current, tag]);
       pendingTagsRef.current = nextTags;
       setPendingTags(nextTags);
@@ -2022,6 +2029,11 @@ export function QuickBar({
       voiceCaretRef.current?.focus();
       return true;
     }
+    if (activeTagQuery) {
+      setActiveTagQuery(null);
+      textareaRef.current?.focus();
+      return true;
+    }
     if (
       dateOpen ||
       tagPickerOpen ||
@@ -2057,6 +2069,7 @@ export function QuickBar({
     });
     return true;
   }, [
+    activeTagQuery,
     clearTimers,
     dateOpen,
     endComposingDefer,
@@ -2065,6 +2078,7 @@ export function QuickBar({
     privateNotice,
     quickLateConfirm,
     shotMenuOpen,
+    tagPickerOpen,
     voiceMenuOpen,
     timeBoundary,
     todoCustomOpen,
@@ -2145,29 +2159,7 @@ export function QuickBar({
       });
       return;
     }
-    if (isCtrlNewlineKey(event)) {
-      // Ctrl+Enter 在光标处插入换行（选中时替换选区），不提交。
-      event.preventDefault();
-      const target = event.currentTarget;
-      const { nextValue, caret } = insertSmartNewline(target, textRef.current);
-      userInteractedRef.current = true;
-      setRecovered(false);
-      dismissTransientFeedback();
-      lastCheckedValueRef.current = nextValue;
-      textRef.current = nextValue;
-      setText(nextValue);
-      lastCursorRef.current = { start: caret, end: caret };
-      requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (!el) return;
-        el.selectionStart = caret;
-        el.selectionEnd = caret;
-        el.style.height = "auto";
-        el.style.height = `${Math.min(embedded ? 144 : 240, el.scrollHeight || 48)}px`;
-      });
-      return;
-    }
-    if (isPlainEnterSubmitKey(event)) {
+    if (isPlainEnterSubmitKey(event) || isCtrlEnterSubmitKey(event)) {
       event.preventDefault();
       // 长按、处理中、输入法组合由统一提交入口拒绝重复提交。
       if (event.repeat) return;
@@ -3296,37 +3288,19 @@ export function QuickBar({
             onCompositionStart={handleCompositionStart}
             onCompositionEnd={handleCompositionEnd}
             onBlur={() => {
+              setActiveTagQuery(null);
               endComposingDefer();
               void flushRef.current();
             }}
           />
-          {!privateMode && !todo && activeTagQuery ? (() => {
-            const qLower = activeTagQuery.query.toLowerCase();
-            const currentSet = new Set(pendingTags.map((t) => t.toLowerCase()));
-            const matched = allTags
-              .filter((item) => !currentSet.has(item.tag.toLowerCase()))
-              .filter((item) => item.tag.toLowerCase().includes(qLower))
-              .slice(0, 5);
-            if (matched.length === 0) return null;
-            return (
-              <div className="quickbar-tag-suggest" role="listbox" aria-label="已有标签补全">
-                <span className="quickbar-tag-suggest-label">标签补全</span>
-                {matched.map((item) => (
-                  <button
-                    key={item.tag}
-                    type="button"
-                    className="quickbar-tag-suggest-chip"
-                    onMouseDown={(event) => {
-                      event.preventDefault();
-                      applyTagSuggestion(item.tag);
-                    }}
-                  >
-                    #{item.tag}
-                  </button>
-                ))}
-              </div>
-            );
-          })() : null}
+          {!privateMode && !todo ? (
+            <InlineTagSuggest
+              query={activeTagQuery}
+              allTags={allTags}
+              existingTags={pendingTags}
+              onSelect={applyTagSuggestion}
+            />
+          ) : null}
           {!privateMode && pendingTags.length > 0 ? (
             <div className="tag-bar is-compact quickbar-tag-bar" aria-label="已吸收标签">
               {pendingTags.map((tag) => (

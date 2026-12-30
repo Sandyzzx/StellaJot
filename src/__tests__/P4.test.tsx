@@ -127,13 +127,13 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
     expect(container.textContent).not.toContain(syntheticKey);
   });
 
-  it("首次初始化展示一次性恢复密钥，确认后支持 Enter 保存、Ctrl+Enter 与 Shift+Enter 换行，且 vault:locked 立即清屏", async () => {
+  it("首次初始化展示一次性恢复密钥，确认后支持 Enter/Ctrl+Enter 保存、Shift+Enter 换行，且 vault:locked 立即清屏", async () => {
     const vaultInit = vi.fn().mockResolvedValue({
       status: makeVaultStatus({ initialized: true, unlocked: true, sessionToken: 2 }),
       recoveryKey: "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567",
     });
     const vaultCreateNote = vi.fn().mockResolvedValue(
-      makePrivateNote({ body: "第一行\n第二行\n第三行" }),
+      makePrivateNote({ body: "第一行\n第二行" }),
     );
     const vaultListNotes = vi.fn().mockResolvedValue([]);
     const vaultSaveDraft = vi.fn().mockResolvedValue({
@@ -198,25 +198,26 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
     const editor = screen.getByLabelText("私密便签正文") as HTMLTextAreaElement;
     fireEvent.change(editor, { target: { value: "第一行" } });
     editor.setSelectionRange(3, 3);
-    fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(editor, { key: "Enter", shiftKey: true });
     expect(editor.value).toBe("第一行\n");
+    expect(vaultCreateNote).not.toHaveBeenCalled();
 
     fireEvent.change(editor, { target: { value: "第一行\n第二行" } });
-    editor.setSelectionRange(7, 7);
-    fireEvent.keyDown(editor, { key: "Enter", shiftKey: true });
-    expect(editor.value).toBe("第一行\n第二行\n");
-
-    fireEvent.change(editor, { target: { value: "第一行\n第二行\n第三行" } });
-    fireEvent.keyDown(editor, { key: "Enter" });
+    fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
 
     await waitFor(() => {
       expect(vaultCreateNote).toHaveBeenCalledWith(
-        "第一行\n第二行\n第三行",
+        "第一行\n第二行",
         "none",
         "private:compose",
       );
     });
     expect(await screen.findByText("已加密保存")).toBeInTheDocument();
+
+    // 普通 Enter 同样提交保存
+    fireEvent.change(editor, { target: { value: "第三行" } });
+    fireEvent.keyDown(editor, { key: "Enter" });
+    await waitFor(() => expect(vaultCreateNote).toHaveBeenCalledTimes(2));
 
     expect(lockedListener).not.toBeNull();
     act(() => {

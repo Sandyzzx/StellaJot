@@ -1681,6 +1681,14 @@ body.is-pointer-reordering {
   background: color-mix(in srgb, var(--primary) 16%, transparent);
 }
 
+.quickbar-tag-suggest.in-note-studio {
+  flex: 0 0 auto;
+  padding: 6px 18px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  gap: 6px;
+}
+
 .card-inline-tag-editor {
   display: flex;
   align-items: center;

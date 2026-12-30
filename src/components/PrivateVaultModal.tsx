@@ -22,7 +22,7 @@ import { VaultThumbnail } from "./VaultThumbnail";
 import { copyText } from "../lib/clipboard";
 import {
   insertNewlineAtSelection,
-  isCtrlNewlineKey,
+  isCtrlEnterSubmitKey,
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
 } from "../lib/editorKeys";
@@ -1093,10 +1093,10 @@ export function PrivateVaultPanel({
 
   const handleComposeKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (isPlainEnterSubmitKey(event)) {
+    if (isPlainEnterSubmitKey(event) || isCtrlEnterSubmitKey(event)) {
       event.preventDefault();
       if (!submitting) void handleSaveCompose();
-    } else if (isCtrlNewlineKey(event) || isShiftNewlineKey(event)) {
+    } else if (isShiftNewlineKey(event)) {
       event.preventDefault();
       const target = event.currentTarget;
       const start = target.selectionStart ?? composeBody.length;
@@ -1121,10 +1121,10 @@ export function PrivateVaultPanel({
 
   const handleEditKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (isPlainEnterSubmitKey(event)) {
+    if (isPlainEnterSubmitKey(event) || isCtrlEnterSubmitKey(event)) {
       event.preventDefault();
       if (!submitting) void handleSaveEditNote();
-    } else if (isCtrlNewlineKey(event) || isShiftNewlineKey(event)) {
+    } else if (isShiftNewlineKey(event)) {
       event.preventDefault();
       const target = event.currentTarget;
       const start = target.selectionStart ?? editBody.length;
@@ -1624,7 +1624,7 @@ export function PrivateVaultPanel({
                           type="button"
                           className="tool primary save-btn"
                           aria-label="保存"
-                          title="Enter 保存，Shift+Enter 换行，Esc 收起保留草稿"
+                          title="Enter / Ctrl+Enter 保存，Shift+Enter 换行，Esc 收起保留草稿"
                           disabled={submitting}
                           onClick={() => void handleSaveEditNote()}
                         >

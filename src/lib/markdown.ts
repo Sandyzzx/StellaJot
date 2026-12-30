@@ -195,13 +195,13 @@ export function detectActiveTagQuery(
   if (isInsideFencedCodeBefore(text, safeCaret)) return null;
   const lineStart = text.lastIndexOf("\n", Math.max(0, safeCaret - 1)) + 1;
   const lineBeforeCaret = text.slice(lineStart, safeCaret);
-  const match = /(^|[\s\u3000])#([^\s#`]{1,24})$/.exec(lineBeforeCaret);
+  const match = /(^|[\s\u3000])#([^\s#`]{0,24})$/.exec(lineBeforeCaret);
   if (!match) return null;
   const prefixSpace = match[1] ?? "";
   const query = match[2] ?? "";
   const hashOffsetInLine = match.index + prefixSpace.length;
   if (isInsideInlineCodeOnLine(lineBeforeCaret.slice(0, hashOffsetInLine))) return null;
-  if (HEX_COLOR_RE.test(query)) return null;
+  if (query && HEX_COLOR_RE.test(query)) return null;
   return {
     query,
     start: lineStart + hashOffsetInLine,

@@ -2470,6 +2470,44 @@ async function main() {
       openStudioSources,
     );
 
+    const openStudioTagSuggest = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const ta = document.querySelector('textarea.note-body-input');
+        if (ta) {
+          ta.focus();
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+          const next = ta.value + '\\n补充验收要点 #';
+          setter.call(ta, next);
+          ta.setSelectionRange(next.length, next.length);
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+          break;
+        }
+        await new Promise(r => setTimeout(r, 80));
+      }
+      for (let i = 0; i < 40; i++) {
+        const bar = document.querySelector('.quickbar-tag-suggest.in-note-studio');
+        if (bar) {
+          const chips = bar.querySelectorAll('.quickbar-tag-suggest-chip').length;
+          return 'studio-tag-suggest:chips=' + chips;
+        }
+        await new Promise(r => setTimeout(r, 80));
+      }
+      return 'studio-tag-suggest-missing';
+    })()`;
+    await captureScenario(
+      cdp,
+      url,
+      "27f-note-studio-tag-suggest-720.png",
+      720,
+      700,
+      {
+        hash: "note/n-studio-long",
+        waitSelector: ".note-card.is-studio",
+        note: { ...studioLongNote, tags: ["v0.4"] },
+      },
+      openStudioTagSuggest,
+    );
+
     // 28 v0.4.0 主面板「笔记 / 专题流」视图（320px 窄栏 + 960px 鸿蒙平板/PC 双栏）
     const openNotesTab = `(async () => {
       for (let i = 0; i < 40; i++) {

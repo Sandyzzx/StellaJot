@@ -19,7 +19,7 @@ import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { clearEmergencyDraft, loadEmergencyDraft, saveEmergencyDraft } from "../lib/emergencyDraft";
 import {
   BODY_KEY_HINT,
-  isCtrlNewlineKey,
+  isCtrlEnterSubmitKey,
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
 } from "../lib/editorKeys";
@@ -29,7 +29,16 @@ import {
   parseChecklistLine,
   toggleSelectionChecklist,
 } from "../lib/checklist";
-import { absorbTrailingTagToken, normalizeTags } from "../lib/markdown";
+import {
+  absorbTrailingTagToken,
+  detectActiveTagQuery,
+  normalizeTags,
+} from "../lib/markdown";
+import {
+  InlineTagSuggest,
+  applyInlineTagReplacement,
+  type ActiveTagQuery,
+} from "./InlineTagSuggest";
 import { TagBar } from "./TagBar";
 import { Icon } from "./Tools";
 import { relativeDayLabel, todayIso } from "../lib/format";
@@ -96,7 +105,7 @@ interface ConflictState {
 /**
  * 主页卡片原位编辑：复用同一正文、颜色、日期、附件与 OCR 控件。
  * - 500ms 草稿按原记录 ID（edit:<id>）归属；
- * - Enter 换行，Ctrl+Enter / 保存提交；Esc 收起并保留草稿；
+ * - Enter / Ctrl+Enter 提交保存，Shift+Enter 换行；Esc 收起并保留草稿；
  * - 「放弃修改」才删除草稿；
  * - 保存遇版本冲突保留两份供选择；被其它窗口删除时可另存为新便签。
  */
@@ -122,6 +131,7 @@ export function InlineNoteEditor({
   const [day, setDay] = useState(note.day ?? "");
   const [tags, setTags] = useState<string[]>(() => note.tags ?? []);
   const [allTags, setAllTags] = useState<TagSummary[]>([]);
+  const [activeTagQuery, setActiveTagQuery] = useState<ActiveTagQuery | null>(null);
   const tagsRef = useRef<string[]>(note.tags ?? []);
   tagsRef.current = tags;
   const [hydrated, setHydrated] = useState(false);
@@ -788,11 +798,40 @@ export function InlineNoteEditor({
   }, []);
 
   const rememberCursor = (element: HTMLTextAreaElement) => {
-    lastCursorRef.current = {
-      start: element.selectionStart ?? 0,
-      end: element.selectionEnd ?? 0,
-    };
+    const start = element.selectionStart ?? 0;
+    const end = element.selectionEnd ?? 0;
+    lastCursorRef.current = { start, end };
+    if (!composingRef.current && start === end) {
+      setActiveTagQuery(detectActiveTagQuery(element.value, start));
+    } else {
+      setActiveTagQuery(null);
+    }
   };
+
+  const applyTagSuggestion = useCallback(
+    (tag: string) => {
+      const q = activeTagQuery;
+      if (!q) return;
+      const { nextText, nextCaret } = applyInlineTagReplacement(bodyRef.current, q);
+      const nextTags = normalizeTags([...tagsRef.current, tag]);
+      tagsRef.current = nextTags;
+      setTags(nextTags);
+      setActiveTagQuery(null);
+      editRevisionRef.current += 1;
+      bodyRef.current = nextText;
+      setBody(nextText);
+      lastCursorRef.current = { start: nextCaret, end: nextCaret };
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.selectionStart = nextCaret;
+        el.selectionEnd = nextCaret;
+        syncTextareaHeight();
+      });
+    },
+    [activeTagQuery, syncTextareaHeight],
+  );
 
   const commit = async () => {
     if (saving || savingRef.current) return;
@@ -1103,6 +1142,10 @@ export function InlineNoteEditor({
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (activeTagQuery) {
+        setActiveTagQuery(null);
+        return;
+      }
       if (dateOpen) {
         setDateOpen(false);
         return;
@@ -1120,6 +1163,7 @@ export function InlineNoteEditor({
           editRevisionRef.current += 1;
           bodyRef.current = absorbed.nextText;
           setBody(absorbed.nextText);
+          setActiveTagQuery(null);
           const nextTags = normalizeTags([...tagsRef.current, absorbed.tag]);
           tagsRef.current = nextTags;
           setTags(nextTags);
@@ -1135,7 +1179,7 @@ export function InlineNoteEditor({
         }
       }
     }
-    if (isShiftNewlineKey(event) || isCtrlNewlineKey(event)) {
+    if (isShiftNewlineKey(event)) {
       const target = event.currentTarget;
       const start = target.selectionStart ?? bodyRef.current.length;
       const lineStart = bodyRef.current.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
@@ -1145,7 +1189,7 @@ export function InlineNoteEditor({
         lineEndIdx === -1 ? bodyRef.current.length : lineEndIdx,
       );
       const isChecklist = parseChecklistLine(currentLine) !== null;
-      if (isShiftNewlineKey(event) && !isChecklist) {
+      if (!isChecklist) {
         // 普通文本行的 Shift+Enter 交由浏览器原生换行，保留原生撤销栈
         return;
       }
@@ -1154,6 +1198,7 @@ export function InlineNoteEditor({
       editRevisionRef.current += 1;
       bodyRef.current = nextValue;
       setBody(nextValue);
+      setActiveTagQuery(null);
       lastCursorRef.current = { start: caret, end: caret };
       requestAnimationFrame(() => {
         const el = textareaRef.current;
@@ -1164,9 +1209,10 @@ export function InlineNoteEditor({
       });
       return;
     }
-    if (isPlainEnterSubmitKey(event)) {
+    if (isPlainEnterSubmitKey(event) || isCtrlEnterSubmitKey(event)) {
       event.preventDefault();
       if (event.repeat || saving) return;
+      setActiveTagQuery(null);
       void commit();
     }
   };
@@ -1354,10 +1400,16 @@ export function InlineNoteEditor({
           bodyRef.current = value;
           setBody(value);
           setInsertUndo(null);
+          const nextEnd = shorthand ? nextCaret : (event.target.selectionEnd ?? value.length);
           lastCursorRef.current = {
             start: nextCaret,
-            end: shorthand ? nextCaret : (event.target.selectionEnd ?? value.length),
+            end: nextEnd,
           };
+          if (!composing && nextCaret === nextEnd) {
+            setActiveTagQuery(detectActiveTagQuery(value, nextCaret));
+          } else {
+            setActiveTagQuery(null);
+          }
           if (shorthand) {
             requestAnimationFrame(() => {
               const el = textareaRef.current;
@@ -1376,6 +1428,7 @@ export function InlineNoteEditor({
         onSelect={(event) => rememberCursor(event.currentTarget)}
         onCompositionStart={() => {
           composingRef.current = true;
+          setActiveTagQuery(null);
           if (!compositionDeferRef.current) {
             compositionDeferRef.current = beginDockDefer("composing");
           }
@@ -1387,10 +1440,18 @@ export function InlineNoteEditor({
         }}
         onBlur={() => {
           composingRef.current = false;
+          setActiveTagQuery(null);
           compositionDeferRef.current?.end();
           compositionDeferRef.current = null;
           void flushDraft(false);
         }}
+      />
+
+      <InlineTagSuggest
+        query={activeTagQuery}
+        allTags={allTags}
+        existingTags={tags}
+        onSelect={applyTagSuggestion}
       />
 
       <TagBar

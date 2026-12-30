@@ -66,8 +66,8 @@ describe("P1a 验收 A1：长便签 5 行实际溢出折叠与展开收起", () 
   });
 });
 
-describe("P1a 验收 A3 & A4：统一按键（Enter 保存 / Ctrl+Enter 与 Shift+Enter 换行）与退役斜杠触发", () => {
-  it("QuickBar：Ctrl+Enter 在选区插入换行不保存，Enter 保存一次，// /. /。 原文保留", async () => {
+describe("P1a 验收 A3 & A4：统一按键（便签 Enter/Ctrl+Enter 保存、Shift+Enter 换行；笔记 Ctrl+Enter 保存、Enter/Shift+Enter 换行）与正文 # 联想", () => {
+  it("QuickBar：Enter 与 Ctrl+Enter 均可提交，Shift+Enter 换行不提交，// /. /。 原文保留", async () => {
     const createNote = vi.fn(async (_op: string, input: CreateNoteInput) =>
       makeNote({ id: "n-new", body: input.body ?? "" }),
     );
@@ -88,13 +88,8 @@ describe("P1a 验收 A3 & A4：统一按键（Enter 保存 / Ctrl+Enter 与 Shif
     expect(captureRegion).not.toHaveBeenCalled();
     expect(input.value).toBe("/. 第一行");
 
-    // Ctrl+Enter 换行（不提交）
+    // Shift+Enter 换行（不提交）
     input.setSelectionRange(input.value.length, input.value.length);
-    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
-    expect(input.value).toBe("/. 第一行\n");
-    expect(createNote).not.toHaveBeenCalled();
-
-    // Shift+Enter 不提交
     fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
     expect(createNote).not.toHaveBeenCalled();
 
@@ -109,9 +104,14 @@ describe("P1a 验收 A3 & A4：统一按键（Enter 保存 / Ctrl+Enter 与 Shif
     // 普通 Enter 保存一次
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(createNote).toHaveBeenCalledTimes(1));
+
+    // Ctrl+Enter 同样保存
+    fireEvent.change(input, { target: { value: "第二条便签" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(createNote).toHaveBeenCalledTimes(2));
   });
 
-  it("InlineNoteEditor 与 NoteCard：Ctrl+Enter 换行，Enter 保存", async () => {
+  it("InlineNoteEditor 与 NoteCard：便签 Enter/Ctrl+Enter 保存、Shift+Enter 换行；正式笔记 Ctrl+Enter 保存、Enter/Shift+Enter 换行", async () => {
     const note = makeNote({ id: "n-edit", body: "原始正文", version: 2 });
     const commitDraftToNoteUpdate = vi.fn(
       async (
@@ -149,17 +149,20 @@ describe("P1a 验收 A3 & A4：统一按键（Enter 保存 / Ctrl+Enter 与 Shif
     const editor = (await screen.findByLabelText("编辑便签正文")) as HTMLTextAreaElement;
     await waitFor(() => expect(editor).not.toBeDisabled());
 
-    editor.setSelectionRange(2, 2);
-    fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
-    expect(editor.value).toBe("原始\n正文");
+    // Shift+Enter 不保存；清单行触发智能续行
+    fireEvent.change(editor, { target: { value: "- [ ] 第一项" } });
+    editor.setSelectionRange(editor.value.length, editor.value.length);
+    fireEvent.keyDown(editor, { key: "Enter", shiftKey: true });
+    expect(editor.value).toBe("- [ ] 第一项\n- [ ] ");
     expect(commitDraftToNoteUpdate).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(editor, { key: "Enter" });
+    // Ctrl+Enter 保存
+    fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(commitDraftToNoteUpdate).toHaveBeenCalledTimes(1));
-    expect(commitDraftToNoteUpdate.mock.calls[0]?.[5]).toMatchObject({ body: "原始\n正文" });
+    expect(commitDraftToNoteUpdate.mock.calls[0]?.[5]).toMatchObject({ body: "- [ ] 第一项\n- [ ] " });
     unmount();
 
-    // NoteCard 独立窗口同样遵守 Ctrl+Enter 换行、Enter 保存
+    // NoteCard 便签独立窗口：Shift+Enter 不保存，Ctrl+Enter 保存
     updateNote.mockClear();
     setRuntimeApi({
       getNote: vi.fn().mockResolvedValue(note),
@@ -169,15 +172,138 @@ describe("P1a 验收 A3 & A4：统一按键（Enter 保存 / Ctrl+Enter 与 Shif
       getRelatedRecords: vi.fn().mockResolvedValue({ enabled: false, items: [] }),
       updateNote,
     });
-    render(<NoteCard noteId="n-edit" standalone />);
+    const stickyCard = render(<NoteCard noteId="n-edit" standalone />);
     const cardInput = (await screen.findByLabelText("便签正文")) as HTMLTextAreaElement;
-    cardInput.setSelectionRange(4, 4);
-    fireEvent.keyDown(cardInput, { key: "Enter", ctrlKey: true });
-    expect(cardInput.value).toBe("原始正文\n");
+    fireEvent.change(cardInput, { target: { value: "便签正文修改" } });
+    fireEvent.keyDown(cardInput, { key: "Enter", shiftKey: true });
     expect(updateNote).not.toHaveBeenCalled();
 
-    fireEvent.keyDown(cardInput, { key: "Enter" });
+    fireEvent.keyDown(cardInput, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(updateNote).toHaveBeenCalledTimes(1));
+    stickyCard.unmount();
+
+    // NoteCard 正式笔记（pinnedToLibrary: true）：Enter 与 Shift+Enter 换行不保存，Ctrl+Enter 保存
+    const formalNote = makeNote({
+      id: "n-formal",
+      title: "正式笔记",
+      body: "- [ ] 事项一",
+      pinnedToLibrary: true,
+      version: 1,
+    });
+    const updateFormal = vi.fn(async (_op: string, _id: string, _v: number, patch: NotePatch) =>
+      makeNote({ ...formalNote, body: patch.body ?? formalNote.body, version: 2 }),
+    );
+    setRuntimeApi({
+      getNote: vi.fn().mockResolvedValue(formalNote),
+      getDraft: vi.fn().mockResolvedValue(null),
+      saveDraft: vi.fn().mockResolvedValue(makeDraft({ ownerKey: "edit:n-formal" })),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      getRelatedRecords: vi.fn().mockResolvedValue({ enabled: false, items: [] }),
+      updateNote: updateFormal,
+    });
+    render(<NoteCard noteId="n-formal" standalone />);
+    const formalInput = (await screen.findByLabelText("便签正文")) as HTMLTextAreaElement;
+    expect(screen.getByRole("button", { name: "保存便签" })).toHaveAttribute(
+      "title",
+      "Ctrl+Enter 保存 · Enter / Shift+Enter 换行",
+    );
+
+    // 正式笔记中按 Enter：清单行智能换行，不触发保存
+    formalInput.setSelectionRange(formalInput.value.length, formalInput.value.length);
+    fireEvent.keyDown(formalInput, { key: "Enter" });
+    expect(formalInput.value).toBe("- [ ] 事项一\n- [ ] ");
+    expect(updateFormal).not.toHaveBeenCalled();
+
+    // 普通文本行按 Enter / Shift+Enter 均不触发保存
+    fireEvent.change(formalInput, { target: { value: "第一段内容" } });
+    formalInput.setSelectionRange(formalInput.value.length, formalInput.value.length);
+    fireEvent.keyDown(formalInput, { key: "Enter" });
+    fireEvent.keyDown(formalInput, { key: "Enter", shiftKey: true });
+    expect(updateFormal).not.toHaveBeenCalled();
+
+    // Ctrl+Enter 提交保存
+    fireEvent.keyDown(formalInput, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(updateFormal).toHaveBeenCalledTimes(1));
+    expect(updateFormal.mock.calls[0]?.[3]).toMatchObject({ body: "第一段内容" });
+  });
+
+  it("InlineNoteEditor 与 NoteCard 正文输入 # 时弹出已有标签联想，点击胶囊吸收为标签且跳过 ## 标题", async () => {
+    const tagsCatalog = [
+      { tag: "架构设计", count: 4 },
+      { tag: "发布清单", count: 2 },
+    ];
+    const note = makeNote({ id: "n-tag-suggest", body: "推进需求", tags: [], version: 1 });
+    setRuntimeApi({
+      getDraft: vi.fn().mockResolvedValue(null),
+      saveDraft: vi.fn().mockResolvedValue(makeDraft({ ownerKey: "edit:n-tag-suggest" })),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue(tagsCatalog),
+    });
+
+    const inlineView = render(
+      <InlineNoteEditor
+        note={note}
+        colors={defaultColorConfig().colors}
+        colorDisplay="dot"
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    const editor = (await screen.findByLabelText("编辑便签正文")) as HTMLTextAreaElement;
+    await waitFor(() => expect(editor).not.toBeDisabled());
+
+    // 仅输入 # 立即弹出已有标签联想
+    fireEvent.change(editor, { target: { value: "推进需求 #", selectionStart: 6, selectionEnd: 6 } });
+    const listbox = await screen.findByRole("listbox", { name: "已有标签补全" });
+    expect(listbox).toHaveTextContent("#架构设计");
+    expect(listbox).toHaveTextContent("#发布清单");
+
+    // 继续输入前缀过滤并点击胶囊吸收
+    fireEvent.change(editor, { target: { value: "推进需求 #架", selectionStart: 7, selectionEnd: 7 } });
+    const chip = await screen.findByRole("button", { name: "#架构设计" });
+    fireEvent.mouseDown(chip);
+    expect(editor.value).toBe("推进需求");
+    expect(screen.queryByRole("listbox", { name: "已有标签补全" })).toBeNull();
+    expect(screen.getByRole("button", { name: "移除标签 架构设计" })).toBeInTheDocument();
+    inlineView.unmount();
+
+    // NoteCard 正式笔记正文同样支持 # 联想，且 ## Markdown 标题不误触
+    const formalNote = makeNote({
+      id: "n-formal-suggest",
+      title: "方案",
+      body: "",
+      pinnedToLibrary: true,
+      tags: [],
+      version: 1,
+    });
+    const updateNote = vi.fn(async (_op: string, _id: string, _v: number, patch: NotePatch) =>
+      makeNote({ ...formalNote, tags: patch.tags ?? formalNote.tags, version: 2 }),
+    );
+    setRuntimeApi({
+      getNote: vi.fn().mockResolvedValue(formalNote),
+      getDraft: vi.fn().mockResolvedValue(null),
+      saveDraft: vi.fn().mockResolvedValue(makeDraft({ ownerKey: "edit:n-formal-suggest" })),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      getRelatedRecords: vi.fn().mockResolvedValue({ enabled: false, items: [] }),
+      listTags: vi.fn().mockResolvedValue(tagsCatalog),
+      updateNote,
+    });
+
+    render(<NoteCard noteId="n-formal-suggest" standalone />);
+    const cardInput = (await screen.findByLabelText("便签正文")) as HTMLTextAreaElement;
+
+    // ## 二级标题不弹出标签联想
+    fireEvent.change(cardInput, { target: { value: "## 小节", selectionStart: 5, selectionEnd: 5 } });
+    expect(screen.queryByRole("listbox", { name: "已有标签补全" })).toBeNull();
+
+    // 正文输入 #发 弹出联想并点击吸收
+    fireEvent.change(cardInput, { target: { value: "整理记录 #发", selectionStart: 7, selectionEnd: 7 } });
+    const noteChip = await screen.findByRole("button", { name: "#发布清单" });
+    fireEvent.mouseDown(noteChip);
+    expect(cardInput.value).toBe("整理记录");
+    await waitFor(() => expect(updateNote).toHaveBeenCalledTimes(1));
+    expect(updateNote.mock.calls[0]?.[3]).toMatchObject({ tags: ["发布清单"] });
   });
 });
 
