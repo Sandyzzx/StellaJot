@@ -3112,13 +3112,19 @@ export function QuickBar({
       ? parseChineseNlpReminder(text.trim())
       : null;
 
+  const selectedSmartPresetRef = useRef<{ id: string; at: number } | null>(null);
   const smartQuickForTodo = todoToolActive ? buildSmartQuickPresets().slice(0, 3) : [];
 
   const todoPanel = todoToolActive ? (
     <>
       <div className="todo-row reminder-quick-row" role="group" aria-label="快捷提醒">
         {smartQuickForTodo.map((preset) => {
-          const selected = todoRemind && todoRemindOffsetMin === null && todoRemindAt === preset.at;
+          const selected =
+            todoRemind &&
+            todoRemindOffsetMin === null &&
+            (todoRemindAt === preset.at ||
+              (selectedSmartPresetRef.current?.id === preset.id &&
+                selectedSmartPresetRef.current.at === todoRemindAt));
           return (
             <button
               key={preset.id}
@@ -3131,6 +3137,7 @@ export function QuickBar({
                 setReminderNotice(null);
                 setTimeBoundary(null);
                 if (selected) {
+                  selectedSmartPresetRef.current = null;
                   clearTodoReminder();
                   return;
                 }
@@ -3138,6 +3145,7 @@ export function QuickBar({
                   setQuickLateConfirm({ kind: "afternoon", at: preset.at });
                   return;
                 }
+                selectedSmartPresetRef.current = { id: preset.id, at: preset.at };
                 immediateReminderRef.current = null;
                 setTodoRemind(true);
                 todoRemindRef.current = true;

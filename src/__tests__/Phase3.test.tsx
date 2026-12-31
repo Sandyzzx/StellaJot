@@ -40,6 +40,8 @@ function relatedRecord(overrides: Partial<RelatedRecord> = {}): RelatedRecord {
   };
 }
 
+const TEST_YEAR = new Date().getFullYear();
+
 function memoryCluster(overrides: Partial<MemoryCluster> = {}): MemoryCluster {
   const timeline: MemoryCluster["timeline"] = [
     {
@@ -48,7 +50,7 @@ function memoryCluster(overrides: Partial<MemoryCluster> = {}): MemoryCluster {
       noteId: "note-target",
       title: "各部门年度数据",
       snippet: "各部门年度数据与激励机制",
-      date: "2026-12-03",
+      date: `${TEST_YEAR}-12-03`,
       createdAt: 1_795_000_000_000,
       status: null,
     },
@@ -58,7 +60,7 @@ function memoryCluster(overrides: Partial<MemoryCluster> = {}): MemoryCluster {
       noteId: "note-target",
       title: "整理年度总结",
       snippet: "整理年度总结",
-      date: "2026-12-05",
+      date: `${TEST_YEAR}-12-05`,
       createdAt: 1_795_100_000_000,
       status: "open",
     },
@@ -68,8 +70,8 @@ function memoryCluster(overrides: Partial<MemoryCluster> = {}): MemoryCluster {
     title: "年度人才工作总结",
     recordCount: 2,
     todoCount: 1,
-    firstDate: "2026-12-03",
-    latestDate: "2026-12-05",
+    firstDate: `${TEST_YEAR}-12-03`,
+    latestDate: `${TEST_YEAR}-12-05`,
     latestUpdatedAt: 1_795_100_000_000,
     timeline,
     ...overrides,
@@ -400,7 +402,7 @@ function setupMainDockMocks(overrides: Record<string, unknown> = {}) {
   const targetNote = makeNote({
     id: "note-target",
     body: "各部门年度数据与激励机制",
-    day: "2026-12-03",
+    day: `${TEST_YEAR}-12-03`,
     color: "none",
   });
   const settings = makeSettingsMap({
@@ -506,7 +508,7 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
     expect(within(card).getByText("各部门年度数据")).toBeInTheDocument();
     expect(within(card).getByText("各部门年度数据与激励机制")).toBeInTheDocument();
     expect(within(card).getByText("整理年度总结")).toBeInTheDocument();
-    expect(within(card).getByText("12月3日")).toHaveAttribute("title", "2026-12-03");
+    expect(within(card).getByText("12月3日")).toHaveAttribute("title", `${TEST_YEAR}-12-03`);
     expect(within(card).getByText("未完成")).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "整理为笔记" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "转为 #标签" })).toBeInTheDocument();
