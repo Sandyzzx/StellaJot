@@ -113,6 +113,17 @@ export function AttachmentStrip({
 
   useEffect(() => {
     let alive = true;
+    const validKeys = new Set(attachments.map((item) => `${item.id}:${item.version}`));
+    setPreviews((previous) => {
+      const keys = Object.keys(previous);
+      if (keys.every((k) => validKeys.has(k))) return previous;
+      const pruned: Record<string, PreviewState | "error"> = {};
+      for (const k of keys) {
+        const val = previous[k];
+        if (validKeys.has(k) && val !== undefined) pruned[k] = val;
+      }
+      return pruned;
+    });
     const load = async () => {
       for (const attachment of attachments) {
         const cacheKey = `${attachment.id}:${attachment.version}`;

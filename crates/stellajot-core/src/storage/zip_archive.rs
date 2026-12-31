@@ -42,16 +42,15 @@ pub fn validate_archive_name(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > 1024 {
         return Err(ApiError::new("RESTORE_ERROR", "备份包内文件路径长度无效"));
     }
-    if name.contains('\\') || name.contains('\0') || name.starts_with('/') {
+    if name.contains('\\')
+        || name.contains('\0')
+        || name.contains(':')
+        || name.starts_with('/')
+        || name.chars().any(|c| c.is_control())
+    {
         return Err(ApiError::new(
             "RESTORE_ERROR",
             format!("备份包包含非法路径：{name}"),
-        ));
-    }
-    if name.len() >= 2 && name.as_bytes()[1] == b':' {
-        return Err(ApiError::new(
-            "RESTORE_ERROR",
-            format!("备份包包含盘符路径：{name}"),
         ));
     }
     for segment in name.split('/') {
@@ -345,6 +344,10 @@ impl<R: Read + Seek> ZipReader<R> {
             return Err(ApiError::new("RESTORE_ERROR", "备份 ZIP 中央目录越界或损坏"));
         }
 
+        const MAX_CENTRAL_DIR_BYTES: u64 = 64 * 1024 * 1024;
+        if cd_size > MAX_CENTRAL_DIR_BYTES {
+            return Err(ApiError::new("RESTORE_ERROR", "备份 ZIP 中央目录超出安全大小限制"));
+        }
         reader.seek(SeekFrom::Start(cd_offset))?;
         let mut cd_buf = vec![0u8; cd_size as usize];
         reader.read_exact(&mut cd_buf)?;

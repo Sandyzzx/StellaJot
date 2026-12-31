@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ApiError, Result};
 use crate::memory::hybrid::cosine_similarity;
 use crate::memory::related::{
-    first_line, is_pair_dismissed, load_dismissed_pairs, load_live_vector_records,
-    read_memory_switches, truncate_chars, LiveVectorRecord, PairKey, RecordKey,
+    first_line, is_pair_dismissed, load_dismissed_pairs, read_memory_switches, truncate_chars,
+    LiveVectorRecord, PairKey, RecordKey,
 };
 use crate::memory::MemoryService;
 use crate::storage::models::DomainEvent;
@@ -1012,15 +1012,15 @@ pub fn list_memory_clusters(
         });
     }
     let (records, dismissed, overrides) = db.with_conn(|conn| {
-        let mut records = load_live_vector_records(
+        // 在 SQL LIMIT 之前直接排除正式笔记（pinned_to_library = 1），避免近期全是正式笔记时挤空脉络候选池。
+        let records = crate::memory::related::load_live_vector_records_filtered(
             conn,
             &model_id,
             dim,
             "activity_at DESC, d.id DESC",
             Some(CLUSTER_CANDIDATE_LIMIT),
+            true,
         )?;
-        // 智能脉络只聚合零散便签素材，不将已整理完成的正式笔记重复吸收为待整理素材。
-        records.retain(|record| !record.pinned_to_library);
         let dismissed = load_dismissed_pairs(conn)?;
         let mut overrides: HashMap<String, (Option<String>, bool)> = HashMap::new();
         let mut stmt =

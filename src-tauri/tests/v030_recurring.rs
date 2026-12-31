@@ -489,7 +489,7 @@ fn v11_to_v12_migration_snapshots_private_attachments_and_aborts_on_duplicate_op
 
     // 重新打开触发 v11 → v12 迁移 + 迁移前快照
     let reopened = Database::open(&db_path, dir.path()).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 17);
+    assert_eq!(reopened.schema_version().unwrap(), 18);
     let snap_dir = reopened
         .get_setting_json("migration.v12_snapshot")
         .unwrap()

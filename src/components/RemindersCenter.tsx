@@ -35,6 +35,8 @@ export interface RemindersCenterProps {
   onDismissUnhandled: (reminder: ReminderView) => Promise<void>;
   onJumpToDay: (day: string) => void;
   onOpenSource: (item: Item) => void;
+  /** 主面板收起时暂停 30s 倒计时定时器，避免后台无效重渲染 */
+  suspended?: boolean;
 }
 
 type FilterMode = "all" | "pending" | "recurring";
@@ -74,6 +76,7 @@ export function RemindersCenter({
   onDismissUnhandled,
   onJumpToDay,
   onOpenSource,
+  suspended = false,
 }: RemindersCenterProps) {
   const [filter, setFilter] = useState<FilterMode>("all");
   const [quickText, setQuickText] = useState("");
@@ -85,11 +88,13 @@ export function RemindersCenter({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
-  // 每 30 秒轻刷新一次相对倒计时（如「25 分钟后」）
+  // 每 30 秒轻刷新一次相对倒计时（如「25 分钟后」）；面板收起时暂停
   useEffect(() => {
+    if (suspended) return undefined;
+    setNowTick(Date.now());
     const timer = window.setInterval(() => setNowTick(Date.now()), 30_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [suspended]);
 
   // 点击外部或按 Esc 自动收起「更多」菜单与推迟菜单
   useEffect(() => {

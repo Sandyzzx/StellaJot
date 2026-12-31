@@ -1,6 +1,6 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -15,7 +15,7 @@ use crate::storage::models::{
 use crate::storage::zip_archive::{
     should_compress_archive_name, validate_archive_name, ZipReader, ZipWriter,
 };
-use crate::storage::{integrity_check, read_setting_i64, Database};
+use crate::storage::{integrity_check, read_setting_i64, resolve_safe_rel_path, Database};
 use crate::util::{now_ms, sha256_hex};
 
 /// 备份归档格式版本（独立于数据库 Schema 版本；v1 为旧目录备份，v2 为单文件 ZIP）。
@@ -143,7 +143,7 @@ fn collect_snapshot_attachment_paths(conn: &Connection) -> Result<(BTreeSet<Stri
     Ok((required, optional))
 }
 
-/// 从同一份数据库快照枚举所有需要随包保存的私密加密附件相对路径（仅无语义文件 ID，§3.2）。
+/// 从同一份数据库快照枚举所有需要随包保存的私密加密附件相对路径（含原图与标注成图密文，仅无语义文件 ID，§3.2）。
 fn collect_snapshot_private_attachment_paths(conn: &Connection) -> Result<Vec<(String, String, i64)>> {
     let has_table: i64 = conn.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='private_attachments'",
@@ -153,11 +153,51 @@ fn collect_snapshot_private_attachment_paths(conn: &Connection) -> Result<Vec<(S
     if has_table == 0 {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare(
-        "SELECT rel_path, ciphertext_sha256, ciphertext_bytes FROM private_attachments ORDER BY rel_path",
-    )?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    let mut cols = Vec::new();
+    {
+        let mut cstmt = conn.prepare("PRAGMA table_info(private_attachments)")?;
+        let crows = cstmt.query_map([], |r| r.get::<_, String>(1))?;
+        for r in crows {
+            cols.push(r?);
+        }
+    }
+    let has_ann = cols.iter().any(|c| c == "annotated_rel_path");
+    let mut out = Vec::new();
+    if has_ann {
+        let mut stmt = conn.prepare(
+            "SELECT rel_path, ciphertext_sha256, ciphertext_bytes,
+                    annotated_rel_path, annotated_ciphertext_sha256, annotated_ciphertext_bytes
+             FROM private_attachments ORDER BY rel_path",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (rel, sha, bytes, ann_rel, ann_sha, ann_bytes) = row?;
+            out.push((rel, sha, bytes));
+            if let (Some(ar), Some(as_), Some(ab)) = (ann_rel, ann_sha, ann_bytes) {
+                if !ar.trim().is_empty() {
+                    out.push((ar, as_, ab));
+                }
+            }
+        }
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT rel_path, ciphertext_sha256, ciphertext_bytes FROM private_attachments ORDER BY rel_path",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        for row in rows {
+            out.push(row?);
+        }
+    }
+    Ok(out)
 }
 
 fn next_unique_zip_path(backup_root: &Path) -> PathBuf {
@@ -231,11 +271,21 @@ impl Database {
         let result = (|| -> Result<BackupReport> {
             let snapshot_db = tmp_dir.join("stellajot.db");
             {
-                let source = self.conn();
+                // 文件库优先使用独立只读 WAL 连接做在线快照，避免备份期间阻塞主写入互斥锁与 UI 读写。
                 let mut destination = Connection::open(&snapshot_db)?;
-                let backup = rusqlite::backup::Backup::new(&source, &mut destination)?;
-                backup.run_to_completion(128, Duration::from_millis(5), None)?;
-                drop(backup);
+                if !self.path.as_os_str().is_empty() && self.path.is_file() {
+                    let ro_source = Connection::open_with_flags(
+                        &self.path,
+                        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                    )?;
+                    ro_source.busy_timeout(Duration::from_millis(5000))?;
+                    let backup = rusqlite::backup::Backup::new(&ro_source, &mut destination)?;
+                    backup.run_to_completion(256, Duration::from_millis(2), None)?;
+                } else {
+                    let source = self.conn();
+                    let backup = rusqlite::backup::Backup::new(&source, &mut destination)?;
+                    backup.run_to_completion(256, Duration::from_millis(2), None)?;
+                }
                 destination.pragma_update(None, "journal_mode", "DELETE")?;
             }
 
@@ -634,6 +684,15 @@ impl Database {
             }
         };
         let staging = PathBuf::from(&marker.staged_dir);
+        let safe_staging = staging
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|name| name.starts_with(".restore-pending-"))
+            .and_then(|name| resolve_safe_rel_path(data_dir, name).ok());
+        let Some(staging) = safe_staging else {
+            let _ = std::fs::remove_file(&marker_path);
+            return Ok(None);
+        };
         let staged_db = staging.join("stellajot.db");
         if !staged_db.is_file() {
             let _ = std::fs::remove_file(&marker_path);
@@ -704,6 +763,42 @@ impl Database {
             markdown.push_str("（暂无可导出的便签记录）\n");
         }
 
+        // 批量预加载所有关联项与附件（2 次查询替代 2N 次循环查询，避免 O(N^2) 扫描）。
+        let (items_by_note, attachments_by_note) = {
+            let conn = self.conn();
+            let mut items_map: HashMap<String, Vec<crate::storage::models::Item>> = HashMap::new();
+            let item_sql = format!(
+                "SELECT {ITEM_COLS} FROM items
+                 WHERE note_id IS NOT NULL AND deleted_at IS NULL
+                 ORDER BY COALESCE(plan_day,'9999-99-99'), id"
+            );
+            let mut istmt = conn.prepare(&item_sql)?;
+            let irows = istmt.query_map([], item_from_row)?;
+            for row in irows {
+                let item = row?;
+                if let Some(nid) = item.note_id.clone() {
+                    items_map.entry(nid).or_default().push(item);
+                }
+            }
+            let mut att_map: HashMap<String, Vec<crate::storage::models::Attachment>> = HashMap::new();
+            let att_sql = format!(
+                "SELECT {ATTACHMENT_COLS} FROM attachments
+                 WHERE note_id IS NOT NULL AND deleted_at IS NULL
+                 ORDER BY created_at, id"
+            );
+            let mut astmt = conn.prepare(&att_sql)?;
+            let arows = astmt.query_map([], attachment_from_row)?;
+            for row in arows {
+                let att = row?;
+                if let Some(nid) = att.note_id.clone() {
+                    att_map.entry(nid).or_default().push(att);
+                }
+            }
+            (items_map, att_map)
+        };
+        let empty_items: Vec<crate::storage::models::Item> = Vec::new();
+        let empty_atts: Vec<crate::storage::models::Attachment> = Vec::new();
+
         let mut current_day: Option<String> = None;
         for note in &notes {
             let day_label = note
@@ -742,18 +837,10 @@ impl Database {
                 markdown.push_str("\n\n");
             }
 
-            let items = {
-                let conn = self.conn();
-                let sql = format!(
-                    "SELECT {ITEM_COLS} FROM items WHERE note_id=?1 AND deleted_at IS NULL ORDER BY COALESCE(plan_day,'9999-99-99'), id"
-                );
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(params![note.id], item_from_row)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
+            let items = items_by_note.get(&note.id).unwrap_or(&empty_items);
             if !items.is_empty() {
-                markdown.push_str("#### 待办与事件\n\n");
-                for item in &items {
+                markdown.push_str("#### 提醒与事件\n\n");
+                for item in items {
                     let mark = if item.status == crate::storage::models::ItemStatus::Done {
                         "x"
                     } else {
@@ -789,25 +876,19 @@ impl Database {
                 markdown.push('\n');
             }
 
-            let attachments = {
-                let conn = self.conn();
-                let sql = format!(
-                    "SELECT {ATTACHMENT_COLS} FROM attachments WHERE note_id=?1 AND deleted_at IS NULL ORDER BY created_at"
-                );
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(params![note.id], attachment_from_row)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?
-            };
+            let attachments = attachments_by_note.get(&note.id).unwrap_or(&empty_atts);
             if !attachments.is_empty() {
                 markdown.push_str("#### 附件\n\n");
-                for attachment in &attachments {
+                let att_root = self.data_dir.join("attachments");
+                let export_att_root = export_dir.join("attachments");
+                for attachment in attachments {
                     let chosen_rel = if let Some(annotated_rel) = attachment
                         .annotated_rel_path
                         .as_deref()
                         .filter(|v| !v.trim().is_empty())
                     {
-                        let ann_source = self.attachment_absolute_path(annotated_rel);
-                        if ann_source.is_file() {
+                        let ann_source = resolve_safe_rel_path(&att_root, annotated_rel).ok();
+                        if ann_source.as_ref().is_some_and(|p| p.is_file()) {
                             Some(annotated_rel)
                         } else if attachment.ocr_external_blocked {
                             // §2.2：受保护成图缺失时必须跳过并标明缺失，绝不回退未遮挡原图。
@@ -821,28 +902,29 @@ impl Database {
                     };
 
                     if let Some(export_rel) = chosen_rel {
-                        let source = self.attachment_absolute_path(export_rel);
-                        if source.is_file() {
-                            let destination = export_dir
-                                .join("attachments")
-                                .join(export_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-                            if let Some(parent) = destination.parent() {
-                                std::fs::create_dir_all(parent)?;
-                            }
-                            std::fs::copy(&source, &destination)?;
-                            if let Ok(meta) = std::fs::metadata(&destination) {
-                                let mut perms = meta.permissions();
-                                if perms.readonly() {
-                                    #[allow(clippy::permissions_set_readonly_false)]
-                                    perms.set_readonly(false);
-                                    let _ = std::fs::set_permissions(&destination, perms);
+                        if let (Ok(source), Ok(destination)) = (
+                            resolve_safe_rel_path(&att_root, export_rel),
+                            resolve_safe_rel_path(&export_att_root, export_rel),
+                        ) {
+                            if source.is_file() {
+                                if let Some(parent) = destination.parent() {
+                                    std::fs::create_dir_all(parent)?;
                                 }
+                                std::fs::copy(&source, &destination)?;
+                                if let Ok(meta) = std::fs::metadata(&destination) {
+                                    let mut perms = meta.permissions();
+                                    if perms.readonly() {
+                                        #[allow(clippy::permissions_set_readonly_false)]
+                                        perms.set_readonly(false);
+                                        let _ = std::fs::set_permissions(&destination, perms);
+                                    }
+                                }
+                                attachment_count += 1;
+                                markdown.push_str(&format!(
+                                    "![{}](attachments/{})\n\n",
+                                    export_rel, export_rel
+                                ));
                             }
-                            attachment_count += 1;
-                            markdown.push_str(&format!(
-                                "![{}](attachments/{})\n\n",
-                                export_rel, export_rel
-                            ));
                         }
                     }
                 }
@@ -1073,11 +1155,8 @@ fn verify_staged_db_references(
     staging: &Path,
     format_version: i64,
 ) -> Result<()> {
-    // 对 v2 ZIP 备份强制核对数据库引用的所有活动原图与标注成图均已随包还原（§3.4）。
-    if format_version < 2 {
-        return Ok(());
-    }
     let conn = Connection::open(staged_db)?;
+    let att_root = staging.join("attachments");
     let mut stmt = conn.prepare("PRAGMA table_info(attachments)")?;
     let cols: Vec<String> = stmt
         .query_map([], |row| row.get::<_, String>(1))?
@@ -1090,20 +1169,21 @@ fn verify_staged_db_references(
         })?;
         for row in rows {
             let (rel, ann) = row?;
-            let orig_path = staging
-                .join("attachments")
-                .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-            if !orig_path.is_file() {
+            validate_archive_name(&rel)?;
+            let orig_path = resolve_safe_rel_path(&att_root, &rel)
+                .map_err(|_| ApiError::new("RESTORE_ERROR", format!("数据库包含非法附件路径：{rel}")))?;
+            if format_version >= 2 && !orig_path.is_file() {
                 return Err(ApiError::new(
                     "RESTORE_ERROR",
                     format!("恢复包缺少数据库引用的原图：{rel}"),
                 ));
             }
             if let Some(ann_rel) = ann.filter(|v| !v.trim().is_empty()) {
-                let ann_path = staging
-                    .join("attachments")
-                    .join(ann_rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-                if !ann_path.is_file() {
+                validate_archive_name(&ann_rel)?;
+                let ann_path = resolve_safe_rel_path(&att_root, &ann_rel).map_err(|_| {
+                    ApiError::new("RESTORE_ERROR", format!("数据库包含非法标注路径：{ann_rel}"))
+                })?;
+                if format_version >= 2 && !ann_path.is_file() {
                     return Err(ApiError::new(
                         "RESTORE_ERROR",
                         format!("恢复包缺少数据库引用的标注成图：{ann_rel}"),
@@ -1111,27 +1191,28 @@ fn verify_staged_db_references(
                 }
             }
         }
-    }
-    // 同时核对私密附件表引用的密文文件均存在且 SHA-256 与数据库记录一致（§3.4, E5）。
-    let has_private_table: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='private_attachments'",
-        [],
-        |r| r.get(0),
-    )?;
-    if has_private_table > 0 {
-        let mut pq = conn.prepare(
-            "SELECT rel_path, ciphertext_sha256, ciphertext_bytes FROM private_attachments",
-        )?;
-        let rows = pq.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?;
+    } else if !cols.is_empty() {
+        let mut q = conn.prepare("SELECT rel_path FROM attachments")?;
+        let rows = q.query_map([], |row| row.get::<_, String>(0))?;
         for row in rows {
-            let (rel, expected_sha, expected_bytes) = row?;
-            let path = staging.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+            let rel = row?;
+            validate_archive_name(&rel)?;
+            let _ = resolve_safe_rel_path(&att_root, &rel)
+                .map_err(|_| ApiError::new("RESTORE_ERROR", format!("数据库包含非法附件路径：{rel}")))?;
+        }
+    }
+    // 同时核对私密附件表引用的密文文件（含标注成图密文）路径安全且 SHA-256 与数据库记录一致（§3.4, E5）。
+    let private_rows = collect_snapshot_private_attachment_paths(&conn)?;
+    let priv_root = staging.join("private_attachments");
+    for (rel, expected_sha, expected_bytes) in private_rows {
+        validate_archive_name(&rel)?;
+        let suffix = rel.strip_prefix("private_attachments/").ok_or_else(|| {
+            ApiError::new("RESTORE_ERROR", format!("数据库包含非法私密附件路径：{rel}"))
+        })?;
+        let path = resolve_safe_rel_path(&priv_root, suffix).map_err(|_| {
+            ApiError::new("RESTORE_ERROR", format!("数据库包含越界私密附件路径：{rel}"))
+        })?;
+        if format_version >= 2 {
             if !path.is_file() {
                 return Err(ApiError::new(
                     "RESTORE_ERROR",

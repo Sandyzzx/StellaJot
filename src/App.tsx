@@ -1,15 +1,20 @@
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { api, events } from "./ipc/client";
 import type { SettingEntry } from "./ipc/types";
 import { parseJsonSafe } from "./lib/errors";
 import { parseColorConfig } from "./lib/colors";
 import { isInputHintEnabled } from "./lib/memory";
 import { getPlatformCapabilities, isHarmonyOS, nativeMobile } from "./platform/bridge";
-import { MainDock } from "./windows/MainDock";
-import { NoteCard } from "./windows/NoteCard";
-import { QuickBar } from "./windows/QuickBar";
-import { ImageViewer } from "./windows/ImageViewer";
-import { ReminderWindow } from "./components/ReminderWindow";
+
+const MainDock = lazy(() => import("./windows/MainDock").then((m) => ({ default: m.MainDock })));
+const NoteCard = lazy(() => import("./windows/NoteCard").then((m) => ({ default: m.NoteCard })));
+const QuickBar = lazy(() => import("./windows/QuickBar").then((m) => ({ default: m.QuickBar })));
+const ImageViewer = lazy(() =>
+  import("./windows/ImageViewer").then((m) => ({ default: m.ImageViewer })),
+);
+const ReminderWindow = lazy(() =>
+  import("./components/ReminderWindow").then((m) => ({ default: m.ReminderWindow })),
+);
 
 type Route =
   | { kind: "main-dock" }
@@ -102,6 +107,7 @@ export default function App() {
     resolveRoute(typeof window !== "undefined" ? window.location.hash : ""),
   );
   const [settings, setSettings] = useState<SettingEntry[]>([]);
+  const lastSettingsSigRef = useRef<string>("");
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const systemReduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
@@ -134,7 +140,11 @@ export default function App() {
     const refreshSettings = async () => {
       try {
         const entries = await api.getSettings();
-        if (alive) setSettings(entries);
+        if (!alive) return;
+        const sig = JSON.stringify(entries);
+        if (sig === lastSettingsSigRef.current) return;
+        lastSettingsSigRef.current = sig;
+        setSettings(entries);
       } catch {
         // 非 Tauri 环境或读取失败时保持默认（纯本地）
       }
@@ -150,9 +160,11 @@ export default function App() {
     let unlisten: (() => void) | null = null;
     void (async () => {
       try {
-        unlisten = await events.onPolicyChanged(() => {
+        const off = await events.onPolicyChanged(() => {
           void refreshSettings();
         });
+        if (alive) unlisten = off;
+        else off();
       } catch {
         // 事件总线不可用时忽略
       }
@@ -253,11 +265,13 @@ export default function App() {
   if (route.kind === "quick-bar") {
     return (
       <div className="app-shell quickbar-shell">
-        <QuickBar
-          reduceMotion={reduceMotion}
-          colorConfig={colorConfig}
-          inputHintEnabled={memoryInputHintEnabled}
-        />
+        <Suspense fallback={null}>
+          <QuickBar
+            reduceMotion={reduceMotion}
+            colorConfig={colorConfig}
+            inputHintEnabled={memoryInputHintEnabled}
+          />
+        </Suspense>
       </div>
     );
   }
@@ -265,12 +279,14 @@ export default function App() {
   if (route.kind === "reminder") {
     return (
       <div className="app-shell reminder-shell">
-        <ReminderWindow
-          soundEnabled={reminderSoundEnabled}
-          completionSoundEnabled={completionSoundEnabled}
-          urgentNagEnabled={urgentNagEnabled}
-          reduceMotion={reduceMotion}
-        />
+        <Suspense fallback={null}>
+          <ReminderWindow
+            soundEnabled={reminderSoundEnabled}
+            completionSoundEnabled={completionSoundEnabled}
+            urgentNagEnabled={urgentNagEnabled}
+            reduceMotion={reduceMotion}
+          />
+        </Suspense>
       </div>
     );
   }
@@ -278,7 +294,9 @@ export default function App() {
   if (route.kind === "image") {
     return (
       <div className="app-shell image-viewer-shell">
-        <ImageViewer attachmentId={route.attachmentId} />
+        <Suspense fallback={null}>
+          <ImageViewer attachmentId={route.attachmentId} />
+        </Suspense>
       </div>
     );
   }
@@ -286,30 +304,37 @@ export default function App() {
   if (route.kind === "note") {
     return (
       <div className="app-shell note-shell">
-        <NoteCard
-          key={route.noteId}
-          noteId={route.noteId}
-          initialHandoffId={route.handoffId}
-          initialPinned={route.initialPinned}
-          initialReading={route.initialReading}
-          expandedKeepTint={expandedKeepTint}
-          standalone
-          reduceMotion={reduceMotion}
-          colorConfig={colorConfig}
-          windowLabel={`note-win-${route.noteId}`}
-        />
+        <Suspense fallback={null}>
+          <NoteCard
+            key={route.noteId}
+            noteId={route.noteId}
+            initialHandoffId={route.handoffId}
+            initialPinned={route.initialPinned}
+            initialReading={route.initialReading}
+            expandedKeepTint={expandedKeepTint}
+            standalone
+            reduceMotion={reduceMotion}
+            colorConfig={colorConfig}
+            windowLabel={`note-win-${route.noteId}`}
+          />
+        </Suspense>
       </div>
     );
   }
 
   return (
     <div className="app-shell dock-shell">
-      <MainDock
-        reduceMotion={reduceMotion}
-        completionSoundEnabled={completionSoundEnabled}
-        inputHintEnabled={memoryInputHintEnabled}
-        onSettingsChanged={(entries) => setSettings(entries)}
-      />
+      <Suspense fallback={null}>
+        <MainDock
+          reduceMotion={reduceMotion}
+          completionSoundEnabled={completionSoundEnabled}
+          inputHintEnabled={memoryInputHintEnabled}
+          onSettingsChanged={(entries) => {
+            lastSettingsSigRef.current = JSON.stringify(entries);
+            setSettings(entries);
+          }}
+        />
+      </Suspense>
     </div>
   );
 }

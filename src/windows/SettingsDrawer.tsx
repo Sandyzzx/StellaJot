@@ -649,7 +649,15 @@ export function SettingsDrawer({
   }, [applyShortcutAccelerator, recordingShortcut, stopShortcutRecording]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      // 关闭设置抽屉时立即清空一次性 MCP 明文令牌与临时状态，防止残留在内存与重开时回显。
+      setCreatedMcpClient(null);
+      setEditingClientId(null);
+      setEditRotateToken(false);
+      setClientMenuId(null);
+      setConfirmDeleteClientId(null);
+      return;
+    }
     setCreatedMcpClient(null);
     setMcpNote(null);
     setEditingClientId(null);
@@ -691,40 +699,33 @@ export function SettingsDrawer({
       } finally {
         if (alive) setLoading(false);
       }
-      try {
-        const list = await api.listBackups();
-        if (alive) {
-          setBackups(list);
-          if (list.length > 0) setBackupDir((current) => current || list[0]?.backupDir || "");
-        }
-      } catch {
-        // 无备份或环境不支持时保持空列表
+      const [backupsRes, shortcutRes, autostartRes, versionRes, memoryRes] =
+        await Promise.allSettled([
+          api.listBackups(),
+          api.getShortcutStatus(),
+          api.getAutostartStatus(),
+          api.getAppVersion(),
+          api.getMemoryStatus(),
+        ]);
+      if (!alive) return;
+      if (backupsRes.status === "fulfilled") {
+        const list = backupsRes.value;
+        setBackups(list);
+        if (list.length > 0) setBackupDir((current) => current || list[0]?.backupDir || "");
       }
-      try {
-        const shortcutStatus = await api.getShortcutStatus();
-        if (alive) setShortcut(shortcutStatus);
-      } catch {
-        // 浏览器预览或未注册插件时忽略
+      if (shortcutRes.status === "fulfilled") {
+        setShortcut(shortcutRes.value);
       }
-      try {
-        const autoStatus = await api.getAutostartStatus();
-        if (alive) setAutostart(autoStatus);
-      } catch {
-        // 非 Windows 或测试环境忽略
+      if (autostartRes.status === "fulfilled") {
+        setAutostart(autostartRes.value);
       }
-      try {
-        const info = await api.getAppVersion();
-        if (alive) setVersionInfo(info);
-      } catch {
-        // 测试或旧后端忽略
+      if (versionRes.status === "fulfilled") {
+        setVersionInfo(versionRes.value);
       }
-      try {
-        const memory = await api.getMemoryStatus();
-        if (alive) {
-          setMemoryStatus(memory);
-        }
-      } catch {
-        if (alive) setMemoryStatus(null);
+      if (memoryRes.status === "fulfilled") {
+        setMemoryStatus(memoryRes.value);
+      } else {
+        setMemoryStatus(null);
       }
     })();
     return () => {
@@ -752,11 +753,9 @@ export function SettingsDrawer({
     setStatus(null);
     try {
       await api.setSetting(newOperationId(), key, JSON.stringify(value));
-      setMap((previous) => {
-        const next = { ...previous, [key]: value };
-        onSettingsChanged?.(toEntries(next));
-        return next;
-      });
+      const next = { ...map, [key]: value };
+      setMap(next);
+      onSettingsChanged?.(toEntries(next));
       return true;
     } catch (err) {
       setError(`保存设置失败：${errorText(err)}`);
@@ -814,8 +813,15 @@ export function SettingsDrawer({
   };
 
   const openUpdaterReleasePage = () => {
-    const url = updaterStatus?.releaseUrl || UPDATER_RELEASE_URL;
-    window.open(url, "_blank", "noopener,noreferrer");
+    const raw = (updaterStatus?.releaseUrl || UPDATER_RELEASE_URL).trim();
+    const safeUrl = /^https:\/\//i.test(raw) ? raw : UPDATER_RELEASE_URL;
+    if (typeof api.openExternalUrl === "function") {
+      void api.openExternalUrl(safeUrl).catch(() => {
+        setUpdaterError("无法调用系统浏览器打开下载页");
+      });
+      return;
+    }
+    window.open(safeUrl, "_blank", "noopener,noreferrer");
   };
 
   const updaterPhase = updaterStatus?.phase ?? "idle";
@@ -1186,17 +1192,15 @@ export function SettingsDrawer({
 
   const applyMcpStatus = (nextStatus: McpStatus) => {
     setMcpStatus(nextStatus);
-    setMap((previous) => {
-      const merged = {
-        ...previous,
-        "mcp.enabled": nextStatus.enabled,
-        "mcp.read_enabled": nextStatus.readEnabled,
-        "mcp.write_enabled": nextStatus.writeEnabled,
-        "mcp.consent_acked_at": nextStatus.consentAckedAt,
-      };
-      onSettingsChanged?.(toEntries(merged));
-      return merged;
-    });
+    const merged = {
+      ...map,
+      "mcp.enabled": nextStatus.enabled,
+      "mcp.read_enabled": nextStatus.readEnabled,
+      "mcp.write_enabled": nextStatus.writeEnabled,
+      "mcp.consent_acked_at": nextStatus.consentAckedAt,
+    };
+    setMap(merged);
+    onSettingsChanged?.(toEntries(merged));
   };
 
   const handleToggleMcpRead = async (next: boolean) => {

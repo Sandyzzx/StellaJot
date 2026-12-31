@@ -88,7 +88,7 @@ impl Database {
         }
         std::fs::create_dir_all(&data_dir)?;
         let mut conn = Connection::open(&path)?;
-        configure_connection(&conn)?;
+        configure_connection(&conn, true)?;
         // v1.3 / v12 数据迁移前先建立完整可回退快照（含私密附件密文）；同一轮升级不重复堆叠快照。
         let snapshot_v13 = migrations::create_v13_snapshot(&conn, &data_dir)?;
         let snapshot_v12 = if snapshot_v13.is_some() {
@@ -136,7 +136,7 @@ impl Database {
         let data_dir = data_dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&data_dir)?;
         let mut conn = Connection::open_in_memory()?;
-        configure_connection(&conn)?;
+        configure_connection(&conn, false)?;
         migrations::migrate(&mut conn)?;
         Ok(Self {
             path: PathBuf::new(),
@@ -547,11 +547,62 @@ fn mode_rank(mode: &str) -> u8 {
     }
 }
 
-fn configure_connection(conn: &Connection) -> Result<()> {
+/// 安全解析相对路径：拒绝空路径、绝对路径、盘符/NTFS ADS 冒号、控制字符与 `..` 穿越，
+/// 并对已存在的基准根目录做规范化归属校验（防符号链接或词法 `starts_with` 绕过）。
+pub fn resolve_safe_rel_path(root: &Path, rel_path: &str) -> Result<PathBuf> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed.len() > 1024 {
+        return Err(ApiError::validation("相对路径长度无效"));
+    }
+    if trimmed.contains('\0')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+        || trimmed.starts_with('/')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err(ApiError::validation(format!("相对路径包含非法字符：{rel_path}")));
+    }
+    let mut joined = root.to_path_buf();
+    let mut count = 0usize;
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(ApiError::validation(format!("相对路径越界：{rel_path}")));
+        }
+        joined.push(seg);
+        count += 1;
+    }
+    if count == 0 {
+        return Err(ApiError::validation("相对路径不能为空"));
+    }
+    // 校验规范化归属（若根目录已落盘，确保已存在的最近祖先仍在规范根目录内）。
+    if let Ok(canon_root) = std::fs::canonicalize(root) {
+        let mut probe = joined.as_path();
+        while !probe.exists() {
+            match probe.parent() {
+                Some(parent) => probe = parent,
+                None => break,
+            }
+        }
+        if probe.exists() {
+            let canon_probe = std::fs::canonicalize(probe)?;
+            if !canon_probe.starts_with(&canon_root) {
+                return Err(ApiError::validation(format!("相对路径逃逸基准目录：{rel_path}")));
+            }
+        }
+    }
+    Ok(joined)
+}
+
+pub(crate) fn configure_connection(conn: &Connection, file_backed: bool) -> Result<()> {
     conn.busy_timeout(Duration::from_millis(5000))?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "cache_size", -32_000i64)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    if file_backed {
+        let _ = conn.pragma_update(None, "mmap_size", 134_217_728i64);
+    }
     Ok(())
 }
 

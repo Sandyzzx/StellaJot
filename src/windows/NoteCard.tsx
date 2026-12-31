@@ -618,10 +618,18 @@ export function NoteCard({
               .catch(() => undefined);
           }
         });
+        if (!alive) {
+          u1();
+          return;
+        }
         unlisteners.push(u1);
         const u2 = await events.onOcrDone(() => {
           if (alive) void refreshAttachments();
         });
+        if (!alive) {
+          u2();
+          return;
+        }
         unlisteners.push(u2);
         const u3 = await events.onNoteHandoff((payload) => {
           if (!alive || payload.noteId !== activeIdRef.current) return;
@@ -703,6 +711,10 @@ export function NoteCard({
             }
           })();
         });
+        if (!alive) {
+          u3();
+          return;
+        }
         unlisteners.push(u3);
       } catch {
         // 浏览器预览/测试环境无事件总线时忽略

@@ -312,11 +312,26 @@ impl Database {
             }
         }
 
-        // 3) 区间内非今日的普通事项：与历史日视图同口径（plan_day / due_day / due_at / starts_at / completed_at）
+        // 3) 区间内非今日的普通事项：将日期/时间戳范围下推至 SQL WHERE，避免全表扫描历史事项。
+        let range_start_ms = local_ms(from_day, None, zone)?.saturating_sub(86_400_000);
+        let range_end_ms = local_ms(to_day, None, zone)?.saturating_add(2 * 86_400_000);
         let items: Vec<Item> = self.with_conn(|conn| {
-            let sql = format!("SELECT {ITEM_COLS} FROM items WHERE deleted_at IS NULL");
+            let sql = format!(
+                "SELECT {ITEM_COLS} FROM items
+                 WHERE deleted_at IS NULL
+                   AND (
+                     (plan_day IS NOT NULL AND plan_day >= ?1 AND plan_day <= ?2)
+                     OR (due_day IS NOT NULL AND due_day >= ?1 AND due_day <= ?2)
+                     OR (due_at IS NOT NULL AND due_at >= ?3 AND due_at <= ?4)
+                     OR (starts_at IS NOT NULL AND starts_at >= ?3 AND starts_at <= ?4)
+                     OR (completed_at IS NOT NULL AND completed_at >= ?3 AND completed_at <= ?4)
+                   )"
+            );
             let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map([], item_from_row)?;
+            let rows = stmt.query_map(
+                params![from_day, to_day, range_start_ms, range_end_ms],
+                item_from_row,
+            )?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
 

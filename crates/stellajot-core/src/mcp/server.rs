@@ -6,7 +6,7 @@
 //! - stdout 只输出 JSON-RPC 响应；诊断信息只写 stderr；
 //! - 令牌只用于 SHA-256 比对，绝不出现在输出、日志或错误消息中。
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -216,13 +216,42 @@ pub fn serve_stdio<R: BufRead, W: Write>(
     mut reader: R,
     writer: &mut W,
 ) -> std::io::Result<()> {
+    const MAX_RPC_LINE_BYTES: u64 = 4 * 1024 * 1024;
     let mut line = String::new();
     loop {
         line.clear();
-        let read = match reader.read_line(&mut line) {
-            Ok(count) => count,
-            Err(_) => break,
+        let read = {
+            let mut bounded = (&mut reader).take(MAX_RPC_LINE_BYTES + 1);
+            match bounded.read_line(&mut line) {
+                Ok(count) => count,
+                Err(_) => break,
+            }
         };
+        if read as u64 > MAX_RPC_LINE_BYTES && !line.ends_with('\n') {
+            // 丢弃超长残余行并返回 Invalid Request，防止恶意未换行数据耗尽内存。
+            let mut discard = [0u8; 4096];
+            loop {
+                match reader.read(&mut discard) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if discard[..n].contains(&b'\n') {
+                            break;
+                        }
+                    }
+                }
+            }
+            let err = error_response(
+                Value::Null,
+                -32600,
+                "Invalid Request: 单行 JSON-RPC 超过 4 MiB 上限",
+                None,
+            );
+            let encoded = serde_json::to_string(&err).unwrap_or_default();
+            writer.write_all(encoded.as_bytes())?;
+            writer.write_all(b"\n")?;
+            writer.flush()?;
+            continue;
+        }
         if read == 0 {
             break;
         }

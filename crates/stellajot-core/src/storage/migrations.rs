@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ApiError, Result};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 17;
+pub const LATEST_SCHEMA_VERSION: i64 = 18;
 
 /// 附录 B 默认设置。值均为 JSON 文本，保持与前端 `SettingEntry.valueJson` 一致。
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -844,6 +844,67 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             params![now_ms()],
         )?;
         tx.pragma_update(None, "user_version", 17)?;
+        tx.commit()?;
+    }
+
+    if current < 18 {
+        let tx = conn.transaction()?;
+        // 1) 为 private_attachments 补充无语义标注密文列，确保备份/恢复完整覆盖 *.ann.enc。
+        let has_private_table: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='private_attachments'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_private_table > 0 {
+            let mut priv_cols: Vec<String> = Vec::new();
+            {
+                let mut stmt = tx.prepare("PRAGMA table_info(private_attachments)")?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                for row in rows {
+                    priv_cols.push(row?);
+                }
+            }
+            if !priv_cols.iter().any(|c| c == "annotated_rel_path") {
+                tx.execute(
+                    "ALTER TABLE private_attachments ADD COLUMN annotated_rel_path TEXT",
+                    [],
+                )?;
+            }
+            if !priv_cols.iter().any(|c| c == "annotated_ciphertext_sha256") {
+                tx.execute(
+                    "ALTER TABLE private_attachments ADD COLUMN annotated_ciphertext_sha256 TEXT",
+                    [],
+                )?;
+            }
+            if !priv_cols.iter().any(|c| c == "annotated_ciphertext_bytes") {
+                tx.execute(
+                    "ALTER TABLE private_attachments ADD COLUMN annotated_ciphertext_bytes INTEGER",
+                    [],
+                )?;
+            }
+        }
+        // 2) 补齐高热查询与回收站/关联表缺失索引（部分索引减少写入放大与体积）。
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_items_note_id ON items(note_id);
+             CREATE INDEX IF NOT EXISTS idx_attachments_draft_id ON attachments(draft_id);
+             CREATE INDEX IF NOT EXISTS idx_attachments_note_cover ON attachments(note_id, created_at, id) WHERE deleted_at IS NULL;
+             CREATE INDEX IF NOT EXISTS idx_notes_active_updated ON notes(updated_at DESC, id) WHERE deleted_at IS NULL;
+             CREATE INDEX IF NOT EXISTS idx_notes_day_sticky ON notes(day, created_at DESC, id) WHERE deleted_at IS NULL AND pinned_to_library = 0;
+             CREATE INDEX IF NOT EXISTS idx_notes_trashed ON notes(deleted_at) WHERE deleted_at IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_items_trashed ON items(deleted_at) WHERE deleted_at IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_attachments_trashed ON attachments(deleted_at) WHERE deleted_at IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_note_tags_lower ON note_tags(lower(tag), note_id);
+             CREATE INDEX IF NOT EXISTS idx_history_target ON history(target_kind, target_id);
+             CREATE INDEX IF NOT EXISTS idx_jobs_kind_state_updated ON jobs(kind, state, updated_at);
+             CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals(status);
+             CREATE INDEX IF NOT EXISTS idx_items_status_completed ON items(status, completed_at) WHERE deleted_at IS NULL;
+             CREATE INDEX IF NOT EXISTS idx_items_open_repeat ON items(series_id, occurrence_key) WHERE deleted_at IS NULL AND status = 'open' AND repeat_rule IS NOT NULL;",
+        )?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version, applied_at, description) VALUES(18, ?1, 'v0.5.2 私密标注密文备份索引列与 SQLite 高热查询索引补齐')",
+            params![now_ms()],
+        )?;
+        tx.pragma_update(None, "user_version", 18)?;
         tx.commit()?;
     }
 

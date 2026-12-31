@@ -231,10 +231,20 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
       onExpandedChangeRef.current?.(Boolean(expandedId));
     }, [expandedId]);
 
-    // 被删除的附件清理本地展开状态与待刷盘记录
+    // 被删除的附件清理本地展开状态、Base64 缩略图缓存与待刷盘记录
     useEffect(() => {
       const ids = new Set(items.map((item) => item.attachment?.id).filter(Boolean) as string[]);
       if (expandedId && !ids.has(expandedId)) setExpandedId(null);
+      setPreviews((previous) => {
+        const keys = Object.keys(previous);
+        if (keys.every((k) => ids.has(k))) return previous;
+        const pruned: Record<string, string> = {};
+        for (const k of keys) {
+          const val = previous[k];
+          if (ids.has(k) && val !== undefined) pruned[k] = val;
+        }
+        return pruned;
+      });
       for (const id of Object.keys(timersRef.current)) {
         if (!ids.has(id)) {
           window.clearTimeout(timersRef.current[id]);

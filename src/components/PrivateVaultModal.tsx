@@ -173,6 +173,8 @@ export function PrivateVaultPanel({
   const [notes, setNotes] = useState<PrivateNote[]>([]);
   const [trashNotes, setTrashNotes] = useState<PrivateNote[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
+  const searchQueryRef = useRef("");
+  searchQueryRef.current = searchQuery;
   const [editingNote, setEditingNote] = useState<PrivateNote | null>(null);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
 
@@ -505,7 +507,7 @@ export function PrivateVaultPanel({
     void events
       .onVaultChanged(() => {
         if (!alive || sessionTokenRef.current <= 0) return;
-        void loadNotes(searchQuery, sessionTokenRef.current, requestGenRef.current);
+        void loadNotes(searchQueryRef.current, sessionTokenRef.current, requestGenRef.current);
       })
       .then((fn) => {
         if (alive) unlisteners.push(fn);
@@ -516,7 +518,7 @@ export function PrivateVaultPanel({
       alive = false;
       unlisteners.forEach((fn) => fn());
     };
-  }, [active, status?.unlocked, loadNotes, searchQuery]);
+  }, [active, status?.unlocked, loadNotes]);
 
   useEffect(() => {
     if (!active) {
@@ -550,14 +552,21 @@ export function PrivateVaultPanel({
     syncAutoHeight(composeInputRef.current, 36, 160);
   }, [status?.unlocked, innerView, composeBody]);
 
-  // 内存搜索实时覆盖全部活动私密记录（永不进入普通搜索）
+  // 内存搜索实时覆盖全部活动私密记录（永不进入普通搜索；输入关键字时 180ms 防抖避免逐字全库解密）
   useEffect(() => {
     if (!active || !status?.unlocked || sessionTokenRef.current <= 0 || innerView !== "main") {
-      return;
+      return undefined;
     }
     const token = sessionTokenRef.current;
     const gen = requestGenRef.current;
-    void loadNotes(searchQuery, token, gen);
+    if (!searchQuery.trim()) {
+      void loadNotes("", token, gen);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      void loadNotes(searchQuery, token, gen);
+    }, 180);
+    return () => window.clearTimeout(timer);
   }, [active, status?.unlocked, status?.sessionToken, innerView, searchQuery, loadNotes]);
 
   useEffect(() => {

@@ -61,7 +61,13 @@ export function VaultThumbnail({ attachment, draft, onOpen }: {
     const observer = typeof IntersectionObserver === "undefined" ? null :
       new IntersectionObserver(([entry]) => {
         visible = !!entry?.isIntersecting;
-        if (visible) load();
+        if (visible) {
+          load();
+        } else if (active) {
+          // 滚出视口立即释放明文缩略图 dataURL，与 NoteCover 内存策略对齐。
+          queued = false;
+          setPreview(undefined);
+        }
       }, { rootMargin: "100px" });
     if (observer) observer.observe(element);
     else {

@@ -64,7 +64,7 @@ fn e1_private_vault_draft_note_and_attachment_never_leak_plaintext_to_disk_or_or
     let data_dir = dir.path().join("data");
     let db_path = data_dir.join("stellajot.db");
     let db = Database::open(&db_path, &data_dir).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 17);
+    assert_eq!(db.schema_version().unwrap(), 18);
 
     let vault = VaultService::new();
     let initial = vault.status(&db).unwrap();
@@ -358,7 +358,7 @@ fn e3_zip_backup_cross_machine_restore_locked_and_unlocked_with_passphrase_and_r
     // 3) 在“新机器”空目录恢复锁定态 ZIP（完全离线、无原机会话/密钥）
     let machine_b = dir.path().join("machine_b");
     let restore_b = Database::restore_backup(&zip_locked.backup_dir, &machine_b).unwrap();
-    assert_eq!(restore_b.schema_version, 17);
+    assert_eq!(restore_b.schema_version, 18);
 
     let db_b = Database::open(machine_b.join("stellajot.db"), &machine_b).unwrap();
     // 普通记录立即可用，私密空间默认锁定
@@ -831,4 +831,73 @@ fn vault_blind_write_works_while_locked_and_reading_still_requires_unlock() {
     let all_notes = vault.list_notes(&db, None, None, false).unwrap();
     assert_eq!(all_notes.len(), 2);
     assert!(all_notes.iter().any(|n| n.body == "自动补齐公钥后的免解锁写入"));
+}
+
+/// 审计回归 P0-1 & P0-2：私密图片涂鸦标注文件（*.ann.enc）完整纳入加密备份与跨机恢复，且路径遍历 rel_path 被安全边界拒绝。
+#[test]
+fn audit_p0_private_annotated_backup_roundtrip_and_safe_rel_path() {
+    use stellajot_core::storage::resolve_safe_rel_path;
+
+    let dir = tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let db = Database::open(data_dir.join("stellajot.db"), &data_dir).unwrap();
+    let vault = VaultService::new();
+    let pass = "AuditAnn#2026!";
+    vault.init_vault(&db, pass, Some(3)).unwrap();
+
+    let note = vault.create_note(&db, "带标注私密图", None, None).unwrap();
+    let att = vault
+        .add_attachment_bytes(&db, Some(&note.id), None, "secret.png", &sample_png_base64())
+        .unwrap();
+    let annotated_png = sample_png_base64();
+    let updated = vault
+        .save_attachment_annotation(
+            &db,
+            &att.id,
+            att.version,
+            &annotated_png,
+            r#"[{"kind":"redact","x":0,"y":0,"w":1,"h":1}]"#,
+        )
+        .unwrap();
+    assert!(updated.has_annotation);
+
+    let backup_root = dir.path().join("backups");
+    let report = db.create_backup(Some(&backup_root)).unwrap();
+    {
+        let zr = ZipReader::open(std::fs::File::open(&report.backup_dir).unwrap()).unwrap();
+        let names = zr.entry_names().to_vec();
+        assert!(
+            names.iter().any(|n| n == &format!("private_attachments/{}.enc", att.id)),
+            "backup must include original encrypted attachment"
+        );
+        assert!(
+            names
+                .iter()
+                .any(|n| n.starts_with("private_attachments/") && n.ends_with(".ann.enc")),
+            "backup must include annotated encrypted attachment (*.ann.enc)"
+        );
+    }
+
+    let restored_dir = dir.path().join("restored");
+    Database::restore_backup(&report.backup_dir, &restored_dir).unwrap();
+    let db2 = Database::open(restored_dir.join("stellajot.db"), &restored_dir).unwrap();
+    let vault2 = VaultService::new();
+    vault2.unlock(&db2, pass, false).unwrap();
+    let preview = vault2.read_attachment_preview(&db2, &att.id).unwrap();
+    assert!(preview.has_annotation);
+    assert!(preview.data_url.starts_with("data:image/png;base64,"));
+
+    // 清除标注在普通解锁态与盲写记录上均能正常工作
+    let cleared = vault2
+        .clear_attachment_annotation(&db2, &att.id, updated.version)
+        .unwrap();
+    assert!(!cleared.has_annotation);
+
+    // P0-2：路径安全边界拒绝 .. / 反斜杠 / 驱动器号 / 控制字符
+    assert!(resolve_safe_rel_path(&data_dir, "../escape.txt").is_err());
+    assert!(resolve_safe_rel_path(&data_dir, "attachments/../../evil.bin").is_err());
+    assert!(resolve_safe_rel_path(&data_dir, r"attachments\foo.png").is_err());
+    assert!(resolve_safe_rel_path(&data_dir, "C:evil.txt").is_err());
+    assert!(resolve_safe_rel_path(&data_dir, "/abs/path.txt").is_err());
+    assert!(resolve_safe_rel_path(&data_dir, "attachments/ok.png").is_ok());
 }

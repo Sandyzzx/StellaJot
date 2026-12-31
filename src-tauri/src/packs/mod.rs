@@ -11,6 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -21,9 +22,95 @@ use crate::memory::MemoryService;
 use crate::ocr::OcrService;
 use crate::platform_win;
 use crate::storage::zip_archive::{validate_archive_name, ZipReader};
-use crate::storage::Database;
+use crate::storage::{resolve_safe_rel_path, Database};
 use crate::updater::download_https_to_file_with_progress;
 use crate::voice::{VoiceService, VOICE_PACK_MODEL_ID};
+
+static PACK_DOWNLOAD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+/// 启动时清理上次异常退出遗留的 `.pack-tmp` 临时下载目录。
+pub fn cleanup_pack_tmp(data_dir: &Path) {
+    let tmp = data_dir.join(".pack-tmp");
+    if tmp.is_dir() {
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
+/// 构造指向系统目录的 `tar.exe` 命令并附加 `CREATE_NO_WINDOW`，防止 PATH 劫持与黑框闪烁。
+fn system_tar_command() -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let sys_root = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let candidate = sys_root.join("System32").join("tar.exe");
+        let mut cmd = if candidate.is_file() {
+            Command::new(candidate)
+        } else {
+            Command::new("tar.exe")
+        };
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("tar")
+    }
+}
+
+#[derive(Deserialize)]
+struct OcrManifestDoc {
+    files: Vec<OcrManifestFileEntry>,
+}
+
+#[derive(Deserialize)]
+struct OcrManifestFileEntry {
+    path: String,
+    bytes: Option<u64>,
+    sha256: String,
+}
+
+fn verify_ocr_manifest_files(ocr_dir: &Path) -> Result<()> {
+    let models_dir = ocr_dir.join("models");
+    let manifest_path = models_dir.join("manifest.json");
+    let raw = fs::read_to_string(&manifest_path)
+        .map_err(|_| ApiError::new("PACK_INVALID", "OCR 包缺少或无法读取 models/manifest.json"))?;
+    let doc: OcrManifestDoc = serde_json::from_str(&raw)
+        .map_err(|e| ApiError::new("PACK_INVALID", format!("OCR models/manifest.json 格式无效：{e}")))?;
+    if doc.files.is_empty() {
+        return Err(ApiError::new("PACK_INVALID", "OCR models/manifest.json 未声明任何模型文件"));
+    }
+    for entry in &doc.files {
+        let rel = entry.path.replace('\\', "/");
+        let file_path = resolve_safe_rel_path(&models_dir, &rel)?;
+        if !file_path.is_file() {
+            return Err(ApiError::new(
+                "PACK_INVALID",
+                format!("OCR 包缺少模型文件：models/{rel}"),
+            ));
+        }
+        if let Some(expected_bytes) = entry.bytes {
+            let actual = fs::metadata(&file_path)?.len();
+            if actual != expected_bytes {
+                return Err(ApiError::new(
+                    "PACK_CHECKSUM_MISMATCH",
+                    format!("OCR 模型大小不匹配：{rel}（期望 {expected_bytes} 字节，实际 {actual}）"),
+                ));
+            }
+        }
+        let expected_sha = entry.sha256.trim();
+        if expected_sha.len() != 64 || !expected_sha.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(ApiError::new(
+                "PACK_INVALID",
+                format!("OCR 清单缺少有效 SHA-256：{rel}"),
+            ));
+        }
+        verify_sha256(&file_path, expected_sha, &format!("OCR 模型 {rel}"))?;
+    }
+    Ok(())
+}
 
 const MAX_PACK_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
@@ -457,10 +544,8 @@ fn extract_zip_safely(zip_path: &Path, dest_dir: &Path, expected_prefix: Option<
         if rel.is_empty() {
             continue;
         }
-        let target = dest_dir.join(rel);
-        if !target.starts_with(dest_dir) {
-            return Err(ApiError::new("PACK_INVALID", format!("扩展包路径越界：{name}")));
-        }
+        let target = resolve_safe_rel_path(dest_dir, rel)
+            .map_err(|_| ApiError::new("PACK_INVALID", format!("扩展包路径越界：{name}")))?;
         reader.extract_entry_to(&name, &target)?;
     }
     Ok(())
@@ -509,7 +594,7 @@ fn extract_sherpa_runtime_from_tar_bz2(archive: &Path, runtime_dir: &Path) -> Re
         .unwrap_or_else(|| Path::new("."))
         .join(format!("extract-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&tmp_extract)?;
-    let output = Command::new("tar.exe")
+    let output = system_tar_command()
         .args(["-xjf"])
         .arg(archive)
         .arg("-C")
@@ -613,6 +698,8 @@ fn download_ocr_pack(
                 "下载的 OCR 包缺少 stellajot-ocr.exe 或 models/manifest.json",
             ));
         }
+        emitter.emit_stage("verifying", Some("manifest.json"), "正在校验 OCR 模型 SHA-256…", 98);
+        verify_ocr_manifest_files(&staging)?;
         replace_dir_atomically(&staging, &data_dir.join("ocr"))
     })();
     let _ = fs::remove_dir_all(&work);
@@ -773,7 +860,7 @@ fn download_voice_pack(
                     emitter.emit_stage("extracting", Some("sensevoice.tar.bz2"), "正在解压 SenseVoice 模型归档…", 92);
                     let tmp_ext = work.join("sv-ext");
                     fs::create_dir_all(&tmp_ext)?;
-                    let out = Command::new("tar.exe")
+                    let out = system_tar_command()
                         .args(["-xjf"])
                         .arg(&tar_path)
                         .arg("-C")
@@ -842,6 +929,12 @@ pub fn download_pack_with_progress(
 ) -> Result<Vec<OfflinePackStatus>> {
     let pack = PackId::parse(pack_id)?;
     let src = PackDownloadSource::parse(source)?;
+    let Ok(_dl_guard) = PACK_DOWNLOAD_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .try_lock()
+    else {
+        return Err(ApiError::validation("已有离线引擎包正在下载中，请等待当前任务完成或先取消"));
+    };
     cancel.store(false, Ordering::SeqCst);
     let mut emitter = ProgressEmitter::new(pack.as_str(), on_progress);
     let outcome = match pack {
@@ -898,6 +991,9 @@ pub fn select_pack_dir(
             None => return get_all_statuses(db, ocr, memory, voice),
         },
     };
+    if chosen.starts_with("\\\\") || chosen.starts_with("//") {
+        return Err(ApiError::validation("为确保本地安全与离线可靠，不支持从网络共享路径（UNC）导入引擎包"));
+    }
     let src_path = Path::new(&chosen);
     if !src_path.is_dir() {
         return Err(ApiError::validation("所选路径不是有效文件夹"));
@@ -905,6 +1001,11 @@ pub fn select_pack_dir(
     let data_dir = db.data_dir();
     match pack {
         PackId::Ocr => {
+            if platform_win::is_msix_packaged() {
+                return Err(ApiError::validation(
+                    "Microsoft Store 版本已随包内置离线 OCR 引擎，禁止从外部目录导入可执行文件",
+                ));
+            }
             let exe_name = if cfg!(windows) {
                 "stellajot-ocr.exe"
             } else {
@@ -922,6 +1023,7 @@ pub fn select_pack_dir(
             if !ocr_root.join("models").join("manifest.json").is_file() {
                 return Err(ApiError::validation("所选 OCR 目录缺少 models/manifest.json"));
             }
+            verify_ocr_manifest_files(&ocr_root)?;
             let staging = data_dir
                 .join(".pack-tmp")
                 .join(format!("ocr-import-{}", uuid::Uuid::new_v4()));
@@ -961,26 +1063,8 @@ pub fn select_pack_dir(
                     "所选目录缺少 SenseVoice 模型文件（model.int8.onnx 与 tokens.txt）",
                 ));
             };
+            // 安全收敛：手动导入仅允许纯数据模型文件（model.int8.onnx / tokens.txt），严禁从不可信用户目录复制任意 DLL 到 runtime/。
             voice.import_pack_dir(&model_src)?;
-            // 若所选目录同时包含 runtime/ 下的 sherpa-onnx DLL，一并复制到 <data_dir>/voice-pack/runtime/
-            let rt_candidates = [src_path.join("runtime"), src_path.to_path_buf()];
-            if let Some(rt_src) = rt_candidates
-                .iter()
-                .find(|d| d.join("sherpa-onnx-c-api.dll").is_file())
-            {
-                let rt_dst = data_dir.join("voice-pack").join("runtime");
-                fs::create_dir_all(&rt_dst)?;
-                for dll in [
-                    "sherpa-onnx-c-api.dll",
-                    "onnxruntime.dll",
-                    "onnxruntime_providers_shared.dll",
-                ] {
-                    let f = rt_src.join(dll);
-                    if f.is_file() {
-                        fs::copy(&f, rt_dst.join(dll))?;
-                    }
-                }
-            }
         }
     }
     get_all_statuses(db, ocr, memory, voice)

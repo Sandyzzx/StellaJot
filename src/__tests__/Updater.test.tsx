@@ -203,10 +203,11 @@ describe("SettingsDrawer 应用更新", () => {
       installDirWritable: false,
       canApply: false,
     });
+    const openExternalUrl = vi.fn().mockResolvedValue(true);
     const mocks = setupUpdaterMocks({
       updaterGetStatus: vi.fn().mockResolvedValue(blockedStatus),
+      openExternalUrl,
     });
-    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
     const user = userEvent.setup();
     render(<SettingsDrawer open onClose={() => undefined} />);
     await waitFor(() => expect(mocks.updaterGetStatus).toHaveBeenCalled());
@@ -216,7 +217,7 @@ describe("SettingsDrawer 应用更新", () => {
     expect(screen.queryByRole("button", { name: "立即重启并更新" })).toBeNull();
     const openButton = screen.getByRole("button", { name: "打开发布页" });
     await user.click(openButton);
-    expect(openSpy).toHaveBeenCalledWith(RELEASE_URL, "_blank", "noopener,noreferrer");
+    expect(openExternalUrl).toHaveBeenCalledWith(RELEASE_URL);
   });
 
   it("程序目录不可写与签名失败错误态都有清晰中文提示", async () => {

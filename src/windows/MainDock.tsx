@@ -1,5 +1,7 @@
 import { Icon, exportMessage } from "../components/Tools";
 import {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -12,22 +14,32 @@ import {
 import { InlineNoteEditor } from "../components/InlineNoteEditor";
 import { LongNoteBody } from "../components/LongNoteBody";
 import { MonthCalendarPopover } from "../components/MonthCalendarPopover";
-import {
-  NotesLibraryView,
-  type LibrarySortMode,
-  type NotesLibrarySubTab,
-} from "../components/NotesLibraryView";
+import type { LibrarySortMode, NotesLibrarySubTab } from "../components/NotesLibraryView";
 import { TagBar } from "../components/TagBar";
-import { PrivateVaultPanel } from "../components/PrivateVaultModal";
 import { SearchPanel } from "../components/SearchPanel";
 import { ToastBanner } from "../components/ToastBanner";
 import { AudioPlayPill } from "../components/AudioPlayPill";
 import { CONFETTI_DURATION_MS, CompletionConfetti } from "../components/CompletionConfetti";
-import { TrashPanel } from "../components/TrashModal";
 import { hideActiveTooltip } from "../components/Tooltip";
 import { getPlatformCapabilities, isHarmonyOS, nativeMobile } from "../platform/bridge";
 import { MobileCaptureDock, type HoldVoiceCommit } from "../components/MobileCaptureDock";
-import { NoteCard } from "./NoteCard";
+
+const NotesLibraryView = lazy(() =>
+  import("../components/NotesLibraryView").then((m) => ({ default: m.NotesLibraryView })),
+);
+const PrivateVaultPanel = lazy(() =>
+  import("../components/PrivateVaultModal").then((m) => ({ default: m.PrivateVaultPanel })),
+);
+const TrashPanel = lazy(() =>
+  import("../components/TrashModal").then((m) => ({ default: m.TrashPanel })),
+);
+const NoteCard = lazy(() => import("./NoteCard").then((m) => ({ default: m.NoteCard })));
+const SettingsDrawer = lazy(() =>
+  import("./SettingsDrawer").then((m) => ({ default: m.SettingsDrawer })),
+);
+const RemindersCenter = lazy(() =>
+  import("../components/RemindersCenter").then((m) => ({ default: m.RemindersCenter })),
+);
 import { useToast } from "../hooks/useToast";
 import { usePointerReorder } from "../hooks/usePointerReorder";
 import { api, events, IpcError } from "../ipc/client";
@@ -94,9 +106,7 @@ import {
   formatReminderLabel,
 } from "../lib/reminders";
 import { QuickBar } from "./QuickBar";
-import { SettingsDrawer } from "./SettingsDrawer";
 import { ReminderPicker, type ReminderPickerValue } from "../components/ReminderPicker";
-import { RemindersCenter } from "../components/RemindersCenter";
 import { resolveMemoryFlags, sourceKindLabel } from "../lib/memory";
 import {
   UPDATER_AUTO_CHECK_DELAY_MS,
@@ -1100,8 +1110,20 @@ export function MainDock({
     };
   }, [flushComposers]);
 
+  const handleMoveRafRef = useRef<number | null>(null);
+  const handleMovePendingRef = useRef<{
+    offset: number;
+    screenY?: number;
+    gestureId: string;
+  } | null>(null);
+
   // 拉手手势：只接受从拉手开始的主键按压；松开/取消/失焦/丢失捕获/视图切换都结束并释放保护。
   const cancelHandleDrag = useCallback((suppressClickAfter = false) => {
+    if (handleMoveRafRef.current !== null) {
+      cancelAnimationFrame(handleMoveRafRef.current);
+      handleMoveRafRef.current = null;
+    }
+    handleMovePendingRef.current = null;
     const state = drag.current;
     if (!state) return;
     drag.current = null;
@@ -1175,21 +1197,52 @@ export function MainDock({
     }
     const axis = dockEdge === "top" ? event.screenX : event.screenY;
     state.lastScreenY = axis;
+    let isFirstMove = false;
     if (!state.moved) {
       if (Math.abs(axis - state.startScreenY) < 5) return;
       state.moved = true;
       suppressClick.current = true;
+      isFirstMove = true;
     }
-    try {
-      void Promise.resolve(
-        api.dockMoveHandle(state.offset, false, dockEdge === "top" ? undefined : event.screenY, state.gestureId),
-      ).catch(() => undefined);
-    } catch {
-      // 忽略
+    const screenYArg = dockEdge === "top" ? undefined : event.screenY;
+    if (isFirstMove) {
+      try {
+        void Promise.resolve(
+          api.dockMoveHandle(state.offset, false, screenYArg, state.gestureId),
+        ).catch(() => undefined);
+      } catch {
+        // 忽略
+      }
+      return;
+    }
+    handleMovePendingRef.current = {
+      offset: state.offset,
+      screenY: screenYArg,
+      gestureId: state.gestureId,
+    };
+    if (handleMoveRafRef.current === null) {
+      handleMoveRafRef.current = requestAnimationFrame(() => {
+        handleMoveRafRef.current = null;
+        const pending = handleMovePendingRef.current;
+        if (!pending || !drag.current) return;
+        handleMovePendingRef.current = null;
+        try {
+          void Promise.resolve(
+            api.dockMoveHandle(pending.offset, false, pending.screenY, pending.gestureId),
+          ).catch(() => undefined);
+        } catch {
+          // 忽略
+        }
+      });
     }
   };
 
   const onHandlePointerUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (handleMoveRafRef.current !== null) {
+      cancelAnimationFrame(handleMoveRafRef.current);
+      handleMoveRafRef.current = null;
+    }
+    handleMovePendingRef.current = null;
     const state = drag.current;
     if (!state || state.pointerId !== event.pointerId) return;
     drag.current = null;
@@ -1428,7 +1481,7 @@ export function MainDock({
       silent = false,
     ): Promise<(DaySummary & { selectedDay: string }) | null> => {
       const seq = ++requestSeq.current;
-      const dayAtFetch = selectedDay;
+      const dayAtFetch = selectedDayRef.current;
       void refreshSettings();
       void refreshDrafts();
       void refreshMemoryStatus();
@@ -1474,7 +1527,7 @@ export function MainDock({
         if (aliveRef.current) setLoading(false);
       }
     },
-    [refreshDrafts, refreshMemoryStatus, refreshSettings, selectedDay],
+    [refreshDrafts, refreshMemoryStatus, refreshSettings],
   );
 
   useEffect(() => {
@@ -1515,7 +1568,7 @@ export function MainDock({
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, selectedDay]);
 
   useEffect(() => {
     if (!topicsAvailable) {
@@ -1583,12 +1636,20 @@ export function MainDock({
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
     let alive = true;
+    let eventDebounceTimer: number | null = null;
     const handleEvent = () => {
       if (!alive) return;
-      void refresh(true);
-      if (dockViewRef.current === "notes") {
-        setNotesRefreshKey((k) => k + 1);
+      if (eventDebounceTimer !== null) {
+        window.clearTimeout(eventDebounceTimer);
       }
+      eventDebounceTimer = window.setTimeout(() => {
+        eventDebounceTimer = null;
+        if (!alive) return;
+        void refresh(true);
+        if (dockViewRef.current === "notes") {
+          setNotesRefreshKey((k) => k + 1);
+        }
+      }, 120);
     };
     const applyExternalRevision = async (incoming?: { dbGeneration: number; revision: number }) => {
       if (!alive) return;
@@ -1674,6 +1735,10 @@ export function MainDock({
     window.addEventListener("focus", onFocus);
     return () => {
       alive = false;
+      if (eventDebounceTimer !== null) {
+        window.clearTimeout(eventDebounceTimer);
+        eventDebounceTimer = null;
+      }
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", onFocus);
       for (const unlisten of unlisteners) unlisten();
@@ -1792,18 +1857,18 @@ export function MainDock({
     [items, selectedDay],
   );
 
-  const scheduled = selectedDay === today && todayView
-    ? [
-        ...todayView.events,
-        ...todayView.dueToday,
-        ...todayView.planned,
-        ...todayView.completedToday,
-      ].map((x) => x.item)
-    : dayHistoryItems;
-  const tasks = useMemo(
-    () => [...new Map(scheduled.map((item) => [item.id, item])).values()],
-    [scheduled],
-  );
+  const tasks = useMemo(() => {
+    const scheduled =
+      selectedDay === today && todayView
+        ? [
+            ...todayView.events,
+            ...todayView.dueToday,
+            ...todayView.planned,
+            ...todayView.completedToday,
+          ].map((x) => x.item)
+        : dayHistoryItems;
+    return [...new Map(scheduled.map((item) => [item.id, item])).values()];
+  }, [selectedDay, today, todayView, dayHistoryItems]);
   const completedNotes = useMemo(
     () => notesForDay.filter((note) => note.completedAt != null),
     [notesForDay],
@@ -4138,6 +4203,7 @@ export function MainDock({
       unhandledReminders={reminders}
       loading={upcomingLoading}
       busyKeys={busyKeys}
+      suspended={dockCollapsed}
       onCreateReminder={async (input: CreateItemInput) => {
         const opId = newOperationId();
         try {
@@ -4660,35 +4726,7 @@ export function MainDock({
               ? "单击展开，按住左右拖动调整位置；右键可恢复默认位置。"
               : "单击展开，按住上下拖动调整位置；右键可恢复默认位置。"}
           </span>
-          {shortcutAlert && !shortcutAlertDismissed ? (
-        <div className="shortcut-warn-banner" role="status">
-          <span>
-            {shortcutAlert.accelerator} 未能启用，可从托盘菜单选择「新建便签」
-          </span>
-          <div className="shortcut-warn-actions">
-            <button
-              type="button"
-              className="link-btn"
-              onClick={() => {
-                setFocusHotkeyRequest((n) => n + 1);
-                void openSettingsSafe();
-              }}
-            >
-              去修改
-            </button>
-            <button
-              type="button"
-              className="link-btn"
-              aria-label="关闭热键提示"
-              onClick={() => setShortcutAlertDismissed(true)}
-            >
-              知道了
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {reminders.length > 0 ? (
+          {reminders.length > 0 ? (
             <span
               className="dock-unhandled-dot"
               data-testid="dock-unhandled-dot"
@@ -4697,6 +4735,33 @@ export function MainDock({
             />
           ) : null}
         </button>
+        {shortcutAlert && !shortcutAlertDismissed ? (
+          <div className="shortcut-warn-banner" role="status">
+            <span>
+              {shortcutAlert.accelerator} 未能启用，可从托盘菜单选择「新建便签」
+            </span>
+            <div className="shortcut-warn-actions">
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  setFocusHotkeyRequest((n) => n + 1);
+                  void openSettingsSafe();
+                }}
+              >
+                去修改
+              </button>
+              <button
+                type="button"
+                className="link-btn"
+                aria-label="关闭热键提示"
+                onClick={() => setShortcutAlertDismissed(true)}
+              >
+                知道了
+              </button>
+            </div>
+          </div>
+        ) : null}
         {toast ? (
           <div className="toast-wrap dock-toast">
             <ToastBanner toast={toast} onDismiss={dismiss} />
@@ -5188,6 +5253,7 @@ export function MainDock({
               scrollPosRef.current = event.currentTarget.scrollTop;
             }}
           >
+            <Suspense fallback={null}>
             {dockView === "private" ? (
               <PrivateVaultPanel
                 active
@@ -5327,7 +5393,9 @@ export function MainDock({
                 librarySort={librarySort}
                 onLibrarySortChange={(next) => void handleLibrarySortChange(next)}
                 derivedLinks={derivedLinks}
-                topicsNode={topicsAvailable ? renderTopicsView() : undefined}
+                topicsNode={
+                  topicsAvailable ? (notesSubTab === "topics" ? renderTopicsView() : <></>) : undefined
+                }
                 onSubTabChange={(next) => {
                   setNotesSubTab(next);
                   if (next === "topics" && topicsAvailable) {
@@ -5348,6 +5416,7 @@ export function MainDock({
             ) : (
               renderMainList()
             )}
+            </Suspense>
           </main>
           {dockView === "schedule" ? (
             isMobileShell ? (
@@ -5544,7 +5613,8 @@ export function MainDock({
           aria-modal="true"
           aria-label="便签与笔记详情"
         >
-          <NoteCard
+          <Suspense fallback={null}>
+            <NoteCard
             key={mobileOpenNoteId}
             noteId={mobileOpenNoteId}
             standalone
@@ -5564,6 +5634,7 @@ export function MainDock({
             }}
             onSwitchedNote={(nextId) => setMobileOpenNoteId(nextId)}
           />
+          </Suspense>
         </div>
       ) : null}
 
@@ -5773,43 +5844,47 @@ export function MainDock({
         </div>
       ) : null}
 
-      <SettingsDrawer
-        open={settingsOpen}
-        suspended={dockCollapsed}
-        settings={settingsEntries}
-        draftCount={draftList.length}
-        focusHotkeyRequest={focusHotkeyRequest}
-        onShortcutChanged={(next) => {
-          if (!next.registered && next.error) {
-            setShortcutAlert(next);
-            setShortcutAlertDismissed(false);
-          } else {
-            setShortcutAlert(null);
-          }
-        }}
-        onClose={() => {
-          setSettingsOpen(false);
-          void refreshSettings();
-        }}
-        onSettingsChanged={(entries) => {
-          setSettingsEntries(entries);
-          setColorConfig(parseColorConfig(entries));
-          onSettingsChanged?.(entries);
-          void refresh(true);
-        }}
-        onPacksChanged={(next) => {
-          setOfflinePacks(next);
-          void refreshMemoryStatus();
-        }}
-        onOpenDrafts={() => {
-          setSettingsOpen(false);
-          void openDrafts();
-        }}
-        onOpenTrash={() => {
-          setSettingsOpen(false);
-          void navigateDockView("trash");
-        }}
-      />
+      {settingsOpen ? (
+        <Suspense fallback={null}>
+          <SettingsDrawer
+            open={settingsOpen}
+            suspended={dockCollapsed}
+            settings={settingsEntries}
+            draftCount={draftList.length}
+            focusHotkeyRequest={focusHotkeyRequest}
+            onShortcutChanged={(next) => {
+              if (!next.registered && next.error) {
+                setShortcutAlert(next);
+                setShortcutAlertDismissed(false);
+              } else {
+                setShortcutAlert(null);
+              }
+            }}
+            onClose={() => {
+              setSettingsOpen(false);
+              void refreshSettings();
+            }}
+            onSettingsChanged={(entries) => {
+              setSettingsEntries(entries);
+              setColorConfig(parseColorConfig(entries));
+              onSettingsChanged?.(entries);
+              void refresh(true);
+            }}
+            onPacksChanged={(next) => {
+              setOfflinePacks(next);
+              void refreshMemoryStatus();
+            }}
+            onOpenDrafts={() => {
+              setSettingsOpen(false);
+              void openDrafts();
+            }}
+            onOpenTrash={() => {
+              setSettingsOpen(false);
+              void navigateDockView("trash");
+            }}
+          />
+        </Suspense>
+      ) : null}
 
       {celebration && allTasksDone && !reduceMotion && !dockCollapsed ? (
         <CompletionConfetti key={celebration.key} />

@@ -168,6 +168,8 @@ export function NotesLibraryView({
 
   const onSubTabChangeRef = useRef(onSubTabChange);
   onSubTabChangeRef.current = onSubTabChange;
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
 
   useEffect(() => {
     onSubTabChangeRef.current?.(subTab);
@@ -248,11 +250,11 @@ export function NotesLibraryView({
         setSelectedIds((prev) => prev.filter((id) => stickyList.some((n) => n.id === id)));
       }
     } catch (err) {
-      onToast("载入笔记失败", "error", errorText(err));
+      onToastRef.current("载入笔记失败", "error", errorText(err));
     } finally {
       setLoading(false);
     }
-  }, [externalDerivedLinks, fetchByKind, onToast, selectedNoteTag, selectedTag, subTab]);
+  }, [externalDerivedLinks, fetchByKind, selectedNoteTag, selectedTag, subTab]);
 
   useEffect(() => {
     void loadData();

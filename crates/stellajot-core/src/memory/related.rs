@@ -13,7 +13,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, Result};
-use crate::memory::hybrid::{cosine_similarity, decode_embedding};
+use crate::memory::hybrid::{cosine_similarity_blob, decode_embedding, l2_norm};
 use crate::memory::{
     MemoryService, MEMORY_ENABLED_KEY, MEMORY_INPUT_HINT_ENABLED_KEY,
     MEMORY_RECOMMEND_ENABLED_KEY,
@@ -78,6 +78,7 @@ pub(crate) struct LiveVectorRecord {
     pub source_version: i64,
     pub status: Option<String>,
     pub item_kind: Option<String>,
+    #[allow(dead_code)]
     pub pinned_to_library: bool,
     pub vector: Vec<f32>,
 }
@@ -295,17 +296,27 @@ fn validated_record(raw: RawLiveRow, dim: usize) -> Result<Option<LiveVectorReco
     }))
 }
 
-pub(crate) fn load_live_vector_records(
+pub(crate) fn load_live_vector_records_filtered(
     conn: &Connection,
     model_id: &str,
     dim: usize,
     order_by: &str,
     limit: Option<i64>,
+    exclude_library_notes: bool,
 ) -> Result<Vec<LiveVectorRecord>> {
     let limit_sql = limit
         .map(|value| format!(" LIMIT {}", value.clamp(1, 10_000)))
         .unwrap_or_default();
-    let sql = format!("{LIVE_VECTOR_SELECT} ORDER BY {order_by}{limit_sql}");
+    let library_clause = if exclude_library_notes {
+        " AND NOT (
+            (v.source_kind = 'note' AND COALESCE(n.pinned_to_library, 0) != 0)
+            OR (v.source_kind = 'attachment' AND COALESCE(an.pinned_to_library, 0) != 0)
+            OR (v.source_kind = 'item' AND COALESCE(inote.pinned_to_library, 0) != 0)
+          )"
+    } else {
+        ""
+    };
+    let sql = format!("{LIVE_VECTOR_SELECT}{library_clause} ORDER BY {order_by}{limit_sql}");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![model_id, dim as i64], raw_from_row)?;
     let mut out = Vec::new();
@@ -486,6 +497,76 @@ fn build_related_record(candidate: &LiveVectorRecord, similarity: f32, reason: S
 ///
 /// 功能关闭（`memory.enabled` 或 `memory.recommend_enabled` 为 false）或增强包未安装时
 /// 立即返回 `enabled=false, items=[]`，不报错也不触发模型推理。
+/// 两阶段流式向量召回：仅读取 `(source_kind, source_id, note_id, embedding)` 做零分配余弦打分，
+/// 筛出前 `top_k` 后再按需回表补齐正文与 SHA-256 校验，避免每次点便签/停笔都全库加载与万次哈希。
+fn stream_top_related_records(
+    conn: &Connection,
+    model_id: &str,
+    dim: usize,
+    query_vec: &[f32],
+    threshold: f32,
+    top_k: usize,
+    skip_fn: impl Fn(&str, &str, Option<&str>) -> bool,
+) -> Result<Vec<(LiveVectorRecord, f32)>> {
+    let query_norm = l2_norm(query_vec);
+    if query_norm <= 1e-12 || query_vec.len() != dim {
+        return Ok(Vec::new());
+    }
+    const STREAM_SQL: &str = "
+        SELECT v.source_kind, v.source_id,
+               CASE v.source_kind
+                 WHEN 'note' THEN n.id
+                 WHEN 'item' THEN i.note_id
+                 WHEN 'attachment' THEN a.note_id
+               END AS note_id,
+               v.embedding
+        FROM memory_vectors v
+        JOIN search_docs d ON d.source_kind = v.source_kind AND d.source_id = v.source_id
+        LEFT JOIN notes n ON v.source_kind = 'note' AND n.id = v.source_id
+        LEFT JOIN items i ON v.source_kind = 'item' AND i.id = v.source_id
+        LEFT JOIN attachments a ON v.source_kind = 'attachment' AND a.id = v.source_id
+        LEFT JOIN notes an ON an.id = a.note_id
+        WHERE v.model_id = ?1 AND v.dim = ?2
+          AND v.source_version = d.source_version
+          AND (
+            (v.source_kind = 'note' AND n.deleted_at IS NULL AND n.searchable = 1 AND n.version = v.source_version)
+            OR (v.source_kind = 'item' AND i.deleted_at IS NULL AND i.searchable = 1 AND i.version = v.source_version)
+            OR (v.source_kind = 'attachment' AND a.deleted_at IS NULL AND a.version = v.source_version
+                AND an.deleted_at IS NULL AND an.searchable = 1)
+          )";
+    let mut scored: Vec<(String, String, f32)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(STREAM_SQL)?;
+        let mut rows = stmt.query(params![model_id, dim as i64])?;
+        while let Some(row) = rows.next()? {
+            let blob = row.get_ref(3)?.as_bytes().ok();
+            let Some(blob) = blob else { continue };
+            let Some(sim) = cosine_similarity_blob(query_vec, query_norm, blob) else {
+                continue;
+            };
+            if sim < threshold {
+                continue;
+            }
+            let kind: String = row.get(0)?;
+            let id: String = row.get(1)?;
+            let note_id: Option<String> = row.get(2)?;
+            if skip_fn(&kind, &id, note_id.as_deref()) {
+                continue;
+            }
+            scored.push((kind, id, sim));
+        }
+    }
+    scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(Ordering::Equal));
+    scored.truncate(top_k);
+    let mut hydrated = Vec::with_capacity(scored.len());
+    for (kind, id, sim) in scored {
+        if let Some(rec) = load_source_record(conn, model_id, dim, &kind, &id)? {
+            hydrated.push((rec, sim));
+        }
+    }
+    Ok(hydrated)
+}
+
 pub fn get_related_records(
     db: &Database,
     memory: &MemoryService,
@@ -516,39 +597,36 @@ pub fn get_related_records(
     let limit = limit
         .unwrap_or(RELATED_DEFAULT_LIMIT)
         .clamp(1, RELATED_MAX_LIMIT) as usize;
-    let (source, candidates, dismissed) = db.with_conn(|conn| {
+    let (source, candidates) = db.with_conn(|conn| {
         let Some(source) = load_source_record(conn, &model_id, dim, source_kind, source_id)? else {
-            return Ok((None, Vec::new(), HashSet::new()));
+            return Ok((None, Vec::new()));
         };
-        let candidates = load_live_vector_records(conn, &model_id, dim, "d.id", None)?;
         let dismissed = load_dismissed_pairs(conn)?;
-        Ok((Some(source), candidates, dismissed))
+        let source_key: RecordKey = (source.source_kind.clone(), source.source_id.clone());
+        let top = stream_top_related_records(
+            conn,
+            &model_id,
+            dim,
+            &source.vector,
+            RELATED_THRESHOLD,
+            (limit * 4).max(24),
+            |kind, id, note_id| {
+                if kind == source_key.0 && id == source_key.1 {
+                    return true;
+                }
+                if source.source_kind == "note" && note_id == Some(source.source_id.as_str()) {
+                    return true;
+                }
+                is_pair_dismissed(&dismissed, &source_key, &(kind.to_string(), id.to_string()))
+            },
+        )?;
+        Ok((Some(source), top))
     })?;
     let Some(source) = source else {
         return Ok(empty(true));
     };
-    let source_key: RecordKey = (source.source_kind.clone(), source.source_id.clone());
-    let mut items = Vec::new();
-    for candidate in candidates {
-        let candidate_key: RecordKey = (candidate.source_kind.clone(), candidate.source_id.clone());
-        if candidate_key == source_key {
-            continue;
-        }
-        // 查看便签时，不把该便签自身的附件或派生待办重复推荐给自己。
-        if source.source_kind == "note"
-            && candidate.note_id.as_deref() == Some(source.source_id.as_str())
-        {
-            continue;
-        }
-        if is_pair_dismissed(&dismissed, &source_key, &candidate_key) {
-            continue;
-        }
-        let Some(similarity) = cosine_similarity(&source.vector, &candidate.vector) else {
-            continue;
-        };
-        if similarity < RELATED_THRESHOLD {
-            continue;
-        }
+    let mut items = Vec::with_capacity(candidates.len());
+    for (candidate, similarity) in candidates {
         let reason = related_reason(&source.normalized, &candidate.normalized);
         items.push(build_related_record(&candidate, similarity, reason));
     }
@@ -584,33 +662,34 @@ pub fn get_input_related_hints(
         return Ok(Vec::new());
     }
     let dim = query_vec.len();
-    let candidates = match db.with_conn(|conn| {
-        load_live_vector_records(conn, &model_id, dim, "d.id", None)
-    }) {
-        Ok(records) => records,
-        Err(_) => return Ok(Vec::new()),
-    };
     let limit = limit
         .unwrap_or(HINT_DEFAULT_LIMIT)
         .clamp(1, HINT_MAX_LIMIT) as usize;
     let exclude_note_id = exclude_note_id.map(str::trim).filter(|value| !value.is_empty());
+    let candidates = match db.with_conn(|conn| {
+        stream_top_related_records(
+            conn,
+            &model_id,
+            dim,
+            &query_vec,
+            INPUT_HINT_THRESHOLD,
+            (limit * 4).max(16),
+            |kind, id, note_id| {
+                if let Some(exclude_id) = exclude_note_id {
+                    if (kind == "note" && id == exclude_id) || note_id == Some(exclude_id) {
+                        return true;
+                    }
+                }
+                false
+            },
+        )
+    }) {
+        Ok(records) => records,
+        Err(_) => return Ok(Vec::new()),
+    };
     let query_normalized = normalize_text(text);
-    let mut items = Vec::new();
-    for candidate in candidates {
-        if let Some(exclude_id) = exclude_note_id {
-            if candidate.source_kind == "note" && candidate.source_id == exclude_id {
-                continue;
-            }
-            if candidate.note_id.as_deref() == Some(exclude_id) {
-                continue;
-            }
-        }
-        let Some(similarity) = cosine_similarity(&query_vec, &candidate.vector) else {
-            continue;
-        };
-        if similarity < INPUT_HINT_THRESHOLD {
-            continue;
-        }
+    let mut items = Vec::with_capacity(candidates.len());
+    for (candidate, similarity) in candidates {
         let reason = related_reason(&query_normalized, &candidate.normalized);
         items.push(build_related_record(&candidate, similarity, reason));
     }

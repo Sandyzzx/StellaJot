@@ -163,6 +163,35 @@ fn set_current_dock_edge(edge: DockEdge) {
     *guard = edge;
 }
 
+/// 窗口几何持久化节流表（模块级，销毁窗口时回收键防泄漏）。
+fn last_persist_map() -> &'static Mutex<HashMap<String, Instant>> {
+    static LAST_PERSIST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    LAST_PERSIST.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 当前主面板是否处于收边状态（供空闲调度线程按需降频）。
+pub fn dock_is_collapsed_flag() -> bool {
+    MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst)
+}
+
+#[derive(Debug, Clone)]
+struct HandlePositionsCache {
+    by_monitor: HashMap<String, f64>,
+    fallback: Option<f64>,
+}
+
+fn handle_positions_cache() -> &'static Mutex<Option<HandlePositionsCache>> {
+    static CACHE: OnceLock<Mutex<Option<HandlePositionsCache>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn invalidate_handle_positions_cache() {
+    let mut guard = handle_positions_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = None;
+}
+
 /// 展开后记录的初始位置，防止刚展开就因为停在边缘触发拖拽吸附收起。
 fn dock_expanded_origin() -> &'static Mutex<Option<(f64, f64)>> {
     static ORIGIN: OnceLock<Mutex<Option<(f64, f64)>>> = OnceLock::new();
@@ -962,10 +991,10 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             {
                 return;
             }
-            static LAST_PERSIST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
-            let map = LAST_PERSIST.get_or_init(|| Mutex::new(HashMap::new()));
             let should_persist = {
-                let mut guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut guard = last_persist_map()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let now = Instant::now();
                 match guard.get(&label) {
                     Some(last) if now.duration_since(*last) < Duration::from_millis(600) => false,
@@ -1336,6 +1365,12 @@ fn dock_guard_on_collapse() {
 
 /// 窗口销毁时释放归属于该窗口的临时操作，随后重新核对前台。
 pub fn dock_on_window_destroyed(app: &AppHandle, label: &str) {
+    {
+        let mut persist = last_persist_map()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        persist.remove(label);
+    }
     let cancelled = {
         let mut runtime = dock_runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         runtime.forget_window(label);
@@ -1772,18 +1807,50 @@ where
     state
         .db
         .save_window_state(label, &monitor_id, &geometry_json, &Value::Object(view).to_string())?;
+    if label == "main-dock" {
+        invalidate_handle_positions_cache();
+    }
     Ok(())
 }
 
 fn dock_handle_stored_fraction(app: &AppHandle, monitor_id: &str) -> Option<f64> {
+    {
+        let guard = handle_positions_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            return cached
+                .by_monitor
+                .get(monitor_id)
+                .copied()
+                .or(cached.fallback)
+                .filter(|value| value.is_finite())
+                .map(|value| value.clamp(0.0, 1.0));
+        }
+    }
     let view = read_view_object(app, "main-dock");
-    view.get("handlePositions")
-        .and_then(Value::as_object)
-        .and_then(|map| map.get(monitor_id))
+    let mut by_monitor = HashMap::new();
+    if let Some(map) = view.get("handlePositions").and_then(Value::as_object) {
+        for (k, v) in map {
+            if let Some(f) = v.as_f64().filter(|value| value.is_finite()) {
+                by_monitor.insert(k.clone(), f.clamp(0.0, 1.0));
+            }
+        }
+    }
+    let fallback = view
+        .get("handleY")
         .and_then(Value::as_f64)
-        .or_else(|| view.get("handleY").and_then(Value::as_f64))
         .filter(|value| value.is_finite())
-        .map(|value| value.clamp(0.0, 1.0))
+        .map(|value| value.clamp(0.0, 1.0));
+    let result = by_monitor.get(monitor_id).copied().or(fallback);
+    let mut guard = handle_positions_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some(HandlePositionsCache {
+        by_monitor,
+        fallback,
+    });
+    result
 }
 
 fn dock_handle_y_for_fraction(work: &WorkArea, rect: &DockRect, fraction: Option<f64>) -> f64 {
@@ -1999,12 +2066,9 @@ pub fn dock_collapse_to_edge(app: &AppHandle, edge: DockEdge) -> Result<()> {
     if dock_was_focused {
         keep_open_note_windows_visible(app);
     }
-    // P4 §5.2：收边立即锁定私密空间并清零会话密钥。
+    // P4 §5.2：收边立即锁定私密空间、中止私密录音并清零会话密钥。
     if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
-        if state.vault.lock() {
-            close_vault_image_preview_window(app);
-            let _ = app.emit("vault:locked", ());
-        }
+        crate::lock_vault_and_cleanup(app, &state);
     }
     dock_guard_on_collapse();
     let _ = app.emit("dock:edge", edge.as_str());
@@ -2450,12 +2514,9 @@ pub fn hide_main_dock(app: &AppHandle) -> Result<()> {
         if dock_was_focused {
             keep_open_note_windows_visible(app);
         }
-        // P4 §5.2：隐藏至托盘立即锁定私密空间并清零会话密钥。
+        // P4 §5.2：隐藏至托盘立即锁定私密空间、中止私密录音并清零会话密钥。
         if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
-            if state.vault.lock() {
-                close_vault_image_preview_window(app);
-                let _ = app.emit("vault:locked", ());
-            }
+            crate::lock_vault_and_cleanup(app, &state);
         }
     }
     Ok(())
@@ -3524,8 +3585,23 @@ pub fn open_note_window(
     if is_large {
         let app_handle = app.clone();
         let win_clone = window.clone();
+        let last_save = Mutex::new(Instant::now() - Duration::from_secs(2));
         window.on_window_event(move |event| {
             if let tauri::WindowEvent::Resized(size) = event {
+                let should_save = {
+                    let mut guard = last_save
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if guard.elapsed() < Duration::from_millis(500) {
+                        false
+                    } else {
+                        *guard = Instant::now();
+                        true
+                    }
+                };
+                if !should_save {
+                    return;
+                }
                 let scale = win_clone.scale_factor().unwrap_or(1.0).max(0.5);
                 let lw = (size.width as f64 / scale).round();
                 let lh = (size.height as f64 / scale).round();
@@ -3765,8 +3841,11 @@ pub fn restore_windows_to_primary(app: &AppHandle) -> Result<Vec<RestoredWindow>
         }
         if label == "main-dock" && (MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) || window_is_collapsed(&window)) {
             if let Ok((monitor_id, work)) = current_monitor_info(&window) {
-                let mut rect = dock_collapsed_rect(&work);
-                rect.y = dock_handle_y_for(app, &monitor_id, &work, &rect);
+                let edge = current_dock_edge();
+                let mut rect = dock_collapsed_rect_for_edge(&work, edge, None);
+                if matches!(edge, DockEdge::Left | DockEdge::Right) {
+                    rect.y = dock_handle_y_for(app, &monitor_id, &work, &rect);
+                }
                 let _ = apply_dock_rect(&window, rect, true);
                 let _ = window.set_always_on_top(true);
                 let geometry = ClampedGeometry {
@@ -3860,9 +3939,17 @@ pub fn ensure_windows_visible(app: &AppHandle) -> Result<()> {
     }
     if MAIN_DOCK_COLLAPSED.load(Ordering::SeqCst) || window_is_collapsed(&window) {
         let (monitor_id, work) = current_monitor_info(&window)?;
-        let mut rect = dock_collapsed_rect(&work);
-        rect.y = dock_handle_y_for(app, &monitor_id, &work, &rect);
-        let current = logical_geometry_of(&window, Some(monitor_id));
+        let edge = current_dock_edge();
+        let current = logical_geometry_of(&window, Some(monitor_id.clone()));
+        let anchor = if matches!(edge, DockEdge::Top) {
+            Some(current.x)
+        } else {
+            None
+        };
+        let mut rect = dock_collapsed_rect_for_edge(&work, edge, anchor);
+        if matches!(edge, DockEdge::Left | DockEdge::Right) {
+            rect.y = dock_handle_y_for(app, &monitor_id, &work, &rect);
+        }
         let moved = (current.x - rect.x).abs() > 1.5
             || (current.y - rect.y).abs() > 1.5
             || (current.width - rect.width).abs() > 1.5
@@ -4029,9 +4116,10 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 托盘退出：显式锁定并清零私密会话、置位 shutdown、停止记忆与 OCR 子进程。返回是否清空了会话。
+/// 托盘退出：显式锁定并清零私密会话、中止私密录音、置位 shutdown、停止记忆与 OCR 子进程。返回是否清空了会话。
 pub fn shutdown_for_tray_quit(state: &AppState) -> bool {
     state.shutdown.store(true, Ordering::SeqCst);
+    state.voice.abort_if_private();
     let locked = state.vault.lock();
     state.memory.shutdown();
     state.ocr.shutdown();

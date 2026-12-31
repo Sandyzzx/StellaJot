@@ -14,7 +14,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -205,12 +205,7 @@ impl VoiceService {
 
     pub fn find_sherpa_runtime_dll(&self) -> Option<PathBuf> {
         let mut candidates: Vec<PathBuf> = Vec::new();
-        candidates.push(
-            self.data_dir
-                .join("voice-pack")
-                .join("runtime")
-                .join("sherpa-onnx-c-api.dll"),
-        );
+        // 优先加载随应用安装的受信任目录（防数据目录 DLL 劫持）。
         if let Some(bundled) = &self.bundled_pack_dir {
             candidates.push(bundled.join("runtime").join("sherpa-onnx-c-api.dll"));
             candidates.push(bundled.join("sherpa-onnx-c-api.dll"));
@@ -223,6 +218,15 @@ impl VoiceService {
                 candidates.push(dir.join("sherpa-onnx-c-api.dll"));
                 candidates.push(dir.join("ocr").join("sherpa-onnx-c-api.dll"));
             }
+        }
+        // 非 MSIX 便携版回退：仅当随包未提供时使用经 SHA-256 校验下载的 runtime。
+        if !crate::platform_win::is_msix_packaged() {
+            candidates.push(
+                self.data_dir
+                    .join("voice-pack")
+                    .join("runtime")
+                    .join("sherpa-onnx-c-api.dll"),
+            );
         }
         candidates.into_iter().find(|p| p.is_file())
     }
@@ -607,15 +611,15 @@ impl VoiceService {
                 Some("已安装语音模型包，但缺少 sherpa-onnx-c-api.dll 推理库".to_string()),
             ));
         };
-        let samples = read_wav_as_16k_mono_f32(wav_path)?;
-        if samples.is_empty() || loopback::is_silence_f32(&samples) {
+        let (text, has_voice) =
+            run_sherpa_sensevoice_offline_streaming(&dll_path, &model_dir, wav_path)?;
+        if !has_voice {
             return Ok((
                 String::new(),
                 true,
                 Some("未检测到有效语音（录音为静音），请确认播放或麦克风设备正常".to_string()),
             ));
         }
-        let text = run_sherpa_sensevoice_offline(&dll_path, &model_dir, &samples)?;
         Ok((text, true, None))
     }
 }
@@ -695,77 +699,158 @@ pub fn ensure_wav_under_archive_limit(wav_path: &Path) -> Result<PathBuf> {
     Ok(out_path)
 }
 
-/// 读取任意 16-bit PCM WAV 文件并重采样为 16 kHz 单声道 `f32`（`-1.0..1.0`）供 SenseVoice 推理。
-pub fn read_wav_as_16k_mono_f32(path: &Path) -> Result<Vec<f32>> {
-    let mut file = File::open(path)?;
-    let mut riff = [0u8; 12];
-    file.read_exact(&mut riff)
-        .map_err(|_| ApiError::validation("无效的 WAV 音频文件"))?;
-    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
-        return Err(ApiError::validation("不是标准的 RIFF/WAVE 音频文件"));
-    }
-    let mut channels: u16 = 1;
-    let mut sample_rate: u32 = VOICE_SAMPLE_RATE;
-    let mut bits_per_sample: u16 = 16;
-    let mut pcm_data: Option<Vec<u8>> = None;
+const MAX_WAV_FMT_CHUNK_BYTES: usize = 65_536;
 
-    let mut chunk_head = [0u8; 8];
-    while file.read_exact(&mut chunk_head).is_ok() {
-        let id = &chunk_head[0..4];
-        let size = u32::from_le_bytes([chunk_head[4], chunk_head[5], chunk_head[6], chunk_head[7]])
-            as usize;
-        if id == b"fmt " && size >= 16 {
-            let mut fmt = vec![0u8; size];
-            file.read_exact(&mut fmt)?;
-            let audio_fmt = u16::from_le_bytes([fmt[0], fmt[1]]);
-            if audio_fmt != 1 {
-                return Err(ApiError::validation("仅支持 PCM 编码的 WAV 文件直接解析"));
+struct WavPcmStream {
+    file: File,
+    channels: u16,
+    sample_rate: u32,
+    remaining_data_bytes: u64,
+}
+
+impl WavPcmStream {
+    fn open(path: &Path) -> Result<Self> {
+        let mut file = File::open(path)?;
+        let file_len = file.metadata()?.len();
+        let mut riff = [0u8; 12];
+        file.read_exact(&mut riff)
+            .map_err(|_| ApiError::validation("无效的 WAV 音频文件"))?;
+        if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
+            return Err(ApiError::validation("不是标准的 RIFF/WAVE 音频文件"));
+        }
+        let mut channels: u16 = 1;
+        let mut sample_rate: u32 = VOICE_SAMPLE_RATE;
+        let mut bits_per_sample: u16 = 16;
+        let mut saw_fmt = false;
+        let mut data_bytes: Option<u64> = None;
+
+        let mut chunk_head = [0u8; 8];
+        while file.read_exact(&mut chunk_head).is_ok() {
+            let id = &chunk_head[0..4];
+            let size =
+                u32::from_le_bytes([chunk_head[4], chunk_head[5], chunk_head[6], chunk_head[7]])
+                    as u64;
+            if id == b"fmt " && size >= 16 {
+                if size as usize > MAX_WAV_FMT_CHUNK_BYTES {
+                    return Err(ApiError::validation("WAV fmt 块过大，拒绝解析"));
+                }
+                let mut fmt = vec![0u8; size as usize];
+                file.read_exact(&mut fmt)?;
+                if size % 2 == 1 {
+                    let _ = file.seek(SeekFrom::Current(1));
+                }
+                let audio_fmt = u16::from_le_bytes([fmt[0], fmt[1]]);
+                if audio_fmt != 1 {
+                    return Err(ApiError::validation("仅支持 PCM 编码的 WAV 文件直接解析"));
+                }
+                channels = u16::from_le_bytes([fmt[2], fmt[3]]).max(1);
+                if channels > 8 {
+                    return Err(ApiError::validation(format!("不支持 {channels} 声道 WAV 文件")));
+                }
+                sample_rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]).max(1);
+                bits_per_sample = u16::from_le_bytes([fmt[14], fmt[15]]);
+                saw_fmt = true;
+            } else if id == b"data" {
+                let pos = file.stream_position()?;
+                let avail = file_len.saturating_sub(pos);
+                // 支持 > 60 分钟或 RIFF 长度截断的大文件：当 data 块为 0 或截断时以实际可读字节为准。
+                let effective = if size == 0 || size > avail {
+                    avail
+                } else {
+                    size
+                };
+                data_bytes = Some(effective);
+                break;
+            } else {
+                let skip = size.saturating_add(size % 2);
+                file.seek(SeekFrom::Current(skip.min(i64::MAX as u64) as i64))?;
             }
-            channels = u16::from_le_bytes([fmt[2], fmt[3]]).max(1);
-            sample_rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]).max(1);
-            bits_per_sample = u16::from_le_bytes([fmt[14], fmt[15]]);
-        } else if id == b"data" {
-            let capped = size.min(MAX_AUDIO_ATTACHMENT_BYTES);
-            let mut data = vec![0u8; capped];
-            file.read_exact(&mut data)?;
-            pcm_data = Some(data);
+        }
+        if !saw_fmt {
+            return Err(ApiError::validation("WAV 文件缺少 fmt 头"));
+        }
+        if bits_per_sample != 16 {
+            return Err(ApiError::validation(format!(
+                "暂不支持 {bits_per_sample}-bit WAV，仅支持 16-bit PCM WAV"
+            )));
+        }
+        let remaining_data_bytes =
+            data_bytes.ok_or_else(|| ApiError::validation("WAV 文件缺少 data 音轨"))?;
+        Ok(Self {
+            file,
+            channels,
+            sample_rate,
+            remaining_data_bytes,
+        })
+    }
+
+    /// 流式读取最多 `chunk_seconds` 秒的音频并转为 16 kHz 单声道 `f32`（峰值内存仅约几 MB，支持 120 分钟以上长录音）。
+    fn read_next_16k_chunk(&mut self, chunk_seconds: usize) -> Result<Vec<f32>> {
+        if self.remaining_data_bytes == 0 {
+            return Ok(Vec::new());
+        }
+        let frame_bytes = usize::from(self.channels) * 2;
+        let max_src_frames = (self.sample_rate as usize).saturating_mul(chunk_seconds.max(1));
+        let want_bytes = (max_src_frames.saturating_mul(frame_bytes) as u64)
+            .min(self.remaining_data_bytes);
+        let aligned_bytes = (want_bytes / frame_bytes as u64) * frame_bytes as u64;
+        if aligned_bytes == 0 {
+            self.remaining_data_bytes = 0;
+            return Ok(Vec::new());
+        }
+        let mut raw = vec![0u8; aligned_bytes as usize];
+        let mut read_total = 0usize;
+        while read_total < raw.len() {
+            let n = self.file.read(&mut raw[read_total..])?;
+            if n == 0 {
+                break;
+            }
+            read_total += n;
+        }
+        self.remaining_data_bytes = self.remaining_data_bytes.saturating_sub(read_total as u64);
+        let usable = (read_total / frame_bytes) * frame_bytes;
+        if usable == 0 {
+            return Ok(Vec::new());
+        }
+        let mut mono = Vec::with_capacity(usable / frame_bytes);
+        for frame in raw[..usable].chunks_exact(frame_bytes) {
+            let mut sum: f32 = 0.0;
+            for ch in 0..usize::from(self.channels) {
+                let s = i16::from_le_bytes([frame[ch * 2], frame[ch * 2 + 1]]) as f32 / 32768.0;
+                sum += s;
+            }
+            mono.push(sum / f32::from(self.channels));
+        }
+        if self.sample_rate == VOICE_SAMPLE_RATE || mono.is_empty() {
+            return Ok(mono);
+        }
+        let ratio = self.sample_rate as f64 / VOICE_SAMPLE_RATE as f64;
+        let out_len = ((mono.len() as f64) / ratio).round().max(1.0) as usize;
+        let mut resampled = Vec::with_capacity(out_len);
+        for i in 0..out_len {
+            let pos = i as f64 * ratio;
+            let idx = (pos.floor() as usize).min(mono.len() - 1);
+            let next = (idx + 1).min(mono.len() - 1);
+            let frac = (pos - idx as f64) as f32;
+            resampled.push(mono[idx] * (1.0 - frac) + mono[next] * frac);
+        }
+        Ok(resampled)
+    }
+}
+
+/// 读取短 WAV 文件为 16 kHz 单声道 `f32`（用于测试与小文件校验；离线长音频转写请使用 `WavPcmStream` 流式分段）。
+#[allow(dead_code)]
+pub fn read_wav_as_16k_mono_f32(path: &Path) -> Result<Vec<f32>> {
+    let mut stream = WavPcmStream::open(path)?;
+    let mut all = Vec::new();
+    loop {
+        let chunk = stream.read_next_16k_chunk(30)?;
+        if chunk.is_empty() {
             break;
-        } else {
-            let skip = size + (size % 2);
-            file.seek(SeekFrom::Current(skip as i64))?;
         }
+        all.extend_from_slice(&chunk);
     }
-    if bits_per_sample != 16 {
-        return Err(ApiError::validation(format!(
-            "暂不支持 {bits_per_sample}-bit WAV，仅支持 16-bit PCM WAV"
-        )));
-    }
-    let data = pcm_data.ok_or_else(|| ApiError::validation("WAV 文件缺少 data 音轨"))?;
-    let frame_bytes = usize::from(channels) * 2;
-    let mut mono = Vec::with_capacity(data.len() / frame_bytes);
-    for frame in data.chunks_exact(frame_bytes) {
-        let mut sum: f32 = 0.0;
-        for ch in 0..usize::from(channels) {
-            let s = i16::from_le_bytes([frame[ch * 2], frame[ch * 2 + 1]]) as f32 / 32768.0;
-            sum += s;
-        }
-        mono.push(sum / f32::from(channels));
-    }
-    if sample_rate == VOICE_SAMPLE_RATE || mono.is_empty() {
-        return Ok(mono);
-    }
-    // 线性重采样到 16 kHz。
-    let ratio = sample_rate as f64 / VOICE_SAMPLE_RATE as f64;
-    let out_len = ((mono.len() as f64) / ratio).round().max(1.0) as usize;
-    let mut resampled = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let pos = i as f64 * ratio;
-        let idx = (pos.floor() as usize).min(mono.len() - 1);
-        let next = (idx + 1).min(mono.len() - 1);
-        let frac = (pos - idx as f64) as f32;
-        resampled.push(mono[idx] * (1.0 - frac) + mono[next] * frac);
-    }
-    Ok(resampled)
+    Ok(all)
 }
 
 fn encode_base64(input: &[u8]) -> String {
@@ -994,6 +1079,39 @@ fn record_loop_windows_mic(
         return Err(err);
     }
 
+    // RAII 守卫：无论提前 `?` 返回、写盘报错还是 panic，都保证先 waveInStop/Reset/Unprepare/Close 再释放 buffers/headers，杜绝异步 DMA UAF。
+    struct WaveInGuard {
+        hwi: HWAVEIN,
+        headers: Vec<WAVEHDR>,
+        _buffers: Vec<Vec<u8>>,
+        loopback_stop: Arc<AtomicBool>,
+        loopback_join: Option<JoinHandle<()>>,
+    }
+
+    impl Drop for WaveInGuard {
+        fn drop(&mut self) {
+            self.loopback_stop.store(true, Ordering::SeqCst);
+            if !self.hwi.is_null() {
+                unsafe {
+                    waveInStop(self.hwi);
+                    waveInReset(self.hwi);
+                    for hdr in &mut self.headers {
+                        waveInUnprepareHeader(
+                            self.hwi,
+                            hdr,
+                            std::mem::size_of::<WAVEHDR>() as u32,
+                        );
+                    }
+                    waveInClose(self.hwi);
+                }
+                self.hwi = std::ptr::null_mut();
+            }
+            if let Some(h) = self.loopback_join.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
     let mut buffers: Vec<Vec<u8>> = (0..NUM_BUFFERS).map(|_| vec![0u8; CHUNK_BYTES]).collect();
     let mut headers: Vec<WAVEHDR> = Vec::with_capacity(NUM_BUFFERS);
     for buf in &mut buffers {
@@ -1003,15 +1121,38 @@ fn record_loop_windows_mic(
         headers.push(hdr);
     }
 
-    for hdr in &mut headers {
-        unsafe {
-            waveInPrepareHeader(hwi, hdr, std::mem::size_of::<WAVEHDR>() as u32);
-            waveInAddBuffer(hwi, hdr, std::mem::size_of::<WAVEHDR>() as u32);
+    let mut guard = WaveInGuard {
+        hwi,
+        headers,
+        _buffers: buffers,
+        loopback_stop,
+        loopback_join,
+    };
+
+    for hdr in &mut guard.headers {
+        let prep_rc = unsafe {
+            waveInPrepareHeader(guard.hwi, hdr, std::mem::size_of::<WAVEHDR>() as u32)
+        };
+        if prep_rc != 0 {
+            let err = ApiError::internal(format!("准备录音缓冲失败（MMRESULT={prep_rc}）"));
+            let _ = ready_tx.send(Err(err.clone()));
+            return Err(err);
+        }
+        let add_rc = unsafe {
+            waveInAddBuffer(guard.hwi, hdr, std::mem::size_of::<WAVEHDR>() as u32)
+        };
+        if add_rc != 0 {
+            let err = ApiError::internal(format!("提交录音缓冲失败（MMRESULT={add_rc}）"));
+            let _ = ready_tx.send(Err(err.clone()));
+            return Err(err);
         }
     }
 
-    unsafe {
-        waveInStart(hwi);
+    let start_rc = unsafe { waveInStart(guard.hwi) };
+    if start_rc != 0 {
+        let err = ApiError::internal(format!("启动麦克风采集失败（MMRESULT={start_rc}）"));
+        let _ = ready_tx.send(Err(err.clone()));
+        return Err(err);
     }
     let _ = ready_tx.send(Ok(()));
 
@@ -1023,10 +1164,15 @@ fn record_loop_windows_mic(
 
     while !stop_flag.load(Ordering::SeqCst) {
         let mut any_done = false;
-        for hdr in &mut headers {
-            if (hdr.dwFlags & WHDR_DONE) != 0 {
+        let hwi_handle = guard.hwi;
+        for hdr in &mut guard.headers {
+            std::sync::atomic::fence(Ordering::Acquire);
+            let flags = unsafe { std::ptr::addr_of!(hdr.dwFlags).read_unaligned() };
+            if (flags & WHDR_DONE) != 0 {
                 any_done = true;
-                let recorded = hdr.dwBytesRecorded as usize;
+                let recorded = (unsafe { std::ptr::addr_of!(hdr.dwBytesRecorded).read_unaligned() }
+                    as usize)
+                    .min(hdr.dwBufferLength as usize);
                 let paused = pause_flag.load(Ordering::SeqCst);
                 let mut level = 0.0f32;
                 if recorded > 0 && !paused {
@@ -1077,8 +1223,12 @@ fn record_loop_windows_mic(
                 }
                 if !stop_flag.load(Ordering::SeqCst) {
                     hdr.dwBytesRecorded = 0;
-                    unsafe {
-                        waveInAddBuffer(hwi, hdr, std::mem::size_of::<WAVEHDR>() as u32);
+                    let rc = unsafe {
+                        waveInAddBuffer(hwi_handle, hdr, std::mem::size_of::<WAVEHDR>() as u32)
+                    };
+                    if rc != 0 {
+                        stop_flag.store(true, Ordering::SeqCst);
+                        break;
                     }
                 }
             }
@@ -1088,18 +1238,7 @@ fn record_loop_windows_mic(
         }
     }
 
-    loopback_stop.store(true, Ordering::SeqCst);
-    unsafe {
-        waveInStop(hwi);
-        waveInReset(hwi);
-        for hdr in &mut headers {
-            waveInUnprepareHeader(hwi, hdr, std::mem::size_of::<WAVEHDR>() as u32);
-        }
-        waveInClose(hwi);
-    }
-    if let Some(h) = loopback_join {
-        let _ = h.join();
-    }
+    drop(guard);
 
     let capped_u32 = total_pcm_bytes.min(u32::MAX as u64) as u32;
     finalize_wav_header(&mut file, capped_u32)?;
@@ -1247,21 +1386,28 @@ fn record_loop_platform(
     Err(err)
 }
 
-    /// 通过 `sherpa-onnx-c-api.dll`（v1.13.8 ABI）动态执行 SenseVoice-Small INT8 离线识别。
+/// 通过 `sherpa-onnx-c-api.dll`（v1.13.x ABI）流式分段执行 SenseVoice-Small INT8 离线识别。
+/// 每次仅解码 30 秒音频窗（~1.9 MiB），支持 120 分钟超长录音且峰值内存恒定。
 #[cfg(windows)]
-fn run_sherpa_sensevoice_offline(
+fn run_sherpa_sensevoice_offline_streaming(
     dll_path: &Path,
     pack_dir: &Path,
-    samples: &[f32],
-) -> Result<String> {
+    wav_path: &Path,
+) -> Result<(String, bool)> {
     use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_float, c_int, c_void};
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
     };
+
+    static SHERPA_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let _serial_guard = SHERPA_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
 
     #[repr(C)]
     struct SherpaOnnxOfflineTransducerModelConfig {
@@ -1411,6 +1557,7 @@ fn run_sherpa_sensevoice_offline(
         text: *const c_char,
     }
 
+    type GetVersionStrFn = unsafe extern "C" fn() -> *const c_char;
     type CreateRecognizerFn =
         unsafe extern "C" fn(*const SherpaOnnxOfflineRecognizerConfig) -> *mut c_void;
     type DestroyRecognizerFn = unsafe extern "C" fn(*mut c_void);
@@ -1421,6 +1568,33 @@ fn run_sherpa_sensevoice_offline(
     type GetResultFn =
         unsafe extern "C" fn(*mut c_void) -> *const SherpaOnnxOfflineRecognizerResult;
     type DestroyResultFn = unsafe extern "C" fn(*const SherpaOnnxOfflineRecognizerResult);
+
+    struct DllGuard(HMODULE);
+    impl Drop for DllGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    FreeLibrary(self.0);
+                }
+            }
+        }
+    }
+
+    struct RecGuard {
+        rec: *mut c_void,
+        destroy: DestroyRecognizerFn,
+    }
+    impl Drop for RecGuard {
+        fn drop(&mut self) {
+            if !self.rec.is_null() {
+                unsafe {
+                    (self.destroy)(self.rec);
+                }
+            }
+        }
+    }
+
+    let mut wav_stream = WavPcmStream::open(wav_path)?;
 
     let wide: Vec<u16> = dll_path
         .as_os_str()
@@ -1440,109 +1614,128 @@ fn run_sherpa_sensevoice_offline(
             dll_path.display()
         )));
     }
-
-    let outcome = (|| -> Result<String> {
-        unsafe {
-            let load_sym = |name: &[u8]| -> Result<*const c_void> {
-                let p = GetProcAddress(module, name.as_ptr());
-                p.map(|f| f as *const c_void).ok_or_else(|| {
-                    ApiError::internal("sherpa-onnx-c-api.dll 缺少必要导出符号")
-                })
-            };
-            let create_rec: CreateRecognizerFn =
-                std::mem::transmute(load_sym(b"SherpaOnnxCreateOfflineRecognizer\0")?);
-            let destroy_rec: DestroyRecognizerFn =
-                std::mem::transmute(load_sym(b"SherpaOnnxDestroyOfflineRecognizer\0")?);
-            let create_stream: CreateStreamFn =
-                std::mem::transmute(load_sym(b"SherpaOnnxCreateOfflineStream\0")?);
-            let destroy_stream: DestroyStreamFn =
-                std::mem::transmute(load_sym(b"SherpaOnnxDestroyOfflineStream\0")?);
-            let accept_wave: AcceptWaveformFn =
-                std::mem::transmute(load_sym(b"SherpaOnnxAcceptWaveformOffline\0")?);
-            let decode_stream: DecodeStreamFn =
-                std::mem::transmute(load_sym(b"SherpaOnnxDecodeOfflineStream\0")?);
-            let get_result: GetResultFn =
-                std::mem::transmute(load_sym(b"SherpaOnnxGetOfflineStreamResult\0")?);
-            let destroy_result: DestroyResultFn =
-                std::mem::transmute(load_sym(b"SherpaOnnxDestroyOfflineRecognizerResult\0")?);
-
-            let empty = CString::new("").unwrap();
-            let model_c = CString::new(pack_dir.join("model.int8.onnx").to_string_lossy().as_ref())
-                .map_err(|_| ApiError::validation("模型路径包含非法字符"))?;
-            let tokens_c = CString::new(pack_dir.join("tokens.txt").to_string_lossy().as_ref())
-                .map_err(|_| ApiError::validation("词表路径包含非法字符"))?;
-            let provider_c = CString::new("cpu").unwrap();
-            let model_type_c = CString::new("sense_voice").unwrap();
-            let decoding_c = CString::new("greedy_search").unwrap();
-
-            let mut cfg: SherpaOnnxOfflineRecognizerConfig = std::mem::zeroed();
-            cfg.feat_config.sample_rate = VOICE_SAMPLE_RATE as c_int;
-            cfg.feat_config.feature_dim = 80;
-            cfg.model_config.tokens = tokens_c.as_ptr();
-            cfg.model_config.num_threads = 2;
-            cfg.model_config.debug = 0;
-            cfg.model_config.provider = provider_c.as_ptr();
-            cfg.model_config.model_type = model_type_c.as_ptr();
-            cfg.model_config.sense_voice = SherpaOnnxOfflineSenseVoiceModelConfig {
-                model: model_c.as_ptr(),
-                language: empty.as_ptr(),
-                use_itn: 1,
-            };
-            cfg.decoding_method = decoding_c.as_ptr();
-            cfg.max_active_paths = 4;
-
-            let rec = create_rec(&cfg);
-            if rec.is_null() {
-                return Err(ApiError::internal("初始化 SenseVoice 离线识别器失败"));
-            }
-            // 按 30 秒窗分段喂入，避免超长音频单次内存尖峰。
-            let chunk_samples = (VOICE_SAMPLE_RATE as usize) * 30;
-            let mut segments = Vec::new();
-            for chunk in samples.chunks(chunk_samples) {
-                let stream = create_stream(rec);
-                if stream.is_null() {
-                    continue;
-                }
-                accept_wave(
-                    stream,
-                    VOICE_SAMPLE_RATE as c_int,
-                    chunk.as_ptr(),
-                    chunk.len() as c_int,
-                );
-                decode_stream(rec, stream);
-                let res = get_result(stream);
-                if !res.is_null() {
-                    if !(*res).text.is_null() {
-                        let s = CStr::from_ptr((*res).text)
-                            .to_string_lossy()
-                            .trim()
-                            .to_string();
-                        if !s.is_empty() {
-                            segments.push(s);
-                        }
-                    }
-                    destroy_result(res);
-                }
-                destroy_stream(stream);
-            }
-            destroy_rec(rec);
-            Ok(segments.join(" "))
-        }
-    })();
+    let _dll_guard = DllGuard(module);
 
     unsafe {
-        FreeLibrary(module);
+        let load_sym = |name: &[u8]| -> Result<*const c_void> {
+            let p = GetProcAddress(module, name.as_ptr());
+            p.map(|f| f as *const c_void).ok_or_else(|| {
+                ApiError::internal("sherpa-onnx-c-api.dll 缺少必要导出符号")
+            })
+        };
+        // 运行时 ABI 门控：若外部替换为不兼容版本的 sherpa-onnx DLL，在调用 FFI 前拒绝。
+        if let Some(ver_ptr) = GetProcAddress(module, b"SherpaOnnxGetVersionStr\0".as_ptr()) {
+            let get_ver: GetVersionStrFn = std::mem::transmute(ver_ptr as *const c_void);
+            let raw_ver = get_ver();
+            if !raw_ver.is_null() {
+                let ver = CStr::from_ptr(raw_ver).to_string_lossy();
+                if !ver.starts_with("1.13.") {
+                    return Err(ApiError::validation(format!(
+                        "离线语音运行库版本不兼容（期望 1.13.x，实际 {ver}），请重新下载官方语音引擎包"
+                    )));
+                }
+            }
+        }
+
+        let create_rec: CreateRecognizerFn =
+            std::mem::transmute(load_sym(b"SherpaOnnxCreateOfflineRecognizer\0")?);
+        let destroy_rec: DestroyRecognizerFn =
+            std::mem::transmute(load_sym(b"SherpaOnnxDestroyOfflineRecognizer\0")?);
+        let create_stream: CreateStreamFn =
+            std::mem::transmute(load_sym(b"SherpaOnnxCreateOfflineStream\0")?);
+        let destroy_stream: DestroyStreamFn =
+            std::mem::transmute(load_sym(b"SherpaOnnxDestroyOfflineStream\0")?);
+        let accept_wave: AcceptWaveformFn =
+            std::mem::transmute(load_sym(b"SherpaOnnxAcceptWaveformOffline\0")?);
+        let decode_stream: DecodeStreamFn =
+            std::mem::transmute(load_sym(b"SherpaOnnxDecodeOfflineStream\0")?);
+        let get_result: GetResultFn =
+            std::mem::transmute(load_sym(b"SherpaOnnxGetOfflineStreamResult\0")?);
+        let destroy_result: DestroyResultFn =
+            std::mem::transmute(load_sym(b"SherpaOnnxDestroyOfflineRecognizerResult\0")?);
+
+        let empty = CString::new("").unwrap();
+        let model_c = CString::new(pack_dir.join("model.int8.onnx").to_string_lossy().as_ref())
+            .map_err(|_| ApiError::validation("模型路径包含非法字符"))?;
+        let tokens_c = CString::new(pack_dir.join("tokens.txt").to_string_lossy().as_ref())
+            .map_err(|_| ApiError::validation("词表路径包含非法字符"))?;
+        let provider_c = CString::new("cpu").unwrap();
+        let model_type_c = CString::new("sense_voice").unwrap();
+        let decoding_c = CString::new("greedy_search").unwrap();
+
+        let mut cfg: SherpaOnnxOfflineRecognizerConfig = std::mem::zeroed();
+        cfg.feat_config.sample_rate = VOICE_SAMPLE_RATE as c_int;
+        cfg.feat_config.feature_dim = 80;
+        cfg.model_config.tokens = tokens_c.as_ptr();
+        cfg.model_config.num_threads = 2;
+        cfg.model_config.debug = 0;
+        cfg.model_config.provider = provider_c.as_ptr();
+        cfg.model_config.model_type = model_type_c.as_ptr();
+        cfg.model_config.sense_voice = SherpaOnnxOfflineSenseVoiceModelConfig {
+            model: model_c.as_ptr(),
+            language: empty.as_ptr(),
+            use_itn: 1,
+        };
+        cfg.decoding_method = decoding_c.as_ptr();
+        cfg.max_active_paths = 4;
+
+        let rec = create_rec(&cfg);
+        if rec.is_null() {
+            return Err(ApiError::internal("初始化 SenseVoice 离线识别器失败"));
+        }
+        let rec_guard = RecGuard {
+            rec,
+            destroy: destroy_rec,
+        };
+
+        let mut segments = Vec::new();
+        let mut has_voice = false;
+        loop {
+            let chunk = wav_stream.read_next_16k_chunk(30)?;
+            if chunk.is_empty() {
+                break;
+            }
+            if loopback::is_silence_f32(&chunk) {
+                continue;
+            }
+            has_voice = true;
+            let stream = create_stream(rec_guard.rec);
+            if stream.is_null() {
+                continue;
+            }
+            accept_wave(
+                stream,
+                VOICE_SAMPLE_RATE as c_int,
+                chunk.as_ptr(),
+                chunk.len() as c_int,
+            );
+            decode_stream(rec_guard.rec, stream);
+            let res = get_result(stream);
+            if !res.is_null() {
+                if !(*res).text.is_null() {
+                    let s = CStr::from_ptr((*res).text)
+                        .to_string_lossy()
+                        .trim()
+                        .to_string();
+                    if !s.is_empty() {
+                        segments.push(s);
+                    }
+                }
+                destroy_result(res);
+            }
+            destroy_stream(stream);
+        }
+        Ok((segments.join(" "), has_voice))
     }
-    outcome
 }
 
 #[cfg(not(windows))]
-fn run_sherpa_sensevoice_offline(
+fn run_sherpa_sensevoice_offline_streaming(
     _dll_path: &Path,
     _pack_dir: &Path,
-    _samples: &[f32],
-) -> Result<String> {
-    Ok(String::new())
+    _wav_path: &Path,
+) -> Result<(String, bool)> {
+    Ok((String::new(), false))
 }
 
 #[cfg(test)]

@@ -565,6 +565,16 @@ pub fn delete_attachment(
         .delete_attachment(&operation_id, &attachment_id, base_version)
 }
 
+fn reject_unc_or_device_path(raw: &str, label: &str) -> Result<()> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return Err(ApiError::validation(format!(
+            "{label}不支持网络共享或设备路径（UNC）"
+        )));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn add_attachment(
     state: SharedState<'_>,
@@ -572,6 +582,7 @@ pub fn add_attachment(
     owner: AttachmentOwnerInput,
     source_path: String,
 ) -> Result<Attachment> {
+    reject_unc_or_device_path(&source_path, "附件路径")?;
     let started = Instant::now();
     let outcome = (|| -> Result<Attachment> {
         let store = AttachmentStore::new(state.db.data_dir())?;
@@ -686,8 +697,12 @@ pub fn set_attachment_ocr_external_blocked(
 }
 
 #[tauri::command]
-pub fn copy_image_to_clipboard(png_base64: String) -> Result<bool> {
-    crate::platform_win::copy_png_to_clipboard(&png_base64)
+pub async fn copy_image_to_clipboard(png_base64: String) -> Result<bool> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::platform_win::copy_png_to_clipboard(&png_base64)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("复制图片线程异常：{error}")))?
 }
 
 #[tauri::command]
@@ -755,8 +770,11 @@ pub async fn ocr_health(state: SharedState<'_>) -> Result<OcrHealth> {
 }
 
 #[tauri::command]
-pub fn ocr_unload(state: SharedState<'_>) -> Result<bool> {
-    state.ocr.unload()
+pub async fn ocr_unload(state: SharedState<'_>) -> Result<bool> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.ocr.unload())
+        .await
+        .map_err(|error| ApiError::internal(format!("卸载 OCR 模型线程异常：{error}")))?
 }
 
 // ---------------------------------------------------------------- 搜索
@@ -778,8 +796,11 @@ pub async fn search(state: SharedState<'_>, query: SearchQuery) -> Result<Search
 }
 
 #[tauri::command]
-pub fn rebuild_search_index(state: SharedState<'_>) -> Result<i64> {
-    state.db.rebuild_search_index()
+pub async fn rebuild_search_index(state: SharedState<'_>) -> Result<i64> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.db.rebuild_search_index())
+        .await
+        .map_err(|error| ApiError::internal(format!("重建搜索索引线程异常：{error}")))?
 }
 
 // ---------------------------------------------------------------- 本地记忆增强
@@ -842,8 +863,11 @@ pub async fn uninstall_memory_pack(
 }
 
 #[tauri::command]
-pub fn rebuild_memory_index(state: SharedState<'_>) -> Result<MemoryStatus> {
-    state.memory.rebuild_index(&state.db)
+pub async fn rebuild_memory_index(state: SharedState<'_>) -> Result<MemoryStatus> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.memory.rebuild_index(&state.db))
+        .await
+        .map_err(|error| ApiError::internal(format!("重建记忆索引线程异常：{error}")))?
 }
 
 #[tauri::command]
@@ -1028,13 +1052,24 @@ pub fn purge_trash(
 // ---------------------------------------------------------------- 备份 / 恢复 / 导出
 
 #[tauri::command]
-pub fn create_backup(state: SharedState<'_>, backup_root: Option<String>) -> Result<BackupReport> {
-    let root = backup_root
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(Path::new);
-    state.db.create_backup(root)
+pub async fn create_backup(
+    state: SharedState<'_>,
+    backup_root: Option<String>,
+) -> Result<BackupReport> {
+    if let Some(ref root) = backup_root {
+        reject_unc_or_device_path(root, "备份目录")?;
+    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = backup_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(Path::new);
+        state.db.create_backup(root)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("创建备份线程异常：{error}")))?
 }
 
 #[tauri::command]
@@ -1042,6 +1077,9 @@ pub fn list_backups(
     state: SharedState<'_>,
     backup_root: Option<String>,
 ) -> Result<Vec<BackupEntry>> {
+    if let Some(ref root) = backup_root {
+        reject_unc_or_device_path(root, "备份目录")?;
+    }
     let root = backup_root
         .as_deref()
         .map(str::trim)
@@ -1051,31 +1089,37 @@ pub fn list_backups(
 }
 
 #[tauri::command]
-pub fn inspect_backup(backup_path: String) -> Result<BackupInspection> {
-    let trimmed = backup_path.trim();
+pub async fn inspect_backup(backup_path: String) -> Result<BackupInspection> {
+    let trimmed = backup_path.trim().to_string();
     if trimmed.is_empty() {
         return Err(ApiError::validation("请先选择备份 ZIP 文件"));
     }
-    Database::inspect_backup(trimmed)
+    reject_unc_or_device_path(&trimmed, "备份路径")?;
+    tauri::async_runtime::spawn_blocking(move || Database::inspect_backup(&trimmed))
+        .await
+        .map_err(|error| ApiError::internal(format!("校验备份线程异常：{error}")))?
 }
 
 #[tauri::command]
-pub fn stage_in_place_restore(
+pub async fn stage_in_place_restore(
     state: SharedState<'_>,
     app: AppHandle,
     backup_path: String,
     restart_now: Option<bool>,
 ) -> Result<InPlaceRestoreReport> {
-    let trimmed = backup_path.trim();
+    let trimmed = backup_path.trim().to_string();
     if trimmed.is_empty() {
         return Err(ApiError::validation("请先选择备份 ZIP 文件或旧版备份目录"));
     }
-    // §3.4：恢复切换前立即锁定私密空间。
-    if state.vault.lock() {
-        crate::window::close_vault_image_preview_window(&app);
-        let _ = app.emit("vault:locked", ());
-    }
-    let report = Database::stage_in_place_restore(trimmed, state.db.data_dir())?;
+    reject_unc_or_device_path(&trimmed, "恢复路径")?;
+    // §3.4：恢复切换前立即锁定私密空间并中止私密录音。
+    crate::lock_vault_and_cleanup(&app, &state);
+    let data_dir = state.db.data_dir().to_path_buf();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        Database::stage_in_place_restore(&trimmed, &data_dir)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("暂存恢复线程异常：{error}")))??;
     if restart_now.unwrap_or(false) {
         let handle = app.clone();
         std::thread::spawn(move || {
@@ -1099,18 +1143,25 @@ pub fn open_in_explorer(path: String) -> Result<bool> {
     if trimmed.is_empty() {
         return Err(ApiError::validation("路径不能为空"));
     }
+    reject_unc_or_device_path(trimmed, "打开路径")?;
     crate::platform_win::open_in_explorer(Path::new(trimmed))
 }
 
 #[tauri::command]
-pub fn export_markdown(
+pub async fn export_markdown(
     state: SharedState<'_>,
     export_dir: String,
     include_local_only: Option<bool>,
 ) -> Result<ExportReport> {
-    state
-        .db
-        .export_markdown(&export_dir, include_local_only.unwrap_or(false))
+    reject_unc_or_device_path(&export_dir, "导出目录")?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state
+            .db
+            .export_markdown(&export_dir, include_local_only.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("导出 Markdown 线程异常：{error}")))?
 }
 
 // ---------------------------------------------------------------- 窗口 / 短路由 / 托盘状态
@@ -1658,58 +1709,76 @@ pub fn vault_status(state: SharedState<'_>) -> Result<crate::vault::VaultStatus>
 }
 
 #[tauri::command]
-pub fn vault_init(
+pub async fn vault_init(
     state: SharedState<'_>,
     passphrase: String,
     idle_timeout_min: Option<i64>,
 ) -> Result<crate::vault::VaultInitResult> {
-    state
-        .vault
-        .init_vault(&state.db, &passphrase, idle_timeout_min)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state
+            .vault
+            .init_vault(&state.db, &passphrase, idle_timeout_min)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("初始化私密空间线程异常：{error}")))?
 }
 
 #[tauri::command]
-pub fn vault_unlock(
+pub async fn vault_unlock(
     state: SharedState<'_>,
     secret: String,
     use_recovery_key: Option<bool>,
 ) -> Result<crate::vault::VaultStatus> {
-    state
-        .vault
-        .unlock(&state.db, &secret, use_recovery_key.unwrap_or(false))
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state
+            .vault
+            .unlock(&state.db, &secret, use_recovery_key.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("解锁私密空间线程异常：{error}")))?
 }
 
 #[tauri::command]
 pub fn vault_lock(state: SharedState<'_>, app: AppHandle) -> Result<crate::vault::VaultStatus> {
-    state.voice.abort_if_private();
-    if state.vault.lock() {
-        crate::window::close_vault_image_preview_window(&app);
-        let _ = app.emit("vault:locked", ());
-    }
+    crate::lock_vault_and_cleanup(&app, &state);
     state.vault.status(&state.db)
 }
 
 #[tauri::command]
-pub fn vault_change_passphrase(
+pub async fn vault_change_passphrase(
     state: SharedState<'_>,
     current_secret: String,
     use_recovery_key: Option<bool>,
     new_passphrase: String,
 ) -> Result<crate::vault::VaultStatus> {
-    state.vault.change_passphrase(
-        &state.db,
-        &current_secret,
-        use_recovery_key.unwrap_or(false),
-        &new_passphrase,
-    )
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.vault.change_passphrase(
+            &state.db,
+            &current_secret,
+            use_recovery_key.unwrap_or(false),
+            &new_passphrase,
+        )
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("修改私密口令线程异常：{error}")))?
 }
 
 #[tauri::command]
-pub fn vault_regenerate_recovery_key(
+pub async fn vault_regenerate_recovery_key(
     state: SharedState<'_>,
     current_passphrase: String,
 ) -> Result<crate::vault::VaultInitResult> {
-    state.vault.regenerate_recovery_key(&state.db, &current_passphrase)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state
+            .vault
+            .regenerate_recovery_key(&state.db, &current_passphrase)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("重新生成恢复密钥线程异常：{error}")))?
 }
 
 #[tauri::command]
@@ -1727,6 +1796,7 @@ pub fn vault_reset_and_wipe(
     expected_vault_id: String,
     expected_vault_version: i64,
 ) -> Result<crate::vault::VaultStatus> {
+    state.voice.abort_if_private();
     let status =
         state
             .vault
@@ -2226,23 +2296,28 @@ pub fn voice_get_status(state: SharedState<'_>) -> crate::voice::VoiceStatus {
 }
 
 #[tauri::command]
-pub fn voice_start_recording(
+pub async fn voice_start_recording(
     app: AppHandle,
     state: SharedState<'_>,
     mode: Option<String>,
     is_private: Option<bool>,
 ) -> Result<crate::voice::VoiceStatus> {
-    let app_handle = app.clone();
-    let on_level = std::sync::Arc::new(move |evt: crate::voice::VoiceLevelEvent| {
-        let _ = app_handle.emit("voice:level", evt);
-    });
-    let input_source = current_voice_input_source(&state.db);
-    state.voice.start_recording(
-        mode.as_deref().unwrap_or("long"),
-        is_private.unwrap_or(false),
-        input_source,
-        on_level,
-    )
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let app_handle = app.clone();
+        let on_level = std::sync::Arc::new(move |evt: crate::voice::VoiceLevelEvent| {
+            let _ = app_handle.emit("voice:level", evt);
+        });
+        let input_source = current_voice_input_source(&state.db);
+        state.voice.start_recording(
+            mode.as_deref().unwrap_or("long"),
+            is_private.unwrap_or(false),
+            input_source,
+            on_level,
+        )
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("启动录音线程异常：{error}")))?
 }
 
 #[tauri::command]
@@ -2300,25 +2375,33 @@ pub async fn voice_stop_recording(
 }
 
 #[tauri::command]
-pub fn voice_cancel_recording(state: SharedState<'_>) -> crate::voice::VoiceStatus {
-    state.voice.cancel_recording()
+pub async fn voice_cancel_recording(state: SharedState<'_>) -> Result<crate::voice::VoiceStatus> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.voice.cancel_recording())
+        .await
+        .map_err(|error| ApiError::internal(format!("取消录音线程异常：{error}")))
 }
 
 #[tauri::command]
-pub fn voice_start_test(
+pub async fn voice_start_test(
     app: AppHandle,
     state: SharedState<'_>,
     input_source: Option<String>,
 ) -> Result<crate::voice::VoiceStatus> {
-    let app_handle = app.clone();
-    let on_level = std::sync::Arc::new(move |evt: crate::voice::VoiceLevelEvent| {
-        let _ = app_handle.emit("voice:level", evt);
-    });
-    let source = input_source
-        .as_deref()
-        .map(crate::voice::VoiceInputSource::parse)
-        .unwrap_or_else(|| current_voice_input_source(&state.db));
-    state.voice.start_recording("test", false, source, on_level)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let app_handle = app.clone();
+        let on_level = std::sync::Arc::new(move |evt: crate::voice::VoiceLevelEvent| {
+            let _ = app_handle.emit("voice:level", evt);
+        });
+        let source = input_source
+            .as_deref()
+            .map(crate::voice::VoiceInputSource::parse)
+            .unwrap_or_else(|| current_voice_input_source(&state.db));
+        state.voice.start_recording("test", false, source, on_level)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("启动麦克风测试线程异常：{error}")))?
 }
 
 #[tauri::command]
@@ -2349,6 +2432,7 @@ pub async fn voice_import_audio_file(
         let Some(path_str) = chosen else {
             return Ok(None);
         };
+        reject_unc_or_device_path(&path_str, "音频文件路径")?;
         let path = std::path::PathBuf::from(&path_str);
         let (transcript, _used, _note) = state
             .voice

@@ -29,7 +29,7 @@ fn v15_tags_provenance_library_queries_privacy_attachments_undo_and_zip_roundtri
     let db_path = dir_a.path().join("stellajot.db");
     let db = Database::open(&db_path, dir_a.path()).unwrap();
     assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
-    assert_eq!(LATEST_SCHEMA_VERSION, 17);
+    assert_eq!(LATEST_SCHEMA_VERSION, 18);
 
     // 2. 创建正式笔记 + 带标签便签 + 无标签短便签
     let n1 = db
@@ -269,11 +269,11 @@ fn v15_tags_provenance_library_queries_privacy_attachments_undo_and_zip_roundtri
     // 7. 单文件 ZIP 备份与跨端恢复保留常驻标记、标签与 note_sources 双向来源关联
     let backup_root = dir_a.path().join("backups");
     let backup = db.create_backup(Some(&backup_root)).unwrap();
-    assert_eq!(backup.schema_version, 17);
+    assert_eq!(backup.schema_version, 18);
 
     let dir_b = tempdir().unwrap();
     let restored_report = Database::restore_backup(&backup.backup_dir, dir_b.path()).unwrap();
-    assert_eq!(restored_report.schema_version, 17);
+    assert_eq!(restored_report.schema_version, 18);
 
     let db_b = Database::open(dir_b.path().join("stellajot.db"), dir_b.path()).unwrap();
     let restored_tags = db_b.list_tags().unwrap();
@@ -289,7 +289,7 @@ fn v15_tags_provenance_library_queries_privacy_attachments_undo_and_zip_roundtri
 fn v16_manual_reorder_tag_batch_ops_and_mcp_notes_tags_provenance() {
     let dir = tempdir().unwrap();
     let db = Database::open(dir.path().join("v16.db"), dir.path()).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 17);
+    assert_eq!(db.schema_version().unwrap(), 18);
 
     // 1. 便签与正式笔记手动排序 + 新建置顶 + 单事务撤销
     let s1 = db
@@ -476,7 +476,7 @@ fn v13_to_v16_migration_is_idempotent_and_preserves_existing_notes() {
         .unwrap();
     }
     let reopened = Database::open(&db_path, dir.path()).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 17);
+    assert_eq!(reopened.schema_version().unwrap(), 18);
     let notes = reopened.list_notes(10, 0).unwrap();
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].title, "旧版笔记");

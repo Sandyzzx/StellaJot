@@ -1312,9 +1312,10 @@ impl VaultService {
             Ok(notes as i64)
         })?;
         for rel in removed_rel_paths {
-            let abs = private_attachment_abs(db.data_dir(), &rel);
-            if abs.is_file() {
-                let _ = std::fs::remove_file(abs);
+            if let Ok(abs) = private_attachment_abs(db.data_dir(), &rel) {
+                if abs.is_file() {
+                    let _ = std::fs::remove_file(abs);
+                }
             }
         }
         Ok(purged)
@@ -1460,9 +1461,10 @@ impl VaultService {
             Ok(())
         })?;
         for rel in removed_files {
-            let abs = private_attachment_abs(db.data_dir(), &rel);
-            if abs.is_file() {
-                let _ = std::fs::remove_file(abs);
+            if let Ok(abs) = private_attachment_abs(db.data_dir(), &rel) {
+                if abs.is_file() {
+                    let _ = std::fs::remove_file(abs);
+                }
             }
         }
         Ok(true)
@@ -1688,7 +1690,7 @@ impl VaultService {
                     attachment_blob_aad(&vault_id, attachment_id),
                 )
             };
-        let abs = private_attachment_abs(db.data_dir(), &target_rel);
+        let abs = private_attachment_abs(db.data_dir(), &target_rel)?;
         let file_bytes = std::fs::read(&abs)
             .map_err(|_| ApiError::not_found("私密附件密文文件缺失"))?;
         if sha256_hex(&file_bytes) != target_sha {
@@ -1769,7 +1771,7 @@ impl VaultService {
                 )
             };
 
-        let abs = private_attachment_abs(db.data_dir(), &target_rel);
+        let abs = private_attachment_abs(db.data_dir(), &target_rel)?;
         let file_bytes = std::fs::read(&abs)
             .map_err(|_| ApiError::not_found("私密附件密文文件缺失"))?;
         if sha256_hex(&file_bytes) != target_sha {
@@ -1875,13 +1877,14 @@ impl VaultService {
         }
 
         let next_version = prev_meta.version + 1;
+        let new_ann_bytes = file_bytes.len() as i64;
         let next_meta = AttachmentMetaPayload {
             original_name: prev_meta.original_name.clone(),
             mime_type: prev_meta.mime_type.clone(),
             size_bytes: prev_meta.size_bytes,
             version: next_version,
-            annotated_rel_path: Some(new_ann_rel),
-            annotated_sha256: Some(new_ann_sha),
+            annotated_rel_path: Some(new_ann_rel.clone()),
+            annotated_sha256: Some(new_ann_sha.clone()),
             annotations_json: Some(normalized_json),
         };
         let next_meta_ct = encrypt_json(
@@ -1915,8 +1918,10 @@ impl VaultService {
                 return Err(ApiError::conflict(cur_meta.version));
             }
             tx.execute(
-                "UPDATE private_attachments SET meta_ciphertext=?1 WHERE id=?2",
-                params![next_meta_ct, attachment_id],
+                "UPDATE private_attachments
+                 SET meta_ciphertext=?1, annotated_rel_path=?2, annotated_ciphertext_sha256=?3, annotated_ciphertext_bytes=?4
+                 WHERE id=?5",
+                params![next_meta_ct, new_ann_rel, new_ann_sha, new_ann_bytes, attachment_id],
             )?;
             Ok(cur_meta.annotated_rel_path)
         });
@@ -1924,9 +1929,10 @@ impl VaultService {
         match update_res {
             Ok(old_ann_rel) => {
                 if let Some(old_rel) = old_ann_rel {
-                    let old_abs = private_attachment_abs(db.data_dir(), &old_rel);
-                    if old_abs.is_file() {
-                        let _ = std::fs::remove_file(old_abs);
+                    if let Ok(old_abs) = private_attachment_abs(db.data_dir(), &old_rel) {
+                        if old_abs.is_file() {
+                            let _ = std::fs::remove_file(old_abs);
+                        }
                     }
                 }
                 Ok(PrivateAttachmentInfo {
@@ -1971,7 +1977,8 @@ impl VaultService {
             if deleted_at.is_some() {
                 return Err(ApiError::not_found("私密附件已在回收站"));
             }
-            let prev_meta: AttachmentMetaPayload = decrypt_json(
+            let prev_meta: AttachmentMetaPayload = decrypt_vault_json(
+                &vault_id,
                 &dek,
                 &meta_ct,
                 &attachment_meta_aad(&vault_id, attachment_id),
@@ -1996,7 +2003,9 @@ impl VaultService {
                 &attachment_meta_aad(&vault_id, attachment_id),
             )?;
             tx.execute(
-                "UPDATE private_attachments SET meta_ciphertext=?1 WHERE id=?2",
+                "UPDATE private_attachments
+                 SET meta_ciphertext=?1, annotated_rel_path=NULL, annotated_ciphertext_sha256=NULL, annotated_ciphertext_bytes=NULL
+                 WHERE id=?2",
                 params![next_meta_ct, attachment_id],
             )?;
             Ok((
@@ -2015,9 +2024,10 @@ impl VaultService {
             ))
         })?;
         if let Some(old_rel) = old_ann_rel {
-            let old_abs = private_attachment_abs(db.data_dir(), &old_rel);
-            if old_abs.is_file() {
-                let _ = std::fs::remove_file(old_abs);
+            if let Ok(old_abs) = private_attachment_abs(db.data_dir(), &old_rel) {
+                if old_abs.is_file() {
+                    let _ = std::fs::remove_file(old_abs);
+                }
             }
         }
         Ok(info)
@@ -2053,14 +2063,16 @@ impl VaultService {
             }
         })?;
         if let Some((rel_path, ann_rel)) = removed {
-            let abs = private_attachment_abs(db.data_dir(), &rel_path);
-            if abs.is_file() {
-                let _ = std::fs::remove_file(abs);
+            if let Ok(abs) = private_attachment_abs(db.data_dir(), &rel_path) {
+                if abs.is_file() {
+                    let _ = std::fs::remove_file(abs);
+                }
             }
             if let Some(ann) = ann_rel {
-                let ann_abs = private_attachment_abs(db.data_dir(), &ann);
-                if ann_abs.is_file() {
-                    let _ = std::fs::remove_file(ann_abs);
+                if let Ok(ann_abs) = private_attachment_abs(db.data_dir(), &ann) {
+                    if ann_abs.is_file() {
+                        let _ = std::fs::remove_file(ann_abs);
+                    }
                 }
             }
             Ok(true)
@@ -2195,7 +2207,7 @@ fn decrypt_blob(key: &[u8; 32], blob: &[u8], aad: &[u8], err_msg: &str) -> Resul
 }
 
 fn encrypt_json<T: Serialize>(key: &[u8; 32], val: &T, aad: &[u8]) -> Result<Vec<u8>> {
-    let raw = serde_json::to_vec(val)?;
+    let raw = Zeroizing::new(serde_json::to_vec(val)?);
     aes_encrypt(key, &raw, aad)
 }
 
@@ -2205,8 +2217,10 @@ fn decrypt_json<T: for<'de> Deserialize<'de>>(
     aad: &[u8],
     err_msg: &str,
 ) -> Result<T> {
-    let plain = aes_decrypt(key, blob, aad, err_msg)
-        .map_err(|_| ApiError::new("VAULT_CORRUPT", err_msg))?;
+    let plain = Zeroizing::new(
+        aes_decrypt(key, blob, aad, err_msg)
+            .map_err(|_| ApiError::new("VAULT_CORRUPT", err_msg))?,
+    );
     serde_json::from_slice(&plain).map_err(|_| ApiError::new("VAULT_CORRUPT", err_msg))
 }
 
@@ -2384,7 +2398,12 @@ fn unwrap_dek_with_secret(
             format!("stellajot-vault-v1:dek:pass:{}", meta.vault_id),
         )
     };
-    let dek_vec = aes_decrypt(&kek, wrapped, aad_label.as_bytes(), "口令或恢复密钥错误")?;
+    let dek_vec = Zeroizing::new(aes_decrypt(
+        &kek,
+        wrapped,
+        aad_label.as_bytes(),
+        "口令或恢复密钥错误",
+    )?);
     if dek_vec.len() != 32 {
         return Err(ApiError::new("VAULT_CORRUPT", "密钥封装长度异常"));
     }
@@ -2497,8 +2516,13 @@ fn list_decrypted_attachments(
     Ok(out)
 }
 
-fn private_attachment_abs(data_dir: &Path, rel_path: &str) -> PathBuf {
-    data_dir.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR))
+fn private_attachment_abs(data_dir: &Path, rel_path: &str) -> Result<PathBuf> {
+    let prefix = format!("{PRIVATE_ATTACHMENTS_DIR}/");
+    let suffix = rel_path
+        .strip_prefix(&prefix)
+        .ok_or_else(|| ApiError::validation(format!("私密附件路径越界：{rel_path}")))?;
+    let base = data_dir.join(PRIVATE_ATTACHMENTS_DIR);
+    crate::storage::resolve_safe_rel_path(&base, suffix)
 }
 
 fn note_aad(vault_id: &str, note_id: &str, version: i64) -> Vec<u8> {

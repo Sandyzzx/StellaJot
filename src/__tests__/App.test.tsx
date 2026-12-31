@@ -33,7 +33,7 @@ describe("App 窗口路由、设置与外观应用", () => {
     await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
     await waitFor(() => expect(document.documentElement.dataset.theme).toBe("dark"));
     expect(document.documentElement.dataset.reduceMotion).toBe("true");
-    expect(await screen.findByLabelText("快捷输入")).toBeInTheDocument();
+    expect(await screen.findByLabelText("快捷输入", {}, { timeout: 5000 })).toBeInTheDocument();
     expect(document.querySelector(".dock-foot-mode")).toBeNull();
     expect(document.querySelector(".orbit-rim")).toBeNull();
     expect(document.querySelector(".orbit-arc")).toBeNull();
@@ -45,7 +45,7 @@ describe("App 窗口路由、设置与外观应用", () => {
       window.location.hash = "#quick-bar";
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
-    expect(await screen.findByLabelText("快捷输入")).toBeInTheDocument();
+    expect(await screen.findByLabelText("快捷输入", {}, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.queryByTestId("quickbar-star")).toBeNull();
     expect(document.querySelector(".orbit-rim")).toBeNull();
     expect(document.querySelector(".orbit-arc")).toBeNull();
@@ -55,7 +55,7 @@ describe("App 窗口路由、设置与外观应用", () => {
       window.location.hash = "#note/note-1";
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
-    expect(await screen.findByLabelText("便签正文")).toHaveValue("周五 16:00 前请老王确认报价单，税率暂按 6%。");
+    expect(await screen.findByLabelText("便签正文", {}, { timeout: 5000 })).toHaveValue("周五 16:00 前请老王确认报价单，税率暂按 6%。");
     window.location.hash = "";
   });
 });

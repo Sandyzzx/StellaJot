@@ -134,30 +134,56 @@ fn copy_png_bytes_platform(png_bytes: &[u8]) -> Result<()> {
     const CF_DIB: u32 = 8;
 
     // 解码 PNG 得到 RGBA 像素，用于构造兼容性最广的 CF_DIB（微信、QQ、Word、画图均支持）。
-    let decoder = png::Decoder::new(Cursor::new(png_bytes));
+    let mut decoder = png::Decoder::new(Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder
         .read_info()
         .map_err(|e| ApiError::validation(format!("PNG 解析失败：{e}")))?;
-    let mut raw = vec![0u8; reader.output_buffer_size().unwrap_or(0)];
+    let info_pre = reader.info();
+    let pre_w = info_pre.width as usize;
+    let pre_h = info_pre.height as usize;
+    const MAX_CLIPBOARD_PIXELS: usize = 16_000_000; // 16 MP (~64 MiB RGBA)
+    if pre_w == 0
+        || pre_h == 0
+        || pre_w > 16384
+        || pre_h > 16384
+        || pre_w.saturating_mul(pre_h) > MAX_CLIPBOARD_PIXELS
+    {
+        return Err(ApiError::validation("图片像素尺寸超出剪贴板允许范围（上限 1600 万像素）"));
+    }
+    let out_size = reader
+        .output_buffer_size()
+        .filter(|&sz| sz > 0 && sz <= MAX_CLIPBOARD_PIXELS * 4)
+        .ok_or_else(|| ApiError::validation("PNG 输出缓冲区大小超出限制"))?;
+    let mut raw = vec![0u8; out_size];
     let info = reader
         .next_frame(&mut raw)
         .map_err(|e| ApiError::validation(format!("PNG 解码失败：{e}")))?;
     let width = info.width as usize;
     let height = info.height as usize;
-    if width == 0 || height == 0 || width > 16384 || height > 16384 {
+    if width == 0
+        || height == 0
+        || width > 16384
+        || height > 16384
+        || width.saturating_mul(height) > MAX_CLIPBOARD_PIXELS
+    {
         return Err(ApiError::validation("图片尺寸超出剪贴板允许范围"));
     }
-    let bytes = &raw[..info.buffer_size()];
-    let mut rgba = vec![0u8; width * height * 4];
+    let pixels = width * height;
+    let bytes = &raw[..info.buffer_size().min(raw.len())];
+    let mut rgba = vec![0u8; pixels * 4];
     match info.color_type {
         png::ColorType::Rgba => {
-            let len = rgba.len();
-            if bytes.len() >= len {
-                rgba.copy_from_slice(&bytes[..len]);
+            if bytes.len() < pixels * 4 {
+                return Err(ApiError::validation("PNG 像素数据不完整"));
             }
+            rgba.copy_from_slice(&bytes[..pixels * 4]);
         }
         png::ColorType::Rgb => {
-            for i in 0..(width * height) {
+            if bytes.len() < pixels * 3 {
+                return Err(ApiError::validation("PNG 像素数据不完整"));
+            }
+            for i in 0..pixels {
                 rgba[i * 4] = bytes[i * 3];
                 rgba[i * 4 + 1] = bytes[i * 3 + 1];
                 rgba[i * 4 + 2] = bytes[i * 3 + 2];
@@ -165,7 +191,10 @@ fn copy_png_bytes_platform(png_bytes: &[u8]) -> Result<()> {
             }
         }
         png::ColorType::Grayscale => {
-            for i in 0..(width * height) {
+            if bytes.len() < pixels {
+                return Err(ApiError::validation("PNG 像素数据不完整"));
+            }
+            for i in 0..pixels {
                 let g = bytes[i];
                 rgba[i * 4] = g;
                 rgba[i * 4 + 1] = g;
@@ -174,7 +203,10 @@ fn copy_png_bytes_platform(png_bytes: &[u8]) -> Result<()> {
             }
         }
         png::ColorType::GrayscaleAlpha => {
-            for i in 0..(width * height) {
+            if bytes.len() < pixels * 2 {
+                return Err(ApiError::validation("PNG 像素数据不完整"));
+            }
+            for i in 0..pixels {
                 let g = bytes[i * 2];
                 rgba[i * 4] = g;
                 rgba[i * 4 + 1] = g;

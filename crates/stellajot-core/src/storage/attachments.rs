@@ -275,10 +275,7 @@ impl AttachmentStore {
     }
 
     pub fn remove(&self, rel_path: &str) -> Result<bool> {
-        let path = self.absolute(rel_path);
-        if !path.starts_with(&self.root) {
-            return Err(ApiError::validation("附件路径越界"));
-        }
+        let path = super::resolve_safe_rel_path(&self.root, rel_path)?;
         if path.is_file() {
             std::fs::remove_file(path)?;
             Ok(true)

@@ -42,6 +42,14 @@ impl OcrService {
         self.busy.load(Ordering::SeqCst)
     }
 
+    /// 当前是否仍有存活的 OCR 子进程（用于后台线程在无子进程时彻底休眠、零空转唤醒）。
+    pub fn has_live_worker(&self) -> bool {
+        self.client
+            .try_lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(true)
+    }
+
     /// 一次性识别。临时图片不入库，不触发自动分拣。
     pub fn recognize_scratch(&self, bytes:&[u8])->Result<String>{
         self.busy.store(true, Ordering::SeqCst);

@@ -5,7 +5,7 @@ use std::time::Instant;
 use crate::error::{ApiError, Result};
 use crate::memory::chunking::{utf8_byte_range_to_utf16, CHUNK_STRATEGY_VERSION};
 use crate::memory::hybrid::{
-    cosine_similarity, decode_embedding, fuse_hybrid_hits, SemanticMatch, SEMANTIC_THRESHOLD,
+    cosine_similarity_blob, fuse_hybrid_hits, l2_norm, SemanticMatch, SEMANTIC_THRESHOLD,
 };
 use crate::storage::models::{
     attachment_from_row, item_from_row, note_from_row, SearchHit, SearchQuery, SearchResponse,
@@ -374,28 +374,34 @@ impl Database {
             conditions.push(format!("{day_expr} <= ?"));
             values.push(to.clone().into());
         }
-        let mut valid_vectors = 0usize;
-        let mut best_by_record: HashMap<(String, String), SemanticMatch> = HashMap::new();
+        let query_norm = l2_norm(query_vec);
+        if query_norm <= 1e-12 {
+            return self.search(query);
+        }
 
-        // 1) 优先扫描连续分段向量表 memory_vector_chunks：每条逻辑记录按最高相关段排序并保留原文区间。
+        #[derive(Clone)]
+        struct CandidateScore {
+            source_kind: String,
+            source_id: String,
+            source_version: i64,
+            content_hash: String,
+            similarity: f32,
+            start_byte: Option<i64>,
+            end_byte: Option<i64>,
+        }
+
+        let mut valid_vectors = 0usize;
+        let mut best_scores: HashMap<(String, String), CandidateScore> = HashMap::new();
+        let mut chunked_records: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+
+        // Phase 1a：流式扫描 memory_vector_chunks，仅取元数据与 embedding BLOB，零正文读取、零 Vec<f32> 分配、零全库 SHA-256。
         let mut chunk_conditions = conditions.clone();
         chunk_conditions.push("v.strategy_version = ?".to_string());
         let mut chunk_values = values.clone();
         chunk_values.push(CHUNK_STRATEGY_VERSION.into());
         let chunk_sql = format!(
-            "SELECT v.source_kind, v.source_id, d.normalized, d.source_version,
-                    CASE v.source_kind
-                      WHEN 'note' THEN n.title
-                      WHEN 'item' THEN i.title
-                      WHEN 'attachment' THEN COALESCE(an.title,'')
-                      ELSE '' END AS title,
-                    {day_expr} AS day,
-                    CASE v.source_kind
-                      WHEN 'note' THEN CASE WHEN TRIM(n.title)='' THEN n.body ELSE n.title || char(10) || n.body END
-                      WHEN 'item' THEN i.title
-                      WHEN 'attachment' THEN COALESCE(a.ocr_edited, a.ocr_raw, '')
-                      ELSE '' END AS text,
-                    v.embedding, v.content_hash, v.start_byte, v.end_byte
+            "SELECT v.source_kind, v.source_id, d.source_version, v.content_hash, v.embedding, v.start_byte, v.end_byte
              FROM memory_vector_chunks v
              JOIN search_docs d ON d.source_kind=v.source_kind AND d.source_id=v.source_id
              LEFT JOIN notes n ON v.source_kind='note' AND n.id=v.source_id
@@ -406,113 +412,47 @@ impl Database {
              ORDER BY d.id, v.chunk_index",
             chunk_conditions.join(" AND ")
         );
-        type ChunkRow = (
-            String,
-            String,
-            String,
-            i64,
-            String,
-            Option<String>,
-            String,
-            Vec<u8>,
-            String,
-            i64,
-            i64,
-        );
-        let chunk_rows: Vec<ChunkRow> = self
-            .with_conn(|conn| {
-                let mut stmt = conn.prepare(&chunk_sql)?;
-                let rows = stmt.query_map(params_from_iter(chunk_values.iter()), |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                        row.get(8)?,
-                        row.get(9)?,
-                        row.get(10)?,
-                    ))
-                })?;
-                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-            })
-            .unwrap_or_default();
-
-        let mut chunked_records: std::collections::HashSet<(String, String)> =
-            std::collections::HashSet::new();
-        for (
-            kind,
-            id,
-            normalized,
-            version,
-            title,
-            day,
-            text,
-            embedding_blob,
-            content_hash,
-            start_byte,
-            end_byte,
-        ) in chunk_rows
-        {
-            if sha256_hex(normalized.as_bytes()) != content_hash {
-                continue;
-            }
-            let Some(embedding) = decode_embedding(&embedding_blob, query_vec.len()) else {
-                continue;
-            };
-            let Some(similarity) = cosine_similarity(query_vec, &embedding) else {
-                continue;
-            };
-            valid_vectors += 1;
-            let key = (kind.clone(), id.clone());
-            chunked_records.insert(key.clone());
-            if similarity >= SEMANTIC_THRESHOLD {
-                let sb = (start_byte.max(0) as usize).min(text.len());
-                let eb = (end_byte.max(start_byte.max(0)) as usize).min(text.len());
-                let (s16, e16) = utf8_byte_range_to_utf16(&text, sb, eb);
-                let replace = best_by_record
-                    .get(&key)
-                    .map(|existing| similarity > existing.similarity)
-                    .unwrap_or(true);
-                if replace {
-                    best_by_record.insert(
-                        key,
-                        SemanticMatch {
-                            source_kind: kind,
-                            source_id: id,
-                            title,
-                            snippet: slice_chunk_snippet(&text, sb, eb, 400),
-                            date: day,
-                            source_version: version,
-                            similarity,
-                            match_start_byte: Some(sb),
-                            match_end_byte: Some(eb),
-                            match_start_utf16: Some(s16),
-                            match_end_utf16: Some(e16),
-                        },
-                    );
+        let _ = self.with_conn(|conn| {
+            let mut stmt = conn.prepare(&chunk_sql)?;
+            let mut rows = stmt.query(params_from_iter(chunk_values.iter()))?;
+            while let Some(row) = rows.next()? {
+                let blob = row.get_ref(4)?.as_bytes().ok();
+                let Some(blob) = blob else { continue };
+                let Some(similarity) = cosine_similarity_blob(query_vec, query_norm, blob) else {
+                    continue;
+                };
+                let kind: String = row.get(0)?;
+                let id: String = row.get(1)?;
+                valid_vectors += 1;
+                let key = (kind.clone(), id.clone());
+                chunked_records.insert(key.clone());
+                if similarity >= SEMANTIC_THRESHOLD {
+                    let replace = best_scores
+                        .get(&key)
+                        .map(|existing| similarity > existing.similarity)
+                        .unwrap_or(true);
+                    if replace {
+                        best_scores.insert(
+                            key,
+                            CandidateScore {
+                                source_kind: kind,
+                                source_id: id,
+                                source_version: row.get(2)?,
+                                content_hash: row.get(3)?,
+                                similarity,
+                                start_byte: Some(row.get(5)?),
+                                end_byte: Some(row.get(6)?),
+                            },
+                        );
+                    }
                 }
             }
-        }
+            Ok(())
+        });
 
-        // 2) 兼容尚未完成段升级的旧单向量记录（跳过已由段向量覆盖的记录）。
-        let sql = format!(
-            "SELECT v.source_kind, v.source_id, d.normalized, d.source_version,
-                    CASE v.source_kind
-                      WHEN 'note' THEN n.title
-                      WHEN 'item' THEN i.title
-                      WHEN 'attachment' THEN COALESCE(an.title,'')
-                      ELSE '' END AS title,
-                    {day_expr} AS day,
-                    CASE v.source_kind
-                      WHEN 'note' THEN n.body
-                      WHEN 'item' THEN i.title
-                      WHEN 'attachment' THEN COALESCE(a.ocr_edited, a.ocr_raw, '')
-                      ELSE '' END AS text,
-                    v.embedding, v.content_hash
+        // Phase 1b：兼容尚未完成段升级的旧单向量记录（仅扫描 strategy_version < CHUNK_STRATEGY_VERSION 或未分块记录）。
+        let vec_sql = format!(
+            "SELECT v.source_kind, v.source_id, d.source_version, v.content_hash, v.embedding
              FROM memory_vectors v
              JOIN search_docs d ON d.source_kind=v.source_kind AND d.source_id=v.source_id
              LEFT JOIN notes n ON v.source_kind='note' AND n.id=v.source_id
@@ -523,82 +463,134 @@ impl Database {
              ORDER BY d.id",
             conditions.join(" AND ")
         );
-        type VectorRow = (
-            String,
-            String,
-            String,
-            i64,
-            String,
-            Option<String>,
-            String,
-            Vec<u8>,
-            String,
-        );
-        let rows: Vec<VectorRow> = match self.with_conn(|conn| {
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                ))
-            })?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-        }) {
-            Ok(rows) => rows,
-            // 向量表缺失/损坏等异常一律优雅降级为词法检索。
-            Err(_) if valid_vectors == 0 => return self.search(query),
-            Err(_) => Vec::new(),
-        };
-
-        for (kind, id, normalized, version, title, day, text, embedding_blob, content_hash) in rows
-        {
-            let key = (kind.clone(), id.clone());
-            if chunked_records.contains(&key) {
-                continue;
+        let fallback_err = self.with_conn(|conn| {
+            let mut stmt = conn.prepare(&vec_sql)?;
+            let mut rows = stmt.query(params_from_iter(values.iter()))?;
+            while let Some(row) = rows.next()? {
+                let kind: String = row.get(0)?;
+                let id: String = row.get(1)?;
+                let key = (kind.clone(), id.clone());
+                if chunked_records.contains(&key) {
+                    continue;
+                }
+                let blob = row.get_ref(4)?.as_bytes().ok();
+                let Some(blob) = blob else { continue };
+                let Some(similarity) = cosine_similarity_blob(query_vec, query_norm, blob) else {
+                    continue;
+                };
+                valid_vectors += 1;
+                if similarity >= SEMANTIC_THRESHOLD {
+                    best_scores.insert(
+                        key,
+                        CandidateScore {
+                            source_kind: kind,
+                            source_id: id,
+                            source_version: row.get(2)?,
+                            content_hash: row.get(3)?,
+                            similarity,
+                            start_byte: None,
+                            end_byte: None,
+                        },
+                    );
+                }
             }
-            if sha256_hex(normalized.as_bytes()) != content_hash {
-                continue;
-            }
-            let Some(embedding) = decode_embedding(&embedding_blob, query_vec.len()) else {
-                continue;
-            };
-            let Some(similarity) = cosine_similarity(query_vec, &embedding) else {
-                continue;
-            };
-            valid_vectors += 1;
-            if similarity >= SEMANTIC_THRESHOLD {
-                best_by_record.insert(
-                    key,
-                    SemanticMatch {
-                        source_kind: kind,
-                        source_id: id,
-                        title,
-                        snippet: snippet(&normalize_text(&text), &terms, 100),
-                        date: day,
-                        source_version: version,
-                        similarity,
-                        match_start_byte: None,
-                        match_end_byte: None,
-                        match_start_utf16: None,
-                        match_end_utf16: None,
-                    },
-                );
-            }
+            Ok(())
+        });
+        if fallback_err.is_err() && valid_vectors == 0 {
+            return self.search(query);
         }
         if valid_vectors == 0 {
             return self.search(query);
         }
 
-        let semantic_matches: Vec<SemanticMatch> = best_by_record.into_values().collect();
-
+        // Phase 2：仅对 Top-K 语义优胜候选回表拉取标题/正文并校验 content_hash，避免全库正文加载与上万次 SHA-256。
         let limit = query.limit.clamp(1, MAX_CANDIDATES);
+        let top_k = ((limit as usize) * 4).clamp(60, MAX_CANDIDATES as usize);
+        let mut ranked: Vec<CandidateScore> = best_scores.into_values().collect();
+        ranked.sort_by(|a, b| {
+            b.similarity
+                .partial_cmp(&a.similarity)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        ranked.truncate(top_k);
+
+        let hydrate_sql = format!(
+            "SELECT d.normalized,
+                    CASE d.source_kind
+                      WHEN 'note' THEN n.title
+                      WHEN 'item' THEN i.title
+                      WHEN 'attachment' THEN COALESCE(an.title,'')
+                      ELSE '' END AS title,
+                    {day_expr} AS day,
+                    CASE d.source_kind
+                      WHEN 'note' THEN CASE WHEN TRIM(n.title)='' THEN n.body ELSE n.title || char(10) || n.body END
+                      WHEN 'item' THEN i.title
+                      WHEN 'attachment' THEN COALESCE(a.ocr_edited, a.ocr_raw, '')
+                      ELSE '' END AS chunk_text,
+                    CASE d.source_kind
+                      WHEN 'note' THEN n.body
+                      WHEN 'item' THEN i.title
+                      WHEN 'attachment' THEN COALESCE(a.ocr_edited, a.ocr_raw, '')
+                      ELSE '' END AS plain_text
+             FROM search_docs d
+             LEFT JOIN notes n ON d.source_kind='note' AND n.id=d.source_id
+             LEFT JOIN items i ON d.source_kind='item' AND i.id=d.source_id
+             LEFT JOIN attachments a ON d.source_kind='attachment' AND a.id=d.source_id
+             LEFT JOIN notes an ON an.id=a.note_id
+             WHERE d.source_kind=?1 AND d.source_id=?2 AND d.source_version=?3"
+        );
+        let semantic_matches: Vec<SemanticMatch> = self.with_conn(|conn| {
+            let mut stmt = conn.prepare(&hydrate_sql)?;
+            let mut out = Vec::with_capacity(ranked.len());
+            for cand in ranked {
+                let row: Option<(String, String, Option<String>, String, String)> = stmt
+                    .query_row(
+                        params![cand.source_kind, cand.source_id, cand.source_version],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    )
+                    .optional()?;
+                let Some((normalized, title, day, chunk_text, plain_text)) = row else {
+                    continue;
+                };
+                if sha256_hex(normalized.as_bytes()) != cand.content_hash {
+                    continue;
+                }
+                if let (Some(start_byte), Some(end_byte)) = (cand.start_byte, cand.end_byte) {
+                    let sb = (start_byte.max(0) as usize).min(chunk_text.len());
+                    let eb = (end_byte.max(start_byte.max(0)) as usize).min(chunk_text.len());
+                    let (s16, e16) = utf8_byte_range_to_utf16(&chunk_text, sb, eb);
+                    out.push(SemanticMatch {
+                        source_kind: cand.source_kind,
+                        source_id: cand.source_id,
+                        title,
+                        snippet: slice_chunk_snippet(&chunk_text, sb, eb, 400),
+                        date: day,
+                        source_version: cand.source_version,
+                        similarity: cand.similarity,
+                        match_start_byte: Some(sb),
+                        match_end_byte: Some(eb),
+                        match_start_utf16: Some(s16),
+                        match_end_utf16: Some(e16),
+                    });
+                } else {
+                    out.push(SemanticMatch {
+                        source_kind: cand.source_kind,
+                        source_id: cand.source_id,
+                        title,
+                        snippet: snippet(&normalize_text(&plain_text), &terms, 100),
+                        date: day,
+                        source_version: cand.source_version,
+                        similarity: cand.similarity,
+                        match_start_byte: None,
+                        match_end_byte: None,
+                        match_start_utf16: None,
+                        match_end_utf16: None,
+                    });
+                }
+            }
+            Ok(out)
+        })?;
+
         let mut lexical_query = query.clone();
         lexical_query.limit = MAX_CANDIDATES;
         let lexical = self.search(&lexical_query)?;

@@ -138,7 +138,7 @@ impl AppState {
             eprintln!("[StellaJot] 启动本地记忆索引线程失败：{error}");
         }
 
-        // 后台 OCR 消费线程：入队后非阻塞识别；结果仅供用户校对插入，不派生任何云端请求。
+        // 后台 OCR 消费线程：入队后非阻塞识别；无存活子进程时阻塞等待唤醒（零空转功耗）。
         let (ocr_kick, ocr_rx) = sync_channel::<()>(1);
         {
             let db = db.clone();
@@ -148,12 +148,16 @@ impl AppState {
                 .spawn(move || {
                     loop {
                         use std::sync::mpsc::RecvTimeoutError;
-                        let wake = ocr_rx.recv_timeout(std::time::Duration::from_secs(5));
-                        ocr.shutdown_if_idle();
-                        match wake {
-                            Ok(()) => {}
-                            Err(RecvTimeoutError::Timeout) => continue,
-                            Err(RecvTimeoutError::Disconnected) => break,
+                        if ocr.has_live_worker() {
+                            let wake = ocr_rx.recv_timeout(std::time::Duration::from_secs(5));
+                            ocr.shutdown_if_idle();
+                            match wake {
+                                Ok(()) => {}
+                                Err(RecvTimeoutError::Timeout) => continue,
+                                Err(RecvTimeoutError::Disconnected) => break,
+                            }
+                        } else if ocr_rx.recv().is_err() {
+                            break;
                         }
                         while ocr_rx.try_recv().is_ok() {}
                         match ocr.run_pending(&db, 8) {
@@ -225,6 +229,20 @@ impl AppState {
     pub fn kick_ocr(&self) {
         let _ = self.ocr_kick.try_send(());
     }
+}
+
+/// 统一私密空间锁定与清理入口：
+/// 1) 立即中止任何进行中的私密录音并清理临时音频；
+/// 2) 清零内存 DEK 并锁定 Vault；
+/// 3) 销毁加密原图预览窗口并广播 `vault:locked`。
+pub fn lock_vault_and_cleanup(app: &AppHandle, state: &AppState) -> bool {
+    state.voice.abort_if_private();
+    let locked = state.vault.lock();
+    if locked {
+        window::close_vault_image_preview_window(app);
+        let _ = app.emit("vault:locked", ());
+    }
+    locked
 }
 
 /// 单实例锁文件句柄（退出前释放，允许自动更新替换后的新进程取得锁）。
@@ -450,23 +468,27 @@ mod single_instance {
         let raw_handle = handle as usize;
         let _ = std::thread::Builder::new()
             .name("stellajot-single-instance".to_string())
-            .spawn(move || loop {
+            .spawn(move || {
                 let event_handle = raw_handle as HANDLE;
-                let wait = unsafe { WaitForSingleObject(event_handle, 500) };
-                if wait == WAIT_OBJECT_0 {
-                    let _ = crate::window::show_main_dock(&app);
-                } else if wait != WAIT_TIMEOUT {
-                    break;
+                loop {
+                    let wait = unsafe { WaitForSingleObject(event_handle, 500) };
+                    if wait == WAIT_OBJECT_0 {
+                        let _ = crate::window::show_main_dock(&app);
+                    } else if wait != WAIT_TIMEOUT {
+                        break;
+                    }
+                    let shutdown = app
+                        .try_state::<Arc<AppState>>()
+                        .map(|state| state.shutdown.load(std::sync::atomic::Ordering::SeqCst))
+                        .unwrap_or(true);
+                    if shutdown {
+                        break;
+                    }
                 }
-                let shutdown = app
-                    .try_state::<Arc<AppState>>()
-                    .map(|state| state.shutdown.load(std::sync::atomic::Ordering::SeqCst))
-                    .unwrap_or(true);
-                if shutdown {
-                    break;
+                unsafe {
+                    CloseHandle(event_handle);
                 }
             });
-        // 事件句柄随进程退出由系统回收。
     }
 }
 
@@ -546,6 +568,7 @@ pub fn run() {
                     eprintln!("[StellaJot] 启动前原地恢复未执行（原数据已保留）：{error}");
                 }
             }
+            packs::cleanup_pack_tmp(&data_dir);
             let (exe, models) = resolve_ocr_paths(&handle);
             let res_dir = handle.path().resource_dir().ok();
             let bundled_memory_pack = memory::pack::resolve_bundled_pack_dir(res_dir.as_deref());
@@ -627,10 +650,7 @@ pub fn run() {
                                 let locked = window::session_is_locked();
                                 if locked {
                                     if !was_locked {
-                                        if reminder_state.vault.lock() {
-                                            window::close_vault_image_preview_window(&reminder_handle);
-                                            let _ = reminder_handle.emit("vault:locked", ());
-                                        }
+                                        lock_vault_and_cleanup(&reminder_handle, &reminder_state);
                                         let _ = window::hide_reminder_window(&reminder_handle);
                                         let _ = reminder_handle.emit("reminder:changed", ());
                                     }
@@ -752,14 +772,15 @@ pub fn run() {
                     }
                 }
             }
-            // 平稳时每 250ms 兜底，焦点交接期间每 50ms 复核；
-            // 失焦线程在 60ms 内短复核，立即模式从外部点击到开始收边不超过 200ms；每秒做一次多屏可见性自愈。
+            // 自适应空闲收边与可见性自愈线程：
+            // 焦点交接期间 50ms 快速复核；已收边且无交互时降频至 250ms（减少 5 倍后台唤醒），每 ~1s 检查可见性与私密超时。
             {
                 let idle_handle = handle.clone();
                 if let Err(error) = std::thread::Builder::new()
                     .name("stellajot-dock-idle".to_string())
                     .spawn(move || {
-                        let mut tick: u32 = 0;
+                        let mut elapsed_auto_ms: u64 = 0;
+                        let mut elapsed_slow_ms: u64 = 0;
                         loop {
                             let shutdown = idle_handle
                                 .try_state::<Arc<AppState>>()
@@ -768,28 +789,41 @@ pub fn run() {
                             if shutdown {
                                 break;
                             }
-                            if tick % 5 == 0 || window::dock_needs_fast_poll() {
+                            let fast = window::dock_needs_fast_poll();
+                            let collapsed = window::dock_is_collapsed_flag();
+                            let step_ms: u64 = if fast {
+                                50
+                            } else if collapsed {
+                                250
+                            } else {
+                                50
+                            };
+                            if fast || elapsed_auto_ms >= 250 {
+                                elapsed_auto_ms = 0;
                                 let _ = window::maybe_auto_collapse_dock(&idle_handle);
                             }
-                            if tick % 20 == 0 {
+                            if elapsed_slow_ms >= 1000 {
+                                elapsed_slow_ms = 0;
                                 let _ = window::ensure_windows_visible(&idle_handle);
                                 if let Some(state) = idle_handle.try_state::<Arc<AppState>>() {
                                     if state.vault.check_idle_timeout() {
+                                        state.voice.abort_if_private();
                                         window::close_vault_image_preview_window(&idle_handle);
                                         let _ = idle_handle.emit("vault:locked", ());
                                     }
                                 }
                             }
-                            tick = tick.wrapping_add(1);
-                            std::thread::sleep(Duration::from_millis(50));
+                            std::thread::sleep(Duration::from_millis(step_ms));
+                            elapsed_auto_ms = elapsed_auto_ms.saturating_add(step_ms);
+                            elapsed_slow_ms = elapsed_slow_ms.saturating_add(step_ms);
                         }
                     })
                 {
                     eprintln!("[StellaJot] 启动空闲收边线程失败：{error}");
                 }
             }
-            // v0.2.1 §3.1：单一轻量外部 DB 内容修订观察线程（每 500 ms 轻读 internal.mcp_content_revision）。
-            // 仅在真正有 MCP 业务写入或库代次变化时广播 external:db-changed（不含正文）并唤醒提醒调度。
+            // v0.2.1 §3.1：单一轻量外部 DB 内容修订观察线程。
+            // MCP 启用时每 500ms 轻读 internal.mcp_content_revision；MCP 关闭时降频为 5s 低功耗检测。
             {
                 let watch_handle = handle.clone();
                 let watch_state = state.clone();
@@ -797,10 +831,29 @@ pub fn run() {
                     .name("stellajot-external-db-watch".to_string())
                     .spawn(move || {
                         let mut last_seen = watch_state.db.get_external_content_revision().ok();
+                        let mut mcp_enabled_cached = watch_state
+                            .db
+                            .get_setting_json("mcp.enabled")
+                            .ok()
+                            .flatten()
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let mut last_policy_check = std::time::Instant::now();
                         loop {
-                            std::thread::sleep(Duration::from_millis(500));
+                            let sleep_ms = if mcp_enabled_cached { 500 } else { 5000 };
+                            std::thread::sleep(Duration::from_millis(sleep_ms));
                             if watch_state.shutdown.load(Ordering::SeqCst) {
                                 break;
+                            }
+                            if !mcp_enabled_cached || last_policy_check.elapsed() >= Duration::from_secs(5) {
+                                mcp_enabled_cached = watch_state
+                                    .db
+                                    .get_setting_json("mcp.enabled")
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
+                                last_policy_check = std::time::Instant::now();
                             }
                             match watch_state.db.get_external_content_revision() {
                                 Ok(current) => {

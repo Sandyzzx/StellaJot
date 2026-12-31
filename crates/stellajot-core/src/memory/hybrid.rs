@@ -48,6 +48,43 @@ pub fn decode_embedding(blob: &[u8], dim: usize) -> Option<Vec<f32>> {
     Some(out)
 }
 
+pub fn l2_norm(values: &[f32]) -> f32 {
+    let mut sum = 0.0f32;
+    for value in values {
+        if !value.is_finite() {
+            return 0.0;
+        }
+        sum += value * value;
+    }
+    sum.sqrt()
+}
+
+/// 零堆分配：直接对 LE float32 BLOB 切片与预计算范数的查询向量做余弦相似度计算。
+pub fn cosine_similarity_blob(query: &[f32], query_norm: f32, blob: &[u8]) -> Option<f32> {
+    if query.is_empty() || !query_norm.is_finite() || query_norm <= 1e-12 || blob.len() != query.len() * 4 {
+        return None;
+    }
+    let mut dot = 0.0f32;
+    let mut norm_b = 0.0f32;
+    for (left, chunk) in query.iter().zip(blob.chunks_exact(4)) {
+        let right = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        if !right.is_finite() {
+            return None;
+        }
+        dot += left * right;
+        norm_b += right * right;
+    }
+    if norm_b <= 1e-12 {
+        return None;
+    }
+    let similarity = dot / (query_norm * norm_b.sqrt());
+    if similarity.is_finite() {
+        Some(similarity.clamp(-1.0, 1.0))
+    } else {
+        None
+    }
+}
+
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> Option<f32> {
     if a.is_empty() || a.len() != b.len() {
         return None;

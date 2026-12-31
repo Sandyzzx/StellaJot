@@ -4366,11 +4366,12 @@ impl Database {
 
         let root = self.data_dir.join("attachments");
         for rel_path in &removed_paths {
-            let absolute = root.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
-            if absolute.starts_with(&root) && absolute.is_file() {
-                match std::fs::remove_file(&absolute) {
-                    Ok(()) => report.files_removed += 1,
-                    Err(_) => report.files_pending_cleanup += 1,
+            if let Ok(absolute) = super::resolve_safe_rel_path(&root, rel_path) {
+                if absolute.is_file() {
+                    match std::fs::remove_file(&absolute) {
+                        Ok(()) => report.files_removed += 1,
+                        Err(_) => report.files_pending_cleanup += 1,
+                    }
                 }
             }
         }
@@ -4541,11 +4542,12 @@ impl Database {
 
         let root = self.data_dir.join("attachments");
         for rel_path in &removed_paths {
-            let absolute = root.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
-            if absolute.starts_with(&root) && absolute.is_file() {
-                match std::fs::remove_file(&absolute) {
-                    Ok(()) => report.files_removed += 1,
-                    Err(_) => report.files_pending_cleanup += 1,
+            if let Ok(absolute) = super::resolve_safe_rel_path(&root, rel_path) {
+                if absolute.is_file() {
+                    match std::fs::remove_file(&absolute) {
+                        Ok(()) => report.files_removed += 1,
+                        Err(_) => report.files_pending_cleanup += 1,
+                    }
                 }
             }
         }

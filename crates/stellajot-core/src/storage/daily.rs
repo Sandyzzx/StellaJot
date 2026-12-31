@@ -1,11 +1,12 @@
 use super::{
-    models::{note_from_row, Note, NOTE_COLS},
+    models::{note_from_row, Note, ITEM_COLS, NOTE_COLS},
     Database,
 };
 use crate::{
     error::Result,
     util::{local_time, parse_date, parse_tz},
 };
+use rusqlite::params;
 use std::{collections::HashSet, fs, io::Write};
 
 #[derive(serde::Serialize)]
@@ -81,37 +82,43 @@ impl Database {
                 item_rows.push(row.item);
             }
         } else {
-            let mut offset = 0;
-            loop {
-                let items = self.list_items(super::models::ItemFilter {
-                    limit: 500,
-                    offset,
-                    ..Default::default()
-                })?;
-                let count = items.len();
-                for item in items {
-                    let on_day = item.plan_day.as_deref() == Some(day)
-                        || item.due_day.as_deref() == Some(day)
-                        || item
-                            .starts_at
-                            .map(|ms| crate::util::local_date(ms, zone) == day)
-                            .unwrap_or(false)
-                        || item
-                            .completed_at
-                            .map(|ms| crate::util::local_date(ms, zone) == day)
-                            .unwrap_or(false)
-                        || item
-                            .original_day
-                            .as_deref()
-                            == Some(day);
-                    if on_day {
-                        item_rows.push(item);
-                    }
+            let day_start_ms = crate::util::local_ms(day, None, zone)?;
+            let day_end_ms = day_start_ms.saturating_add(86_400_000);
+            let candidates: Vec<super::models::Item> = self.with_conn(|conn| {
+                let sql = format!(
+                    "SELECT {ITEM_COLS} FROM items
+                     WHERE deleted_at IS NULL
+                       AND (
+                         plan_day = ?1
+                         OR due_day = ?1
+                         OR original_day = ?1
+                         OR (starts_at IS NOT NULL AND starts_at >= ?2 AND starts_at < ?3)
+                         OR (completed_at IS NOT NULL AND completed_at >= ?2 AND completed_at < ?3)
+                       )
+                     ORDER BY COALESCE(starts_at, due_at, created_at), id"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(
+                    params![day, day_start_ms, day_end_ms],
+                    super::models::item_from_row,
+                )?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            })?;
+            for item in candidates {
+                let on_day = item.plan_day.as_deref() == Some(day)
+                    || item.due_day.as_deref() == Some(day)
+                    || item
+                        .starts_at
+                        .map(|ms| crate::util::local_date(ms, zone) == day)
+                        .unwrap_or(false)
+                    || item
+                        .completed_at
+                        .map(|ms| crate::util::local_date(ms, zone) == day)
+                        .unwrap_or(false)
+                    || item.original_day.as_deref() == Some(day);
+                if on_day {
+                    item_rows.push(item);
                 }
-                if count < 500 {
-                    break;
-                }
-                offset += count as i64;
             }
         }
         for item in item_rows {
