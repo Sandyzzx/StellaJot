@@ -3927,13 +3927,24 @@
   ) !important;
 }
 
-/* 底部悬浮快捷输入胶囊（完全还原方案 C 的轻盈落点与层次） */
+/* 底部悬浮快捷输入胶囊（顶部 18px 柔和渐隐 + 轻盈落点） */
 .main-dock .compose-slot.bento-compose-bottom {
   flex: 0 0 auto;
-  padding: 4px 12px 4px !important;
+  padding: 4px 12px 10px !important;
   margin: 0 !important;
   position: relative;
   z-index: 15;
+}
+
+.main-dock .compose-slot.bento-compose-bottom::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -18px;
+  height: 18px;
+  background: linear-gradient(to top, var(--bg), transparent);
+  pointer-events: none;
 }
 
 .main-dock .compose-slot.bento-compose-bottom .quickbar-card {
@@ -4282,8 +4293,22 @@
   border-radius: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
-  padding: 11px 6px 11px 11px !important;
+  padding: 12px 6px 12px 13px !important;
   transition: background var(--motion-fast) ease;
+}
+
+:root[data-palette="porcelain"] .main-dock .a3-card .sticky-title-line,
+:root[data-palette="porcelain"] .library-note-card .library-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.42;
+  letter-spacing: -0.01em;
+}
+
+:root[data-palette="porcelain"] .main-dock .a3-card .md-tier-compact,
+:root[data-palette="porcelain"] .main-dock .a3-card .note-body {
+  font-size: 13.5px;
+  line-height: 1.6;
 }
 
 :root[data-palette="porcelain"] .main-dock .note-list > li:last-child .a3-card,
@@ -4308,9 +4333,9 @@
 
 :root[data-palette="porcelain"] .main-dock .a3-card[data-paper]:not([data-paper="none"]):not(.is-editing)::before {
   left: 0;
-  top: 12px;
-  bottom: 12px;
-  width: 3px;
+  top: 13px;
+  bottom: 13px;
+  width: 3.5px;
   border-radius: 999px;
   opacity: 0.95;
 }
@@ -4413,10 +4438,14 @@
   box-shadow: 0 1px 2px rgba(24, 24, 27, 0.08);
 }
 
-/* 输入栏默认折叠成一行，聚焦或有输入/弹层时平滑展开工具栏 */
+/* 输入栏默认折叠成一行，聚焦或有输入/弹层时平滑展开工具栏，顶部 18px 柔白渐隐 */
 :root[data-palette="porcelain"] .main-dock .compose-slot.bento-compose-bottom {
-  padding: 6px 12px 4px !important;
+  padding: 6px 12px 10px !important;
   background: #ffffff;
+}
+
+:root[data-palette="porcelain"] .main-dock .compose-slot.bento-compose-bottom::before {
+  background: linear-gradient(to top, #ffffff, rgba(255, 255, 255, 0));
 }
 
 :root[data-palette="porcelain"] .main-dock .compose-slot.bento-compose-bottom .quickbar-card {
@@ -4502,15 +4531,26 @@
 
 .voice-rec-bar {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  margin: 6px 8px 4px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--danger) 5%, var(--surface-solid));
+  border: 1px solid color-mix(in srgb, var(--danger) 24%, var(--line));
+  box-shadow: 0 6px 18px rgba(24, 24, 27, 0.08);
+}
+
+.voice-rec-bar.is-paused {
+  border-color: color-mix(in srgb, var(--warn) 36%, var(--line));
+}
+
+.voice-rec-head {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
-  margin: 0 8px 6px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--danger) 8%, var(--surface-muted));
-  border: 1px solid color-mix(in srgb, var(--danger) 24%, var(--line));
+  min-width: 0;
 }
 
 .voice-rec-left {
@@ -4518,6 +4558,25 @@
   align-items: center;
   gap: 7px;
   min-width: 0;
+}
+
+.voice-rec-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.voice-rec-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding-top: 2px;
 }
 
 .voice-rec-dot {
@@ -4628,8 +4687,13 @@
 }
 
 :root[data-palette="porcelain"] .voice-rec-bar {
-  background: #fef2f2;
+  background: #ffffff;
   border-color: rgba(220, 38, 38, 0.24);
+  box-shadow: 0 8px 22px rgba(24, 24, 27, 0.08);
+}
+
+:root[data-palette="porcelain"] .voice-rec-bar.is-paused {
+  border-color: rgba(217, 119, 6, 0.34);
 }
 
 /* ======================== v0.5.1 语音播放条与重塑提醒模块 ======================== */
@@ -5065,8 +5129,181 @@
 }
 .rc-quick-submit {
   flex: 0 0 auto;
-  padding: 7px 11px;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
   border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.save-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+/* ======================== Windows 桌面宽窗 62px 左侧导航栏（≥ 760px） ======================== */
+
+.main-dock.is-wide-rail {
+  flex-direction: row !important;
+  align-items: stretch;
+}
+
+.main-dock.is-wide-rail > .mobile-stage-shell {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+
+.desktop-nav-rail {
+  width: 62px;
+  flex: 0 0 62px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12px 6px 12px;
+  gap: 6px;
+  border-right: 1px solid var(--line);
+  background: color-mix(in srgb, var(--ink) 2.5%, var(--bg));
+  z-index: 20;
+}
+
+:root[data-palette="porcelain"] .desktop-nav-rail {
+  background: #fafafa;
+  border-right-color: var(--line-soft);
+}
+
+.desktop-rail-group,
+.desktop-rail-utils {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+
+.desktop-rail-spacer {
+  flex: 1 1 auto;
+}
+
+.desktop-rail-item {
+  width: 48px;
+  min-height: 46px;
+  padding: 5px 2px;
+  border-radius: 11px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-sub);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  position: relative;
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+
+.desktop-rail-item svg {
+  width: 17px;
+  height: 17px;
+}
+
+.desktop-rail-item:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+
+.desktop-rail-item.active {
+  background: color-mix(in srgb, var(--primary) 13%, transparent);
+  color: var(--primary);
+}
+
+:root[data-palette="porcelain"] .desktop-rail-item.active {
+  background: #ffffff;
+  color: #18181b;
+  box-shadow: 0 1px 3px rgba(24, 24, 27, 0.08), inset 0 0 0 1px rgba(24, 24, 27, 0.08);
+}
+
+.desktop-rail-badge {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+
+.desktop-rail-badge.is-soft {
+  background: var(--primary);
+  color: var(--on-primary);
+  top: 4px;
+  right: 4px;
+}
+
+:root[data-palette="porcelain"] .desktop-rail-badge.is-soft {
+  background: #18181b;
+  color: #ffffff;
+}
+
+.desktop-rail-page-head {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-left: 2px;
+}
+
+.desktop-rail-page-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+/* 顶栏设置图标上的草稿/更新小圆点 */
+.dock-toolbar .icon-btn.dock-settings-btn {
+  position: relative;
+}
+
+.dock-toolbar .icon-btn.dock-settings-btn .dock-update-dot,
+.dock-toolbar .icon-btn.dock-settings-btn .dock-draft-dot,
+.desktop-rail-item.dock-settings-btn .dock-update-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--amber-dot, #f59e0b);
+  box-shadow: 0 0 0 2px var(--bg);
+  pointer-events: none;
+}
+
+.dock-toolbar .icon-btn.dock-settings-btn .dock-draft-dot {
+  background: var(--primary);
+}
+
+.desktop-rail-item.dock-settings-btn .dock-update-dot {
+  top: 6px;
+  right: 8px;
 }
 .rc-nlp-row {
   display: flex;

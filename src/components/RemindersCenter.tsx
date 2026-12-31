@@ -13,6 +13,7 @@ import { parseChineseNlpReminder } from "../lib/nlpReminder";
 import { buildSnoozePresets, formatRelativeCountdown } from "../lib/reminders";
 import { formatRepeatSummary } from "../lib/repeat";
 import { ReminderPicker, type ReminderPickerValue } from "./ReminderPicker";
+import { Icon } from "./Tools";
 
 export interface RemindersCenterProps {
   today: string;
@@ -687,11 +688,11 @@ export function RemindersCenter({
           />
           <button
             type="submit"
-            className="btn tiny primary rc-quick-submit"
+            className="btn tiny primary save-btn rc-quick-submit"
             aria-label="提交新提醒"
             disabled={!quickText.trim() || submitting}
           >
-            ↵
+            <Icon name="enter" />
           </button>
         </div>
         {parsedNlp ? (

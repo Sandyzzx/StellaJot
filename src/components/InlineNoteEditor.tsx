@@ -1628,7 +1628,7 @@ export function InlineNoteEditor({
           disabled={saving || !hydrated || uploadingRef.current > 0}
           onClick={() => void commit()}
         >
-          {density === "wide" ? <span>{saving ? "保存中…" : "保存"}</span> : <span aria-hidden="true">↵</span>}
+          <Icon name="enter" />
         </button>
         <input
           ref={fileInputRef}

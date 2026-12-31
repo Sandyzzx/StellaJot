@@ -62,7 +62,7 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
       />,
     );
 
-    const textarea = await screen.findByPlaceholderText("随手记点什么…");
+    const textarea = await screen.findByPlaceholderText("随手记...");
     fireEvent.change(textarea, { target: { value: "普通草稿内容" } });
 
     const lockBtn = screen.getByRole("button", { name: "新建私密便签" });
@@ -559,7 +559,7 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
 
     render(<QuickBar defaultDay="2026-12-23" colorConfig={defaultColorConfig()} />);
 
-    const textarea = (await screen.findByPlaceholderText("随手记点什么…")) as HTMLTextAreaElement;
+    const textarea = (await screen.findByPlaceholderText("随手记...")) as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "原普通草稿" } });
 
     const lockBtn = screen.getByRole("button", { name: "新建私密便签" });
@@ -599,7 +599,7 @@ describe("P4 独立私密空间（§5.1-§5.4 & v0.2.1 §1.2）", () => {
 
     render(<QuickBar defaultDay="2026-12-23" colorConfig={defaultColorConfig()} />);
 
-    await screen.findByPlaceholderText("随手记点什么…");
+    await screen.findByPlaceholderText("随手记...");
     const lockBtn = screen.getByRole("button", { name: "新建私密便签" });
     fireEvent.click(lockBtn);
 

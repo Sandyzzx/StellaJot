@@ -38,7 +38,7 @@ export function resolveThemePalette(
   }
   const legacy = readSetting<string>(entries, "window.appearance", "system");
   if (legacy === "dark") return "dusk";
-  return legacy === "system" && systemDark ? "dusk" : "starry";
+  return legacy === "system" && systemDark ? "dusk" : "porcelain";
 }
 
 export function resolveRoute(hash: string): Route {

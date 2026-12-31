@@ -1318,7 +1318,7 @@ async function captureScenario(cdp, baseUrl, outFile, width, height, scenario, a
     // Wait for the routed page root to actually render
     await cdp.eval(`(async () => {
       for (let i = 0; i < 60; i++) {
-        if (document.querySelector(${JSON.stringify(scenario.waitSelector || ".dock-foot")})) return true;
+        if (document.querySelector(${JSON.stringify(scenario.waitSelector || ".dock-top")})) return true;
         await new Promise(r => setTimeout(r, 100));
       }
       return false;
@@ -1494,18 +1494,32 @@ async function main() {
       })()`,
     );
 
-    // 05 草稿（多来源 + 空态）
-    await captureScenario(cdp, url, "05-drafts-view-320.png", 320, 780, {}, clickTab("草稿"));
-    await captureScenario(cdp, url, "05b-drafts-empty-320.png", 320, 780, { emptyDrafts: true }, clickTab("草稿"));
+    // 05 草稿（多来源 + 空态，从设置一级快捷卡片直达）
+    const openSettingsQuick = (title) => `(async () => {
+      const s = document.querySelector('button[aria-label="设置"]');
+      if (s) s.click();
+      for (let i = 0; i < 30; i++) {
+        const card = Array.from(document.querySelectorAll(".settings-quick-card")).find(c => c.textContent && c.textContent.includes(${JSON.stringify(title)}));
+        if (card) { card.click(); return "quick:" + ${JSON.stringify(title)}; }
+        await new Promise(r => setTimeout(r, 80));
+      }
+      return "quick-missing:" + ${JSON.stringify(title)};
+    })()`;
+    await captureScenario(cdp, url, "05-drafts-view-320.png", 320, 780, {}, openSettingsQuick("草稿箱"));
+    await captureScenario(cdp, url, "05b-drafts-empty-320.png", 320, 780, { emptyDrafts: true }, openSettingsQuick("草稿箱"));
 
     // 06 回收站 + 清空确认预览
-    await captureScenario(cdp, url, "06-trash-view-320.png", 320, 780, {}, clickTab("回收站"));
+    await captureScenario(cdp, url, "06-trash-view-320.png", 320, 780, {}, openSettingsQuick("回收站"));
     await captureScenario(
       cdp, url, "06b-trash-confirm-320.png", 320, 780, { trashTotal: 101 },
       `(async () => {
-        const tabs = Array.from(document.querySelectorAll("button"));
-        const t = tabs.find(b => b.textContent && b.textContent.trim().startsWith("回收站"));
-        if (t) t.click();
+        const s = document.querySelector('button[aria-label="设置"]');
+        if (s) s.click();
+        for (let i = 0; i < 30; i++) {
+          const card = Array.from(document.querySelectorAll(".settings-quick-card")).find(c => c.textContent && c.textContent.includes("回收站"));
+          if (card) { card.click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
         for (let i = 0; i < 30; i++) {
           const btn = Array.from(document.querySelectorAll("button")).find(b => b.textContent && b.textContent.trim() === "清空回收站");
           if (btn && !btn.disabled) { btn.click(); break; }
@@ -2167,8 +2181,13 @@ async function main() {
 
     // 21 回收站单条彻底删除（免二次确认直接可见）
     const openTrashSingleDelete = `(async () => {
-      const btn = document.querySelector('button[aria-label="回收站"]');
-      if (btn) btn.click();
+      const s = document.querySelector('button[aria-label="设置"]');
+      if (s) s.click();
+      for (let i = 0; i < 30; i++) {
+        const card = Array.from(document.querySelectorAll('.settings-quick-card')).find(c => c.textContent && c.textContent.includes("回收站"));
+        if (card) { card.click(); break; }
+        await new Promise(r => setTimeout(r, 80));
+      }
       for (let i = 0; i < 40; i++) {
         const del = Array.from(document.querySelectorAll('.trash-entry-actions button')).find(b => b.textContent && b.textContent.trim() === "彻底删除");
         if (del) {
@@ -2183,8 +2202,13 @@ async function main() {
 
     // 22 草稿点击「继续编辑」直接恢复到输入框并聚焦
     const restoreDraftAndVerify = `(async () => {
-      const btn = Array.from(document.querySelectorAll('.dock-foot button')).find(b => b.textContent && b.textContent.includes("草稿"));
-      if (btn) btn.click();
+      const s = document.querySelector('button[aria-label="设置"]');
+      if (s) s.click();
+      for (let i = 0; i < 30; i++) {
+        const card = Array.from(document.querySelectorAll('.settings-quick-card')).find(c => c.textContent && c.textContent.includes("草稿箱"));
+        if (card) { card.click(); break; }
+        await new Promise(r => setTimeout(r, 80));
+      }
       for (let i = 0; i < 40; i++) {
         const cont = Array.from(document.querySelectorAll('.dock-panel-root button')).find(b => b.textContent && b.textContent.trim() === "继续编辑");
         if (cont) {
@@ -2637,7 +2661,7 @@ async function main() {
     await captureScenario(cdp, url, "28d-tag-manage-320.png", 320, 780, { memoryOn: true }, openTagManage);
     const openNotesWide = `(async () => {
       for (let i = 0; i < 40; i++) {
-        const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "笔记");
+        const btn = Array.from(document.querySelectorAll('[role="tab"]')).find(b => b.textContent && b.textContent.trim() === "笔记");
         if (btn) { btn.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
@@ -2726,7 +2750,7 @@ async function main() {
     })()`;
     const openSettingsPacks = `(async () => {
       for (let i = 0; i < 40; i++) {
-        const btn = Array.from(document.querySelectorAll('.dock-bottom-btn')).find(b => b.textContent && b.textContent.includes("设置"));
+        const btn = document.querySelector('button[aria-label="设置"]');
         if (btn) { btn.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
@@ -2759,7 +2783,7 @@ async function main() {
     })()`;
     const openSettingsPacksReady = `(async () => {
       for (let i = 0; i < 40; i++) {
-        const btn = Array.from(document.querySelectorAll('.dock-bottom-btn')).find(b => b.textContent && b.textContent.includes("设置"));
+        const btn = document.querySelector('button[aria-label="设置"]');
         if (btn) { btn.click(); break; }
         await new Promise(r => setTimeout(r, 100));
       }
@@ -2794,7 +2818,7 @@ async function main() {
       { voicePackReady: true, memoryOn: true },
       `(async () => {
         for (let i = 0; i < 40; i++) {
-          const btn = Array.from(document.querySelectorAll('.dock-bottom-btn')).find(b => b.textContent && b.textContent.includes("设置"));
+          const btn = document.querySelector('button[aria-label="设置"]');
           if (btn) { btn.click(); break; }
           await new Promise(r => setTimeout(r, 80));
         }
@@ -2837,7 +2861,7 @@ async function main() {
       { voicePackReady: true, memoryOn: true },
       `(async () => {
         for (let i = 0; i < 40; i++) {
-          const btn = Array.from(document.querySelectorAll('.dock-bottom-btn')).find(b => b.textContent && b.textContent.includes("设置"));
+          const btn = document.querySelector('button[aria-label="设置"]');
           if (btn) { btn.click(); break; }
           await new Promise(r => setTimeout(r, 80));
         }

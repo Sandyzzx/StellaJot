@@ -126,13 +126,13 @@ describe("v0.2.4 主页与快捷浮窗工具行（§2.1）", () => {
     const { unmount } = render(
       <QuickBar embedded defaultDay="2026-12-25" colorConfig={defaultColorConfig()} />,
     );
-    await screen.findByPlaceholderText("随手记点什么…");
+    await screen.findByPlaceholderText("随手记...");
     expect(screen.queryByRole("button", { name: "新建私密便签" })).toBeNull();
     unmount();
 
     const user = userEvent.setup();
     render(<QuickBar defaultDay="2026-12-25" colorConfig={defaultColorConfig()} />);
-    await screen.findByPlaceholderText("随手记点什么…");
+    await screen.findByPlaceholderText("随手记...");
     expect(screen.getByRole("button", { name: "新建私密便签" })).toBeInTheDocument();
 
     const caret = screen.getByRole("button", { name: "更多截图方式" });

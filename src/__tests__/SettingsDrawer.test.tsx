@@ -160,9 +160,9 @@ describe("SettingsDrawer 设置抽屉", () => {
         "\"dusk\"",
       ),
     );
-    expect(screen.getByRole("radio", { name: "星夜奶黄（默认）" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "白瓷（默认）" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "星夜奶黄" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "松绿" })).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "白瓷" })).toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("关闭纸屑礼花与界面过渡动画"), "true");
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(

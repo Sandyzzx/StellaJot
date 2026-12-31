@@ -267,7 +267,7 @@ export function MobileCaptureDock({
             className="mobile-capsule-placeholder"
             onClick={onOpenComposer}
           >
-            {committing ? "正在保存语音便签…" : "随手记一条…"}
+            {committing ? "正在保存语音便签…" : "随手记..."}
           </button>
         )}
 

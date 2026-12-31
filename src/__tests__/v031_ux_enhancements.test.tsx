@@ -466,4 +466,66 @@ describe("v0.3.1 用户体验增强回归", () => {
     });
     await waitFor(() => expect(screen.queryByText("有未保存的修改")).toBeNull());
   });
+
+  it("窄窗移除底部 dock-foot 并将设置收入顶栏，设置抽屉顶部直达草稿箱与回收站；宽窗（≥760px）启用 62px 左侧导航栏", async () => {
+    const today = todayIso();
+    const originalWidth = window.innerWidth;
+    setRuntimeApi({
+      getSettings: vi.fn().mockResolvedValue([]),
+      getDockCollapsed: vi.fn().mockResolvedValue(false),
+      todayView: vi.fn().mockResolvedValue(makeEmptyToday(today)),
+      listNotes: vi.fn().mockResolvedValue([]),
+      listDayNotes: vi.fn().mockResolvedValue([]),
+      listItems: vi.fn().mockResolvedValue([]),
+      reminderUnhandled: vi.fn().mockResolvedValue([]),
+      listDrafts: vi.fn().mockResolvedValue([
+        {
+          id: "d-narrow-1",
+          ownerKey: "new:quick-bar:" + today,
+          body: "未发送的合成草稿",
+          contextJson: "{}",
+          localOnly: false,
+          version: 1,
+          updatedAt: Date.now(),
+        },
+      ]),
+      listMarkedDays: vi.fn().mockResolvedValue([]),
+      getDraft: vi.fn().mockResolvedValue(null),
+      getExternalContentRevision: vi.fn().mockResolvedValue({ dbGeneration: 1, revision: 0 }),
+    });
+
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 320 });
+      const user = userEvent.setup();
+      render(<MainDock />);
+
+      // 1) 窄窗（320px）：无底部 dock-foot、无左侧 rail、设置按钮在顶栏工具栏、输入框提示为「随手记...」且回车为 SVG
+      expect(document.querySelector(".dock-foot")).toBeNull();
+      expect(document.querySelector(".desktop-nav-rail")).toBeNull();
+      const toolbar = document.querySelector(".dock-toolbar") as HTMLElement;
+      expect(within(toolbar).getByRole("button", { name: "设置" })).toBeInTheDocument();
+      const quickInput = await screen.findByPlaceholderText("随手记...");
+      expect(quickInput).toBeInTheDocument();
+      const saveBtn = screen.getByRole("button", { name: "保存便签" });
+      expect(saveBtn.querySelector("svg")).not.toBeNull();
+
+      // 点击顶栏设置 -> 抽屉顶部一级直达草稿箱与回收站
+      await user.click(within(toolbar).getByRole("button", { name: "设置" }));
+      const settingsDialog = await screen.findByRole("dialog", { name: "设置" });
+      expect(within(settingsDialog).getByText("草稿箱")).toBeInTheDocument();
+      expect(within(settingsDialog).getByText("回收站")).toBeInTheDocument();
+      await user.click(within(settingsDialog).getByText("草稿箱"));
+      expect(await screen.findByRole("region", { name: "草稿" })).toBeInTheDocument();
+
+      // 2) 切到宽窗（960px）：启用左侧 62px Navigation Rail，隐藏顶部重复胶囊页签
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 960 });
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      await waitFor(() => expect(document.querySelector(".desktop-nav-rail")).not.toBeNull());
+      expect(document.querySelector(".home-view-switch")).toBeNull();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+    }
+  });
 });

@@ -547,6 +547,17 @@ export function MainDock({
   const swipeTouchRef = useRef<{ noteId: string; startX: number; startY: number } | null>(null);
   const platformCaps = getPlatformCapabilities();
   const isMobileShell = platformCaps.platform === "harmonyos-mobile";
+  const [desktopWideRail, setDesktopWideRail] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 760 : false,
+  );
+  useEffect(() => {
+    if (isMobileShell || typeof window === "undefined") return undefined;
+    const onResize = () => setDesktopWideRail(window.innerWidth >= 760);
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [isMobileShell]);
+  const showDesktopRail = !isMobileShell && desktopWideRail;
 
   const drag = useRef<{
     pointerId: number;
@@ -4685,13 +4696,136 @@ export function MainDock({
     <>
       {collapsedView}
       <div
-        className={`main-dock ${dockView === "private" ? "is-private-view" : ""}`}
+        className={`main-dock ${dockView === "private" ? "is-private-view" : ""} ${
+          showDesktopRail ? "is-wide-rail" : ""
+        }`}
         data-reduce-motion={reduceMotion ? "true" : "false"}
         data-collapsed={dockCollapsed ? "true" : "false"}
         data-edge={dockEdge}
         hidden={dockCollapsed}
         aria-hidden={dockCollapsed ? true : undefined}
       >
+      {showDesktopRail ? (
+        <aside className="desktop-nav-rail" aria-label="宽窗侧栏导航">
+          <div className="desktop-rail-group" role="tablist" aria-label="主视图">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dockView === "schedule" && scheduleRange === "day"}
+              className={`desktop-rail-item ${
+                dockView === "schedule" && scheduleRange === "day" ? "active" : ""
+              }`}
+              onClick={() => {
+                setScheduleRange("day");
+                setViewMode("main");
+                void navigateDockView("schedule");
+              }}
+            >
+              <Icon name="draft" />
+              <span>便签</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dockView === "schedule" && scheduleRange === "week7"}
+              className={`desktop-rail-item ${
+                dockView === "schedule" && scheduleRange === "week7" ? "active" : ""
+              }`}
+              onClick={() => {
+                setScheduleRange("week7");
+                setViewMode("main");
+                void navigateDockView("schedule");
+              }}
+            >
+              <BellGlyph filled={reminders.length > 0} />
+              <span>提醒</span>
+              {reminders.length > 0 ? (
+                <span
+                  className="desktop-rail-badge"
+                  data-testid="nav-unhandled-badge"
+                  aria-label={`待处理提醒 ${reminders.length} 条`}
+                >
+                  {reminders.length > 99 ? "99+" : reminders.length}
+                </span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dockView === "notes"}
+              className={`desktop-rail-item ${dockView === "notes" ? "active" : ""}`}
+              onClick={() => {
+                setSelectedLibraryTag(null);
+                setViewMode("main");
+                void navigateDockView("notes");
+              }}
+            >
+              <Icon name="note" />
+              <span>笔记</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={dockView === "private"}
+              className={`desktop-rail-item ${dockView === "private" ? "active" : ""}`}
+              onClick={() => {
+                setViewMode("main");
+                void navigateDockView("private");
+              }}
+            >
+              <Icon name="lock" />
+              <span>私密</span>
+            </button>
+          </div>
+          <span className="desktop-rail-spacer" aria-hidden="true" />
+          <div className="desktop-rail-utils" aria-label="快捷工具">
+            <button
+              type="button"
+              className={`desktop-rail-item ${dockView === "drafts" ? "active" : ""}`}
+              aria-label={draftList.length > 0 ? `草稿 (${draftList.length})` : "草稿"}
+              aria-pressed={dockView === "drafts"}
+              onClick={() => void openDrafts()}
+            >
+              <Icon name="draft" />
+              <span>草稿</span>
+              {draftList.length > 0 ? (
+                <span className="desktop-rail-badge is-soft" aria-hidden="true">
+                  {draftList.length > 99 ? "99+" : draftList.length}
+                </span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              className={`desktop-rail-item ${dockView === "trash" ? "active" : ""}`}
+              aria-label="回收站"
+              aria-pressed={dockView === "trash"}
+              onClick={() =>
+                void navigateDockView(dockView === "trash" ? "schedule" : "trash")
+              }
+            >
+              <Icon name="bin" />
+              <span>回收</span>
+            </button>
+            <button
+              type="button"
+              className="desktop-rail-item dock-settings-btn"
+              aria-label="设置"
+              onClick={() => void openSettingsSafe()}
+            >
+              <Icon name="settings" />
+              <span>设置</span>
+              {updaterAvailable ? (
+                <span
+                  className="dock-update-dot"
+                  role="status"
+                  aria-label="发现新版本"
+                  title="发现新版本"
+                />
+              ) : null}
+            </button>
+          </div>
+        </aside>
+      ) : null}
       {isMobileShell ? (
         <aside className="mobile-nav-rail" aria-label="展开屏侧栏导航">
           <button
@@ -4826,6 +4960,23 @@ export function MainDock({
             </div>
           </div>
         ) : null}
+        {showDesktopRail ? (
+          <div className="desktop-rail-page-head" data-tauri-drag-region>
+            <span className="desktop-rail-page-title">
+              {dockView === "notes"
+                ? "笔记"
+                : dockView === "private"
+                  ? "私密空间"
+                  : dockView === "drafts"
+                    ? "草稿箱"
+                    : dockView === "trash"
+                      ? "回收站"
+                      : scheduleRange === "week7"
+                        ? "提醒"
+                        : "便签"}
+            </span>
+          </div>
+        ) : (
         <div className="home-view-switch bento-pill-nav" role="tablist" aria-label="主视图">
           <button
             type="button"
@@ -4892,6 +5043,7 @@ export function MainDock({
             私密
           </button>
         </div>
+        )}
         {!isMobileShell ? (
           <div className="dock-toolbar" role="toolbar" aria-label="主面板工具栏">
             <button
@@ -4904,6 +5056,34 @@ export function MainDock({
             >
               <SearchGlyph />
             </button>
+            {!showDesktopRail ? (
+              <button
+                type="button"
+                className="icon-btn dock-settings-btn"
+                title={
+                  draftList.length > 0
+                    ? `设置 · 草稿 (${draftList.length}) · 回收站`
+                    : "设置 · 草稿 · 回收站"
+                }
+                aria-label="设置"
+                onClick={() => void openSettingsSafe()}
+              >
+                <Icon name="settings" />
+                {updaterAvailable ? (
+                  <span
+                    className="dock-update-dot"
+                    role="status"
+                    aria-label="发现新版本"
+                    title="发现新版本"
+                  />
+                ) : draftList.length > 0 ? (
+                  <span
+                    className="dock-draft-dot"
+                    aria-label={`有 ${draftList.length} 条草稿`}
+                  />
+                ) : null}
+              </button>
+            ) : null}
             {platformCaps.supportsEdgeDock ? (
               <button
                 type="button"
@@ -5196,47 +5376,6 @@ export function MainDock({
           ) : null}
         </>
       )}
-
-      <footer className="dock-foot">
-        <button
-          type="button"
-          className={`link-btn draft-link dock-bottom-btn ${dockView === "drafts" ? "is-active" : ""}`}
-          aria-pressed={dockView === "drafts"}
-          onClick={() => void openDrafts()}
-        >
-          <Icon name="draft" />
-          草稿{draftList.length > 0 ? ` (${draftList.length})` : ""}
-        </button>
-        <button
-          type="button"
-          className={`link-btn dock-foot-link dock-bottom-btn ${dockView === "trash" ? "is-active" : ""}`}
-          aria-label="回收站"
-          aria-pressed={dockView === "trash"}
-          onClick={() =>
-            void navigateDockView(dockView === "trash" ? "schedule" : "trash")
-          }
-        >
-          <Icon name="bin" />
-          回收站
-        </button>
-        <button
-          type="button"
-          className="link-btn dock-foot-link dock-bottom-btn dock-settings-btn"
-          aria-label="设置"
-          onClick={() => void openSettingsSafe()}
-        >
-          <Icon name="settings" />
-          设置
-          {updaterAvailable ? (
-            <span
-              className="dock-update-dot"
-              role="status"
-              aria-label="发现新版本"
-              title="发现新版本"
-            />
-          ) : null}
-        </button>
-      </footer>
 
       {focusedItem ? (
         <div className="modal-backdrop" role="presentation" onClick={() => setFocusedItem(null)}>

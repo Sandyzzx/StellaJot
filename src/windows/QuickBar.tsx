@@ -130,14 +130,6 @@ interface DraftAttachmentView {
   error?: string;
 }
 
-function SendIcon() {
-  return (
-    <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-      <path d="M16 4v6q0 2-2 2H4m4-4-4 4 4 4" />
-    </svg>
-  );
-}
-
 function candidateSummary(candidate: ParsedCandidate): string {
   const kind = candidate.kind === "event" ? "固定事件" : candidate.kind === "todo" ? "待办" : "时间候选";
   const date = candidate.day ?? "日期待核对";
@@ -3225,7 +3217,7 @@ export function QuickBar({
         disabled={entryBusy}
         onClick={() => submitEntryRef.current?.()}
       >
-        <SendIcon />
+        <Icon name="enter" />
       </button>
     </Tip>
   );
@@ -3329,7 +3321,7 @@ export function QuickBar({
                 ? "写下私密内容，加密存入私密空间（查看需解锁）…"
                 : todo
                   ? "写下要完成的事…"
-                  : "随手记点什么…"
+                  : "随手记..."
             }
             onChange={handleChange}
             onKeyDown={handleKeyDown}
@@ -3399,41 +3391,63 @@ export function QuickBar({
         </div>
 
         {voiceRecording ? (
-          <div className="voice-rec-bar" role="region" aria-label="语音录音控制条">
-            <div className="voice-rec-left">
-              <span
-                className={`voice-rec-dot ${voicePaused ? "is-paused" : ""}`}
-                aria-hidden="true"
-              />
-              <span className="voice-wave-bars" aria-hidden="true">
-                {[0.45, 0.85, 1.0, 0.7, 0.5].map((weight, idx) => (
-                  <span
-                    key={idx}
-                    className="voice-wave-bar"
-                    style={{
-                      transform: `scaleY(${
-                        voicePaused
-                          ? 0.22
-                          : Math.max(0.22, Math.min(1, 0.24 + voiceLevel * weight * 1.4))
-                      })`,
-                    }}
-                  />
-                ))}
-              </span>
+          <div
+            className={`voice-rec-bar voice-hud-card ${voicePaused ? "is-paused" : ""}`}
+            role="region"
+            aria-label="语音录音控制条"
+          >
+            <div className="voice-rec-head">
+              <div className="voice-rec-left">
+                <span
+                  className={`voice-rec-dot ${voicePaused ? "is-paused" : ""}`}
+                  aria-hidden="true"
+                />
+                <span className="voice-wave-bars" aria-hidden="true">
+                  {[0.4, 0.78, 1.0, 0.65, 0.9, 0.52, 0.72].map((weight, idx) => (
+                    <span
+                      key={idx}
+                      className="voice-wave-bar"
+                      style={{
+                        transform: `scaleY(${
+                          voicePaused
+                            ? 0.22
+                            : Math.max(0.22, Math.min(1, 0.24 + voiceLevel * weight * 1.45))
+                        })`,
+                      }}
+                    />
+                  ))}
+                </span>
+                <span
+                  className="voice-rec-source-pill"
+                  title={
+                    voiceActiveSource === "mic_and_system"
+                      ? "正在同时录制麦克风与系统声音"
+                      : voiceActiveSource === "system"
+                        ? "正在内录系统声音"
+                        : "正在通过麦克风录音"
+                  }
+                >
+                  {voiceActiveSource === "mic_and_system"
+                    ? "双录 · 麦+系统声"
+                    : voiceActiveSource === "system"
+                      ? "系统声"
+                      : "麦克风"}
+                </span>
+              </div>
               <span className="voice-rec-timer" aria-live="off">
                 {formatVoiceTimer(voiceElapsedMs)} / {formatVoiceTimer(voiceMaxDurationMs)}
               </span>
-              {voiceActiveSource === "mic_and_system" ? (
-                <span className="voice-rec-source-pill" title="正在同时录制麦克风与系统声音">
-                  双录
-                </span>
-              ) : voiceActiveSource === "system" ? (
-                <span className="voice-rec-source-pill" title="正在内录系统声音">
-                  系统声
-                </span>
-              ) : null}
             </div>
-            <div className="voice-rec-actions">
+            <p className="voice-rec-hint" aria-live="polite">
+              {voiceBusy
+                ? "正在本地离线转写音频，请稍候…"
+                : voicePaused
+                  ? "已暂停录音，点击「继续」或「完成」"
+                  : privateMode
+                    ? "本地离线加密录制中（不保留原声）…"
+                    : "本地离线录制中，完成后自动转写…"}
+            </p>
+            <div className="voice-rec-foot">
               {!privateMode && !isOhos ? (
                 <label className="voice-keep-toggle" title="停止后同步保留原始音频文件">
                   <input
@@ -3444,33 +3458,37 @@ export function QuickBar({
                   />
                   <span>保留原声</span>
                 </label>
-              ) : null}
-              {!isOhos ? (
+              ) : (
+                <span />
+              )}
+              <div className="voice-rec-actions">
+                {!isOhos ? (
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    disabled={voiceBusy}
+                    onClick={() => void toggleVoicePause()}
+                  >
+                    {voicePaused ? "继续" : "暂停"}
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="btn tiny"
                   disabled={voiceBusy}
-                  onClick={() => void toggleVoicePause()}
+                  onClick={() => void cancelVoiceRecording()}
                 >
-                  {voicePaused ? "继续" : "暂停"}
+                  取消
                 </button>
-              ) : null}
-              <button
-                type="button"
-                className="btn tiny"
-                disabled={voiceBusy}
-                onClick={() => void cancelVoiceRecording()}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn tiny primary"
-                disabled={voiceBusy}
-                onClick={() => void finishVoiceRecording()}
-              >
-                完成
-              </button>
+                <button
+                  type="button"
+                  className="btn tiny primary"
+                  disabled={voiceBusy}
+                  onClick={() => void finishVoiceRecording()}
+                >
+                  {voiceBusy ? "处理中…" : "完成"}
+                </button>
+              </div>
             </div>
           </div>
         ) : null}

@@ -649,6 +649,17 @@ impl Database {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<Note>> {
+        self.list_library_notes_filtered(tag, kind, false, limit, offset)
+    }
+
+    pub fn list_library_notes_filtered(
+        &self,
+        tag: Option<&str>,
+        kind: Option<&str>,
+        tagged_only: bool,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Note>> {
         let limit = limit.clamp(1, 500);
         let offset = offset.max(0);
         let tag_clean = tag
@@ -663,6 +674,11 @@ impl Database {
             "note" => " AND notes.pinned_to_library = 1",
             "sticky" => " AND notes.pinned_to_library = 0",
             _ => "",
+        };
+        let tagged_clause = if tagged_only {
+            " AND EXISTS (SELECT 1 FROM note_tags nt WHERE nt.note_id = notes.id)"
+        } else {
+            ""
         };
         self.with_conn(|conn| {
             let library_manual = resolved_kind == "note"
@@ -698,7 +714,7 @@ impl Database {
             } else {
                 let sql = format!(
                     "SELECT {NOTE_COLS} FROM notes
-                     WHERE notes.deleted_at IS NULL{kind_clause}
+                     WHERE notes.deleted_at IS NULL{kind_clause}{tagged_clause}
                      {order_clause} LIMIT ?1 OFFSET ?2"
                 );
                 let mut stmt = conn.prepare(&sql)?;

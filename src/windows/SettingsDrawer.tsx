@@ -69,10 +69,17 @@ type SettingsTab = "general" | "data" | "advanced";
 
 const THEME_OPTIONS = [
   {
+    value: "porcelain",
+    shortLabel: "白瓷",
+    modeLabel: "默认",
+    ariaLabel: "白瓷（默认）",
+    swatch: ["#FFFFFF", "#18181B"],
+  },
+  {
     value: "starry",
     shortLabel: "星夜",
     modeLabel: "浅色",
-    ariaLabel: "星夜奶黄（默认）",
+    ariaLabel: "星夜奶黄",
     swatch: ["#FFFFFF", "#4F46E5"],
   },
   {
@@ -81,13 +88,6 @@ const THEME_OPTIONS = [
     modeLabel: "浅色",
     ariaLabel: "松绿",
     swatch: ["#FFFFFF", "#0F766E"],
-  },
-  {
-    value: "porcelain",
-    shortLabel: "白瓷",
-    modeLabel: "纯白",
-    ariaLabel: "白瓷",
-    swatch: ["#FFFFFF", "#18181B"],
   },
   {
     value: "dusk",
@@ -142,7 +142,6 @@ export function SettingsDrawer({
 }: SettingsDrawerProps) {
   const caps = getPlatformCapabilities();
   const isOhos = caps.platform === "harmonyos-mobile" || caps.platform === "harmonyos-pc";
-  const isMobile = caps.platform === "harmonyos-mobile";
   const [widgetSyncNote, setWidgetSyncNote] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [advancedMcpOpen, setAdvancedMcpOpen] = useState(false);
@@ -1424,11 +1423,9 @@ export function SettingsDrawer({
       ? storedTheme
       : storedTheme === "mist"
         ? "porcelain"
-        : isMobile
-          ? "porcelain"
-          : map["window.appearance"] === "dark"
-            ? "dusk"
-            : "starry";
+        : map["window.appearance"] === "dark"
+          ? "dusk"
+          : "porcelain";
 
   const carryOverTodos = map["schedule.carry_over_enabled"] !== false;
   const carryOverNotes =
@@ -1495,38 +1492,38 @@ export function SettingsDrawer({
           </button>
         </header>
 
-        {isMobile && (onOpenDrafts || onOpenTrash) ? (
-          <div className="mobile-settings-quick-row" role="group" aria-label="快捷入口">
+        {onOpenDrafts || onOpenTrash ? (
+          <div className="settings-quick-row mobile-settings-quick-row" role="group" aria-label="快捷入口">
             {onOpenDrafts ? (
               <button
                 type="button"
-                className="mobile-settings-quick-card"
+                className="settings-quick-card mobile-settings-quick-card"
                 onClick={() => onOpenDrafts()}
               >
-                <span>
-                  <span className="mobile-settings-quick-title">草稿箱</span>
-                  <span className="mobile-settings-quick-sub">
+                <span className="settings-quick-copy">
+                  <span className="settings-quick-title mobile-settings-quick-title">草稿箱</span>
+                  <span className="settings-quick-sub mobile-settings-quick-sub">
                     {draftCount > 0 ? `${draftCount} 条未发送` : "暂无未保存草稿"}
                   </span>
                 </span>
                 {draftCount > 0 ? (
-                  <span className="mobile-settings-quick-badge">{draftCount}</span>
+                  <span className="settings-quick-badge mobile-settings-quick-badge">{draftCount}</span>
                 ) : (
-                  <span aria-hidden="true" style={{ opacity: 0.45 }}>›</span>
+                  <span className="settings-quick-arrow" aria-hidden="true">›</span>
                 )}
               </button>
             ) : null}
             {onOpenTrash ? (
               <button
                 type="button"
-                className="mobile-settings-quick-card"
+                className="settings-quick-card mobile-settings-quick-card"
                 onClick={() => onOpenTrash()}
               >
-                <span>
-                  <span className="mobile-settings-quick-title">回收站</span>
-                  <span className="mobile-settings-quick-sub">30 天内可恢复</span>
+                <span className="settings-quick-copy">
+                  <span className="settings-quick-title mobile-settings-quick-title">回收站</span>
+                  <span className="settings-quick-sub mobile-settings-quick-sub">30 天内可恢复</span>
                 </span>
-                <span aria-hidden="true" style={{ opacity: 0.45 }}>›</span>
+                <span className="settings-quick-arrow" aria-hidden="true">›</span>
               </button>
             ) : null}
           </div>

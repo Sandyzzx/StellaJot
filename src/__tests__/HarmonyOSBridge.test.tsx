@@ -309,7 +309,7 @@ describe("HarmonyOS ArkWeb Bridge & Capabilities", () => {
     await screen.findByText("折叠屏便签");
     // 鸿蒙移动端隐藏桌面收边按钮，呈现方案 B 底部悬浮录入胶囊（随手记 + 直开相机 + 按住说话）
     expect(screen.queryByRole("button", { name: "收起到右侧" })).toBeNull();
-    expect(screen.getByRole("button", { name: "随手记一条…" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "随手记..." })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "拍照或选择图片" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "按住说话流式识别" })).toBeInTheDocument();
     expect(screen.queryByText(/导入本地音频/)).toBeNull();

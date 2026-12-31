@@ -640,4 +640,77 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
     expect(updateNote.mock.calls[0]?.[3]).toMatchObject({ title: "便签新标题", body: "test" });
     await waitFor(() => expect(deleteDraft).toHaveBeenCalledWith(expect.any(String), "draft-stale-1", 2));
   });
+
+  it("标签页仅展示带 #标签 的笔记与便签，未打标签的内容绝不出现", async () => {
+    const taggedNote = makeNote({
+      id: "tag-note-1",
+      title: "带标签的笔记",
+      body: "正文 #架构",
+      pinnedToLibrary: true,
+      tags: ["架构"],
+    });
+    const untaggedNote = makeNote({
+      id: "untagged-note-1",
+      title: "无标签的笔记",
+      body: "不该出现在标签页",
+      pinnedToLibrary: true,
+      tags: [],
+    });
+    const taggedSticky = makeNote({
+      id: "tag-sticky-1",
+      title: "",
+      body: "带标签的便签 #灵感",
+      pinnedToLibrary: false,
+      tags: ["灵感"],
+    });
+    const untaggedSticky = makeNote({
+      id: "untagged-sticky-1",
+      title: "",
+      body: "无标签的便签不该出现",
+      pinnedToLibrary: false,
+      tags: [],
+    });
+
+    const listLibraryNotes = vi.fn(
+      async (
+        _tag: string | null,
+        onlyPinned: boolean,
+        _limit?: number,
+        _offset?: number,
+        kind?: string,
+        _taggedOnly?: boolean,
+      ) => (kind === "note" || onlyPinned ? [taggedNote, untaggedNote] : [taggedSticky, untaggedSticky]),
+    );
+
+    installApi({
+      listTags: vi.fn().mockResolvedValue([
+        { tag: "架构", count: 1 },
+        { tag: "灵感", count: 1 },
+      ]),
+      listLibraryNotes,
+      listDerivedNotes: vi.fn().mockResolvedValue([]),
+    });
+
+    const user = userEvent.setup();
+    render(
+      <NotesLibraryView
+        colorConfig={defaultColorConfig()}
+        librarySort="time"
+        onOpenNoteWindow={vi.fn()}
+        onOpenExternalUrl={vi.fn()}
+        onChanged={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "# 标签" }));
+    expect(await screen.findByText("带标签的笔记")).toBeInTheDocument();
+    expect(screen.getByText(/带标签的便签/)).toBeInTheDocument();
+    expect(screen.queryByText("无标签的笔记")).toBeNull();
+    expect(screen.queryByText(/无标签的便签不该出现/)).toBeNull();
+    // 确认向后端传入了 taggedOnly = true
+    expect(
+      listLibraryNotes.mock.calls.some((call) => call[5] === true),
+    ).toBe(true);
+  });
 });

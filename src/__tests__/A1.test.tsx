@@ -174,7 +174,7 @@ describe("A.1 快捷窗与首页统一输入", () => {
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
     expect(QUICK_BAR_DEFAULT_HEIGHT).toBe(96);
     expect((screen.getByLabelText("快捷输入") as HTMLTextAreaElement).placeholder).toBe(
-      "随手记点什么…",
+      "随手记...",
     );
     // v0.2.4 §2.1：截图主按钮直接框选，旁侧小三角打开「区域截图 / 选择本地图片」菜单，Esc 关闭并归还焦点
     expect(screen.getAllByRole("button", { name: "截图" })).toHaveLength(1);
@@ -813,13 +813,13 @@ describe("A.1 设置顶栏、四主题、提醒音效、版本与推荐宽度", 
     // 旧数字 0 显示为仅手动（不会误显示为立即）
     expect(screen.getByLabelText("离开星便签后收起")).toHaveValue("manual");
     expect(screen.getByText("点击右上角收起按钮，或按 Esc 逐层退出。")).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "星夜奶黄（默认）" })).toBeChecked();
-    for (const name of ["松绿", "白瓷", "暮紫（深色）"]) {
+    expect(screen.getByRole("radio", { name: "白瓷（默认）" })).toBeChecked();
+    for (const name of ["星夜奶黄", "松绿", "暮紫（深色）"]) {
       expect(screen.getByRole("radio", { name })).toBeInTheDocument();
     }
-    await user.click(screen.getByRole("radio", { name: "白瓷" }));
+    await user.click(screen.getByRole("radio", { name: "星夜奶黄" }));
     await waitFor(() =>
-      expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "window.theme", "\"porcelain\""),
+      expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "window.theme", "\"starry\""),
     );
     await user.click(screen.getByLabelText("提醒音效"));
     await waitFor(() =>
@@ -844,7 +844,7 @@ describe("A.1 App 路由与四主题令牌", () => {
     expect(resolveThemePalette(makeSettingsMap({ "window.theme": "mist" }), false)).toBe("porcelain");
     expect(resolveThemePalette(makeSettingsMap({ "window.theme": "dusk" }), false)).toBe("dusk");
     expect(resolveThemePalette(makeSettingsMap({ "window.appearance": "dark" }), false)).toBe("dusk");
-    expect(resolveThemePalette(makeSettingsMap({ "window.appearance": "system" }), false)).toBe("starry");
+    expect(resolveThemePalette(makeSettingsMap({ "window.appearance": "system" }), false)).toBe("porcelain");
   });
 
   it("加载主题设置后同步 data-palette 与深浅色 data-theme", async () => {

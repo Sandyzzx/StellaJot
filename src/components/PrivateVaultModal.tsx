@@ -1643,7 +1643,7 @@ export function PrivateVaultPanel({
                           disabled={submitting}
                           onClick={() => void handleSaveEditNote()}
                         >
-                          <span aria-hidden="true">↵</span>
+                          <Icon name="enter" />
                         </button>
                       </div>
                     </div>
@@ -2201,7 +2201,7 @@ export function PrivateVaultPanel({
                 disabled={submitting}
                 onClick={() => void handleSaveCompose()}
               >
-                <span aria-hidden="true">↵</span>
+                <Icon name="enter" />
               </button>
             </div>
           </div>

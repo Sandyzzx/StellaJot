@@ -483,3 +483,75 @@ fn v13_to_v16_migration_is_idempotent_and_preserves_existing_notes() {
     assert!(!notes[0].pinned_to_library);
     assert!(notes[0].tags.is_empty());
 }
+
+#[test]
+fn tagged_only_library_query_excludes_untagged_and_defaults_to_porcelain() {
+    let dir = tempdir().unwrap();
+    let db = Database::open(&dir.path().join("tags_filter.db"), dir.path()).unwrap();
+    assert_eq!(
+        db.get_setting_json("window.theme").unwrap(),
+        Some(serde_json::json!("porcelain"))
+    );
+
+    let tagged_note = db
+        .create_note(
+            "op-tn",
+            CreateNoteInput {
+                title: "有标签笔记".into(),
+                body: "正文".into(),
+                pinned_to_library: true,
+                tags: vec!["架构".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let _untagged_note = db
+        .create_note(
+            "op-un",
+            CreateNoteInput {
+                title: "无标签笔记".into(),
+                body: "正文".into(),
+                pinned_to_library: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let tagged_sticky = db
+        .create_note(
+            "op-ts",
+            CreateNoteInput {
+                body: "有标签便签".into(),
+                day: Some("2026-12-31".into()),
+                tags: vec!["灵感".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let _untagged_sticky = db
+        .create_note(
+            "op-us",
+            CreateNoteInput {
+                body: "无标签便签".into(),
+                day: Some("2026-12-31".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let tagged_notes = db
+        .list_library_notes_filtered(None, Some("note"), true, 50, 0)
+        .unwrap();
+    assert_eq!(tagged_notes.len(), 1);
+    assert_eq!(tagged_notes[0].id, tagged_note.id);
+
+    let tagged_stickies = db
+        .list_library_notes_filtered(None, Some("sticky"), true, 50, 0)
+        .unwrap();
+    assert_eq!(tagged_stickies.len(), 1);
+    assert_eq!(tagged_stickies[0].id, tagged_sticky.id);
+
+    let all_notes = db
+        .list_library_notes_filtered(None, Some("note"), false, 50, 0)
+        .unwrap();
+    assert_eq!(all_notes.len(), 2);
+}

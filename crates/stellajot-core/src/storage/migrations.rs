@@ -35,7 +35,7 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("assistant.quiet_end", "\"08:30\""),
     ("assistant.auto_call_daily_limit", "20"),
     ("window.appearance", "\"system\""),
-    ("window.theme", "\"starry\""),
+    ("window.theme", "\"porcelain\""),
     ("window.reduce_motion", "\"system\""),
     ("window.ai_orbit_seconds", "6"),
     ("data.trash_retention_days", "30"),
@@ -514,10 +514,10 @@ pub fn migrate(conn: &mut Connection) -> Result<i64> {
             "UPDATE settings SET value_json='\"manual\"' WHERE key='app.idle_collapse_sec' AND (value_json='0' OR value_json='\"manual\"')",
             [],
         )?;
-        // 旧版外观 dark 迁移到暮紫主题，其余迁移到默认星夜奶黄。
+        // 旧版外观 dark 迁移到暮紫主题，其余迁移到默认白瓷。
         tx.execute(
             "INSERT OR IGNORE INTO settings(key, value_json) VALUES('window.theme',
-               CASE WHEN (SELECT value_json FROM settings WHERE key='window.appearance')='\"dark\"' THEN '\"dusk\"' ELSE '\"starry\"' END)",
+               CASE WHEN (SELECT value_json FROM settings WHERE key='window.appearance')='\"dark\"' THEN '\"dusk\"' ELSE '\"porcelain\"' END)",
             [],
         )?;
         tx.execute(

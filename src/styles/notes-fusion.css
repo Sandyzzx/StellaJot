@@ -1732,25 +1732,25 @@ body.is-pointer-reordering {
   font-size: 11.5px;
 }
 
-/* 320px 窄栏顶栏导航紧凑适配（容纳 便签 / 提醒 / 笔记 / 私密，零重叠） */
+/* 320px 窄栏顶栏导航紧凑适配（容纳 便签 / 提醒 / 笔记 / 私密 + 搜索 / 设置 / 收起，零重叠） */
 @media (max-width: 360px) {
   .main-dock .dock-top.bento-top {
-    padding: 10px 8px 6px !important;
+    padding: 9px 8px 6px !important;
     gap: 4px !important;
   }
   .main-dock .home-view-switch.bento-pill-nav {
     gap: 1px !important;
     padding: 2px !important;
     min-width: 0;
-    max-width: calc(100% - 56px) !important;
+    max-width: calc(100% - 82px) !important;
   }
   .main-dock .home-view-switch.bento-pill-nav .view-tab.dock-nav-tab {
-    padding: 4px 8px !important;
+    padding: 4px 6.5px !important;
     font-size: 11.5px !important;
     white-space: nowrap;
   }
   .main-dock .dock-top.bento-top .dock-toolbar {
-    gap: 1px !important;
+    gap: 2px !important;
     flex-shrink: 0;
   }
   .main-dock .dock-top.bento-top .dock-toolbar .icon-btn {

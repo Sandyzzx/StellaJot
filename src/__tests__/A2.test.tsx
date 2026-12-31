@@ -707,11 +707,9 @@ describe("A.2 侧栏手与异步收边保护", () => {
     const editor = (await screen.findByLabelText("编辑便签正文")) as HTMLTextAreaElement;
     await waitFor(() => expect(editor).not.toBeDisabled());
     fireEvent.change(editor, { target: { value: "未提交也要保留的修改" } });
-    // 打开设置页（顶部已去掉重复入口，只留底部设置按钮；收边返回后仍保持打开）
-    const toolbar = document.querySelector(".dock-toolbar") as HTMLElement;
-    expect(within(toolbar).queryByRole("button", { name: "设置" })).toBeNull();
-    const footer = document.querySelector(".dock-foot") as HTMLElement;
-    fireEvent.click(within(footer).getByRole("button", { name: "设置" }));
+    // 打开设置页（已移除底部 dock-foot，设置从顶栏或宽窗侧栏直达；收边返回后仍保持打开）
+    expect(document.querySelector(".dock-foot")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
     expect(await screen.findByRole("dialog", { name: "设置" })).toBeInTheDocument();
     const body = document.querySelector(".dock-body") as HTMLElement;
     body.scrollTop = 148;

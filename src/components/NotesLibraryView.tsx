@@ -174,20 +174,27 @@ export function NotesLibraryView({
   }, [subTab]);
 
   const fetchByKind = useCallback(
-    async (tag: string | null, kind: "note" | "sticky", limit: number, offset: number): Promise<Note[]> => {
+    async (
+      tag: string | null,
+      kind: "note" | "sticky",
+      limit: number,
+      offset: number,
+      taggedOnly = false,
+    ): Promise<Note[]> => {
+      const hasTags = (n: Note) => !taggedOnly || (n.tags ?? []).length > 0;
       if (typeof api.listLibraryNotes === "function") {
-        const list = await api.listLibraryNotes(tag, kind === "note", limit, offset, kind);
+        const list = await api.listLibraryNotes(tag, kind === "note", limit, offset, kind, taggedOnly);
         const valid = Array.isArray(list) ? list.filter((n) => n.deletedAt == null) : [];
         return kind === "note"
-          ? valid.filter((n) => Boolean(n.pinnedToLibrary))
-          : valid.filter((n) => !n.pinnedToLibrary);
+          ? valid.filter((n) => Boolean(n.pinnedToLibrary) && hasTags(n))
+          : valid.filter((n) => !n.pinnedToLibrary && hasTags(n));
       }
       const fallback = await api.listNotes(limit, offset, false);
       const valid = Array.isArray(fallback) ? fallback.filter((n) => n.deletedAt == null) : [];
       return valid.filter((n) => {
         const kindOk = kind === "note" ? Boolean(n.pinnedToLibrary) : !n.pinnedToLibrary;
         const tagOk = !tag || (n.tags ?? []).some((t) => t.toLowerCase() === tag.toLowerCase());
-        return kindOk && tagOk;
+        return kindOk && tagOk && hasTags(n);
       });
     },
     [],
@@ -220,8 +227,8 @@ export function NotesLibraryView({
       } else {
         const [tagList, formalList, stickyList, derived] = await Promise.all([
           typeof api.listTags === "function" ? api.listTags().catch(() => []) : Promise.resolve([]),
-          fetchByKind(selectedTag, "note", PAGE_SIZE, 0),
-          fetchByKind(selectedTag, "sticky", PAGE_SIZE, 0),
+          fetchByKind(selectedTag, "note", PAGE_SIZE, 0, true),
+          fetchByKind(selectedTag, "sticky", PAGE_SIZE, 0, true),
           derivedPromise,
         ]);
         const validTags = Array.isArray(tagList) ? tagList : [];
@@ -345,7 +352,7 @@ export function NotesLibraryView({
     if (loadingMoreTagNotes) return;
     setLoadingMoreTagNotes(true);
     try {
-      const more = await fetchByKind(selectedTag, "note", PAGE_SIZE, tagFormalNotes.length);
+      const more = await fetchByKind(selectedTag, "note", PAGE_SIZE, tagFormalNotes.length, true);
       setTagFormalNotes((prev) => {
         const seen = new Set(prev.map((n) => n.id));
         return [...prev, ...more.filter((n) => !seen.has(n.id))];
@@ -362,7 +369,7 @@ export function NotesLibraryView({
     if (loadingMoreTagStickies) return;
     setLoadingMoreTagStickies(true);
     try {
-      const more = await fetchByKind(selectedTag, "sticky", PAGE_SIZE, tagStickies.length);
+      const more = await fetchByKind(selectedTag, "sticky", PAGE_SIZE, tagStickies.length, true);
       setTagStickies((prev) => {
         const seen = new Set(prev.map((n) => n.id));
         return [...prev, ...more.filter((n) => !seen.has(n.id))];
@@ -1196,7 +1203,7 @@ export function NotesLibraryView({
                         "notes",
                         selectedTag
                           ? `标签 #${selectedTag} 下暂无正式笔记。`
-                          : "暂无正式笔记。",
+                          : "暂无带标签的正式笔记。",
                       )}
                       {tagNotesHasMore ? (
                         <button
@@ -1266,7 +1273,7 @@ export function NotesLibraryView({
                         "stickies",
                         selectedTag
                           ? `标签 #${selectedTag} 下暂时没有便签。`
-                          : "还没有便签。随手记录时打下 #标签 + 空格，即可在此按主题查看并整理为笔记。",
+                          : "还没有带标签的便签。随手记录时打下 #标签 + 空格，即可在此按主题查看并整理为笔记。",
                       )}
                       {tagStickiesHasMore ? (
                         <button

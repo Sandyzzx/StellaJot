@@ -2118,6 +2118,7 @@ pub fn list_library_notes(
     tag: Option<String>,
     only_pinned: Option<bool>,
     kind: Option<String>,
+    tagged_only: Option<bool>,
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> Result<Vec<Note>> {
@@ -2131,9 +2132,10 @@ pub fn list_library_notes(
             }
         }
     };
-    state.db.list_library_notes_by_kind(
+    state.db.list_library_notes_filtered(
         tag.as_deref(),
         resolved_kind,
+        tagged_only.unwrap_or(false),
         limit.unwrap_or(100),
         offset.unwrap_or(0),
     )

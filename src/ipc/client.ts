@@ -175,11 +175,13 @@ const tauriApi = {
     limit = 100,
     offset = 0,
     kind?: "note" | "sticky" | "all",
+    taggedOnly = false,
   ) =>
     call<Note[]>("list_library_notes", {
       tag: tag ?? null,
       onlyPinned,
       kind: kind ?? (onlyPinned ? "note" : "all"),
+      taggedOnly,
       limit,
       offset,
     }),
