@@ -1,14 +1,15 @@
 /* 设置界面 v2：4 标签分组 + 胶囊拨动开关 + 折叠收纳 + 四主题与窄窗适配 */
 
 .settings-drawer.settings-v2 {
-  width: min(96vw, 440px) !important;
+  width: min(100vw, 440px) !important;
   border-radius: 16px 0 0 16px;
 }
 
-@media (max-width: 360px) {
+@media (max-width: 480px) {
   .settings-drawer.settings-v2 {
     width: 100vw !important;
     border-radius: 0;
+    border-left: 0;
   }
 }
 
