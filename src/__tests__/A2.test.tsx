@@ -293,7 +293,7 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
       baseApi();
       const { input } = await renderReadyQuickBar({ colorConfig });
       const fullDate = `保存到 2026-12-21（${weekdayLabel("2026-12-21")}）`;
-      const todo = screen.getByRole("button", { name: "加待办" });
+      const todo = screen.getByRole("button", { name: "加提醒" });
       const shot = screen.getByRole("button", { name: "截图" });
       const caret = screen.getByRole("button", { name: "更多截图方式" });
       const date = screen.getByRole("button", { name: "保存日期" });
@@ -302,7 +302,7 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
         expect(button).not.toHaveAttribute("title");
         expect(button).not.toHaveAttribute("data-tip");
       }
-      expect(todo).toHaveTextContent("待办");
+      expect(todo).toHaveTextContent("提醒");
       fireEvent.focus(todo);
       expect(screen.queryByRole("tooltip")).toBeNull();
       fireEvent.blur(todo);
@@ -338,9 +338,9 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
       baseApi();
       await renderReadyQuickBar({ colorConfig });
       await waitFor(() => expect(document.querySelectorAll(".tool-label")).toHaveLength(0));
-      const todo = screen.getByRole("button", { name: "加待办" });
+      const todo = screen.getByRole("button", { name: "加提醒" });
       fireEvent.focus(todo);
-      expect(screen.getByRole("tooltip")).toHaveTextContent("加待办");
+      expect(screen.getByRole("tooltip")).toHaveTextContent("加提醒");
       fireEvent.focus(screen.getByRole("button", { name: "截图" }));
       expect(screen.getByRole("tooltip")).toHaveTextContent("截图");
       fireEvent.focus(screen.getByRole("button", { name: "更多截图方式" }));
@@ -351,14 +351,14 @@ describe("A.2 悬停提示只显示一条且可避让", () => {
       expect(screen.getByRole("tooltip")).toHaveTextContent(
         `保存到 2026-12-21（${weekdayLabel("2026-12-21")}）`,
       );
-      // 切到待办后图标态提示随状态变化
+      // 切到提醒后图标态提示随状态变化
       fireEvent.click(todo);
       const todoActive = screen.getByRole("button", { name: "记便签" });
       fireEvent.focus(todoActive);
       expect(screen.getAllByRole("tooltip")).toHaveLength(1);
       expect(screen.getByRole("tooltip")).toHaveTextContent("切回便签");
-      fireEvent.focus(screen.getByRole("button", { name: "添加待办" }));
-      expect(screen.getByRole("tooltip")).toHaveTextContent("添加待办 · Enter");
+      fireEvent.focus(screen.getByRole("button", { name: "添加提醒" }));
+      expect(screen.getByRole("tooltip")).toHaveTextContent("添加提醒 · Enter");
     } finally {
       if (original) Object.defineProperty(HTMLElement.prototype, "clientWidth", original);
       else delete (HTMLElement.prototype as unknown as { clientWidth?: number }).clientWidth;

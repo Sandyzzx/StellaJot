@@ -726,7 +726,7 @@ export function RemindersCenter({
             ? "暂无待处理或已过期的提醒"
             : filter === "recurring"
               ? "还没有设置重复提醒，试试输入「每周五17点 发周报」"
-              : "当前没有待办提醒，可在上方直接输入「明早9点 提醒事项」"}
+              : "当前没有提醒，可在上方直接输入「明早9点 提醒事项」"}
         </p>
       ) : (
         <div className="upcoming-groups">

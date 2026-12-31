@@ -330,11 +330,11 @@ describe("A.1 快捷窗与首页统一输入", () => {
     render(<QuickBar defaultDay={today} />);
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
-    await user.click(screen.getByRole("button", { name: "加待办" }));
+    await user.click(screen.getByRole("button", { name: "加提醒" }));
     const todoRow = document.querySelector(".todo-row") as HTMLElement;
     expect(todoRow).not.toBeNull();
-    const min15Btn = within(todoRow).getByRole("button", { name: /15 分钟后/ });
-    expect(min15Btn).toBeInTheDocument();
+    const min10Btn = within(todoRow).getByRole("button", { name: /10 分钟后/ });
+    expect(min10Btn).toBeInTheDocument();
     expect(within(todoRow).getByRole("button", { name: /1 小时后/ })).toBeInTheDocument();
     expect(within(todoRow).getByRole("button", { name: "自定义" })).toBeInTheDocument();
     expect(within(todoRow).queryByRole("button", { name: "待办日期" })).toBeNull();
@@ -342,10 +342,10 @@ describe("A.1 快捷窗与首页统一输入", () => {
     // 快捷设一次，不自动补截止时间。
     await user.click(screen.getByRole("button", { name: "计划日期" }));
     fireEvent.change(screen.getByLabelText("选择计划日期"), { target: { value: futureDay } });
-    await user.click(min15Btn);
-    expect(min15Btn).toHaveAttribute("aria-pressed", "true");
+    await user.click(min10Btn);
+    expect(min10Btn).toHaveAttribute("aria-pressed", "true");
     fireEvent.change(input, { target: { value: "仅计划日提醒" } });
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(1));
     const first = mocks.createItem.mock.calls[0]?.[1] as Record<string, unknown>;
     expect(first.planDay).toBe(futureDay);
@@ -355,8 +355,8 @@ describe("A.1 快捷窗与首页统一输入", () => {
 
     // 有截止时间：自定义 → 更多里设 15:30，再选提前 10 分钟相对提醒 → offset -10 且随截止时间计算。
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
-    await user.click(screen.getByRole("button", { name: "加待办" }));
-    const input2 = screen.getByLabelText("独立待办标题");
+    await user.click(screen.getByRole("button", { name: "加提醒" }));
+    const input2 = screen.getByLabelText("新建提醒内容");
     await user.type(input2, "相对提醒");
     await user.click(screen.getByRole("button", { name: "计划日期" }));
     fireEvent.change(screen.getByLabelText("选择计划日期"), { target: { value: futureDay } });
@@ -370,7 +370,7 @@ describe("A.1 快捷窗与首页统一输入", () => {
     expect(dialog.querySelector(".reminder-preview")?.textContent).toContain("15:20 提醒");
     expect(dialog.querySelector(".reminder-preview")?.textContent).toContain("15:30 截止");
     await user.click(within(dialog).getByRole("button", { name: "完成" }));
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(2));
     const second = mocks.createItem.mock.calls[1]?.[1] as Record<string, unknown>;
     expect(second.remindOffsetMin).toBe(-10);

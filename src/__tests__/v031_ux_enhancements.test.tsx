@@ -223,14 +223,15 @@ describe("v0.3.1 用户体验增强回归", () => {
     expect(article).toHaveClass("has-color-tint");
     expect(article.style.getPropertyValue("--note-paper-tint")).not.toBe("");
 
-    // 点击置顶：已保存便签立即进入极简贴纸模式，顶栏保留置顶 + 展开长文 + 关闭三个微按钮
+    // 点击置顶：已保存便签立即进入极简贴纸模式，顶栏保留置顶 + 更多（含 20%-100% 透明度滑块） + 关闭三个微按钮，不再冗余展示展开为长文笔记按钮
     await user.click(screen.getByRole("button", { name: "置顶" }));
     await waitFor(() => expect(article).toHaveAttribute("data-minimal-pinned", "true"));
     const actions = article.querySelector(".note-topbar-actions") as HTMLElement;
     const buttons = within(actions).getAllByRole("button");
     expect(buttons).toHaveLength(3);
     expect(within(actions).getByRole("button", { name: "置顶" })).toBeInTheDocument();
-    expect(within(actions).getByRole("button", { name: "展开为长文笔记" })).toBeInTheDocument();
+    expect(within(actions).getByRole("button", { name: "更多操作" })).toBeInTheDocument();
+    expect(within(actions).queryByRole("button", { name: "展开为长文笔记" })).toBeNull();
     expect(within(actions).getByRole("button", { name: "关闭便签" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "删除到回收站" })).toBeNull();
 

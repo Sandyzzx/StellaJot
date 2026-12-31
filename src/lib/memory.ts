@@ -40,7 +40,7 @@ export function sourceKindLabel(kind: string): string {
     case "note":
       return "便签";
     case "item":
-      return "待办";
+      return "提醒";
     case "attachment":
       return "截图";
     default:

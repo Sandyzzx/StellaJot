@@ -129,7 +129,7 @@ describe("第一阶段验收：内置云端助手退场", () => {
     installApi(mocks);
     render(<QuickBar defaultDay={today} />);
 
-    const input = (await screen.findByLabelText("独立待办标题")) as HTMLTextAreaElement;
+    const input = (await screen.findByLabelText("新建提醒内容")) as HTMLTextAreaElement;
     expect(input.value).toBe("旧草稿正文\n第二行");
     await waitFor(() =>
       expect(mocks.listAttachments).toHaveBeenCalledWith(undefined, draft.id),
@@ -477,15 +477,15 @@ describe("第一阶段验收：记录量与完成感分离", () => {
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
     await screen.findByText("最后一件待办");
     expect(screen.getByText("便签 1 条")).toBeInTheDocument();
-    expect(screen.getByText("待办 0/1")).toBeInTheDocument();
+    expect(screen.getByText("提醒 0/1")).toBeInTheDocument();
     expect(playCompletionSound).not.toHaveBeenCalled();
 
-    // 主动完成当日最后一件待办：礼花与完成音效各触发一次。
+    // 主动完成当日最后一件提醒：礼花与完成音效各触发一次。
     await user.click(screen.getByRole("checkbox", { name: "完成 最后一件待办" }));
     await waitFor(() => expect(mocks.completeItem).toHaveBeenCalledTimes(1));
     const doneProgress = await waitFor(() => {
       const node = document.querySelector(".notes-head .task-count") as HTMLElement | null;
-      expect(node?.textContent ?? "").toMatch(/待办 1\/1/);
+      expect(node?.textContent ?? "").toMatch(/提醒 1\/1/);
       return node as HTMLElement;
     });
     expect(doneProgress).toHaveClass("is-all-done");
@@ -496,31 +496,31 @@ describe("第一阶段验收：记录量与完成感分离", () => {
       timeout: 3800,
     });
 
-    // 勾选普通便签：保留个人勾选，不触发新的庆祝或音效，待办全部完成仍成立。
+    // 勾选普通便签：保留个人勾选，不触发新的庆祝或音效，提醒全部完成仍成立。
     await user.click(screen.getByRole("checkbox", { name: "完成便签 参考资料" }));
     await waitFor(() => expect(mocks.updateNote).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(
         (document.querySelector(".notes-head .task-count") as HTMLElement).textContent ?? "",
-      ).toMatch(/待办 1\/1/),
+      ).toMatch(/提醒 1\/1/),
     );
     expect(document.querySelector(".notes-head .task-count")).toHaveClass("is-all-done");
     expect(screen.queryByTestId("completion-confetti")).toBeNull();
     expect(playCompletionSound).toHaveBeenCalledTimes(1);
 
-    // 待办全部完成后新增普通便签：完成态不倒退。
+    // 提醒全部完成后新增普通便签：完成态不倒退。
     const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     fireEvent.change(input, { target: { value: "完成后新增的参考便签" } });
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
     await waitFor(() => expect(mocks.createNote).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByText("便签 2 条")).toBeInTheDocument());
-    expect(document.querySelector(".notes-head .task-count")).toHaveTextContent("待办 1/1");
+    expect(document.querySelector(".notes-head .task-count")).toHaveTextContent("提醒 1/1");
     expect(document.querySelector(".notes-head .task-count")).toHaveClass("is-all-done");
     expect(document.querySelector(".notes-head .task-count")).toHaveAttribute("data-all-done", "true");
     expect(playCompletionSound).toHaveBeenCalledTimes(1);
 
-    // 贴入参考截图并随新便签保存：同样不破坏待办全部完成状态。
+    // 贴入参考截图并随新便签保存：同样不破坏提醒全部完成状态。
     const nextInput = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(nextInput).not.toHaveAttribute("readonly"));
     const file = new File([new Uint8Array([137, 80, 78, 71])], "ref.png", { type: "image/png" });
@@ -536,7 +536,7 @@ describe("第一阶段验收：记录量与完成感分离", () => {
     fireEvent.keyDown(nextInput, { key: "Enter", code: "Enter" });
     await waitFor(() => expect(mocks.commitDraftToNote).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByText("便签 3 条")).toBeInTheDocument());
-    expect(document.querySelector(".notes-head .task-count")).toHaveTextContent("待办 1/1");
+    expect(document.querySelector(".notes-head .task-count")).toHaveTextContent("提醒 1/1");
     expect(document.querySelector(".notes-head .task-count")).toHaveClass("is-all-done");
     expect(document.querySelector(".notes-head .task-count")).toHaveAttribute("data-all-done", "true");
     expect(screen.queryByTestId("completion-confetti")).toBeNull();

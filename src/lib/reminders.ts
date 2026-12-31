@@ -26,14 +26,14 @@ export interface SmartQuickReminder {
 
 /**
  * 动态 4 格智能快捷提醒：根据当前时刻自动跳过已过时段，确保每个按钮立即可点。
- * - 15 分钟后 / 1 小时后
+ * - 10 分钟后 / 1 小时后
  * - 今晚 18:00（18:00 后自动切为 今晚 20:00；20:00 后自动切为 明早 09:00）
  * - 明早 09:00（若前一格已是明早，则切为 下周一 09:00）
  */
 export function buildSmartQuickPresets(nowMs: number = Date.now()): SmartQuickReminder[] {
   const today = msToIsoDate(nowMs);
   const tomorrow = addDays(today, 1);
-  const min15 = Math.ceil((nowMs + 15 * 60_000) / 60_000) * 60_000;
+  const min10 = Math.ceil((nowMs + 10 * 60_000) / 60_000) * 60_000;
   const hour1 = Math.ceil((nowMs + 60 * 60_000) / 60_000) * 60_000;
 
   const evening18 = localDateTimeMs(today, "18:00");
@@ -75,7 +75,7 @@ export function buildSmartQuickPresets(nowMs: number = Date.now()): SmartQuickRe
         };
 
   return [
-    { id: "in-15m", label: "15 分钟后", subLabel: formatTime(min15), at: min15 },
+    { id: "in-10m", label: "10 分钟后", subLabel: formatTime(min10), at: min10 },
     { id: "in-1h", label: "1 小时后", subLabel: formatTime(hour1), at: hour1 },
     third,
     fourth,

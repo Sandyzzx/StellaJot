@@ -192,7 +192,7 @@ export function MonthCalendarPopover({
           const isToday = day === today;
           const mark = marks.get(day);
           const statusSuffix = mark?.hasOpenTodo
-            ? "，有未完成待办"
+            ? "，有未完成提醒"
             : mark?.hasContent
               ? "，有记录"
               : "";
@@ -230,7 +230,7 @@ export function MonthCalendarPopover({
       <footer className="month-cal-foot">
         <span className="month-cal-legend muted small">
           <i className="cal-mark-dot" aria-hidden="true" /> 有记录
-          <i className="cal-mark-dot is-open-todo" aria-hidden="true" /> 未完成待办
+          <i className="cal-mark-dot is-open-todo" aria-hidden="true" /> 未完成提醒
         </span>
         <button
           type="button"

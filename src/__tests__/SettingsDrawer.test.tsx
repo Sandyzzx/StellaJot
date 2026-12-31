@@ -124,7 +124,7 @@ describe("SettingsDrawer 设置抽屉", () => {
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(expect.any(String), "schedule.rollover_hour", "5"),
     );
-    const todoCarry = screen.getByLabelText("未完成待办带到今天") as HTMLInputElement;
+    const todoCarry = screen.getByLabelText("未完成提醒带到今天") as HTMLInputElement;
     const noteCarry = screen.getByLabelText("未完成便签带到今天") as HTMLInputElement;
     expect(todoCarry.checked).toBe(true);
     expect(noteCarry.checked).toBe(false);
@@ -307,7 +307,7 @@ describe("TrashModal 回收站", () => {
     expect(screen.getByText("被删除的待办")).toBeInTheDocument();
     expect(screen.getAllByText(/\d+ 天后自动清除/).length).toBeGreaterThanOrEqual(3);
     expect(screen.getAllByText("便签").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("待办").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("提醒").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("附件").length).toBeGreaterThanOrEqual(1);
 
     const noteRow = screen.getByText("被删除的报价便签").closest("li") as HTMLElement;

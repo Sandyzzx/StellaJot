@@ -131,7 +131,7 @@ interface DraftAttachmentView {
 }
 
 function candidateSummary(candidate: ParsedCandidate): string {
-  const kind = candidate.kind === "event" ? "固定事件" : candidate.kind === "todo" ? "待办" : "时间候选";
+  const kind = candidate.kind === "event" ? "固定事件" : candidate.kind === "todo" ? "提醒" : "时间候选";
   const date = candidate.day ?? "日期待核对";
   const time = candidate.time ?? "";
   const due = candidate.dueAt ? `截止 ${formatTime(candidate.dueAt)}` : "";
@@ -2576,7 +2576,7 @@ export function QuickBar({
           });
         } catch (err) {
           itemOperationId = null;
-          setError(`已保存便签，但创建待办失败：${errorText(err)}`);
+          setError(`已保存便签，但创建提醒失败：${errorText(err)}`);
         }
       }
 
@@ -3116,7 +3116,7 @@ export function QuickBar({
 
   const todoPanel = todoToolActive ? (
     <>
-      <div className="todo-row reminder-quick-row" role="group" aria-label="待办提醒">
+      <div className="todo-row reminder-quick-row" role="group" aria-label="快捷提醒">
         {smartQuickForTodo.map((preset) => {
           const selected = todoRemind && todoRemindOffsetMin === null && todoRemindAt === preset.at;
           return (
@@ -3206,14 +3206,14 @@ export function QuickBar({
         privateMode
           ? `加密存入私密空间 · ${BODY_KEY_HINT}`
           : todo
-            ? `添加待办 · ${BODY_KEY_HINT}`
+            ? `添加提醒 · ${BODY_KEY_HINT}`
             : `保存便签 · ${BODY_KEY_HINT}`
       }
     >
       <button
         type="button"
         className={`tool save-btn quickbar-submit ${privateMode ? "is-private" : ""}`}
-        aria-label={privateMode ? "加密存入私密空间" : todo ? "添加待办" : "保存便签"}
+        aria-label={privateMode ? "加密存入私密空间" : todo ? "添加提醒" : "保存便签"}
         disabled={entryBusy}
         onClick={() => submitEntryRef.current?.()}
       >
@@ -3311,7 +3311,7 @@ export function QuickBar({
           <textarea
             ref={textareaRef}
             className="quickbar-input"
-            aria-label={privateMode ? "私密便签输入" : todo ? "独立待办标题" : "快捷输入"}
+            aria-label={privateMode ? "私密便签输入" : todo ? "新建提醒内容" : "快捷输入"}
             rows={1}
             spellCheck={false}
             value={text}
@@ -3320,7 +3320,7 @@ export function QuickBar({
               privateMode
                 ? "写下私密内容，加密存入私密空间（查看需解锁）…"
                 : todo
-                  ? "写下要完成的事…"
+                  ? "写下提醒事项…"
                   : "随手记..."
             }
             onChange={handleChange}
@@ -3500,11 +3500,11 @@ export function QuickBar({
           aria-label="输入工具"
         >
           {!privateMode ? (
-            <Tip text={density === "wide" ? null : todo ? "切回便签" : "加待办"}>
+            <Tip text={density === "wide" ? null : todo ? "切回便签" : "加提醒"}>
               <button
                 type="button"
                 className="tool todo-toggle"
-                aria-label={todo ? "记便签" : "加待办"}
+                aria-label={todo ? "记便签" : "加提醒"}
                 aria-pressed={todo}
                 onClick={() => {
                   const nextTodo = !todo;
@@ -3517,7 +3517,7 @@ export function QuickBar({
                   if (nextTodo) {
                     setTodoDay(entryDayRef.current || todayIso());
                   } else {
-                    // 退出待办恢复普通便签原来的归属日；未保存的待办专用时间不混入普通便签。
+                    // 退出提醒恢复普通便签原来的归属日；未保存的提醒专用时间不混入普通便签。
                     setTodoDay(entryDayRef.current || todayIso());
                     todoDayRef.current = entryDayRef.current || todayIso();
                     setTodoDueAt(null);
@@ -3528,7 +3528,7 @@ export function QuickBar({
                 }}
               >
                 <Icon name="check" />
-                {density === "wide" ? <span className="tool-label">{todo ? "待办 ✓" : "待办"}</span> : null}
+                {density === "wide" ? <span className="tool-label">{todo ? "提醒 ✓" : "提醒"}</span> : null}
               </button>
             </Tip>
           ) : null}
@@ -4166,7 +4166,7 @@ export function QuickBar({
             {latestParse.candidates.map((candidate, index) => (
               <div className="candidate-row" key={`${candidate.matchedText}-${index}`}>
                 <span className="candidate-badge">
-                  {candidate.kind === "event" ? "固定事件" : candidate.kind === "todo" ? "待办" : "候选"}
+                  {candidate.kind === "event" ? "固定事件" : candidate.kind === "todo" ? "提醒" : "候选"}
                 </span>
                 <span className="candidate-summary">{candidateSummary(candidate)}</span>
                 {candidate.isAmbiguous ? (

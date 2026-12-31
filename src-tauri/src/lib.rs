@@ -907,6 +907,7 @@ pub fn run() {
             commands::dock_collapse_right,
             commands::dock_expand_right,
             commands::toggle_dock_collapsed,
+            commands::dock_toggle_wide,
             commands::get_dock_collapsed,
             // v1.3 阶段 A：草稿列表、编辑草稿原子提交、单附件删除、空闲守卫、登录启动、浮窗变换
             commands::list_drafts,

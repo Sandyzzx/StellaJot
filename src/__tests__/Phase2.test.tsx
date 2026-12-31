@@ -224,7 +224,7 @@ describe("第二阶段验收：SearchPanel 混合检索展示", () => {
     const older = new Promise<never>((_, reject) => { rejectOld = reject; });
     installApi({ search: vi.fn().mockReturnValueOnce(older).mockResolvedValue(hybridResponse()) });
     render(<SearchPanel />);
-    const input = screen.getByLabelText("搜索便签、待办与截图文字");
+    const input = screen.getByLabelText("搜索便签、提醒与截图文字");
     for (const value of ["出差", "出差报销"]) {
       fireEvent.change(input, { target: { value } });
       fireEvent.keyDown(input, { key: "Enter" });
@@ -241,7 +241,7 @@ describe("第二阶段验收：SearchPanel 混合检索展示", () => {
     installApi({ search });
     const user = userEvent.setup();
     render(<SearchPanel onOpenHit={onOpenHit} />);
-    const input = screen.getByLabelText("搜索便签、待办与截图文字") as HTMLInputElement;
+    const input = screen.getByLabelText("搜索便签、提醒与截图文字") as HTMLInputElement;
     expect(input.placeholder).toBe("输入关键词或大意");
 
     await user.type(input, "出差报销");
@@ -264,7 +264,7 @@ describe("第二阶段验收：SearchPanel 混合检索展示", () => {
     expect(screen.getByText("语义")).toHaveClass("match-semantic");
     expect(screen.getByText("混合")).toHaveClass("match-hybrid");
     expect(screen.getByText("2026-12-10")).toBeInTheDocument();
-    expect(screen.getByText("来源类型 待办")).toBeInTheDocument();
+    expect(screen.getByText("来源类型 提醒")).toBeInTheDocument();
     expect(screen.getByText("语义相似度 0.81")).toBeInTheDocument();
 
     const semanticButton = screen.getByRole("button", {
@@ -292,10 +292,10 @@ describe("第二阶段验收：SearchPanel 混合检索展示", () => {
     installApi({ search });
     const user = userEvent.setup();
     render(<SearchPanel />);
-    await user.click(screen.getByRole("button", { name: "待办" }));
+    await user.click(screen.getByRole("button", { name: "提醒" }));
     fireEvent.change(screen.getByLabelText("起始日期"), { target: { value: "2026-12-01" } });
     fireEvent.change(screen.getByLabelText("结束日期"), { target: { value: "2026-12-31" } });
-    await user.type(screen.getByLabelText("搜索便签、待办与截图文字"), "火星移民");
+    await user.type(screen.getByLabelText("搜索便签、提醒与截图文字"), "火星移民");
     await user.click(screen.getByRole("button", { name: "搜索" }));
     await waitFor(() => expect(search).toHaveBeenCalledTimes(1));
     expect(search).toHaveBeenCalledWith({

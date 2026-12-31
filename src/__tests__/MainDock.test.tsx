@@ -254,7 +254,7 @@ describe("MainDock v1.3 阶段 A", () => {
 
     // 记录量与待办完成分开：2 条便签；4 个当日事项（往日未完成不计入当天有效待办），已完成 1 项。
     expect(screen.getByText(/便签 2 条/)).toBeInTheDocument();
-    expect(screen.getByText(/待办 1\/4/)).toHaveClass("task-count");
+    expect(screen.getByText(/提醒 1\/4/)).toHaveClass("task-count");
     expect(screen.queryByText(/已完成 1 \/ 4/)).toBeNull();
     const summary = screen.getByLabelText("已完成盒子").querySelector("summary")!;
     expect(summary).toHaveTextContent("2 条");
@@ -590,11 +590,11 @@ describe("MainDock v1.3 阶段 A", () => {
       title: "",
     });
 
-    await user.click(screen.getByRole("button", { name: "加待办" }));
-    const todoInput = screen.getByLabelText("独立待办标题");
+    await user.click(screen.getByRole("button", { name: "加提醒" }));
+    const todoInput = screen.getByLabelText("新建提醒内容");
     await user.type(todoInput, "提醒交报价");
-    // 待办态只保留一行动态快捷提醒与自定义入口。
-    expect(screen.getByRole("button", { name: /15 分钟后/ })).toBeInTheDocument();
+    // 提醒态只保留一行动态快捷提醒与自定义入口。
+    expect(screen.getByRole("button", { name: /10 分钟后/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /1 小时后/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "自定义" })).toBeInTheDocument();
     const futureDay = addDays(today, 1);
@@ -608,7 +608,7 @@ describe("MainDock v1.3 阶段 A", () => {
     });
     await user.click(within(reminderDialog).getByRole("button", { name: "提前 10 分钟" }));
     await user.click(within(reminderDialog).getByRole("button", { name: "完成" }));
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(1));
     const itemInput = mocks.createItem.mock.calls[0]?.[1] as Record<string, unknown>;
     expect(itemInput).toMatchObject({
@@ -753,7 +753,7 @@ describe("MainDock v1.3 阶段 A", () => {
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
     await user.click(screen.getByRole("button", { name: "中文搜索" }));
     expect(screen.getByRole("region", { name: "中文混合搜索" })).toBeInTheDocument();
-    await user.type(screen.getByLabelText("搜索便签、待办与截图文字"), "老王");
+    await user.type(screen.getByLabelText("搜索便签、提醒与截图文字"), "老王");
     await user.click(screen.getByRole("button", { name: "搜索" }));
     await waitFor(() => expect(mocks.search).toHaveBeenCalled());
     await user.click(await screen.findByRole("button", { name: /老王确认报价/ }));

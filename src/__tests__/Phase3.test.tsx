@@ -148,7 +148,7 @@ describe("第三阶段验收：NoteCard 查看便签时回捞相关记录", () =
     expect(screen.getByText("汇总各部门年度数据并梳理激励机制")).toBeInTheDocument();
     expect(screen.getByText("整理年度人才工作总结述职安排")).toBeInTheDocument();
     expect(screen.getAllByText("便签").length).toBeGreaterThan(0);
-    expect(screen.getByText("待办")).toBeInTheDocument();
+    expect(screen.getByText("提醒")).toBeInTheDocument();
     expect(screen.getByText("共享关键词「年度数据」")).toBeInTheDocument();
     expect(screen.getByText("语义相近")).toBeInTheDocument();
     expect(screen.getByText("2026-12-10")).toBeInTheDocument();
@@ -492,7 +492,7 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
     expect(card).not.toBeNull();
     expect(within(card).getByText("2 条")).toBeInTheDocument();
     expect(within(card).getByText("12月3日–5日")).toBeInTheDocument();
-    expect(within(card).getByText("待办 1")).toBeInTheDocument();
+    expect(within(card).getByText("提醒 1")).toBeInTheDocument();
     // 标题主视觉单行、副标单行浅灰，改名/忽略/整理收纳进 ⋯ 更多菜单。
     expect(card.querySelector(".topic-title")).toHaveTextContent("年度人才工作总结");
     expect(card.querySelector(".topic-meta")).not.toBeNull();
@@ -693,7 +693,7 @@ describe("第三阶段验收：MainDock 轻量「脉络」视图（整合于笔�
     render(<MainDock />);
     await screen.findByText("今日便签");
     await user.click(screen.getByRole("button", { name: "中文搜索" }));
-    const input = await screen.findByLabelText("搜索便签、待办与截图文字");
+    const input = await screen.findByLabelText("搜索便签、提醒与截图文字");
     await user.type(input, "蓝鹭{Enter}");
     const hitBtn = await screen.findByRole("button", { name: /蓝鹭项目计划/ });
     await user.click(hitBtn);

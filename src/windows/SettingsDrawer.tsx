@@ -1833,13 +1833,13 @@ export function SettingsDrawer({
 
                 <label className="sj-row">
                   <span className="sj-row-left">
-                    <span className="sj-row-title">未完成待办带到今天</span>
+                    <span className="sj-row-title">未完成提醒带到今天</span>
                     <span className="sj-row-sub">默认开启，保留原计划日</span>
                   </span>
                   <input
                     type="checkbox"
                     className="sj-switch"
-                    aria-label="未完成待办带到今天"
+                    aria-label="未完成提醒带到今天"
                     checked={carryOverTodos}
                     onChange={(event) =>
                       void updateSetting("schedule.carry_over_enabled", event.target.checked)
@@ -2487,7 +2487,7 @@ export function SettingsDrawer({
                   <span className="sj-row-left">
                     <span className="sj-row-title">允许读取</span>
                     <span className="sj-row-sub">
-                      获授权的助手可查看普通便签、笔记、待办及相关资料；私密空间、草稿、回收站及其派生内容始终不可见，被遮挡保护的图片不提供原始识别文字。
+                      获授权的助手可查看普通便签、笔记、提醒及相关资料；私密空间、草稿、回收站及其派生内容始终不可见，被遮挡保护的图片不提供原始识别文字。
                     </span>
                   </span>
                   <input
@@ -2504,7 +2504,7 @@ export function SettingsDrawer({
                   <span className="sj-row-left">
                     <span className="sj-row-title">允许写入</span>
                     <span className="sj-row-sub">
-                      获写权限的助手可直接新建、修改、删除可见便签和待办，完成或重开待办，删除附件或修改允许编辑的识别文字，无需逐次确认。需先允许读取。
+                      获写权限的助手可直接新建、修改、删除可见便签和提醒，完成或重开提醒，删除附件或修改允许编辑的识别文字，无需逐次确认。需先允许读取。
                     </span>
                   </span>
                   <input
@@ -2915,7 +2915,7 @@ export function SettingsDrawer({
                 <summary>导出纯 Markdown（单文件）</summary>
                 <div className="sj-fold-body">
                   <p className="field-hint">
-                    全部便签与待办合并导出为单个 <code>星便签.md</code>，附件图片保存在同级 <code>attachments/</code>。
+                    全部便签、笔记与提醒合并导出为单个 <code>星便签.md</code>，附件图片保存在同级 <code>attachments/</code>。
                   </p>
                   <label className="field-row field-row-stack">
                     <span>导出目录</span>

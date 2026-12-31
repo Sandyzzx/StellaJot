@@ -1414,6 +1414,12 @@ pub fn toggle_dock_collapsed(app: AppHandle) -> Result<bool> {
     crate::window::toggle_dock_collapsed(&app)
 }
 
+/// 在窄侧栏（< 760px）与双栏宽窗（≥ 760px）之间一键切换，返回切换后是否处于宽窗模式。
+#[tauri::command]
+pub fn dock_toggle_wide(app: AppHandle) -> Result<bool> {
+    crate::window::dock_toggle_wide(&app)
+}
+
 /// 查询主面板当前是否处于右侧缩边拉手态。
 #[tauri::command]
 pub fn get_dock_collapsed(app: AppHandle) -> Result<bool> {

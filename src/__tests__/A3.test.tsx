@@ -340,16 +340,16 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     render(<QuickBar defaultDay={today} />);
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
-    await user.click(screen.getByRole("button", { name: "加待办" }));
-    const min15 = screen.getByRole("button", { name: /15 分钟后/ });
+    await user.click(screen.getByRole("button", { name: "加提醒" }));
+    const min10 = screen.getByRole("button", { name: /10 分钟后/ });
     const hour1 = screen.getByRole("button", { name: /1 小时后/ });
-    expect(min15).toHaveAttribute("aria-pressed", "false");
+    expect(min10).toHaveAttribute("aria-pressed", "false");
     expect(hour1).toHaveAttribute("aria-pressed", "false");
-    await user.click(min15);
-    expect(min15).toHaveAttribute("aria-pressed", "true");
-    expect(min15.querySelector(".reminder-check")).not.toBeNull();
+    await user.click(min10);
+    expect(min10).toHaveAttribute("aria-pressed", "true");
+    expect(min10.querySelector(".reminder-check")).not.toBeNull();
     await user.click(hour1);
-    expect(min15).toHaveAttribute("aria-pressed", "false");
+    expect(min10).toHaveAttribute("aria-pressed", "false");
     expect(hour1).toHaveAttribute("aria-pressed", "true");
     await user.click(hour1);
     expect(hour1).toHaveAttribute("aria-pressed", "false");
@@ -358,7 +358,7 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     await user.click(screen.getByRole("button", { name: "计划日期" }));
     fireEvent.change(screen.getByLabelText("选择计划日期"), { target: { value: tomorrow } });
     fireEvent.change(input, { target: { value: "跟随改期" } });
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(1));
     expect(mocks.createItem.mock.calls[0]?.[1]).toMatchObject({
       title: "跟随改期",
@@ -370,10 +370,10 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
 
     // 下一条不选提醒直接保存：无提醒、无截止。
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
-    await user.click(screen.getByRole("button", { name: "加待办" }));
-    const input2 = screen.getByLabelText("独立待办标题") as HTMLTextAreaElement;
+    await user.click(screen.getByRole("button", { name: "加提醒" }));
+    const input2 = screen.getByLabelText("新建提醒内容") as HTMLTextAreaElement;
     fireEvent.change(input2, { target: { value: "无提醒" } });
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(2));
     expect(mocks.createItem.mock.calls[1]?.[1]).toMatchObject({
       title: "无提醒",
@@ -393,7 +393,7 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     render(<QuickBar defaultDay={today} />);
     const input = await screen.findByLabelText("快捷输入");
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
-    await user.click(screen.getByRole("button", { name: "加待办" }));
+    await user.click(screen.getByRole("button", { name: "加提醒" }));
     fireEvent.change(input, { target: { value: scenario } });
     await user.click(screen.getByRole("button", { name: "自定义" }));
     const picker = within(screen.getByRole("dialog", { name: "选择提醒" }));
@@ -415,7 +415,7 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
       await user.click(screen.getByRole("button", { name: "计划日期" }));
       fireEvent.change(screen.getByLabelText("选择计划日期"), { target: { value: tomorrow } });
     }
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(1));
     expect(mocks.createItem.mock.calls[0]?.[1]).toMatchObject({
       planDay: scenario === "自定义正午" ? tomorrow : today,
@@ -433,7 +433,7 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     render(<QuickBar defaultDay={today} />);
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
-    await user.click(screen.getByRole("button", { name: "加待办" }));
+    await user.click(screen.getByRole("button", { name: "加提醒" }));
     const evening = screen.getByRole("button", { name: /今晚 18:00/ });
     expect(evening).not.toBeDisabled();
     // 先选择今晚，再打开自定义并清除，然后取消：应保留今晚选择。
@@ -450,7 +450,7 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     await user.click(within(dialog2).getByRole("button", { name: "完成" }));
     expect(screen.getByRole("button", { name: /今晚 18:00/ })).toHaveAttribute("aria-pressed", "false");
     fireEvent.change(input, { target: { value: "取消提醒" } });
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(1));
     expect(mocks.createItem.mock.calls[0]?.[1]).toMatchObject({
       title: "取消提醒",
@@ -459,7 +459,7 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     });
   });
 
-  it("选中 15 分钟后但超时才保存：保留正文并给出 现在提醒 / 重新选择 / 不提醒，现在提醒只提交一次", async () => {
+  it("选中 10 分钟后但超时才保存：保留正文并给出 现在提醒 / 重新选择 / 不提醒，现在提醒只提交一次", async () => {
     const today = todayIso();
     let now = localTimeIso(today, "11:45");
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -468,11 +468,11 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     render(<QuickBar defaultDay={today} />);
     const input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
-    await user.click(screen.getByRole("button", { name: "加待办" }));
-    await user.click(screen.getByRole("button", { name: /15 分钟后/ }));
+    await user.click(screen.getByRole("button", { name: "加提醒" }));
+    await user.click(screen.getByRole("button", { name: /10 分钟后/ }));
     fireEvent.change(input, { target: { value: "边界提醒待办" } });
     now = localTimeIso(today, "12:05");
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     expect(mocks.createItem).not.toHaveBeenCalled();
     expect(input.value).toBe("边界提醒待办");
     const alert = await screen.findByRole("alert");
@@ -500,11 +500,11 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     const first = render(<QuickBar defaultDay={today} />);
     let input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
-    await user.click(screen.getByRole("button", { name: "加待办" }));
-    await user.click(screen.getByRole("button", { name: /15 分钟后/ }));
+    await user.click(screen.getByRole("button", { name: "加提醒" }));
+    await user.click(screen.getByRole("button", { name: /10 分钟后/ }));
     fireEvent.change(input, { target: { value: "不提醒仍保存" } });
     now = localTimeIso(today, "12:05");
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     const alert = await screen.findByRole("alert");
     await user.click(within(alert).getByRole("button", { name: "不提醒" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(1));
@@ -518,11 +518,11 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     render(<QuickBar defaultDay={today} />);
     input = (await screen.findByLabelText("快捷输入")) as HTMLTextAreaElement;
     await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
-    await user.click(screen.getByRole("button", { name: "加待办" }));
-    await user.click(screen.getByRole("button", { name: /15 分钟后/ }));
+    await user.click(screen.getByRole("button", { name: "加提醒" }));
+    await user.click(screen.getByRole("button", { name: /10 分钟后/ }));
     fireEvent.change(input, { target: { value: "重新选择" } });
     now = localTimeIso(today, "12:05");
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     const alert2 = await screen.findByRole("alert");
     await user.click(within(alert2).getByRole("button", { name: "重新选择" }));
     expect(screen.getByRole("dialog", { name: "选择提醒" })).toBeInTheDocument();
@@ -548,9 +548,9 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     const mocks = baseMocks({ getDraft: vi.fn().mockResolvedValue(relativeDraft) });
     const user = userEvent.setup();
     render(<QuickBar defaultDay={today} />);
-    let input = (await screen.findByLabelText("独立待办标题")) as HTMLTextAreaElement;
+    let input = (await screen.findByLabelText("新建提醒内容")) as HTMLTextAreaElement;
     await waitFor(() => expect(input.value).toBe("旧草稿相对提醒"));
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(1));
     const dueAt = localTimeIso(future, "15:30");
     expect(mocks.createItem.mock.calls[0]?.[1]).toMatchObject({
@@ -576,9 +576,9 @@ describe("A.3a 待办与普通便签共用卡片、顺延标签和快捷提醒",
     });
     const mocks2 = baseMocks({ getDraft: vi.fn().mockResolvedValue(absoluteDraft) });
     render(<QuickBar defaultDay={today} />);
-    input = (await screen.findByLabelText("独立待办标题")) as HTMLTextAreaElement;
+    input = (await screen.findByLabelText("新建提醒内容")) as HTMLTextAreaElement;
     await waitFor(() => expect(input.value).toBe("旧草稿绝对提醒"));
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     await waitFor(() => expect(mocks2.createItem).toHaveBeenCalledTimes(1));
     expect(mocks2.createItem.mock.calls[0]?.[1]).toMatchObject({
       planDay: future,
@@ -680,9 +680,9 @@ describe("A.3a 回车键与唯一提交入口、普通文本与退出语义", ()
     expect(document.querySelector(".assistant-suggestions")).toBeNull();
     expect(mocks.getDraft).toHaveBeenCalled();
 
-    await user.click(screen.getByRole("button", { name: "加待办" }));
+    await user.click(screen.getByRole("button", { name: "加提醒" }));
     expect(document.querySelectorAll(".composer-tools .save-btn.quickbar-submit")).toHaveLength(1);
-    const todoButton = screen.getByRole("button", { name: "添加待办" });
+    const todoButton = screen.getByRole("button", { name: "添加提醒" });
     expect(todoButton.className).toContain("save-btn");
     expect(todoButton.className).toContain("quickbar-submit");
     expect(todoButton.innerHTML).toBe(normalHtml);
@@ -709,11 +709,11 @@ describe("A.3a 回车键与唯一提交入口、普通文本与退出语义", ()
       expect(measured.lastElementChild?.lastElementChild).toBe(
         screen.getByRole("button", { name: "保存便签" }),
       );
-      await user.click(screen.getByRole("button", { name: "加待办" }));
+      await user.click(screen.getByRole("button", { name: "加提醒" }));
       fireEvent(window, new Event("resize"));
       expect(measured).toHaveClass("density-tight");
       expect(measured.lastElementChild?.lastElementChild).toBe(
-        screen.getByRole("button", { name: "添加待办" }),
+        screen.getByRole("button", { name: "添加提醒" }),
       );
       expect(screen.queryByRole("button", { name: "✦ 助手" })).toBeNull();
       expect(mocks.getDraft).toHaveBeenCalled();
@@ -741,10 +741,10 @@ describe("A.3a 回车键与唯一提交入口、普通文本与退出语义", ()
     fireEvent.keyDown(plain, { key: "Enter", code: "Enter" });
     await waitFor(() => expect(mocks.createNote).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByLabelText("快捷输入")).not.toHaveAttribute("readonly"));
-    await user.click(screen.getByRole("button", { name: "加待办" }));
-    const todoInput = screen.getByLabelText("独立待办标题") as HTMLTextAreaElement;
+    await user.click(screen.getByRole("button", { name: "加提醒" }));
+    const todoInput = screen.getByLabelText("新建提醒内容") as HTMLTextAreaElement;
     fireEvent.change(todoInput, { target: { value: "按钮添加待办" } });
-    await user.click(screen.getByRole("button", { name: "添加待办" }));
+    await user.click(screen.getByRole("button", { name: "添加提醒" }));
     await waitFor(() => expect(mocks.createItem).toHaveBeenCalledTimes(1));
     expect(mocks.createItem.mock.calls[0]?.[1]).toMatchObject({ title: "按钮添加待办" });
   });
@@ -855,7 +855,7 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
       expect(departing.dataset.completing).toMatch(/strike|collapse/);
     }
     await waitFor(() => expect(mocks.playCompletionSound).toHaveBeenCalledTimes(1));
-    const allDoneCount = await waitForHeaderCount(/待办 1\/1/);
+    const allDoneCount = await waitForHeaderCount(/提醒 1\/1/);
     expect(allDoneCount).toHaveClass("is-all-done");
     expect(allDoneCount).toHaveAttribute("data-all-done", "true");
     const confetti = screen.getByTestId("completion-confetti");
@@ -929,7 +929,7 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     // 同一个同步批次连续勾选三条：都应立刻进入各自写入，而不是全局锁住其他卡片。
     checks.forEach((check) => fireEvent.click(check));
     await waitFor(() => expect(setup.mocks.completeItem).toHaveBeenCalledTimes(3));
-    expect(await waitForHeaderCount(/待办 3\/3/)).toHaveClass("is-all-done");
+    expect(await waitForHeaderCount(/提醒 3\/3/)).toHaveClass("is-all-done");
     await waitFor(() => expect(screen.getByTestId("completion-confetti")).toBeInTheDocument());
     expect(setup.mocks.playCompletionSound).toHaveBeenCalledTimes(1);
     // 同一批连续操作只有一组庆祝；重开任一已完成条目会立即取消纸屑。
@@ -956,7 +956,7 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     await user.click(within(card).getByRole("button", { name: "更多 待删除项" }));
     await user.click(screen.getByRole("menuitem", { name: "删除" }));
     await waitFor(() => expect(deleteSetup.mocks.deleteItem).toHaveBeenCalledTimes(1));
-    expect(await waitForHeaderCount(/待办 1\/1/)).toHaveClass("is-all-done");
+    expect(await waitForHeaderCount(/提醒 1\/1/)).toHaveClass("is-all-done");
     expect(screen.queryByTestId("completion-confetti")).toBeNull();
     expect(deleteSetup.mocks.playCompletionSound).not.toHaveBeenCalled();
   });
@@ -970,7 +970,7 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     await user.click(await screen.findByRole("checkbox", { name: "完成 减少动效任务" }));
     await waitFor(() => expect(mocks.completeItem).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(mocks.playCompletionSound).toHaveBeenCalledTimes(1));
-    expect(await waitForHeaderCount(/待办 1\/1/)).toHaveClass("is-all-done");
+    expect(await waitForHeaderCount(/提醒 1\/1/)).toHaveClass("is-all-done");
     expect(document.querySelector(".a3-card.is-completing")).toBeNull();
     expect(screen.queryByTestId("completion-confetti")).toBeNull();
     expect(screen.getByLabelText("已完成盒子")).toHaveTextContent("减少动效任务");
@@ -1035,7 +1035,7 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     const { mocks } = completionSetup([doneTask]);
     render(<MainDock completionSoundEnabled />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
-    expect(await waitForHeaderCount(/待办 1\/1/)).toHaveClass("is-all-done");
+    expect(await waitForHeaderCount(/提醒 1\/1/)).toHaveClass("is-all-done");
     expect(screen.queryByTestId("completion-confetti")).toBeNull();
     expect(mocks.playCompletionSound).not.toHaveBeenCalled();
   });

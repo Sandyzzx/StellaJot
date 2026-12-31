@@ -583,6 +583,7 @@ const tauriApi = {
   dockCollapseRight: () => call<void>("dock_collapse_right"),
   dockExpandRight: () => call<void>("dock_expand_right"),
   toggleDockCollapsed: () => call<boolean>("toggle_dock_collapsed"),
+  dockToggleWide: () => call<boolean>("dock_toggle_wide"),
   getDockCollapsed: () => call<boolean>("get_dock_collapsed"),
   getDockEdge: () => call<DockEdge>("get_dock_edge"),
 

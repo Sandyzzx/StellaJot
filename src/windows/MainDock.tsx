@@ -337,6 +337,19 @@ function CollapseRightGlyph() {
   );
 }
 
+function WideToggleGlyph({ wide }: { wide: boolean }) {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+      <rect x="3" y="4" width="14" height="12" rx="2.2" fill="none" stroke="currentColor" strokeWidth="1.45" />
+      {wide ? (
+        <path d="M12 4v12M8.8 7.5 6.3 10l2.5 2.5" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
+      ) : (
+        <path d="M8 4v12M11.2 7.5 13.7 10l-2.5 2.5" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
+      )}
+    </svg>
+  );
+}
+
 function CaretOffsetFromPoint(container: HTMLElement, x: number, y: number): number | null {
   const doc = document as Document & {
     caretRangeFromPoint?: (x: number, y: number) => Range | null;
@@ -2134,7 +2147,7 @@ export function MainDock({
       const opId = newOperationId();
       await api.stopRecurringSeries(opId, item.id, item.version, item.occurrenceKey);
       await refresh(true);
-      show("已停止重复，保留为一次性待办", { tone: "success", action: undoAction(opId) });
+      show("已停止重复，保留为一次性提醒", { tone: "success", action: undoAction(opId) });
     } catch (err) {
       show("停止重复失败", { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
@@ -2596,7 +2609,7 @@ export function MainDock({
           if (item.planDay) setSelectedDay(item.planDay);
         }
       } catch (err) {
-        show("定位待办失败", { tone: "error", detail: errorText(err) });
+        show("定位提醒失败", { tone: "error", detail: errorText(err) });
       }
       return;
     }
@@ -3927,7 +3940,7 @@ export function MainDock({
                     {cluster.todoCount > 0 ? (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span>待办 {cluster.todoCount}</span>
+                        <span>提醒 {cluster.todoCount}</span>
                       </>
                     ) : null}
                   </span>
@@ -4377,7 +4390,7 @@ export function MainDock({
                       data-all-done={allDone ? "true" : "false"}
                       data-task-progress={`${taskCompletedCount}/${taskTotalCount}`}
                     >
-                      待办 {taskCompletedCount}/{taskTotalCount}
+                      提醒 {taskCompletedCount}/{taskTotalCount}
                     </span>
                   ) : null}
                 </span>
@@ -4387,7 +4400,7 @@ export function MainDock({
               {taskTotalCount > 0 ? (
                 <div
                   className={`bento-ring-pill ${allDone ? "is-all-done" : ""}`}
-                  title={`待办完成进度 ${taskCompletedCount}/${taskTotalCount}`}
+                  title={`提醒完成进度 ${taskCompletedCount}/${taskTotalCount}`}
                   aria-hidden="true"
                 >
                   <span
@@ -4469,7 +4482,7 @@ export function MainDock({
                     type="button"
                     className={`week-day ${selected ? "selected" : ""} ${isToday ? "today" : ""}`}
                     aria-label={`${day} ${weekdayLabel(day)}${isToday ? " 今天" : ""}${
-                      hasOpenTodo ? " 有未完成待办" : hasContent ? " 有事项" : ""
+                      hasOpenTodo ? " 有未完成提醒" : hasContent ? " 有事项" : ""
                     }`}
                     aria-pressed={selected}
                     onClick={() => {
@@ -4486,7 +4499,7 @@ export function MainDock({
                       <span
                         className={`day-dot ${hasOpenTodo ? "is-open-todo" : ""}`}
                         data-testid={`day-dot-${day}`}
-                        aria-label={hasOpenTodo ? "有未完成待办" : "有事项"}
+                        aria-label={hasOpenTodo ? "有未完成提醒" : "有事项"}
                       />
                     ) : null}
                   </button>
@@ -4561,7 +4574,7 @@ export function MainDock({
               <span aria-hidden="true">{completedOpen ? "⌄" : "›"}</span>
               <span>
                 {allDone
-                  ? (selectedDay === today ? "今天" : "当日") + "待办全部完成"
+                  ? (selectedDay === today ? "今日" : "当日") + "提醒全部完成"
                   : "已完成"}
               </span>
               {!allDone && <span className="count">{completedEntries.length} 条</span>}
@@ -5056,6 +5069,22 @@ export function MainDock({
             >
               <SearchGlyph />
             </button>
+            {platformCaps.supportsEdgeDock ? (
+              <button
+                type="button"
+                className={`icon-btn ${showDesktopRail ? "is-active" : ""}`}
+                title={showDesktopRail ? "恢复窄侧栏" : "展开宽窗（双栏笔记与侧栏导航）"}
+                aria-label={showDesktopRail ? "恢复窄侧栏" : "展开宽窗"}
+                aria-pressed={showDesktopRail}
+                onClick={() => {
+                  void api.dockToggleWide?.().catch((err) => {
+                    show("切换窗口宽度失败", { tone: "error", detail: errorText(err) });
+                  });
+                }}
+              >
+                <WideToggleGlyph wide={showDesktopRail} />
+              </button>
+            ) : null}
             {!showDesktopRail ? (
               <button
                 type="button"
@@ -5382,11 +5411,11 @@ export function MainDock({
           <section
             className="modal item-focus"
             role="dialog"
-            aria-label="定位待办"
+            aria-label="定位提醒"
             onClick={(event) => event.stopPropagation()}
           >
             <header className="modal-head">
-              <strong>定位待办</strong>
+              <strong>定位提醒</strong>
               <button type="button" className="btn tiny" onClick={() => setFocusedItem(null)}>
                 关闭
               </button>
@@ -5473,7 +5502,7 @@ export function MainDock({
           onClick={() => setDeleteSeriesConfirm(null)}
         >
           <section
-            className="modal-card compact-confirm-modal"
+            className="modal compact-confirm-modal"
             role="alertdialog"
             aria-modal="true"
             aria-label="确认删除整个重复系列"

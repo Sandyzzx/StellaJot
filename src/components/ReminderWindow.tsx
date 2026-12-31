@@ -369,8 +369,8 @@ export function ReminderWindow({
             aria-label="关闭提醒"
             title={
               primary?.item.repeatRule
-                ? "关闭本次提示（待办仍未完成，不停止重复）"
-                : "关闭本次提示（待办仍未完成）"
+                ? "关闭本次提示（提醒仍未完成，不停止重复）"
+                : "关闭本次提示（提醒仍未完成）"
             }
             onClick={() => void dismissAll()}
           >

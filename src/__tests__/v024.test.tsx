@@ -326,7 +326,7 @@ describe("v0.2.4 设置三标签与完整权限披露（§3）", () => {
 
     await user.click(within(mcpSection).getByRole("button", { name: "管理连接 AI 助手" }));
     expect(mcpSection).toHaveTextContent("删除附件");
-    expect(mcpSection).toHaveTextContent("删除可见便签和待办");
+    expect(mcpSection).toHaveTextContent("删除可见便签和提醒");
     expect(mcpSection).toHaveTextContent("被遮挡保护的图片不提供原始识别文字");
   });
 });

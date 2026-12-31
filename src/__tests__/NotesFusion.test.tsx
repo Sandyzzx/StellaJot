@@ -161,10 +161,18 @@ describe("v0.4.0 便签与笔记融合（Markdown 引擎、零冲突 #标签、�
     expect(container.querySelector(".note-card")?.getAttribute("data-minimal-pinned")).toBe("true");
     expect(container.querySelector(".sticky-title-text")).toHaveTextContent("星便签 v0.4 架构设计");
     expect(container.querySelector(".note-studio-footer")).toBeNull();
-    expect(screen.getByRole("button", { name: "展开为长文笔记" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "展开为长文笔记" })).toBeNull();
 
-    // 点击 ⤢ 一键从贴纸态切换到放大长文笔记态
-    fireEvent.click(screen.getByRole("button", { name: "展开为长文笔记" }));
+    // 置顶贴纸态亦可通过「⋯」更多菜单使用 20%–100% 透明度滑块
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    const opacitySlider = screen.getByLabelText("窗口透明度") as HTMLInputElement;
+    expect(opacitySlider.min).toBe("20");
+    expect(opacitySlider.max).toBe("100");
+    fireEvent.change(opacitySlider, { target: { value: "45" } });
+    expect((container.querySelector(".note-card") as HTMLElement).style.opacity).toBe("0.45");
+
+    // 点击 📌 取消置顶切换到放大长文笔记态
+    fireEvent.click(screen.getByRole("button", { name: "置顶" }));
     await waitFor(() =>
       expect(container.querySelector(".note-card")?.getAttribute("data-studio-mode")).toBe("true"),
     );

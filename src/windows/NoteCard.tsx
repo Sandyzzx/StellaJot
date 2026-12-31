@@ -110,12 +110,20 @@ interface ConflictLatestRef {
   version: number;
 }
 
-const STICKER_OPACITIES = [1, 0.88, 0.75] as const;
+const MIN_STICKER_OPACITY = 0.2;
+const MAX_STICKER_OPACITY = 1;
+
+function clampStickerOpacity(raw: number): number {
+  if (!Number.isFinite(raw)) return 1;
+  return Math.round(Math.min(MAX_STICKER_OPACITY, Math.max(MIN_STICKER_OPACITY, raw)) * 100) / 100;
+}
 
 function loadStickerOpacity(): number {
   try {
     const raw = Number(window.localStorage?.getItem("stellajot:sticker-opacity"));
-    if (raw === 1 || raw === 0.88 || raw === 0.75) return raw;
+    if (Number.isFinite(raw) && raw >= MIN_STICKER_OPACITY && raw <= MAX_STICKER_OPACITY) {
+      return clampStickerOpacity(raw);
+    }
   } catch {
     // 忽略存储不可用
   }
@@ -1585,20 +1593,8 @@ export function NoteCard({
     }
   };
 
-  const handleExpandToStudio = async () => {
-    if (!standalone) return;
-    try {
-      const label = windowLabel ?? `note-win-${activeIdRef.current}`;
-      const result = await api.setWindowAlwaysOnTop(label, false);
-      setPinned(result);
-    } catch {
-      setPinned(false);
-    }
-  };
-
-  const handleCycleOpacity = () => {
-    const idx = STICKER_OPACITIES.indexOf(stickerOpacity as (typeof STICKER_OPACITIES)[number]);
-    const next = STICKER_OPACITIES[(idx + 1) % STICKER_OPACITIES.length] ?? 1;
+  const handleChangeOpacity = (percent: number) => {
+    const next = clampStickerOpacity(percent / 100);
     setStickerOpacity(next);
     try {
       window.localStorage?.setItem("stellajot:sticker-opacity", String(next));
@@ -2202,11 +2198,11 @@ export function NoteCard({
               onToggleChecklistLine={(idx) => void handleChecklistToggle(idx)}
               allowUrls
               onOpenUrl={openExternal}
-              onExpandCodeBlock={isMinimalPinned ? () => void handleExpandToStudio() : undefined}
+              onExpandCodeBlock={isMinimalPinned ? () => void handleTogglePin() : undefined}
             />
           ) : (
             <p className="note-reading-body muted">
-              {note.coverId ? "图片便签" : "（空白便签）"}
+              {note.coverId ? "图片便签" : note.pinnedToLibrary ? "（空白笔记）" : "（空白便签）"}
             </p>
           )}
         </div>
@@ -2606,19 +2602,7 @@ export function NoteCard({
             )
           ) : null}
 
-          {isMinimalPinned ? (
-            <button
-              type="button"
-              className="btn tiny sticky-expand-btn"
-              aria-label="展开为长文笔记"
-              title="展开为长文笔记（取消置顶）"
-              onClick={() => void handleExpandToStudio()}
-            >
-              ⤢
-            </button>
-          ) : null}
-
-          {isStudioMode ? (
+          {isStudioMode || isMinimalPinned ? (
             <div ref={moreMenuRef} className="studio-more-wrap">
               <button
                 type="button"
@@ -2637,13 +2621,29 @@ export function NoteCard({
                   role="menu"
                   aria-label={note.pinnedToLibrary ? "笔记更多操作" : "便签更多操作"}
                 >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => handleCycleOpacity()}
-                  >
-                    窗口透明度：{Math.round(stickerOpacity * 100)}%
-                  </button>
+                  {standalone ? (
+                    <div
+                      className="studio-opacity-control"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <div className="studio-opacity-head">
+                        <span>窗口透明度</span>
+                        <span className="studio-opacity-val">
+                          {Math.round(stickerOpacity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        className="studio-opacity-slider"
+                        aria-label="窗口透明度"
+                        min={20}
+                        max={100}
+                        step={5}
+                        value={Math.round(stickerOpacity * 100)}
+                        onChange={(event) => handleChangeOpacity(Number(event.target.value))}
+                      />
+                    </div>
+                  ) : null}
                   {note.pinnedToLibrary ? (
                     <button
                       type="button"

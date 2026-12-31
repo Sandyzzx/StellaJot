@@ -163,7 +163,7 @@ describe("v0.3.0 §4.2 月历弹层与打点", () => {
     expect(await screen.findByText(/读取月历标记失败/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /2026-12-25.*有未完成待办/ })).toBeInTheDocument(),
+      expect(screen.getByRole("button", { name: /2026-12-25.*有未完成提醒/ })).toBeInTheDocument(),
     );
     expect(screen.getByRole("button", { name: /2026-12-10.*有记录/ })).toBeInTheDocument();
 

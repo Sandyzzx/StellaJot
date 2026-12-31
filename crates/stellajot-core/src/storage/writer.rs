@@ -1856,23 +1856,84 @@ impl Database {
                 next.repeat_rule = Some(rule);
                 next.previous_missed = false;
             }
+            let mut withdrawn_successor_event: Option<DomainEvent> = None;
             if let Some(status) = patch.status {
                 next.status = status;
                 match status {
                     ItemStatus::Open => {
                         next.completed_at = None;
                         if before.status != ItemStatus::Open {
-                            if let Some(sid) = next.series_id.as_deref() {
-                                if has_other_active_open_in_series(tx, sid, &next.id)? {
-                                    return Err(ApiError::validation(
-                                        "该重复系列已有进行中的下一期，无法重开历史期次",
-                                    ));
+                            if let Some(sid) = next.series_id.clone() {
+                                let mut stmt = tx.prepare(
+                                    "SELECT id, version FROM items
+                                     WHERE series_id=?1 AND status='open' AND deleted_at IS NULL AND id!=?2",
+                                )?;
+                                let open_others: Vec<(String, i64)> = stmt
+                                    .query_map(params![sid, next.id], |r| {
+                                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                                    })?
+                                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                                drop(stmt);
+
+                                if !open_others.is_empty() {
+                                    let before_done_ts =
+                                        before.completed_at.unwrap_or(before.updated_at);
+                                    let has_newer_done: bool = tx.query_row(
+                                        "SELECT EXISTS(
+                                           SELECT 1 FROM items
+                                           WHERE series_id=?1 AND status='done' AND deleted_at IS NULL
+                                             AND id!=?2 AND COALESCE(completed_at, updated_at) > ?3
+                                         )",
+                                        params![sid, next.id, before_done_ts],
+                                        |r| r.get(0),
+                                    )?;
+                                    if open_others.len() == 1
+                                        && open_others[0].1 == 1
+                                        && !has_newer_done
+                                    {
+                                        // 误点完成最近一期重复提醒后直接取消勾选：自动撤回尚未改动的新生成下一期，恢复本期并保留重复规则。
+                                        let (succ_id, succ_ver) = &open_others[0];
+                                        let succ_before = fetch_item(tx, succ_id)?;
+                                        tx.execute(
+                                            "DELETE FROM reminder_events WHERE item_id=?1",
+                                            params![succ_id],
+                                        )?;
+                                        delete_search_doc(tx, "item", succ_id)?;
+                                        tx.execute(
+                                            "DELETE FROM items WHERE id=?1",
+                                            params![succ_id],
+                                        )?;
+                                        if let Some(sb) = succ_before {
+                                            record_history(
+                                                tx,
+                                                op,
+                                                batch,
+                                                "user",
+                                                "item",
+                                                succ_id,
+                                                Some(*succ_ver),
+                                                None,
+                                                Some(item_value(&sb)),
+                                                None,
+                                            )?;
+                                        }
+                                        withdrawn_successor_event = Some(DomainEvent::new(
+                                            DomainEventName::Item,
+                                            succ_id,
+                                            *succ_ver,
+                                        ));
+                                    } else {
+                                        return Err(ApiError::validation(
+                                            "该重复系列已有进行中的下一期，无法重开历史期次",
+                                        ));
+                                    }
+                                } else {
+                                    // 没有活跃后继时，历史项重开不静默恢复重复规则（需用户显式重新开启）
+                                    next.repeat_rule = None;
+                                    next.series_id = None;
+                                    next.occurrence_key = None;
+                                    next.previous_missed = false;
                                 }
-                                // 没有活跃后继时，历史项重开不静默恢复重复规则（需用户显式重新开启）
-                                next.repeat_rule = None;
-                                next.series_id = None;
-                                next.occurrence_key = None;
-                                next.previous_missed = false;
                             }
                         }
                     }
@@ -1923,6 +1984,9 @@ impl Database {
             )?;
             sync_item_doc(tx, &next)?;
             let mut events = vec![DomainEvent::new(DomainEventName::Item, &next.id, next.version)];
+            if let Some(ev) = withdrawn_successor_event {
+                events.push(ev);
+            }
             if next.status == ItemStatus::Done && before.status != ItemStatus::Done {
                 crate::scheduler::resolve_events_for_item_tx(tx, &next.id, "completed")?;
             } else if next.status == ItemStatus::Archived {

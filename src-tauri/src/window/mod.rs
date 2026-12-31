@@ -72,11 +72,15 @@ pub struct RestoredWindow {
 
 // ---------------------------------------------------------------- 右侧停靠与缩边（WP-06）
 
-/// 主面板右侧停靠默认宽度（逻辑像素，A.1 推荐 320，允许 320–520；旧手调宽度保留）。
+/// 主面板右侧停靠默认宽度（逻辑像素，默认 320，窄侧栏 320–520，拉宽至 ≥ 760 自动切入双栏宽窗，上限 1280）。
 pub const MAIN_DOCK_WIDTH: f64 = 320.0;
 /// 主面板展开宽度合法区间。
 pub const MAIN_DOCK_MIN_WIDTH: f64 = 320.0;
-pub const MAIN_DOCK_MAX_WIDTH: f64 = 520.0;
+pub const MAIN_DOCK_MAX_WIDTH: f64 = 1280.0;
+/// 桌面宽窗模式触发阈值（逻辑像素，≥ 760 显示左侧 62px 导航栏与双栏笔记台）。
+pub const MAIN_DOCK_WIDE_THRESHOLD: f64 = 760.0;
+/// 一键切换宽窗时的默认宽度（逻辑像素）。
+pub const MAIN_DOCK_WIDE_DEFAULT_WIDTH: f64 = 920.0;
 /// 主面板默认高度（逻辑像素；停靠时高度取显示器工作区高度）。
 pub const MAIN_DOCK_DEFAULT_HEIGHT: f64 = 780.0;
 /// 缩边拉手条窗口宽度（逻辑像素；可见拉手 6px，命中区 12px）。
@@ -2280,6 +2284,71 @@ fn dock_expand_right_with_width(app: &AppHandle, preferred_width: Option<f64>) -
     Ok(())
 }
 
+/// 记住最近一次窄侧栏宽度与宽窗宽度，供顶栏「展开宽窗 / 恢复侧栏」一键来回切换。
+fn dock_wide_memory() -> &'static Mutex<(f64, f64)> {
+    static MEMORY: OnceLock<Mutex<(f64, f64)>> = OnceLock::new();
+    MEMORY.get_or_init(|| Mutex::new((MAIN_DOCK_WIDTH, MAIN_DOCK_WIDE_DEFAULT_WIDTH)))
+}
+
+/// 在窄侧栏（< 760px）与双栏宽窗（≥ 760px，默认 920px）之间一键切换，返回切换后是否处于宽窗模式。
+pub fn dock_toggle_wide(app: &AppHandle) -> Result<bool> {
+    let window = app
+        .get_webview_window("main-dock")
+        .ok_or_else(|| ApiError::not_found("主面板窗口尚未创建"))?;
+    if dock_is_collapsed(app) {
+        dock_expand_right(app)?;
+    }
+    let (_, work) = current_monitor_info(&window)?;
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let current_size = window
+        .outer_size()
+        .map_err(|e| ApiError::internal(format!("读取主面板尺寸失败：{e}")))?;
+    let current_pos = window
+        .outer_position()
+        .map_err(|e| ApiError::internal(format!("读取主面板位置失败：{e}")))?;
+    let current_w = current_size.width as f64 / scale;
+    let current_h = (current_size.height as f64 / scale).clamp(360.0, work.height.max(360.0));
+    let current_x = current_pos.x as f64 / scale;
+
+    let going_wide = current_w < MAIN_DOCK_WIDE_THRESHOLD;
+    let work_w = work.width.max(1.0);
+    let min_w = MAIN_DOCK_MIN_WIDTH.min(work_w);
+    let max_w = MAIN_DOCK_MAX_WIDTH.min(work_w).max(min_w);
+
+    let target_w = {
+        let mut mem = dock_wide_memory()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if going_wide {
+            mem.0 = current_w.clamp(min_w, 520.0_f64.min(max_w));
+            let wide_floor = MAIN_DOCK_WIDE_THRESHOLD.min(max_w);
+            mem.1.clamp(wide_floor, max_w)
+        } else {
+            mem.1 = current_w.clamp(MAIN_DOCK_WIDE_THRESHOLD.min(max_w), max_w);
+            mem.0.clamp(min_w, 520.0_f64.min(max_w))
+        }
+    };
+
+    let edge = current_dock_edge();
+    let rect = dock_rect_for_edge(&work, edge, target_w, current_h, Some(current_x));
+    MAIN_DOCK_LAYOUT_BUSY.store(true, Ordering::SeqCst);
+    let _ = window.set_min_size(Some(LogicalSize::new(MAIN_DOCK_MIN_WIDTH, 360.0)));
+    let _ = window.set_max_size(Some(LogicalSize::new(MAIN_DOCK_MAX_WIDTH, 20_000.0)));
+    let applied = apply_dock_rect(&window, rect, false);
+    MAIN_DOCK_LAYOUT_BUSY.store(false, Ordering::SeqCst);
+    applied?;
+    {
+        let mut origin = dock_expanded_origin()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *origin = Some((rect.x, rect.y));
+    }
+    let _ = window.set_resizable(true);
+    let _ = persist_window_geometry(app, "main-dock");
+    reposition_reminder_if_visible(app);
+    Ok(going_wide)
+}
+
 /// 在缩边与展开之间切换，返回切换后的缩边状态（true = 已缩边）。
 pub fn toggle_dock_collapsed(app: &AppHandle) -> Result<bool> {
     if dock_is_collapsed(app) {
@@ -4292,14 +4361,15 @@ mod tests {
         assert_eq!(left_rect.x, -12.0);
         assert_eq!(left_rect.width, 12.0);
 
-        // 展开恢复：默认 320，宽限幅 320–520，高占满工作区。
+        // 展开恢复：默认 320，宽限幅 320–1280（支持宽窗双栏），高占满工作区。
         let expanded_again = dock_expand_rect(&work, Some(480.0));
         assert_eq!((expanded_again.x, expanded_again.width, expanded_again.height), (1440.0, 480.0, 1040.0));
         let default_expand = dock_expand_rect(&work, None);
         assert_eq!((default_expand.x, default_expand.width), (1600.0, 320.0));
         assert_eq!(dock_expand_rect(&work, Some(f64::NAN)).width, 320.0);
         assert_eq!(dock_expand_rect(&work, Some(10.0)).width, 320.0);
-        assert_eq!(dock_expand_rect(&work, Some(900.0)).width, 520.0);
+        assert_eq!(dock_expand_rect(&work, Some(900.0)).width, 900.0);
+        assert_eq!(dock_expand_rect(&work, Some(1600.0)).width, 1280.0);
         assert_eq!(dock_expand_rect(&narrow, Some(400.0)).width, 280.0);
 
         assert!(is_collapsed_dock_width(14.0));

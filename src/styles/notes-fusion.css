@@ -609,15 +609,46 @@
   top: calc(100% + 5px);
   right: 0;
   z-index: 80;
-  min-width: 152px;
-  padding: 4px;
+  min-width: 176px;
+  padding: 5px;
   border-radius: 10px;
   border: 1px solid var(--line);
-  background: var(--bg-elevated, var(--surface));
+  background: var(--bg-elevated, var(--surface-solid, var(--surface)));
   box-shadow: 0 10px 26px rgba(15, 18, 34, 0.18);
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.studio-opacity-control {
+  padding: 6px 8px 7px;
+  border-bottom: 1px solid var(--line-soft, var(--line));
+  margin-bottom: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.studio-opacity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--ink-sub);
+}
+
+.studio-opacity-val {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.studio-opacity-slider {
+  width: 100%;
+  height: 4px;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
 }
 
 .studio-more-menu [role="menuitem"] {
@@ -1732,31 +1763,31 @@ body.is-pointer-reordering {
   font-size: 11.5px;
 }
 
-/* 320px 窄栏顶栏导航紧凑适配（容纳 便签 / 提醒 / 笔记 / 私密 + 搜索 / 设置 / 收起，零重叠） */
+/* 320px 窄栏顶栏导航紧凑适配（容纳 便签 / 提醒 / 笔记 / 私密 + 搜索 / 宽窗 / 设置 / 收起，零重叠） */
 @media (max-width: 360px) {
   .main-dock .dock-top.bento-top {
-    padding: 9px 8px 6px !important;
-    gap: 4px !important;
+    padding: 9px 7px 6px !important;
+    gap: 3px !important;
   }
   .main-dock .home-view-switch.bento-pill-nav {
     gap: 1px !important;
     padding: 2px !important;
     min-width: 0;
-    max-width: calc(100% - 82px) !important;
+    max-width: calc(100% - 102px) !important;
   }
   .main-dock .home-view-switch.bento-pill-nav .view-tab.dock-nav-tab {
-    padding: 4px 6.5px !important;
-    font-size: 11.5px !important;
+    padding: 4px 5.5px !important;
+    font-size: 11px !important;
     white-space: nowrap;
   }
   .main-dock .dock-top.bento-top .dock-toolbar {
-    gap: 2px !important;
+    gap: 1px !important;
     flex-shrink: 0;
   }
   .main-dock .dock-top.bento-top .dock-toolbar .icon-btn {
-    width: 25px !important;
-    height: 25px !important;
-    min-width: 25px !important;
+    width: 24px !important;
+    height: 24px !important;
+    min-width: 24px !important;
     padding: 0 !important;
   }
 }

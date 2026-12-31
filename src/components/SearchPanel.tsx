@@ -17,13 +17,13 @@ type SourceFilter = "all" | "note" | "item" | "attachment";
 const FILTERS: Array<{ value: SourceFilter; label: string }> = [
   { value: "all", label: "全部" },
   { value: "note", label: "便签" },
-  { value: "item", label: "待办" },
+  { value: "item", label: "提醒" },
   { value: "attachment", label: "附件文字" },
 ];
 
 const KIND_LABEL: Record<string, string> = {
   note: "便签",
-  item: "待办",
+  item: "提醒",
   attachment: "附件文字",
 };
 
@@ -96,7 +96,7 @@ export function SearchPanel({
         <div className="search-input-row">
           <input
             type="search"
-            aria-label="搜索便签、待办与截图文字"
+            aria-label="搜索便签、提醒与截图文字"
             placeholder="输入关键词或大意"
             value={text}
             onChange={(event) => setText(event.target.value)}
@@ -207,11 +207,11 @@ export function SearchPanel({
         <p className="empty-hint">
           {memoryEnabled
             ? showAttachmentFilter
-              ? "可搜索便签、待办和附件文字，并支持按大意语义查找。搜索全程在本机完成。"
-              : "可搜索便签和待办，并支持按大意语义查找。搜索全程在本机完成。"
+              ? "可搜索便签、提醒和附件文字，并支持按大意语义查找。搜索全程在本机完成。"
+              : "可搜索便签和提醒，并支持按大意语义查找。搜索全程在本机完成。"
             : showAttachmentFilter
-              ? "可搜索便签、待办和附件文字。搜索全程在本机完成。"
-              : "可搜索便签和待办。搜索全程在本机完成。"}
+              ? "可搜索便签、提醒和附件文字。搜索全程在本机完成。"
+              : "可搜索便签和提醒。搜索全程在本机完成。"}
         </p>
       )}
     </section>

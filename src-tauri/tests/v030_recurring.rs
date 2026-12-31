@@ -350,18 +350,59 @@ fn skip_stop_delete_scopes_restore_conflict_and_export_and_mcp() {
         .unwrap();
     assert_eq!(active_next.occurrence_key.as_deref(), Some("2030-06-03T09:00"));
 
-    // 重开历史已完成项：因系列已有进行中项，拒绝
+    // 刚完成的最近一期支持直接取消勾选重开：自动撤回未改动的新生成下一期，并保留重复规则
+    let reopened_latest = db
+        .update_item(
+            "reopen-latest-ok",
+            &done.id,
+            done.version,
+            ItemPatch {
+                status: Some(ItemStatus::Open),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(reopened_latest.status, ItemStatus::Open);
+    assert!(reopened_latest.repeat_rule.is_some());
+    assert!(db.get_item(&active_next.id).is_err());
+
+    // 再次完成两期后，重开更早的历史期次仍应被拒绝（防重）
+    let done_again = db
+        .complete_item("comp-s1-again", &reopened_latest.id, reopened_latest.version)
+        .unwrap();
+    let active_next = db
+        .list_items(ItemFilter {
+            status: Some(ItemStatus::Open),
+            ..Default::default()
+        })
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(active_next.occurrence_key.as_deref(), Some("2030-06-03T09:00"));
+    // 已被用户编辑/推进过（version > 1）的下一期也不允许通过重开旧期次覆盖删除
+    let edited_next = db
+        .update_item(
+            "edit-next-title",
+            &active_next.id,
+            active_next.version,
+            ItemPatch {
+                title: Some("晨间站会（改期确认）".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     assert!(db
         .update_item(
             "reopen-conflict",
-            &done.id,
-            done.version,
+            &done_again.id,
+            done_again.version,
             ItemPatch {
                 status: Some(ItemStatus::Open),
                 ..Default::default()
             }
         )
         .is_err());
+    let active_next = edited_next;
 
     // 只删本次：当前移入回收站并生成 2030-06-04
     let del_one = db

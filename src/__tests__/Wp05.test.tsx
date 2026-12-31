@@ -175,7 +175,7 @@ describe("WP-05/v0.5.1 未处理提醒归口到提醒中心（顶栏红点角标
     const row = await screen.findByTestId("reminder-item-alone");
     await user.click(within(row).getByRole("button", { name: "查看来源" }));
     await waitFor(() => expect(mocks.getItem).toHaveBeenCalledWith("item-alone"));
-    expect(await screen.findByRole("dialog", { name: "定位待办" })).toHaveTextContent("整理发票");
+    expect(await screen.findByRole("dialog", { name: "定位提醒" })).toHaveTextContent("整理发票");
   });
 });
 

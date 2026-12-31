@@ -23,7 +23,7 @@ export interface TrashModalProps {
 
 const KIND_LABEL: Record<string, string> = {
   note: "便签",
-  item: "待办",
+  item: "提醒",
   attachment: "附件",
 };
 
@@ -132,7 +132,7 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
       setPurgePreview(null);
       const protectedNote =
         report.protectedItems && report.protectedItems > 0
-          ? `（已保护 ${report.protectedItems} 条单独恢复的待办）`
+          ? `（已保护 ${report.protectedItems} 条单独恢复的提醒）`
           : "";
       setStatus(
         `已彻底删除${KIND_LABEL[entry.targetKind] ?? "项目"}「${entry.title || "（无标题）"}」${protectedNote}`,
@@ -195,7 +195,7 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
           ? `；${report.filesPendingCleanup} 个附件文件暂被占用，将在下次启动或清理时自动移除`
           : "";
       setStatus(
-        `${prefix}（便签 ${report.notes}、待办 ${report.items}、附件 ${report.attachments}${pendingSuffix}）`,
+        `${prefix}（便签 ${report.notes}、提醒 ${report.items}、附件 ${report.attachments}${pendingSuffix}）`,
       );
       await reload();
       onChanged?.();
@@ -305,13 +305,13 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
           ) : (
             <p>
               将永久删除全部页中共 <strong>{purgePreview.total}</strong> 项（便签{" "}
-              {purgePreview.notes}、待办 {purgePreview.items}、附件{" "}
+              {purgePreview.notes}、提醒 {purgePreview.items}、附件{" "}
               {purgePreview.attachments}），此操作无法撤销。
             </p>
           )}
           {protectedSum > 0 ? (
             <p className="muted small">
-              另有 {protectedSum} 项受保护记录（如已恢复待办或未到期附件关联）将保持安全、不会被删除。
+              另有 {protectedSum} 项受保护记录（如已恢复提醒或未到期附件关联）将保持安全、不会被删除。
             </p>
           ) : null}
           <div className="button-row">
