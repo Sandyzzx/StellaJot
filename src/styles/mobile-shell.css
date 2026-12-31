@@ -1,0 +1,713 @@
+/* ============================================================================
+ * 星便签 StellaJot 移动端专属交互壳层（方案 B · 0.5 秒超快流 + 折叠展开双栏）
+ * 严格限定于 :root[data-platform="harmonyos-mobile"]，对 Windows 桌面版零影响。
+ * ============================================================================ */
+
+:root[data-platform="harmonyos-mobile"] {
+  --mobile-tap-min: 44px;
+}
+
+/* 桌面端透明穿透 wrapper，确保 Windows 布局与 flex 子树 100% 零回归 */
+.mobile-stage-shell {
+  display: contents;
+}
+
+/* 1. 整体壳层与安全区 */
+:root[data-platform="harmonyos-mobile"] .main-dock {
+  display: flex;
+  flex-direction: column;
+  padding-top: var(--ohos-safe-top, 0px);
+  padding-bottom: 0;
+  background: var(--bg);
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+:root[data-platform="harmonyos-mobile"] .drawer-backdrop {
+  background: var(--bg);
+}
+
+:root[data-platform="harmonyos-mobile"] .settings-drawer {
+  width: 100% !important;
+  max-width: 100% !important;
+  border-radius: 0 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding-top: var(--ohos-safe-top, 0px);
+  padding-bottom: var(--ohos-safe-bottom, 0px);
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-stage-shell {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+
+/* 隐藏桌面底栏（草稿/回收站已提升至设置抽屉最顶部一级快捷卡片） */
+:root[data-platform="harmonyos-mobile"] .dock-foot {
+  display: none !important;
+}
+
+/* 2. 方案 B 手机顶栏 + 4 等分主视图胶囊 */
+:root[data-platform="harmonyos-mobile"] .dock-top.bento-top {
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 8px !important;
+  padding: 10px 14px 8px !important;
+  border-bottom: 0;
+  background: transparent;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-brand-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-brand-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-brand-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-brand-sub {
+  font-size: 11.5px;
+  color: var(--ink-faint);
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-brand-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-top-icon-btn {
+  width: 40px !important;
+  height: 40px !important;
+  min-width: 40px !important;
+  border-radius: 50% !important;
+  border: 1px solid var(--line) !important;
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  cursor: pointer;
+  padding: 0 !important;
+  transition: transform 0.12s ease, background 0.15s ease;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-top-icon-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-top-icon-btn:active {
+  transform: scale(0.93);
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-top-icon-btn.is-active {
+  background: var(--primary) !important;
+  color: #ffffff !important;
+  border-color: var(--primary) !important;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-draft-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  border: 1.5px solid var(--surface);
+}
+
+/* 4 等分大触控分段导航 */
+:root[data-platform="harmonyos-mobile"] .home-view-switch.bento-pill-nav {
+  display: grid !important;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px !important;
+  padding: 3px !important;
+  border-radius: 14px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  background: color-mix(in srgb, var(--ink) 5%, var(--bg)) !important;
+  border: 1px solid var(--line) !important;
+}
+
+:root[data-platform="harmonyos-mobile"] .home-view-switch.bento-pill-nav .view-tab.dock-nav-tab {
+  min-height: 36px;
+  padding: 6px 4px !important;
+  border-radius: 11px !important;
+  font-size: 13px !important;
+  font-weight: 600;
+  justify-content: center;
+  gap: 4px;
+}
+
+/* 3. 主列表滚动区与大呼吸感移动端卡片 */
+:root[data-platform="harmonyos-mobile"] .dock-body {
+  padding-left: 14px;
+  padding-right: 14px;
+  padding-bottom: calc(96px + var(--ohos-safe-bottom, 0px)) !important;
+}
+
+:root[data-platform="harmonyos-mobile"] .a3-card,
+:root[data-platform="harmonyos-mobile"] .note-item-card {
+  border-radius: 16px;
+  padding: 13px 14px 12px 15px;
+}
+
+:root[data-platform="harmonyos-mobile"][data-theme-palette="porcelain"] .a3-card,
+:root[data-platform="harmonyos-mobile"][data-theme-palette="porcelain"] .note-item-card {
+  border-radius: 0;
+  border-left-width: 3.5px;
+  padding: 14px 6px 14px 12px;
+}
+
+:root[data-platform="harmonyos-mobile"] .a3-card .note-title-line,
+:root[data-platform="harmonyos-mobile"] .a3-card .a3-title {
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+:root[data-platform="harmonyos-mobile"] .a3-card .note-body,
+:root[data-platform="harmonyos-mobile"] .a3-card .long-note-p {
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+
+/* 触控热区扩大（≥44px）并消除 hover 依赖 */
+:root[data-platform="harmonyos-mobile"] .a3-more-btn {
+  opacity: 0.85 !important;
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  border-radius: 10px;
+}
+
+:root[data-platform="harmonyos-mobile"] .a3-check {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  border-radius: 8px;
+}
+
+/* 卡片左滑操作（露出完成/删除大热区） */
+:root[data-platform="harmonyos-mobile"] .mobile-swipe-card-shell {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+}
+
+:root[data-platform="harmonyos-mobile"][data-theme-palette="porcelain"] .mobile-swipe-card-shell {
+  border-radius: 0;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-swipe-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 136px;
+  display: flex;
+  z-index: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-swipe-card-shell.is-swiped .mobile-swipe-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-swipe-act {
+  flex: 1 1 0;
+  border: 0;
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-swipe-act.is-done {
+  background: var(--ok, #059669);
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-swipe-act.is-del {
+  background: var(--danger, #dc2626);
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-swipe-front {
+  position: relative;
+  z-index: 2;
+  background: var(--bg);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-swipe-front.is-swiped {
+  transform: translateX(-136px);
+}
+
+/* 4. 方案 B 底部悬浮录入胶囊 + 按住说话流式 HUD */
+:root[data-platform="harmonyos-mobile"] .mobile-float-dock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 20px 14px calc(14px + var(--ohos-safe-bottom, 0px));
+  background: linear-gradient(to top, var(--bg) 68%, transparent);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-float-dock > * {
+  pointer-events: auto;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-capture-capsule {
+  min-height: 54px;
+  padding: 6px 6px 6px 16px;
+  border-radius: 28px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-capture-capsule.is-holding {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-capture-capsule.is-cancel {
+  background: var(--danger, #dc2626);
+  border-color: var(--danger, #dc2626);
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-capsule-placeholder {
+  flex: 1 1 auto;
+  min-height: 42px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 14.5px;
+  color: var(--ink-faint);
+  cursor: pointer;
+  padding: 0;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-capsule-btn {
+  width: 42px;
+  height: 42px;
+  min-width: 42px;
+  border-radius: 50%;
+  border: 0;
+  background: color-mix(in srgb, var(--ink) 7%, var(--surface));
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 0.12s ease, background 0.15s ease;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-capsule-btn:active {
+  transform: scale(0.93);
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-capsule-btn.is-primary {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-capsule-btn.is-primary.is-active {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  transform: scale(1.06);
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-capsule-holding-info {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-capsule-holding-label {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-voice-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-voice-wave i {
+  display: block;
+  width: 3px;
+  height: 18px;
+  border-radius: 3px;
+  background: #ffffff;
+  transform-origin: center;
+  transition: transform 0.1s ease;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-voice-hud {
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-voice-hud.is-cancel {
+  border-color: var(--danger, #dc2626);
+  background: color-mix(in srgb, var(--danger, #dc2626) 8%, var(--surface));
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-voice-hud-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-sub);
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-voice-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger, #dc2626);
+  box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.18);
+  flex: 0 0 auto;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-voice-timer {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-voice-live-text {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--ink);
+  min-height: 22px;
+  max-height: 100px;
+  overflow-y: auto;
+}
+
+/* 5. 移动端底部半模态抽屉（速记抽屉 + 卡片 ActionSheet） */
+:root[data-platform="harmonyos-mobile"] .mobile-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  background: rgba(10, 12, 22, 0.44);
+  backdrop-filter: blur(2px);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-sheet-panel {
+  background: var(--surface);
+  border-radius: 22px 22px 0 0;
+  padding: 10px 16px calc(16px + var(--ohos-safe-bottom, 0px));
+  box-shadow: 0 -10px 32px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 86vh;
+  overflow-y: auto;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-sheet-handle {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ink-faint);
+  opacity: 0.34;
+  margin: 0 auto 2px;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-sheet-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-sheet-close {
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 0;
+  background: color-mix(in srgb, var(--ink) 7%, var(--surface));
+  color: var(--ink-sub);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-action-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-action-tile {
+  min-height: 62px;
+  padding: 10px 4px;
+  border-radius: 14px;
+  border: 0;
+  background: color-mix(in srgb, var(--ink) 5%, var(--surface));
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-action-row {
+  min-height: 46px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 0;
+  background: color-mix(in srgb, var(--ink) 5%, var(--surface));
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-action-row.danger {
+  color: var(--danger, #dc2626);
+  background: color-mix(in srgb, var(--danger, #dc2626) 10%, var(--surface));
+}
+
+/* 速记抽屉内的 QuickBar 触控优化 */
+:root[data-platform="harmonyos-mobile"] .mobile-composer-sheet .quickbar {
+  border: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  background: transparent !important;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-composer-sheet .quickbar-input {
+  min-height: 88px;
+  font-size: 15.5px;
+  line-height: 1.6;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-composer-sheet .composer-tools .tool {
+  min-width: 38px;
+  min-height: 38px;
+}
+
+/* 6. 设置抽屉顶部一级入口（草稿 & 回收站，直达不藏深） */
+:root[data-platform="harmonyos-mobile"] .mobile-settings-quick-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  padding: 10px 14px 4px;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-settings-quick-card {
+  min-height: 56px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-settings-quick-card:active {
+  transform: scale(0.98);
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-settings-quick-title {
+  font-size: 14px;
+  font-weight: 700;
+  display: block;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-settings-quick-sub {
+  font-size: 11.5px;
+  color: var(--ink-faint);
+  display: block;
+}
+
+:root[data-platform="harmonyos-mobile"] .mobile-settings-quick-badge {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 13%, transparent);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 7. 折叠屏展开态（≥ 620px）：左侧 64px Navigation Rail + 双栏工作台 */
+:root[data-platform="harmonyos-mobile"] .mobile-nav-rail {
+  display: none;
+}
+
+@media (min-width: 620px) {
+  :root[data-platform="harmonyos-mobile"] .main-dock {
+    flex-direction: row !important;
+    align-items: stretch;
+  }
+
+  :root[data-platform="harmonyos-mobile"] .mobile-nav-rail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 64px;
+    flex: 0 0 64px;
+    padding: 12px 6px calc(12px + var(--ohos-safe-bottom, 0px));
+    gap: 8px;
+    border-right: 1px solid var(--line);
+    background: color-mix(in srgb, var(--ink) 3%, var(--bg));
+    z-index: 20;
+  }
+
+  :root[data-platform="harmonyos-mobile"] .mobile-rail-item {
+    width: 50px;
+    height: 50px;
+    border-radius: 14px;
+    border: 0;
+    background: transparent;
+    color: var(--ink-faint);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    position: relative;
+  }
+
+  :root[data-platform="harmonyos-mobile"] .mobile-rail-item.active {
+    background: color-mix(in srgb, var(--primary) 14%, transparent);
+    color: var(--primary);
+  }
+
+  :root[data-platform="harmonyos-mobile"] .mobile-rail-spacer {
+    flex: 1 1 auto;
+  }
+
+  /* 展开屏隐藏手机端顶部分段栏，保留顶部搜索与日期标题 */
+  :root[data-platform="harmonyos-mobile"] .home-view-switch.bento-pill-nav {
+    display: none !important;
+  }
+
+  :root[data-platform="harmonyos-mobile"] .notes-library-pane-list {
+    flex: 0 0 232px !important;
+    max-width: 232px !important;
+  }
+
+  :root[data-platform="harmonyos-mobile"] .notes-library-pane-studio .note-studio-footer {
+    gap: 5px !important;
+    padding: 7px 8px !important;
+  }
+
+  :root[data-platform="harmonyos-mobile"] .notes-library-pane-studio .note-studio-footer .color-dot {
+    width: 15px;
+    height: 15px;
+  }
+
+  :root[data-platform="harmonyos-mobile"] .notes-library-pane-studio .note-studio-wordcount {
+    font-size: 11px;
+  }
+
+  :root[data-platform="harmonyos-mobile"] .mobile-float-dock {
+    left: 64px;
+  }
+}

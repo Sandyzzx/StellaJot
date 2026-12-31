@@ -2242,43 +2242,60 @@ async function main() {
     })()`;
     await captureScenario(cdp, url, "24b-dark-settings-320.png", 320, 780, { theme: "dusk" }, openDarkSettings);
     await captureScenario(cdp, url, "24c-dark-private-locked-320.png", 320, 780, { theme: "dusk", vaultLocked: true }, clickTab("私密"));
-    // 25 HarmonyOS 移动端设置页（验证隐藏 Windows 专属项 + 展示鸿蒙原生能力卡片）
+    // 25 HarmonyOS 移动端设置页（默认白瓷 + 设置页最顶部直达草稿箱/回收站 + 鸿蒙原生能力卡片）
     await captureScenario(
       cdp,
       url,
       "25-ohos-mobile-settings-320.png",
       320,
       780,
-      { platformOverride: "harmonyos-mobile" },
-      openDarkSettings,
+      { platformOverride: "harmonyos-mobile", theme: "porcelain" },
+      `(async () => {
+        for (let i = 0; i < 40; i++) {
+          const btn = document.querySelector('.mobile-top-icon-btn[aria-label="设置"], .dock-settings-btn');
+          if (btn) { btn.click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector('.settings-drawer')) {
+            await new Promise(r => setTimeout(r, 260));
+            const hasQuick = !!document.querySelector('.mobile-settings-quick-row');
+            return 'ohos-settings-open:hasQuick=' + hasQuick;
+          }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        return 'ohos-settings-missing';
+      })()`,
     );
 
-    // 25b 鸿蒙折叠屏外屏（380×840 单栏，隐藏桌面收边按钮，底部输入与导航舒适留白）
+    // 25b 鸿蒙折叠屏外屏（380×840 方案 B 悬浮录入胶囊 + 默认白瓷 + 顶部 4 分段切换）
     await captureScenario(
       cdp,
       url,
       "25b-ohos-fold-outer-380.png",
       380,
       840,
-      { platformOverride: "harmonyos-mobile" },
+      { platformOverride: "harmonyos-mobile", theme: "porcelain" },
       `(async () => {
         await new Promise(r => setTimeout(r, 350));
         const hasCollapse = !!document.querySelector('button[aria-label="收起到右侧"]');
-        return 'ohos-outer:hasCollapse=' + hasCollapse;
+        const hasCapsule = !!document.querySelector('.mobile-capture-capsule');
+        const palette = document.documentElement.dataset.themePalette || '';
+        return 'ohos-outer:hasCollapse=' + hasCollapse + ',capsule=' + hasCapsule + ',palette=' + palette;
       })()`,
     );
 
-    // 25c 鸿蒙折叠屏展开内屏（720×780 笔记双栏自动释放：左 280px 列表 + 右长文工作台）
+    // 25c 鸿蒙折叠屏展开内屏（720×780 左侧 64px 导轨 + 笔记双栏自动释放）
     await captureScenario(
       cdp,
       url,
       "25c-ohos-fold-expanded-720.png",
       720,
       780,
-      { platformOverride: "harmonyos-mobile" },
+      { platformOverride: "harmonyos-mobile", theme: "porcelain" },
       `(async () => {
         for (let i = 0; i < 40; i++) {
-          const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "笔记");
+          const btn = Array.from(document.querySelectorAll('.mobile-rail-item, .dock-nav-tab')).find(b => b.textContent && b.textContent.trim() === "笔记");
           if (btn) { btn.click(); break; }
           await new Promise(r => setTimeout(r, 80));
         }
@@ -2289,7 +2306,8 @@ async function main() {
         }
         await new Promise(r => setTimeout(r, 350));
         const studio = !!document.querySelector('.notes-library-pane-studio .note-card');
-        return 'ohos-expanded:dualPane=' + studio;
+        const rail = !!document.querySelector('.mobile-nav-rail');
+        return 'ohos-expanded:dualPane=' + studio + ',rail=' + rail;
       })()`,
     );
 

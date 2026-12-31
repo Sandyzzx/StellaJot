@@ -76,7 +76,10 @@ export interface OhosViewportEvent {
 }
 
 export interface OhosHostProxy {
-  platform: "harmonyos-mobile" | "harmonyos-pc";
+  platform?: "harmonyos-mobile" | "harmonyos-pc";
+  /** ArkWeb registerJavaScriptProxy 仅暴露方法列表，通过方法读取真实平台与媒体来源。 */
+  getPlatform?: () => "harmonyos-mobile" | "harmonyos-pc";
+  getMediaOrigin?: () => string;
   /** ArkTS 侧通过 registerJavaScriptProxy / WebMessagePort 暴露的请求投递口。 */
   postRequest: (payloadJson: string) => void;
   /** 可选：宿主直传能力覆盖。 */
@@ -192,11 +195,21 @@ function detectPreviewQueryPlatform(): PlatformKind | null {
 export function getPlatformCapabilities(): PlatformCapabilities {
   if (typeof window !== "undefined" && window.__STELLAJOT_OHOS__) {
     const host = window.__STELLAJOT_OHOS__;
+    let rawPlatform: string | undefined = host.platform;
+    if (!rawPlatform && typeof host.getPlatform === "function") {
+      try {
+        rawPlatform = host.getPlatform();
+      } catch {
+        rawPlatform = undefined;
+      }
+    }
+    const resolvedPlatform: "harmonyos-mobile" | "harmonyos-pc" =
+      rawPlatform === "harmonyos-pc" ? "harmonyos-pc" : "harmonyos-mobile";
     const base =
-      host.platform === "harmonyos-pc"
+      resolvedPlatform === "harmonyos-pc"
         ? HARMONYOS_PC_CAPABILITIES
         : HARMONYOS_MOBILE_CAPABILITIES;
-    return { ...base, ...(host.capabilities ?? {}), platform: host.platform };
+    return { ...base, ...(host.capabilities ?? {}), platform: resolvedPlatform };
   }
   const preview = detectPreviewQueryPlatform();
   if (preview === "harmonyos-mobile") return { ...HARMONYOS_MOBILE_CAPABILITIES };
@@ -448,10 +461,15 @@ export function resolveOhosMediaUrl(
   if (typeof window === "undefined" || !window.__STELLAJOT_OHOS__) {
     return null;
   }
-  const origin = (window.__STELLAJOT_OHOS__.mediaOrigin ?? "https://stellajot.local").replace(
-    /\/+$/,
-    "",
-  );
+  let rawOrigin = window.__STELLAJOT_OHOS__.mediaOrigin;
+  if (!rawOrigin && typeof window.__STELLAJOT_OHOS__.getMediaOrigin === "function") {
+    try {
+      rawOrigin = window.__STELLAJOT_OHOS__.getMediaOrigin();
+    } catch {
+      rawOrigin = undefined;
+    }
+  }
+  const origin = (rawOrigin ?? "https://stellajot.local").replace(/\/+$/, "");
   const query = new URLSearchParams();
   query.set("orig", options?.preferOriginal ? "1" : "0");
   if (options?.sessionToken) {

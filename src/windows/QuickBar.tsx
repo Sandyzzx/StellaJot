@@ -3519,7 +3519,7 @@ export function QuickBar({
               <button
                 type="button"
                 className="tool shot-main"
-                aria-label="截图"
+                aria-label={isOhos ? "拍照" : "截图"}
                 disabled={entryBusy || !hydrated}
                 onClick={() => {
                   setShotMenuOpen(false);
@@ -3527,29 +3527,31 @@ export function QuickBar({
                 }}
               >
                 <Icon name="scan" />
-                {density === "wide" ? <span className="tool-label">截图</span> : null}
+                {density === "wide" ? <span className="tool-label">{isOhos ? "拍照" : "截图"}</span> : null}
               </button>
             </Tip>
-            <Tip text="更多截图方式">
-              <button
-                ref={shotCaretRef}
-                type="button"
-                className="tool shot-caret"
-                aria-label="更多截图方式"
-                aria-haspopup="menu"
-                aria-expanded={shotMenuOpen}
-                disabled={entryBusy || !hydrated}
-                onClick={() => {
-                  setDateOpen(false);
-                  setTodoCustomOpen(false);
-                  setVoiceMenuOpen(false);
-                  setShotMenuOpen((open) => !open);
-                }}
-              >
-                ▾
-              </button>
-            </Tip>
-            {shotMenuOpen ? (
+            {!isOhos ? (
+              <Tip text="更多截图方式">
+                <button
+                  ref={shotCaretRef}
+                  type="button"
+                  className="tool shot-caret"
+                  aria-label="更多截图方式"
+                  aria-haspopup="menu"
+                  aria-expanded={shotMenuOpen}
+                  disabled={entryBusy || !hydrated}
+                  onClick={() => {
+                    setDateOpen(false);
+                    setTodoCustomOpen(false);
+                    setVoiceMenuOpen(false);
+                    setShotMenuOpen((open) => !open);
+                  }}
+                >
+                  ▾
+                </button>
+              </Tip>
+            ) : null}
+            {!isOhos && shotMenuOpen ? (
               <div className="shot-menu" role="menu" aria-label="截图与图片选项">
                 <button
                   type="button"
@@ -3575,7 +3577,59 @@ export function QuickBar({
             ) : null}
           </div>
           {caps.supportsVoiceInput && effectiveVoiceEnabled ? (
-            privateMode ? (
+            isOhos ? (
+              <Tip text="按住说话流式识别（松开插入，上滑取消）">
+                <button
+                  type="button"
+                  className={`tool voice-btn ${voiceRecording ? "is-recording" : ""}`}
+                  aria-label={voiceRecording ? "松开完成语音识别" : "按住说话流式识别"}
+                  aria-pressed={voiceRecording}
+                  disabled={entryBusy || voiceBusy || !hydrated}
+                  onPointerDown={(event) => {
+                    if (entryBusy || voiceBusy || !hydrated || voiceRecording) return;
+                    event.preventDefault();
+                    try {
+                      event.currentTarget.setPointerCapture(event.pointerId);
+                    } catch {
+                      // ignore
+                    }
+                    event.currentTarget.dataset.holdStartY = String(event.clientY);
+                    event.currentTarget.dataset.holdCancel = "0";
+                    void startVoiceRecording();
+                  }}
+                  onPointerMove={(event) => {
+                    const startY = Number(event.currentTarget.dataset.holdStartY ?? "0");
+                    if (!startY) return;
+                    event.currentTarget.dataset.holdCancel =
+                      startY - event.clientY > 55 ? "1" : "0";
+                  }}
+                  onPointerUp={(event) => {
+                    const shouldCancel = event.currentTarget.dataset.holdCancel === "1";
+                    delete event.currentTarget.dataset.holdStartY;
+                    delete event.currentTarget.dataset.holdCancel;
+                    try {
+                      event.currentTarget.releasePointerCapture(event.pointerId);
+                    } catch {
+                      // ignore
+                    }
+                    if (shouldCancel) {
+                      void cancelVoiceRecording();
+                    } else {
+                      void finishVoiceRecording();
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    void cancelVoiceRecording();
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                >
+                  <MicGlyph />
+                  {density === "wide" && measuredToolsWidth >= 520 ? (
+                    <span className="tool-label">{voiceRecording ? "松开插入" : "按住说话"}</span>
+                  ) : null}
+                </button>
+              </Tip>
+            ) : privateMode ? (
               <Tip text={voiceRecording ? "结束并转写录音" : "私密语音输入（离线转写不落音频文件）"}>
                 <button
                   type="button"

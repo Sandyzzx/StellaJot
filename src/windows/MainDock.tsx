@@ -26,6 +26,7 @@ import { CONFETTI_DURATION_MS, CompletionConfetti } from "../components/Completi
 import { TrashPanel } from "../components/TrashModal";
 import { hideActiveTooltip } from "../components/Tooltip";
 import { getPlatformCapabilities, isHarmonyOS, nativeMobile } from "../platform/bridge";
+import { MobileCaptureDock, type HoldVoiceCommit } from "../components/MobileCaptureDock";
 import { NoteCard } from "./NoteCard";
 import { useToast } from "../hooks/useToast";
 import { usePointerReorder } from "../hooks/usePointerReorder";
@@ -540,7 +541,12 @@ export function MainDock({
   const pendingRestoreEditRef = useRef<Note | null>(null);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const [mobileOpenNoteId, setMobileOpenNoteId] = useState<string | null>(null);
+  const [mobileComposerOpen, setMobileComposerOpen] = useState(false);
+  const [mobileActionNote, setMobileActionNote] = useState<Note | null>(null);
+  const [swipedNoteId, setSwipedNoteId] = useState<string | null>(null);
+  const swipeTouchRef = useRef<{ noteId: string; startX: number; startY: number } | null>(null);
   const platformCaps = getPlatformCapabilities();
+  const isMobileShell = platformCaps.platform === "harmonyos-mobile";
 
   const drag = useRef<{
     pointerId: number;
@@ -2393,6 +2399,72 @@ export function MainDock({
     }
   };
 
+  const handleMobileQuickCamera = useCallback(async () => {
+    try {
+      const photo = await nativeMobile.capturePhoto({ isPrivate: false });
+      if (!photo?.base64Data) return;
+      const opId = newOperationId();
+      const created = await api.createNote(opId, {
+        title: "",
+        body: "",
+        day: selectedDay,
+        localOnly: false,
+        searchable: true,
+        color: NONE_COLOR,
+      });
+      await api.addAttachmentBytes(
+        newOperationId(),
+        { noteId: created.id },
+        photo.fileName || `photo_${Date.now()}.jpg`,
+        photo.base64Data,
+      );
+      await refresh(true);
+      show("已插入图片便签", {
+        tone: "success",
+        durationMs: 3600,
+        action: undoAction(opId),
+      });
+    } catch (err) {
+      show("拍照或插入图片失败", { tone: "error", detail: errorText(err) });
+    }
+  }, [refresh, selectedDay, show, undoAction]);
+
+  const handleMobileVoiceCommit = useCallback(
+    async (res: HoldVoiceCommit) => {
+      const text = res.transcript.trim();
+      const opId = newOperationId();
+      const created = await api.createNote(opId, {
+        title: "",
+        body: text,
+        day: selectedDay,
+        localOnly: false,
+        searchable: true,
+        color: NONE_COLOR,
+      });
+      if (res.audioFilePath && typeof api.addAttachment === "function") {
+        try {
+          const att = await api.addAttachment(
+            newOperationId(),
+            { noteId: created.id },
+            res.audioFilePath,
+          );
+          await nativeMobile
+            .setAttachmentAudioMeta(att.id, res.durationMs || 0, text || null)
+            .catch(() => undefined);
+        } catch {
+          // 音频附件保存失败不阻断已转写文字便签
+        }
+      }
+      await refresh(true);
+      show(text ? "已语音记下" : "已保存语音便签", {
+        tone: "success",
+        durationMs: 3600,
+        action: undoAction(opId),
+      });
+    },
+    [refresh, selectedDay, show, undoAction],
+  );
+
   // 鸿蒙端消费桌面万能卡片 / 小艺语音意图快捷入口（ohos:launch-action）
   useEffect(() => {
     if (!isHarmonyOS()) return undefined;
@@ -2411,6 +2483,9 @@ export function MainDock({
           setViewMode("main");
           setScheduleRange("day");
           void navigateDockView("schedule");
+          if (isMobileShell) {
+            setMobileComposerOpen(true);
+          }
           requestAnimationFrame(() => {
             const el = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="快捷输入"]');
             el?.focus();
@@ -2426,11 +2501,13 @@ export function MainDock({
       alive = false;
       unlisten?.();
     };
-  }, [navigateDockView]);
+  }, [isMobileShell, navigateDockView]);
 
   // 鸿蒙端系统返回手势拦截：存在浮层/二级页时逐层关闭，避免误退出应用
   const ohosHasOverlay = Boolean(
-    mobileOpenNoteId ||
+    mobileActionNote ||
+      mobileComposerOpen ||
+      mobileOpenNoteId ||
       previewModal ||
       settingsOpen ||
       viewMode === "search" ||
@@ -2450,7 +2527,11 @@ export function MainDock({
     void nativeMobile
       .onBackPress(() => {
         if (!alive) return;
-        if (previewModal) {
+        if (mobileActionNote) {
+          setMobileActionNote(null);
+        } else if (mobileComposerOpen) {
+          setMobileComposerOpen(false);
+        } else if (previewModal) {
           setPreviewModal(null);
         } else if (mobileOpenNoteId) {
           setMobileOpenNoteId(null);
@@ -2479,6 +2560,8 @@ export function MainDock({
   }, [
     dockView,
     editingNoteId,
+    mobileActionNote,
+    mobileComposerOpen,
     mobileOpenNoteId,
     navigateDockView,
     previewModal,
@@ -2583,6 +2666,9 @@ export function MainDock({
       draft,
       token: Date.now() + Math.random(),
     });
+    if (isMobileShell) {
+      setMobileComposerOpen(true);
+    }
     setComposerKey((key) => key + 1);
   };
 
@@ -2725,7 +2811,7 @@ export function MainDock({
       : note.coverId
         ? "图片便签"
         : "（空白便签）";
-    const canDragSticky = !ghost && !isCompleted && !editing && activeNotes.length > 1;
+    const canDragSticky = !isMobileShell && !ghost && !isCompleted && !editing && activeNotes.length > 1;
     const isDraggingSticky = canDragSticky && stickyReorder.draggingId === note.id;
     const isStickyDropBefore =
       canDragSticky &&
@@ -2735,22 +2821,9 @@ export function MainDock({
       canDragSticky &&
       stickyReorder.dropTarget?.id === note.id &&
       stickyReorder.dropTarget.position === "after";
-    return (
-      <li
-        key={ghost ? ghost.key : note.id}
-        ref={canDragSticky ? stickyReorder.registerItemRef(note.id) : undefined}
-        className={`note-card a3-card paper-${note.color} ${editing ? "is-editing" : ""} ${
-          isCompleted ? "is-completed" : ""
-        } ${ghost ? `is-completing phase-${ghost.phase}` : ""} ${
-          isDraggingSticky ? "is-dragging-source" : ""
-        } ${isStickyDropBefore ? "is-drop-before" : ""} ${
-          isStickyDropAfter ? "is-drop-after" : ""
-        }`}
-        data-paper={note.color}
-        data-note-id={note.id}
-        data-completing={ghost ? ghost.phase : undefined}
-        style={{ "--note-tint": resolveColorDef(note.color, colorConfig.colors)?.hex ?? "transparent" } as React.CSSProperties}
-      >
+    const isSwiped = isMobileShell && !editing && !ghost && swipedNoteId === note.id;
+    const cardInner = (
+      <>
         <div className="a3-card-head note-card-row">
           {canDragSticky ? (
             <span
@@ -2886,6 +2959,11 @@ export function MainDock({
                 onClick={(event) => {
                   event.stopPropagation();
                   if (ghost) return;
+                  if (isMobileShell) {
+                    setSwipedNoteId(null);
+                    setMobileActionNote(note);
+                    return;
+                  }
                   setMoreMenuId((current) => (current === note.id ? null : note.id));
                 }}
               >
@@ -3132,6 +3210,98 @@ export function MainDock({
             </button>
           </div>
         ) : null}
+      </>
+    );
+
+    if (isMobileShell && !editing && !ghost) {
+      return (
+        <li
+          key={note.id}
+          className={`mobile-swipe-card-shell ${isSwiped ? "is-swiped" : ""}`}
+          data-note-id={note.id}
+          onTouchStart={(event) => {
+            const touch = event.touches[0];
+            if (!touch || touch.clientX <= 24) return;
+            swipeTouchRef.current = {
+              noteId: note.id,
+              startX: touch.clientX,
+              startY: touch.clientY,
+            };
+          }}
+          onTouchMove={(event) => {
+            const cur = swipeTouchRef.current;
+            const touch = event.touches[0];
+            if (!cur || !touch || cur.noteId !== note.id) return;
+            const dx = touch.clientX - cur.startX;
+            const dy = Math.abs(touch.clientY - cur.startY);
+            if (Math.abs(dx) > 28 && Math.abs(dx) > dy * 1.4) {
+              if (dx < -36) setSwipedNoteId(note.id);
+              else if (dx > 28 && swipedNoteId === note.id) setSwipedNoteId(null);
+            }
+          }}
+          onTouchEnd={() => {
+            swipeTouchRef.current = null;
+          }}
+        >
+          <div className="mobile-swipe-actions" aria-hidden={!isSwiped}>
+            <button
+              type="button"
+              className="mobile-swipe-act is-done"
+              onClick={(event) => {
+                event.stopPropagation();
+                setSwipedNoteId(null);
+                void handleCompleteNote(note, !isCompleted, index);
+              }}
+            >
+              <span>{isCompleted ? "↺" : "✓"}</span>
+              <span>{isCompleted ? "恢复" : "完成"}</span>
+            </button>
+            <button
+              type="button"
+              className="mobile-swipe-act is-del"
+              onClick={(event) => {
+                event.stopPropagation();
+                setSwipedNoteId(null);
+                void handleDeleteNote(note);
+              }}
+            >
+              <span>🗑</span>
+              <span>删除</span>
+            </button>
+          </div>
+          <div
+            className={`note-card a3-card paper-${note.color} mobile-swipe-front ${
+              isCompleted ? "is-completed" : ""
+            } ${isSwiped ? "is-swiped" : ""}`}
+            data-paper={note.color}
+            style={{ "--note-tint": resolveColorDef(note.color, colorConfig.colors)?.hex ?? "transparent" } as React.CSSProperties}
+            onClick={() => {
+              if (isSwiped) setSwipedNoteId(null);
+            }}
+          >
+            {cardInner}
+          </div>
+        </li>
+      );
+    }
+
+    return (
+      <li
+        key={ghost ? ghost.key : note.id}
+        ref={canDragSticky ? stickyReorder.registerItemRef(note.id) : undefined}
+        className={`note-card a3-card paper-${note.color} ${editing ? "is-editing" : ""} ${
+          isCompleted ? "is-completed" : ""
+        } ${ghost ? `is-completing phase-${ghost.phase}` : ""} ${
+          isDraggingSticky ? "is-dragging-source" : ""
+        } ${isStickyDropBefore ? "is-drop-before" : ""} ${
+          isStickyDropAfter ? "is-drop-after" : ""
+        }`}
+        data-paper={note.color}
+        data-note-id={note.id}
+        data-completing={ghost ? ghost.phase : undefined}
+        style={{ "--note-tint": resolveColorDef(note.color, colorConfig.colors)?.hex ?? "transparent" } as React.CSSProperties}
+      >
+        {cardInner}
       </li>
     );
   };
@@ -4522,6 +4692,83 @@ export function MainDock({
         hidden={dockCollapsed}
         aria-hidden={dockCollapsed ? true : undefined}
       >
+      {isMobileShell ? (
+        <aside className="mobile-nav-rail" aria-label="展开屏侧栏导航">
+          <button
+            type="button"
+            className={`mobile-rail-item ${dockView === "schedule" && scheduleRange === "day" ? "active" : ""}`}
+            onClick={() => {
+              setScheduleRange("day");
+              setViewMode("main");
+              void navigateDockView("schedule");
+            }}
+          >
+            <Icon name="draft" />
+            <span>便签</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-rail-item ${dockView === "schedule" && scheduleRange === "week7" ? "active" : ""}`}
+            onClick={() => {
+              setScheduleRange("week7");
+              setViewMode("main");
+              void navigateDockView("schedule");
+            }}
+          >
+            <BellGlyph filled={reminders.length > 0} />
+            <span>提醒</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-rail-item ${dockView === "notes" ? "active" : ""}`}
+            onClick={() => {
+              setSelectedLibraryTag(null);
+              setViewMode("main");
+              void navigateDockView("notes");
+            }}
+          >
+            <Icon name="note" />
+            <span>笔记</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-rail-item ${dockView === "private" ? "active" : ""}`}
+            onClick={() => {
+              setViewMode("main");
+              void navigateDockView("private");
+            }}
+          >
+            <Icon name="lock" />
+            <span>私密</span>
+          </button>
+          <span className="mobile-rail-spacer" aria-hidden="true" />
+          <button
+            type="button"
+            className={`mobile-rail-item ${dockView === "drafts" ? "active" : ""}`}
+            onClick={() => void openDrafts()}
+          >
+            <Icon name="draft" />
+            <span>草稿</span>
+          </button>
+          <button
+            type="button"
+            className={`mobile-rail-item ${dockView === "trash" ? "active" : ""}`}
+            onClick={() => void navigateDockView("trash")}
+          >
+            <Icon name="bin" />
+            <span>回收</span>
+          </button>
+          <button
+            type="button"
+            className="mobile-rail-item"
+            onClick={() => void openSettingsSafe()}
+          >
+            <Icon name="settings" />
+            <span>设置</span>
+          </button>
+        </aside>
+      ) : null}
+      <div className="mobile-stage-shell">
       {collapseNotice ? (
         <div className="dock-draft-notice inline-error" role="alert">
           <span>草稿未保存</span>
@@ -4535,6 +4782,50 @@ export function MainDock({
         </div>
       ) : null}
       <header className="dock-top bento-top" data-tauri-drag-region>
+        {isMobileShell ? (
+          <div className="mobile-brand-bar">
+            <div className="mobile-brand-title-wrap">
+              <h1 className="mobile-brand-title">
+                {dockView === "notes"
+                  ? "笔记"
+                  : dockView === "private"
+                    ? "私密空间"
+                    : dockView === "drafts"
+                      ? "草稿箱"
+                      : dockView === "trash"
+                        ? "回收站"
+                        : scheduleRange === "week7"
+                          ? "提醒"
+                          : "星便签"}
+              </h1>
+              <span className="mobile-brand-sub">本地离线 · {formatCalendarDay(selectedDay)}</span>
+            </div>
+            <div className="mobile-brand-actions" role="toolbar" aria-label="移动端顶部工具">
+              <button
+                type="button"
+                className={`mobile-top-icon-btn ${viewMode === "search" ? "is-active" : ""}`}
+                title="搜索"
+                aria-label="中文搜索"
+                aria-pressed={viewMode === "search"}
+                onClick={() => setViewMode((mode) => (mode === "search" ? "main" : "search"))}
+              >
+                <SearchGlyph />
+              </button>
+              <button
+                type="button"
+                className="mobile-top-icon-btn"
+                title="设置 · 草稿 · 回收站"
+                aria-label="设置"
+                onClick={() => void openSettingsSafe()}
+              >
+                <Icon name="settings" />
+                {draftList.length > 0 ? (
+                  <span className="mobile-draft-dot" aria-label={`有 ${draftList.length} 条草稿`} />
+                ) : null}
+              </button>
+            </div>
+          </div>
+        ) : null}
         <div className="home-view-switch bento-pill-nav" role="tablist" aria-label="主视图">
           <button
             type="button"
@@ -4601,29 +4892,31 @@ export function MainDock({
             私密
           </button>
         </div>
-        <div className="dock-toolbar" role="toolbar" aria-label="主面板工具栏">
-          <button
-            type="button"
-            className={`icon-btn ${viewMode === "search" ? "is-active" : ""}`}
-            title="搜索"
-            aria-label="中文搜索"
-            aria-pressed={viewMode === "search"}
-            onClick={() => setViewMode((mode) => (mode === "search" ? "main" : "search"))}
-          >
-            <SearchGlyph />
-          </button>
-          {platformCaps.supportsEdgeDock ? (
+        {!isMobileShell ? (
+          <div className="dock-toolbar" role="toolbar" aria-label="主面板工具栏">
             <button
               type="button"
-              className="icon-btn"
-              title="收起到右侧"
-              aria-label="收起到右侧"
-              onClick={() => void handleCollapseRight()}
+              className={`icon-btn ${viewMode === "search" ? "is-active" : ""}`}
+              title="搜索"
+              aria-label="中文搜索"
+              aria-pressed={viewMode === "search"}
+              onClick={() => setViewMode((mode) => (mode === "search" ? "main" : "search"))}
             >
-              <CollapseRightGlyph />
+              <SearchGlyph />
             </button>
-          ) : null}
-        </div>
+            {platformCaps.supportsEdgeDock ? (
+              <button
+                type="button"
+                className="icon-btn"
+                title="收起到右侧"
+                aria-label="收起到右侧"
+                onClick={() => void handleCollapseRight()}
+              >
+                <CollapseRightGlyph />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </header>
 
       {shortcutAlert && !shortcutAlertDismissed ? (
@@ -4848,46 +5141,58 @@ export function MainDock({
             )}
           </main>
           {dockView === "schedule" ? (
-          <section className="compose-slot bento-compose-bottom" aria-label="随手记">
-            <QuickBar
-              key={`${selectedDay}-${composerKey}`}
-              embedded
-              suspended={dockCollapsed}
-              reduceMotion={reduceMotion}
-              defaultDay={selectedDay}
-              colorConfig={colorConfig}
-              restoreRequest={draftRestoreRequest}
-              onRestoreHandled={(token) => {
-                setDraftRestoreRequest((current) => (current?.token === token ? null : current));
-              }}
-              onTaskSaved={() => {
-                setDraftRestoreRequest(null);
-                void refresh(true);
-              }}
-              onSaved={() => {
-                setDraftRestoreRequest(null);
-                void refresh(true);
-              }}
-              cardFeedback={cardFeedback}
-              onDraftChanged={() => void refreshDrafts()}
-              onTextPresenceChange={handleComposerPresence}
-              onDraftStatusChange={handleDraftStatusChange}
-              inputHintEnabled={effectiveInputHintEnabled}
-              ocrEnabled={ocrFeatureEnabled}
-              voiceEnabled={voiceFeatureEnabled}
-              onOpenPrivateCompose={(hasDraft) => openPrivateVault("compose", hasDraft)}
-              onOpenRelated={(record) => {
-                const targetNoteId =
-                  record.sourceKind === "note" ? record.sourceId : record.noteId;
-                if (targetNoteId) {
-                  void openNoteById(targetNoteId);
-                } else {
-                  show(`原文：${record.snippet || record.title}`, { tone: "info" });
-                }
-              }}
-              onHidden={() => void handleCollapseRight()}
-            />
-          </section>
+            isMobileShell ? (
+              scheduleRange === "day" ? (
+                <MobileCaptureDock
+                  voiceEnabled={voiceFeatureEnabled}
+                  onOpenComposer={() => setMobileComposerOpen(true)}
+                  onQuickCamera={handleMobileQuickCamera}
+                  onVoiceCommitted={handleMobileVoiceCommit}
+                  onToast={(msg, tone = "info") => show(msg, { tone })}
+                />
+              ) : null
+            ) : (
+              <section className="compose-slot bento-compose-bottom" aria-label="随手记">
+                <QuickBar
+                  key={`${selectedDay}-${composerKey}`}
+                  embedded
+                  suspended={dockCollapsed}
+                  reduceMotion={reduceMotion}
+                  defaultDay={selectedDay}
+                  colorConfig={colorConfig}
+                  restoreRequest={draftRestoreRequest}
+                  onRestoreHandled={(token) => {
+                    setDraftRestoreRequest((current) => (current?.token === token ? null : current));
+                  }}
+                  onTaskSaved={() => {
+                    setDraftRestoreRequest(null);
+                    void refresh(true);
+                  }}
+                  onSaved={() => {
+                    setDraftRestoreRequest(null);
+                    void refresh(true);
+                  }}
+                  cardFeedback={cardFeedback}
+                  onDraftChanged={() => void refreshDrafts()}
+                  onTextPresenceChange={handleComposerPresence}
+                  onDraftStatusChange={handleDraftStatusChange}
+                  inputHintEnabled={effectiveInputHintEnabled}
+                  ocrEnabled={ocrFeatureEnabled}
+                  voiceEnabled={voiceFeatureEnabled}
+                  onOpenPrivateCompose={(hasDraft) => openPrivateVault("compose", hasDraft)}
+                  onOpenRelated={(record) => {
+                    const targetNoteId =
+                      record.sourceKind === "note" ? record.sourceId : record.noteId;
+                    if (targetNoteId) {
+                      void openNoteById(targetNoteId);
+                    } else {
+                      show(`原文：${record.snippet || record.title}`, { tone: "info" });
+                    }
+                  }}
+                  onHidden={() => void handleCollapseRight()}
+                />
+              </section>
+            )
           ) : null}
         </>
       )}
@@ -5094,10 +5399,217 @@ export function MainDock({
         </div>
       ) : null}
 
+      {isMobileShell && mobileComposerOpen ? (
+        <div
+          className="mobile-sheet-backdrop"
+          role="presentation"
+          onClick={() => setMobileComposerOpen(false)}
+        >
+          <section
+            className="mobile-sheet-panel mobile-composer-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label="新建便签"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="mobile-sheet-handle" aria-hidden="true" />
+            <div className="mobile-sheet-head">
+              <h3 className="mobile-sheet-title">记一条 · {formatCalendarDay(selectedDay)}</h3>
+              <button
+                type="button"
+                className="mobile-sheet-close"
+                onClick={() => setMobileComposerOpen(false)}
+              >
+                收起
+              </button>
+            </div>
+            <QuickBar
+              key={`mobile-${selectedDay}-${composerKey}`}
+              embedded
+              suspended={false}
+              reduceMotion={reduceMotion}
+              defaultDay={selectedDay}
+              colorConfig={colorConfig}
+              restoreRequest={draftRestoreRequest}
+              onRestoreHandled={(token) => {
+                setDraftRestoreRequest((current) => (current?.token === token ? null : current));
+              }}
+              onTaskSaved={() => {
+                setDraftRestoreRequest(null);
+                setMobileComposerOpen(false);
+                void refresh(true);
+              }}
+              onSaved={() => {
+                setDraftRestoreRequest(null);
+                setMobileComposerOpen(false);
+                void refresh(true);
+              }}
+              cardFeedback={cardFeedback}
+              onDraftChanged={() => void refreshDrafts()}
+              onTextPresenceChange={handleComposerPresence}
+              onDraftStatusChange={handleDraftStatusChange}
+              inputHintEnabled={effectiveInputHintEnabled}
+              ocrEnabled={ocrFeatureEnabled}
+              voiceEnabled={voiceFeatureEnabled}
+              onOpenPrivateCompose={(hasDraft) => {
+                setMobileComposerOpen(false);
+                openPrivateVault("compose", hasDraft);
+              }}
+              onOpenRelated={(record) => {
+                setMobileComposerOpen(false);
+                const targetNoteId =
+                  record.sourceKind === "note" ? record.sourceId : record.noteId;
+                if (targetNoteId) {
+                  void openNoteById(targetNoteId);
+                } else {
+                  show(`原文：${record.snippet || record.title}`, { tone: "info" });
+                }
+              }}
+              onHidden={() => setMobileComposerOpen(false)}
+            />
+          </section>
+        </div>
+      ) : null}
+
+      {isMobileShell && mobileActionNote ? (
+        <div
+          className="mobile-sheet-backdrop"
+          role="presentation"
+          onClick={() => setMobileActionNote(null)}
+        >
+          <section
+            className="mobile-sheet-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label="便签操作"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="mobile-sheet-handle" aria-hidden="true" />
+            <div className="mobile-sheet-head">
+              <h3 className="mobile-sheet-title">
+                {mobileActionNote.title.trim() ||
+                  mobileActionNote.body.trim().split(/\r?\n/)[0]?.slice(0, 24) ||
+                  "便签操作"}
+              </h3>
+              <button
+                type="button"
+                className="mobile-sheet-close"
+                onClick={() => setMobileActionNote(null)}
+              >
+                关闭
+              </button>
+            </div>
+            <div className="mobile-action-grid">
+              <button
+                type="button"
+                className="mobile-action-tile"
+                onClick={() => {
+                  const target = mobileActionNote;
+                  setMobileActionNote(null);
+                  void openStandalone(target.id);
+                }}
+              >
+                <span>✏️</span>
+                <span>全屏编辑</span>
+              </button>
+              <button
+                type="button"
+                className="mobile-action-tile"
+                onClick={() => {
+                  const target = mobileActionNote;
+                  setMobileActionNote(null);
+                  setTagEditingNoteId((cur) => (cur === target.id ? null : target.id));
+                  if (typeof api.listTags === "function") {
+                    api
+                      .listTags()
+                      .then((list) => {
+                        if (Array.isArray(list)) setCardTagSuggestions(list);
+                      })
+                      .catch(() => undefined);
+                  }
+                }}
+              >
+                <span>#</span>
+                <span>管理标签</span>
+              </button>
+              <button
+                type="button"
+                className="mobile-action-tile"
+                onClick={async () => {
+                  const target = mobileActionNote;
+                  setMobileActionNote(null);
+                  const opId = newOperationId();
+                  try {
+                    await api.updateNote(opId, target.id, target.version, {
+                      pinnedToLibrary: true,
+                    });
+                    await refresh(true);
+                    setNotesRefreshKey((k) => k + 1);
+                    show("已转为笔记（可在「笔记」页查看）", {
+                      tone: "success",
+                      durationMs: 4500,
+                      action: undoAction(opId),
+                    });
+                  } catch (err) {
+                    show("转为笔记失败", { tone: "error", detail: errorText(err) });
+                  }
+                }}
+              >
+                <span>📖</span>
+                <span>转为笔记</span>
+              </button>
+              <button
+                type="button"
+                className="mobile-action-tile"
+                onClick={async () => {
+                  const target = mobileActionNote;
+                  setMobileActionNote(null);
+                  const { nextText, changed } = convertAllNonEmptyToChecklist(target.body);
+                  if (!changed) {
+                    show("当前内容已是清单或为空", { tone: "info" });
+                    return;
+                  }
+                  const opId = newOperationId();
+                  try {
+                    await api.updateNote(opId, target.id, target.version, { body: nextText });
+                    await refresh(true);
+                    show("已转为清单", {
+                      tone: "success",
+                      durationMs: 4500,
+                      action: undoAction(opId),
+                    });
+                  } catch (err) {
+                    show("转为清单失败", { tone: "error", detail: errorText(err) });
+                  }
+                }}
+              >
+                <span>☑</span>
+                <span>转为清单</span>
+              </button>
+            </div>
+            <div className="mobile-action-list">
+              <button
+                type="button"
+                className="mobile-action-row danger"
+                onClick={() => {
+                  const target = mobileActionNote;
+                  setMobileActionNote(null);
+                  void handleDeleteNote(target);
+                }}
+              >
+                <span>移入回收站</span>
+                <span aria-hidden="true">🗑</span>
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
       <SettingsDrawer
         open={settingsOpen}
         suspended={dockCollapsed}
         settings={settingsEntries}
+        draftCount={draftList.length}
         focusHotkeyRequest={focusHotkeyRequest}
         onShortcutChanged={(next) => {
           if (!next.registered && next.error) {
@@ -5121,6 +5633,10 @@ export function MainDock({
           setOfflinePacks(next);
           void refreshMemoryStatus();
         }}
+        onOpenDrafts={() => {
+          setSettingsOpen(false);
+          void openDrafts();
+        }}
         onOpenTrash={() => {
           setSettingsOpen(false);
           void navigateDockView("trash");
@@ -5136,6 +5652,7 @@ export function MainDock({
           <ToastBanner toast={toast} onDismiss={dismiss} />
         </div>
       ) : null}
+      </div>
       </div>
     </>
   );

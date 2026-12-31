@@ -20,13 +20,20 @@ type Route =
 
 export type ThemePalette = "starry" | "pine" | "porcelain" | "dusk";
 
-export function resolveThemePalette(entries: SettingEntry[], systemDark: boolean): ThemePalette {
+export function resolveThemePalette(
+  entries: SettingEntry[],
+  systemDark: boolean,
+  defaultMobilePorcelain = false,
+): ThemePalette {
   const stored = readSetting<unknown>(entries, "window.theme", null);
   if (stored === "starry" || stored === "pine" || stored === "porcelain" || stored === "dusk") {
     return stored;
   }
   // 历史“雾蓝 (mist)”主题已由极简纯白“白瓷 (porcelain)”替代，旧配置平滑迁移。
   if (stored === "mist") {
+    return "porcelain";
+  }
+  if (defaultMobilePorcelain) {
     return "porcelain";
   }
   const legacy = readSetting<string>(entries, "window.appearance", "system");
@@ -158,7 +165,8 @@ export default function App() {
     };
   }, []);
 
-  const palette = resolveThemePalette(settings, systemDark);
+  const isMobileShell = getPlatformCapabilities().platform === "harmonyos-mobile";
+  const palette = resolveThemePalette(settings, systemDark, isMobileShell);
   const effectiveTheme = palette === "dusk" ? "dark" : "light";
 
   const reduceMotionSetting = readSetting<string | boolean>(

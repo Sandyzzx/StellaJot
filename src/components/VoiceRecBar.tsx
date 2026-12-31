@@ -150,7 +150,65 @@ export function VoiceSplitButton({
     };
   }, [menuOpen]);
 
+  const holdStartYRef = useRef(0);
+  const holdCancelRef = useRef(false);
+  const holdActiveRef = useRef(false);
+
   if (isPrivate || voice.isOhos) {
+    if (voice.isOhos) {
+      return (
+        <button
+          type="button"
+          className={`tool voice-btn ${voice.recording ? "active is-recording" : ""}`}
+          aria-label={voice.recording ? "松开完成语音识别" : "按住说话流式识别"}
+          aria-pressed={voice.recording}
+          title="按住说话流式识别（松开插入，上滑取消）"
+          disabled={disabled || voice.busy}
+          onPointerDown={(event) => {
+            if (disabled || voice.busy || holdActiveRef.current) return;
+            event.preventDefault();
+            try {
+              event.currentTarget.setPointerCapture(event.pointerId);
+            } catch {
+              // ignore
+            }
+            holdActiveRef.current = true;
+            holdCancelRef.current = false;
+            holdStartYRef.current = event.clientY;
+            void voice.startRecording();
+          }}
+          onPointerMove={(event) => {
+            if (!holdActiveRef.current) return;
+            holdCancelRef.current = holdStartYRef.current - event.clientY > 55;
+          }}
+          onPointerUp={(event) => {
+            if (!holdActiveRef.current) return;
+            holdActiveRef.current = false;
+            try {
+              event.currentTarget.releasePointerCapture(event.pointerId);
+            } catch {
+              // ignore
+            }
+            if (holdCancelRef.current) {
+              void voice.cancelRecording();
+            } else {
+              void voice.stopRecording();
+            }
+          }}
+          onPointerCancel={() => {
+            if (!holdActiveRef.current) return;
+            holdActiveRef.current = false;
+            void voice.cancelRecording();
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <MicGlyph />
+          {showLabel ? (
+            <span className="tool-label">{voice.recording ? "松开插入" : "按住说话"}</span>
+          ) : null}
+        </button>
+      );
+    }
     return (
       <button
         type="button"

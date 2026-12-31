@@ -1579,16 +1579,18 @@ export function PrivateVaultPanel({
                           >
                             <Icon name="scan" />
                           </button>
-                          <button
-                            type="button"
-                            className="tool shot-caret"
-                            aria-label="选择本地图片"
-                            title="选择本地图片并加密保存"
-                            disabled={busy || busyScreenshot || submitting}
-                            onClick={() => editFileInputRef.current?.click()}
-                          >
-                            ▾
-                          </button>
+                          {caps.platform !== "harmonyos-mobile" ? (
+                            <button
+                              type="button"
+                              className="tool shot-caret"
+                              aria-label="选择本地图片"
+                              title="选择本地图片并加密保存"
+                              disabled={busy || busyScreenshot || submitting}
+                              onClick={() => editFileInputRef.current?.click()}
+                            >
+                              ▾
+                            </button>
+                          ) : null}
                           <input
                             ref={editFileInputRef}
                             type="file"
@@ -2106,16 +2108,18 @@ export function PrivateVaultPanel({
                 >
                   <Icon name="scan" />
                 </button>
-                <button
-                  type="button"
-                  className="tool shot-caret"
-                  title="选择本地图片并加密保存"
-                  aria-label="添加加密图片"
-                  disabled={busy || busyScreenshot || submitting}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  ▾
-                </button>
+                {caps.platform !== "harmonyos-mobile" ? (
+                  <button
+                    type="button"
+                    className="tool shot-caret"
+                    title="选择本地图片并加密保存"
+                    aria-label="添加加密图片"
+                    disabled={busy || busyScreenshot || submitting}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    ▾
+                  </button>
+                ) : null}
                 <input
                   ref={fileInputRef}
                   type="file"

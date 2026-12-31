@@ -53,6 +53,9 @@ export interface SettingsDrawerProps {
   settings?: SettingEntry[];
   onSettingsChanged?: (entries: SettingEntry[]) => void;
   onOpenTrash?: () => void;
+  /** 移动端顶层直达草稿箱（与回收站并列在设置页最顶部一级入口）。 */
+  onOpenDrafts?: () => void;
+  draftCount?: number;
   /** 从主面板热键失败提示「去修改」进入时，自动聚焦并展开热键修改。 */
   focusHotkeyRequest?: number;
   /** 热键变更后通知主面板刷新状态与失败提示。 */
@@ -131,12 +134,15 @@ export function SettingsDrawer({
   settings,
   onSettingsChanged,
   onOpenTrash,
+  onOpenDrafts,
+  draftCount = 0,
   focusHotkeyRequest = 0,
   onShortcutChanged,
   onPacksChanged,
 }: SettingsDrawerProps) {
   const caps = getPlatformCapabilities();
   const isOhos = caps.platform === "harmonyos-mobile" || caps.platform === "harmonyos-pc";
+  const isMobile = caps.platform === "harmonyos-mobile";
   const [widgetSyncNote, setWidgetSyncNote] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
   const [advancedMcpOpen, setAdvancedMcpOpen] = useState(false);
@@ -1418,9 +1424,11 @@ export function SettingsDrawer({
       ? storedTheme
       : storedTheme === "mist"
         ? "porcelain"
-        : map["window.appearance"] === "dark"
-          ? "dusk"
-          : "starry";
+        : isMobile
+          ? "porcelain"
+          : map["window.appearance"] === "dark"
+            ? "dusk"
+            : "starry";
 
   const carryOverTodos = map["schedule.carry_over_enabled"] !== false;
   const carryOverNotes =
@@ -1486,6 +1494,43 @@ export function SettingsDrawer({
             ×
           </button>
         </header>
+
+        {isMobile && (onOpenDrafts || onOpenTrash) ? (
+          <div className="mobile-settings-quick-row" role="group" aria-label="快捷入口">
+            {onOpenDrafts ? (
+              <button
+                type="button"
+                className="mobile-settings-quick-card"
+                onClick={() => onOpenDrafts()}
+              >
+                <span>
+                  <span className="mobile-settings-quick-title">草稿箱</span>
+                  <span className="mobile-settings-quick-sub">
+                    {draftCount > 0 ? `${draftCount} 条未发送` : "暂无未保存草稿"}
+                  </span>
+                </span>
+                {draftCount > 0 ? (
+                  <span className="mobile-settings-quick-badge">{draftCount}</span>
+                ) : (
+                  <span aria-hidden="true" style={{ opacity: 0.45 }}>›</span>
+                )}
+              </button>
+            ) : null}
+            {onOpenTrash ? (
+              <button
+                type="button"
+                className="mobile-settings-quick-card"
+                onClick={() => onOpenTrash()}
+              >
+                <span>
+                  <span className="mobile-settings-quick-title">回收站</span>
+                  <span className="mobile-settings-quick-sub">30 天内可恢复</span>
+                </span>
+                <span aria-hidden="true" style={{ opacity: 0.45 }}>›</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         <nav className="settings-tabs" role="tablist" aria-label="设置分类">
           {(

@@ -7,9 +7,11 @@ import {
   type OhosHostProxy,
 } from "../platform/bridge";
 import { AttachmentStrip } from "../components/AttachmentStrip";
+import { resolveThemePalette } from "../App";
 import { MainDock } from "../windows/MainDock";
 import { SettingsDrawer } from "../windows/SettingsDrawer";
 import { resetRuntime, setRuntimeApi } from "../ipc/client";
+import { todayIso } from "../lib/format";
 import type { Attachment, Note } from "../ipc/types";
 
 afterEach(() => {
@@ -223,11 +225,12 @@ describe("HarmonyOS ArkWeb Bridge & Capabilities", () => {
     };
     window.__STELLAJOT_OHOS__ = host;
 
+    const today = todayIso();
     const note: Note = {
       id: "ohos-note-1",
       title: "折叠屏便签",
       body: "支持外屏单栏与展开双栏",
-      day: "2026-12-30",
+      day: today,
       color: "none",
       coverId: null,
       localOnly: false,
@@ -256,7 +259,7 @@ describe("HarmonyOS ArkWeb Bridge & Capabilities", () => {
       listDerivedNotes: vi.fn().mockResolvedValue([]),
       getRelatedRecords: vi.fn().mockResolvedValue({ enabled: false, items: [] }),
       todayView: vi.fn().mockResolvedValue({
-        today: "2026-12-30",
+        today,
         nowMs: Date.now(),
         tz: "Asia/Shanghai",
         rolloverHour: 4,
@@ -304,8 +307,20 @@ describe("HarmonyOS ArkWeb Bridge & Capabilities", () => {
 
     render(<MainDock />);
     await screen.findByText("折叠屏便签");
-    // 鸿蒙移动端隐藏桌面收边按钮
+    // 鸿蒙移动端隐藏桌面收边按钮，呈现方案 B 底部悬浮录入胶囊（随手记 + 直开相机 + 按住说话）
     expect(screen.queryByRole("button", { name: "收起到右侧" })).toBeNull();
+    expect(screen.getByRole("button", { name: "随手记一条…" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "拍照或选择图片" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "按住说话流式识别" })).toBeInTheDocument();
+    expect(screen.queryByText(/导入本地音频/)).toBeNull();
+    // 移动端默认主题为白瓷（porcelain）
+    expect(resolveThemePalette([], false, true)).toBe("porcelain");
+    expect(resolveThemePalette([], true, true)).toBe("porcelain");
+
+    // 点击卡片 ⋯ 弹出移动端底部 ActionSheet 而非桌面下拉菜单
+    fireEvent.click(screen.getByRole("button", { name: /更多 支持外屏单栏与展开双栏/ }));
+    expect(await screen.findByRole("dialog", { name: "便签操作" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
 
     // 模拟桌面万能卡片/小艺意图打开指定便签 -> 以应用内全屏详情层呈现而非调用桌面多窗
     window.__STELLAJOT_OHOS_CALLBACK__?.(
@@ -324,5 +339,39 @@ describe("HarmonyOS ArkWeb Bridge & Capabilities", () => {
       JSON.stringify({ type: "event", name: "ohos:back-press", payload: null }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "便签与笔记详情" })).toBeNull());
+  });
+
+  it("exposes Drafts and Trash as top-level 1-tap cards inside mobile SettingsDrawer", async () => {
+    window.__STELLAJOT_PLATFORM_OVERRIDE__ = "harmonyos-mobile";
+    setRuntimeApi({
+      getSettings: vi.fn().mockResolvedValue([]),
+      listBackups: vi.fn().mockResolvedValue([]),
+      getMemoryStatus: vi.fn().mockResolvedValue(null),
+      getShortcutStatus: vi.fn().mockResolvedValue(null),
+      getAutostartStatus: vi.fn().mockResolvedValue(null),
+      getMcpStatus: vi.fn().mockResolvedValue(null),
+      getAppVersion: vi.fn().mockResolvedValue({ version: "0.5.0", baseVersion: "0.5.0", commit: "ohos", commitCount: 1, dirty: false, display: "v0.5.0" }),
+      updaterGetStatus: vi.fn().mockResolvedValue({ state: "unsupported", currentVersion: "0.5.0", detail: "" }),
+      dataLocation: vi.fn().mockResolvedValue("/data/stellajot"),
+      packsGetStatus: vi.fn().mockResolvedValue([]),
+    });
+    const onOpenDrafts = vi.fn();
+    const onOpenTrash = vi.fn();
+    render(
+      <SettingsDrawer
+        open
+        onClose={() => {}}
+        draftCount={3}
+        onOpenDrafts={onOpenDrafts}
+        onOpenTrash={onOpenTrash}
+      />,
+    );
+    const draftsBtn = await screen.findByRole("button", { name: /草稿箱/ });
+    const trashBtn = screen.getByRole("button", { name: /回收站/ });
+    expect(draftsBtn).toHaveTextContent("3 条未发送");
+    fireEvent.click(draftsBtn);
+    expect(onOpenDrafts).toHaveBeenCalledTimes(1);
+    fireEvent.click(trashBtn);
+    expect(onOpenTrash).toHaveBeenCalledTimes(1);
   });
 });

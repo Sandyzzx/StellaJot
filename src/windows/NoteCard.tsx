@@ -1985,29 +1985,31 @@ export function NoteCard({
               {getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照" : "截图"}
             </span>
           </button>
-          <button
-            type="button"
-            className="tool shot-caret"
-            aria-label="选择本地图片"
-            title="选择本地图片"
-            onClick={() => {
-              const previousRelease = fileDialogReleaseRef.current;
-              fileDialogReleaseRef.current = null;
-              previousRelease?.();
-              const fileDefer = beginDockDefer("file_dialog");
-              const release = () => {
-                fileDefer.end();
-                window.removeEventListener("focus", onWindowFocus);
-                if (fileDialogReleaseRef.current === release) fileDialogReleaseRef.current = null;
-              };
-              const onWindowFocus = () => release();
-              fileDialogReleaseRef.current = release;
-              window.addEventListener("focus", onWindowFocus, { once: true });
-              noteFileInputRef.current?.click();
-            }}
-          >
-            ▾
-          </button>
+          {getPlatformCapabilities().platform !== "harmonyos-mobile" ? (
+            <button
+              type="button"
+              className="tool shot-caret"
+              aria-label="选择本地图片"
+              title="选择本地图片"
+              onClick={() => {
+                const previousRelease = fileDialogReleaseRef.current;
+                fileDialogReleaseRef.current = null;
+                previousRelease?.();
+                const fileDefer = beginDockDefer("file_dialog");
+                const release = () => {
+                  fileDefer.end();
+                  window.removeEventListener("focus", onWindowFocus);
+                  if (fileDialogReleaseRef.current === release) fileDialogReleaseRef.current = null;
+                };
+                const onWindowFocus = () => release();
+                fileDialogReleaseRef.current = release;
+                window.addEventListener("focus", onWindowFocus, { once: true });
+                noteFileInputRef.current?.click();
+              }}
+            >
+              ▾
+            </button>
+          ) : null}
         </div>
         {voiceFeatureEnabled ? (
           <VoiceSplitButton

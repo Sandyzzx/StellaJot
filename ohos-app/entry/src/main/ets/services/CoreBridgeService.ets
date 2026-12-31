@@ -11,6 +11,17 @@ const LOG_TAG = 'StellaJotCore';
 
 export class EmptyCoreArgs {}
 
+interface SettingEntryShape {
+  key: string;
+  valueJson: string;
+}
+
+interface SetSettingCoreArgs {
+  operationId: string;
+  key: string;
+  valueJson: string;
+}
+
 export interface VaultLockedReasonPayload {
   reason: string;
 }
@@ -45,6 +56,40 @@ class CoreBridgeServiceImpl {
     });
     this.initialized = true;
     hilog.info(LOG_DOMAIN, LOG_TAG, 'Core initialized at sandbox filesDir (platform=%{public}s)', platformTag);
+    if (platformTag === 'harmonyos-mobile') {
+      void this.ensureMobileDefaultPorcelainTheme();
+    }
+  }
+
+  private async ensureMobileDefaultPorcelainTheme(): Promise<void> {
+    try {
+      const rows = await this.invoke<SettingEntryShape[]>('get_settings', new EmptyCoreArgs());
+      if (!Array.isArray(rows)) {
+        return;
+      }
+      const alreadyInit = rows.some((r: SettingEntryShape) => r.key === 'mobile.theme_initialized');
+      if (alreadyInit) {
+        return;
+      }
+      const themeRow = rows.find((r: SettingEntryShape) => r.key === 'window.theme');
+      const currentRaw = themeRow?.valueJson ?? '';
+      if (!currentRaw || currentRaw === '"starry"' || currentRaw === 'starry') {
+        const setTheme: SetSettingCoreArgs = {
+          operationId: `ohos_init_theme_${Date.now()}`,
+          key: 'window.theme',
+          valueJson: '"porcelain"',
+        };
+        await this.invoke<Object | null>('set_setting', setTheme);
+      }
+      const markInit: SetSettingCoreArgs = {
+        operationId: `ohos_init_theme_flag_${Date.now()}`,
+        key: 'mobile.theme_initialized',
+        valueJson: 'true',
+      };
+      await this.invoke<Object | null>('set_setting', markInit);
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'ensureMobileDefaultPorcelainTheme skipped: %{public}s', `${err}`);
+    }
   }
 
   isReady(): boolean {

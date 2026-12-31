@@ -13,6 +13,7 @@ import "./styles/image-viewer.css";
 import "./styles/long-note.css";
 import "./styles/private-vault.css";
 import "./styles/notes-fusion.css";
+import "./styles/mobile-shell.css";
 
 const container = document.getElementById("root");
 if (!container) {

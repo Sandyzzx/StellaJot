@@ -1510,39 +1510,45 @@ export function InlineNoteEditor({
           <button
             type="button"
             className="tool shot-main"
-            aria-label="截图"
-            title="截图"
+            aria-label={getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照" : "截图"}
+            title={getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照（相机内可选本地图片）" : "截图"}
             disabled={saving || busyImage || !hydrated}
             onClick={() => void startScreenshot()}
           >
             <IconScan />
-            {density === "wide" ? <span className="tool-label">截图</span> : null}
+            {density === "wide" ? (
+              <span className="tool-label">
+                {getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照" : "截图"}
+              </span>
+            ) : null}
           </button>
-          <button
-            type="button"
-            className="tool shot-caret"
-            aria-label="选择本地图片"
-            title="选择本地图片"
-            disabled={saving || busyImage || !hydrated}
-            onClick={() => {
-              setDateOpen(false);
-              filePickerActiveRef.current = true;
-              releaseFileDialogDefer();
-              const fileDefer = beginDockDefer("file_dialog");
-              const release = () => {
-                fileDefer.end();
-                filePickerActiveRef.current = false;
-                window.removeEventListener("focus", onWindowFocus);
-                if (fileDialogReleaseRef.current === release) fileDialogReleaseRef.current = null;
-              };
-              const onWindowFocus = () => release();
-              fileDialogReleaseRef.current = release;
-              window.addEventListener("focus", onWindowFocus, { once: true });
-              fileInputRef.current?.click();
-            }}
-          >
-            ▾
-          </button>
+          {getPlatformCapabilities().platform !== "harmonyos-mobile" ? (
+            <button
+              type="button"
+              className="tool shot-caret"
+              aria-label="选择本地图片"
+              title="选择本地图片"
+              disabled={saving || busyImage || !hydrated}
+              onClick={() => {
+                setDateOpen(false);
+                filePickerActiveRef.current = true;
+                releaseFileDialogDefer();
+                const fileDefer = beginDockDefer("file_dialog");
+                const release = () => {
+                  fileDefer.end();
+                  filePickerActiveRef.current = false;
+                  window.removeEventListener("focus", onWindowFocus);
+                  if (fileDialogReleaseRef.current === release) fileDialogReleaseRef.current = null;
+                };
+                const onWindowFocus = () => release();
+                fileDialogReleaseRef.current = release;
+                window.addEventListener("focus", onWindowFocus, { once: true });
+                fileInputRef.current?.click();
+              }}
+            >
+              ▾
+            </button>
+          ) : null}
         </div>
         {voiceEnabled ? (
           <VoiceSplitButton

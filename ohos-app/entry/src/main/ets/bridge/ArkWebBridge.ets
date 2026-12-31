@@ -3,13 +3,11 @@
  */
 
 import { webview } from '@kit.ArkWeb';
-import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import type common from '@ohos.app.ability.common';
 import type { Want } from '@kit.AbilityKit';
 import { coreBridgeService, EmptyCoreArgs, type CoreDomainEvent } from '../services/CoreBridgeService';
 import { ocrService } from '../services/OcrService';
-import { cameraScanService } from '../services/CameraScanService';
 import { voiceService } from '../services/VoiceService';
 import { reminderService } from '../services/ReminderService';
 import { liveWindowService, type LiveWindowInput } from '../services/LiveWindowService';
@@ -24,6 +22,7 @@ export interface ArkWebBridgeCallbacks {
   onPrivacyModeChange: (enabled: boolean) => void;
   onCloseSurface: () => void;
   onBackInterceptChange: (active: boolean) => void;
+  onRequestCamera: (isPrivate: boolean) => Promise<Object | null>;
 }
 
 interface BridgeEnvelope {
@@ -36,6 +35,8 @@ interface BridgeEnvelope {
 interface HostProxyExport {
   platform: 'harmonyos-mobile' | 'harmonyos-pc';
   mediaOrigin: string;
+  getPlatform: () => string;
+  getMediaOrigin: () => string;
   postRequest: (payloadJson: string) => void;
 }
 
@@ -96,12 +97,6 @@ interface ShortcutFallbackPayload {
   accelerator: string;
   conflict: boolean;
   detail: string;
-}
-
-interface AddAttachmentArgs {
-  operationId: string;
-  owner: Object;
-  sourcePath: string;
 }
 
 interface SetSettingArgs {
@@ -178,6 +173,7 @@ export class ArkWebBridge {
   private onPrivacyModeChange: (enabled: boolean) => void;
   private onCloseSurface: () => void;
   private onBackInterceptChange: (active: boolean) => void;
+  private onRequestCamera: (isPrivate: boolean) => Promise<Object | null>;
 
   constructor(
     controller: webview.WebviewController,
@@ -191,6 +187,7 @@ export class ArkWebBridge {
     this.onPrivacyModeChange = callbacks.onPrivacyModeChange;
     this.onCloseSurface = callbacks.onCloseSurface;
     this.onBackInterceptChange = callbacks.onBackInterceptChange;
+    this.onRequestCamera = callbacks.onRequestCamera;
   }
 
   attachSchemeHandler(): void {
@@ -209,14 +206,21 @@ export class ArkWebBridge {
   }
 
   registerHostProxy(): void {
+    const platformTag = this.platformTag;
     const proxyObj: HostProxyExport = {
-      platform: this.platformTag,
+      platform: platformTag,
       mediaOrigin: VIRTUAL_ORIGIN,
+      getPlatform: (): string => platformTag,
+      getMediaOrigin: (): string => VIRTUAL_ORIGIN,
       postRequest: (payloadJson: string) => {
         void this.handleIncoming(payloadJson);
       },
     };
-    this.controller.registerJavaScriptProxy(proxyObj, '__STELLAJOT_OHOS__', ['postRequest']);
+    this.controller.registerJavaScriptProxy(
+      proxyObj,
+      '__STELLAJOT_OHOS__',
+      ['postRequest', 'getPlatform', 'getMediaOrigin'],
+    );
     this.unsubscribeCore = coreBridgeService.subscribe((event: CoreDomainEvent) => {
       this.pushEventToWeb(event.name, event.payload);
       if (event.name === 'ocr:queued') {
@@ -291,7 +295,7 @@ export class ArkWebBridge {
   private async routeCommand(cmd: string, args: Record<string, Object>): Promise<Object | null> {
     switch (cmd) {
       case 'capture_photo':
-        return (await cameraScanService.capturePhoto(this.context, Boolean(args['isPrivate']))) as Object | null;
+        return await this.onRequestCamera(Boolean(args['isPrivate']));
       case 'voice_start':
         return (await voiceService.start(this.context, {
           isPrivate: Boolean(args['isPrivate']),
@@ -310,26 +314,8 @@ export class ArkWebBridge {
       case 'voice_cancel_recording':
         await voiceService.cancel();
         return true as Object;
-      case 'voice_import_audio_file': {
-        const pickedPath = await backupService.pickAudioForImport(this.context);
-        if (!pickedPath) {
-          return null;
-        }
-        try {
-          const addArgs: AddAttachmentArgs = {
-            operationId: String(args['operationId'] ?? `ohos_audio_${Date.now()}`),
-            owner: (args['owner'] ?? new EmptyCoreArgs()) as Object,
-            sourcePath: pickedPath,
-          };
-          return await coreBridgeService.invoke<Object | null>('add_attachment', addArgs);
-        } finally {
-          try {
-            fs.unlinkSync(pickedPath);
-          } catch {
-            // ignore temp cleanup
-          }
-        }
-      }
+      case 'voice_import_audio_file':
+        throw new Error('移动端采用按住说话流式识别，不支持导入本地音频文件');
       case 'packs_get_status':
         return (await this.buildHarmonyPacksStatus()) as Object;
       case 'packs_set_enabled': {
@@ -503,7 +489,7 @@ export class ArkWebBridge {
     const voicePack: OfflinePackPayload = {
       id: 'voice',
       name: '端侧离线语音转文字（Core Speech Kit）',
-      summary: '支持最长 120 分钟流式录音与端侧离线语音转写',
+      summary: '按住说话端侧离线流式转文字，上滑取消',
       installed: true,
       enabled: voiceEnabled,
       source: 'system',
