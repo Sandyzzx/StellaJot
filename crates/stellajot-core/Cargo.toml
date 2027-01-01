@@ -1,6 +1,6 @@
 [package]
 name = "stellajot-core"
-version = "0.6.2"
+version = "0.6.3"
 description = "星便签 StellaJot 纯跨平台领域核（SQLite / 私密空间 / 日程 / 记忆 / 备份 / 统一命令分发）"
 authors = ["Sandyzzx <https://github.com/Sandyzzx>"]
 repository = "https://github.com/Sandyzzx/StellaJot"

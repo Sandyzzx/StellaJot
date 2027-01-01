@@ -15,6 +15,18 @@ export interface ReminderWindowProps {
   stayMs?: number;
 }
 
+type ReminderDeparturePhase = "strike" | "wipe" | "collapse";
+interface DepartingReminder {
+  key: string;
+  entry: ReminderView;
+  phase: ReminderDeparturePhase;
+}
+const REMINDER_STRIKE_MS = 180;
+const REMINDER_WIPE_RIGHT_MS = 340;
+const REMINDER_COLLAPSE_MS = 200;
+const REMINDER_DEPARTURE_TOTAL_MS =
+  REMINDER_STRIKE_MS + REMINDER_WIPE_RIGHT_MS + REMINDER_COLLAPSE_MS + 30;
+
 export function missedDurationLabel(overdueMs: number): string {
   if (overdueMs >= 3_600_000) {
     const hours = Math.floor(overdueMs / 3_600_000);
@@ -86,37 +98,65 @@ export function ReminderWindow({
   stayMs = 15_000,
 }: ReminderWindowProps) {
   const [items, setItems] = useState<ReminderView[]>([]);
+  const [departing, setDeparting] = useState<DepartingReminder[]>([]);
+  const [completing, setCompleting] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false);
   const [paused, setPaused] = useState(false);
   const [showTick, setShowTick] = useState(0);
   const keysRef = useRef<string[]>([]);
+  const departingRef = useRef<DepartingReminder[]>([]);
+  const departureTimersRef = useRef<number[]>([]);
+  const completingRef = useRef(false);
+  const pendingDepartureSyncRef = useRef(false);
   const soundedRef = useRef(false);
   const cycleRef = useRef(0);
   const remainingRef = useRef(stayMs);
   const quittingRef = useRef(false);
   const lastCompletionSoundAtRef = useRef(0);
 
+  const clearDepartureTimers = useCallback(() => {
+    for (const timer of departureTimersRef.current) window.clearTimeout(timer);
+    departureTimersRef.current = [];
+  }, []);
+
   const sortedItems = useMemo(
     () => [...items].sort((a, b) => a.remindAt - b.remindAt || a.key.localeCompare(b.key)),
     [items],
   );
+  const closingDeparture = sortedItems.length === 0 && departing.length > 0 ? departing : null;
+  const closing = closingDeparture !== null;
+  const displayItems = closing
+    ? closingDeparture.map((entry) => entry.entry)
+    : sortedItems;
+  const closingPhase = closing ? closingDeparture[0]?.phase ?? null : null;
   const hasUrgent = useMemo(
     () => sortedItems.some((entry) => Boolean(entry.item.urgent)),
     [sortedItems],
   );
+  const displayHasUrgent = useMemo(
+    () => displayItems.some((entry) => Boolean(entry.item.urgent)),
+    [displayItems],
+  );
   keysRef.current = sortedItems.map((item) => item.key);
 
   const hideAndClear = useCallback(() => {
+    clearDepartureTimers();
+    departingRef.current = [];
+    completingRef.current = false;
+    pendingDepartureSyncRef.current = false;
+    setCompleting(false);
+    setDeparting([]);
     setItems([]);
     setExpanded(false);
     setSnoozeMenuOpen(false);
     setPaused(false);
     remainingRef.current = stayMs;
     void api.reminderHide().catch(() => undefined);
-  }, [stayMs]);
+  }, [clearDepartureTimers, stayMs]);
 
   const refreshActive = useCallback(async (extraPending = false) => {
+    if (completingRef.current) return;
     const keys = keysRef.current;
     if (keys.length === 0) return;
     try {
@@ -131,7 +171,7 @@ export function ReminderWindow({
         }
       }
       if (merged.length === 0) {
-        if (!quittingRef.current) hideAndClear();
+        if (!quittingRef.current && departingRef.current.length === 0) hideAndClear();
       } else {
         setItems(merged);
       }
@@ -253,9 +293,18 @@ export function ReminderWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sortedItems.map((item) => `${item.key}:${item.state}`).join("|"), showTick, soundEnabled]);
 
-  // 停留 15 秒；悬停、聚焦、推迟菜单展开或包含「强提醒」时不自动收起。
+  // 停留 15 秒；悬停、聚焦、推迟菜单展开、离场动画或包含「强提醒」时不自动收起。
   useEffect(() => {
-    if (sortedItems.length === 0 || paused || snoozeMenuOpen || hasUrgent) return undefined;
+    if (
+      sortedItems.length === 0 ||
+      departing.length > 0 ||
+      completing ||
+      paused ||
+      snoozeMenuOpen ||
+      hasUrgent
+    ) {
+      return undefined;
+    }
     const cycle = cycleRef.current;
     const started = Date.now();
     const wait = Math.max(50, remainingRef.current);
@@ -270,7 +319,22 @@ export function ReminderWindow({
         remainingRef.current = Math.max(0, remainingRef.current - (Date.now() - started));
       }
     };
-  }, [sortedItems.length > 0, paused, expanded, snoozeMenuOpen, hasUrgent, hideAndClear, stayMs]);
+  }, [sortedItems.length > 0, departing.length > 0, completing, paused, expanded, snoozeMenuOpen, hasUrgent, hideAndClear, stayMs]);
+
+  useEffect(() => () => clearDepartureTimers(), [clearDepartureTimers]);
+
+  // 离场动画全部结束后再收起窗口或同步剩余提醒。
+  useEffect(() => {
+    if (departing.length > 0 || !pendingDepartureSyncRef.current) return;
+    pendingDepartureSyncRef.current = false;
+    completingRef.current = false;
+    setCompleting(false);
+    if (items.length === 0) {
+      hideAndClear();
+      return;
+    }
+    void refreshActive(true);
+  }, [departing, items, hideAndClear, refreshActive]);
 
   // 强提醒常驻未处理时，若用户开启了「强提醒二次轻提示」，每 3 分钟轻响一次。
   useEffect(() => {
@@ -293,6 +357,45 @@ export function ReminderWindow({
     } catch {
       // 忽略
     }
+  }, []);
+
+  const startDeparture = useCallback((completed: ReminderView[]) => {
+    if (completed.length === 0) return;
+    const keys = new Set(completed.map((entry) => entry.key));
+    const begin = [
+      ...departingRef.current.filter((entry) => !keys.has(entry.key)),
+      ...completed.map((entry) => ({
+        key: entry.key,
+        entry,
+        phase: "strike" as ReminderDeparturePhase,
+      })),
+    ];
+    departingRef.current = begin;
+    setDeparting(begin);
+    setItems((previous) => previous.filter((entry) => !keys.has(entry.key)));
+    setSnoozeMenuOpen(false);
+    pendingDepartureSyncRef.current = true;
+    const setPhase = (phase: ReminderDeparturePhase) => {
+      const next = departingRef.current.map((entry) =>
+        keys.has(entry.key) ? { ...entry, phase } : entry,
+      );
+      departingRef.current = next;
+      setDeparting(next);
+    };
+    const timers = [
+      window.setTimeout(() => setPhase("wipe"), REMINDER_STRIKE_MS),
+      window.setTimeout(
+        () => setPhase("collapse"),
+        REMINDER_STRIKE_MS + REMINDER_WIPE_RIGHT_MS,
+      ),
+      window.setTimeout(() => {
+        const next = departingRef.current.filter((entry) => !keys.has(entry.key));
+        departingRef.current = next;
+        setDeparting(next);
+        departureTimersRef.current = [];
+      }, REMINDER_DEPARTURE_TOTAL_MS),
+    ];
+    departureTimersRef.current = timers;
   }, []);
 
   const dismissAll = async () => {
@@ -318,15 +421,59 @@ export function ReminderWindow({
   };
 
   const completeItems = async (targets: ReminderView[]) => {
+    if (completingRef.current) return;
+    completingRef.current = true;
+    setCompleting(true);
+    if (reduceMotion) {
+      let completedAny = false;
+      for (const target of targets) {
+        try {
+          await api.completeItem(newOperationId(), target.item.id, target.item.version);
+          await resolveKey(target.key, "completed");
+          completedAny = true;
+        } catch {
+          // 版本冲突：刷新校验
+        }
+      }
+      if (completedAny && completionSoundEnabled) {
+        const now = Date.now();
+        if (now - lastCompletionSoundAtRef.current >= COMPLETION_SOUND_COALESCE_MS) {
+          lastCompletionSoundAtRef.current = now;
+          if (typeof api.playCompletionSound === "function") {
+            void Promise.resolve(api.playCompletionSound()).catch(() => undefined);
+          }
+        }
+      }
+      completingRef.current = false;
+      setCompleting(false);
+      await refreshActive(true);
+      return;
+    }
+    const uniqueTargets = targets.filter(
+      (target, index, list) => list.findIndex((candidate) => candidate.key === target.key) === index,
+    );
+    if (uniqueTargets.length === 0) {
+      completingRef.current = false;
+      setCompleting(false);
+      return;
+    }
     let completedAny = false;
-    for (const target of targets) {
+    const completed: ReminderView[] = [];
+    for (const target of uniqueTargets) {
       try {
         await api.completeItem(newOperationId(), target.item.id, target.item.version);
         await resolveKey(target.key, "completed");
         completedAny = true;
+        completed.push(target);
       } catch {
         // 版本冲突：刷新校验
       }
+    }
+    if (!completedAny) {
+      completingRef.current = false;
+      setCompleting(false);
+      await refreshActive(true);
+      return;
     }
     if (completedAny && completionSoundEnabled) {
       const now = Date.now();
@@ -337,7 +484,7 @@ export function ReminderWindow({
         }
       }
     }
-    await refreshActive(true);
+    startDeparture(completed);
   };
 
   const locateItem = async (target: ReminderView) => {
@@ -351,9 +498,27 @@ export function ReminderWindow({
     }
   };
 
-  const primary = sortedItems[0];
-  const total = sortedItems.length;
-  const missedCount = sortedItems.filter((item) => item.missed).length;
+  const primary = displayItems[0];
+  const total = displayItems.length;
+  const missedCount = displayItems.filter((item) => item.missed).length;
+  const completionBusy = closing || completing || departing.length > 0;
+  const primaryHeadline = primary
+    ? total > 1
+      ? `${t(`${total} 条提醒`, `${total} reminders`)}${
+          missedCount > 0
+            ? t(`（${missedCount} 条已错过）`, ` (${missedCount} missed)`)
+            : ""
+        }`
+      : primary.item.title
+    : "";
+  const batchRows: Array<{ entry: ReminderView; phase?: ReminderDeparturePhase }> = expanded && total > 1
+    ? [
+        ...sortedItems.map((entry) => ({ entry })),
+        ...departing
+          .filter((entry) => !sortedItems.some((active) => active.key === entry.key))
+          .map((entry) => ({ entry: entry.entry, phase: entry.phase })),
+      ]
+    : [];
   const extraSnoozePresets = useMemo(
     () => buildSnoozePresets().filter((preset) => preset.minutes !== 10),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -371,17 +536,18 @@ export function ReminderWindow({
       onBlurCapture={() => setPaused(false)}
     >
       <section
-        className={`reminder-card ${sortedItems.length > 1 && expanded ? "is-expanded" : ""} ${
-          hasUrgent ? "is-urgent" : ""
-        }`}
-        data-urgent={hasUrgent ? "true" : "false"}
+        className={`reminder-card ${total > 1 && expanded ? "is-expanded" : ""} ${
+          displayHasUrgent ? "is-urgent" : ""
+        } ${closing && closingPhase ? `is-completing phase-${closingPhase}` : ""}`}
+        data-urgent={displayHasUrgent ? "true" : "false"}
+        data-completing={closing && closingPhase ? closingPhase : undefined}
       >
         <header className="reminder-window-head">
           <span className="reminder-bell-wrap" aria-hidden="true">
             <BellGlyph />
           </span>
-          <strong className="reminder-window-title">{reminderCardTitle(sortedItems)}</strong>
-          {hasUrgent ? <span className="reminder-urgent-pill">{t("重要", "Important")}</span> : null}
+          <strong className="reminder-window-title">{reminderCardTitle(displayItems)}</strong>
+          {displayHasUrgent ? <span className="reminder-urgent-pill">{t("重要", "Important")}</span> : null}
           <button
             type="button"
             className="reminder-close"
@@ -404,11 +570,14 @@ export function ReminderWindow({
           <div
             className="reminder-window-body"
             role="button"
-            tabIndex={0}
+            tabIndex={completionBusy ? -1 : 0}
             aria-label={t(`定位原条目 ${primary.item.title}`, `Locate original item ${primary.item.title}`)}
             title={t("点击定位原条目", "Click to locate original item")}
-            onClick={() => void locateItem(primary)}
+            onClick={() => {
+              if (!completionBusy) void locateItem(primary);
+            }}
             onKeyDown={(event) => {
+              if (completionBusy) return;
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 void locateItem(primary);
@@ -418,19 +587,28 @@ export function ReminderWindow({
             {total > 1 ? (
               <>
                 <p className="reminder-primary-line">
-                  {t(`${total} 条提醒`, `${total} reminders`)}
-                  {missedCount > 0 ? t(`（${missedCount} 条已错过）`, ` (${missedCount} missed)`) : ""}
+                  {closing ? (
+                    <span className="strike-text">{primaryHeadline}</span>
+                  ) : (
+                    primaryHeadline
+                  )}
                 </p>
                 <p className="reminder-secondary-line">
                   {t(
-                    `${primary.item.title} 等 · 最新 ${formatTime(sortedItems[total - 1]!.remindAt)}`,
-                    `${primary.item.title} and others · Latest ${formatTime(sortedItems[total - 1]!.remindAt)}`,
+                    `${primary.item.title} 等 · 最新 ${formatTime(displayItems[total - 1]!.remindAt)}`,
+                    `${primary.item.title} and others · Latest ${formatTime(displayItems[total - 1]!.remindAt)}`,
                   )}
                 </p>
               </>
             ) : (
               <>
-                <p className="reminder-primary-line">{primary.item.title}</p>
+                <p className="reminder-primary-line">
+                  {closing ? (
+                    <span className="strike-text">{primary.item.title}</span>
+                  ) : (
+                    primary.item.title
+                  )}
+                </p>
                 <p className="reminder-secondary-line">
                   {reminderSecondaryLine(primary)}
                   {primary.missed ? t(" · 错过的提醒", " · Missed reminder") : ""}
@@ -449,6 +627,7 @@ export function ReminderWindow({
             type="button"
             className="reminder-expand-btn link-btn"
             aria-expanded={expanded}
+            disabled={completionBusy}
             onClick={toggleExpanded}
           >
             {expanded ? t("收起", "Collapse") : t(`展开 ${total} 条`, `Show all ${total}`)}
@@ -457,15 +636,23 @@ export function ReminderWindow({
 
         {total > 1 && expanded ? (
           <ul className="reminder-batch-list" aria-label={t("本批提醒", "Reminders in this batch")}>
-            {sortedItems.map((entry) => (
-              <li key={entry.key} className="reminder-batch-row" data-testid={`reminder-row-${entry.item.id}`}>
+            {batchRows.map(({ entry, phase }) => (
+              <li
+                key={entry.key}
+                className={`reminder-batch-row ${phase ? `is-completing phase-${phase}` : ""}`}
+                data-testid={`reminder-row-${entry.item.id}`}
+                data-completing={phase || undefined}
+              >
                 <button
                   type="button"
                   className="reminder-row-title"
                   title={t("定位原条目", "Locate original item")}
-                  onClick={() => void locateItem(entry)}
+                  disabled={Boolean(phase) || completionBusy}
+                  onClick={() => {
+                    if (!phase && !completionBusy) void locateItem(entry);
+                  }}
                 >
-                  {entry.item.title}
+                  {phase ? <span className="strike-text">{entry.item.title}</span> : entry.item.title}
                 </button>
                 <span className="reminder-row-meta">{reminderSecondaryLine(entry)}</span>
                 <span className="reminder-row-actions">
@@ -473,6 +660,7 @@ export function ReminderWindow({
                     type="button"
                     className="btn tiny"
                     aria-label={t(`稍后提醒 ${entry.item.title}`, `Snooze ${entry.item.title}`)}
+                    disabled={Boolean(phase) || completionBusy}
                     onClick={() => void snoozeItems([entry])}
                   >
                     {t("稍后", "Snooze")}
@@ -481,6 +669,7 @@ export function ReminderWindow({
                     type="button"
                     className="btn tiny primary"
                     aria-label={t(`完成 ${entry.item.title}`, `Complete ${entry.item.title}`)}
+                    disabled={Boolean(phase) || completionBusy}
                     onClick={() => void completeItems([entry])}
                   >
                     {t("完成", "Complete")}
@@ -501,6 +690,7 @@ export function ReminderWindow({
                   "仅改变下一次提醒，不移动截止时间、日期或完成状态",
                   "Only changes the next alert; due time, date and status stay unchanged",
                 )}
+                disabled={completionBusy}
                 onClick={() => void snoozeItems(sortedItems, 10)}
               >
                 {t("10 分钟后提醒", "Remind in 10 minutes")}
@@ -511,11 +701,12 @@ export function ReminderWindow({
                 aria-label={t("更多推迟选项", "More snooze options")}
                 aria-haspopup="menu"
                 aria-expanded={snoozeMenuOpen}
+                disabled={completionBusy}
                 onClick={() => setSnoozeMenuOpen((open) => !open)}
               >
                 ▾
               </button>
-              {snoozeMenuOpen ? (
+              {snoozeMenuOpen && !closing ? (
                 <div
                   className="reminder-snooze-menu"
                   role="menu"
@@ -538,7 +729,8 @@ export function ReminderWindow({
             <button
               type="button"
               className="btn tiny primary reminder-done-btn"
-              onClick={() => void completeItems(sortedItems)}
+              disabled={completionBusy}
+              onClick={() => void completeItems(displayItems)}
             >
               {t("完成", "Complete")}
             </button>

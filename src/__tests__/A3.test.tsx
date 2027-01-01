@@ -866,7 +866,7 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     expect(confetti.querySelector("canvas.dock-confetti-canvas")).not.toBeNull();
     await waitFor(
       () => expect(document.querySelector(".a3-card.is-completing")).toBeNull(),
-      { timeout: 1000 },
+      { timeout: 2000 },
     );
     // 已完成盒保留条目与重开入口；全界面纸烟花在约 2.85 秒后自动清除。
     const completedBox = screen.getByLabelText("已完成盒子");
@@ -981,6 +981,7 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     const today = todayIso();
     const activeNote = makeNote({
       id: "note-complete",
+      title: "带标题便签",
       day: today,
       body: "普通便签划掉正文",
       color: "coral",
@@ -1016,12 +1017,19 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     expect(document.querySelector(".notes-head .is-all-done")).toBeNull();
     expect(screen.queryByTestId("completion-confetti")).toBeNull();
     expect(mocks.playCompletionSound).not.toHaveBeenCalled();
-    expect(document.querySelector(".a3-card.is-completing")).not.toBeNull();
+    const departingNote = document.querySelector(".a3-card.is-completing") as HTMLElement | null;
+    expect(departingNote).not.toBeNull();
+    expect(departingNote?.querySelector(".note-card-title .strike-text")).toHaveTextContent(
+      "带标题便签",
+    );
+    expect(departingNote?.querySelector(".note-body-text .strike-text")).toHaveTextContent(
+      "普通便签划掉正文",
+    );
     const completedBox = await screen.findByLabelText("已完成盒子");
     expect(completedBox).toHaveTextContent("普通便签划掉正文");
     await waitFor(
       () => expect(document.querySelector(".a3-card.is-completing")).toBeNull(),
-      { timeout: 1000 },
+      { timeout: 2000 },
     );
   });
 

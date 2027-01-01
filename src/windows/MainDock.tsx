@@ -460,9 +460,9 @@ function TodayGroup({ title, items, renderItem }: TodayGroupProps) {
   );
 }
 type CompletionPhase = "strike" | "wipe" | "collapse";
-const COMPLETION_STRIKE_MS = 160;
-const COMPLETION_WIPE_RIGHT_MS = 200;
-const COMPLETION_COLLAPSE_MS = 150;
+const COMPLETION_STRIKE_MS = 180;
+const COMPLETION_WIPE_RIGHT_MS = 340;
+const COMPLETION_COLLAPSE_MS = 200;
 
 type DepartingCard =
   | {
@@ -3058,7 +3058,9 @@ export function MainDock({
               }
             >
               {explicitTitle ? (
-                <h4 className="note-card-title">{explicitTitle}</h4>
+                <h4 className="note-card-title">
+                  {ghost ? <span className="strike-text">{explicitTitle}</span> : explicitTitle}
+                </h4>
               ) : null}
               {hasBodyText || !explicitTitle ? (
                 <LongNoteBody

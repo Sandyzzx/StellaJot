@@ -639,6 +639,7 @@ pub fn run() {
                             let mut attempts: u32 = 0;
                             let mut last_attempt = std::time::Instant::now();
                             let mut was_locked = false;
+                            let mut empty_hide_deadline: Option<std::time::Instant> = None;
                             loop {
                                 if reminder_state.shutdown.load(Ordering::SeqCst) {
                                     break;
@@ -657,6 +658,7 @@ pub fn run() {
                                     was_locked = true;
                                     awaiting_keys.clear();
                                     attempts = 0;
+                                    empty_hide_deadline = None;
                                     let _ = reminder_rx.recv_timeout(Duration::from_millis(500));
                                     while reminder_rx.try_recv().is_ok() {}
                                     continue;
@@ -667,6 +669,7 @@ pub fn run() {
                                 }
                                 match scheduler::pending_reminders(&db, now) {
                                     Ok(pending) if !pending.is_empty() => {
+                                        empty_hide_deadline = None;
                                         let keys: Vec<String> = pending.iter().map(|view| view.key.clone()).collect();
                                         if awaiting_keys != keys {
                                             awaiting_keys = keys.clone();
@@ -743,7 +746,21 @@ pub fn run() {
                                         attempts = 0;
                                         if let Ok(unhandled) = scheduler::unhandled_reminders(&db, now) {
                                             if unhandled.is_empty() {
-                                                let _ = window::hide_reminder_window(&reminder_handle);
+                                                // 完成提醒时前端需播放划线/向右擦除离场动画（约 0.8s）；
+                                                // 给前端留出收尾时间，再由 safety deadline 兜底隐藏僵尸窗口。
+                                                if window::reminder_window_visible(&reminder_handle) {
+                                                    let deadline = *empty_hide_deadline.get_or_insert_with(|| {
+                                                        std::time::Instant::now() + Duration::from_millis(1500)
+                                                    });
+                                                    if std::time::Instant::now() >= deadline {
+                                                        let _ = window::hide_reminder_window(&reminder_handle);
+                                                        empty_hide_deadline = None;
+                                                    }
+                                                } else {
+                                                    empty_hide_deadline = None;
+                                                }
+                                            } else {
+                                                empty_hide_deadline = None;
                                             }
                                         }
                                     }
@@ -753,6 +770,8 @@ pub fn run() {
                                 }
                                 let wait_ms = if attempts > 3 {
                                     1000
+                                } else if empty_hide_deadline.is_some() {
+                                    150
                                 } else if !awaiting_keys.is_empty() {
                                     120
                                 } else {

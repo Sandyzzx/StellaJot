@@ -739,6 +739,45 @@ describe("A.1 独立提醒小窗与未处理入口", () => {
     await waitFor(() => expect(mocks.reminderHide).toHaveBeenCalled(), { timeout: 1200 });
   });
 
+  it("提醒窗单条完成：先划线、再向右擦除并收拢，动画结束后才隐藏窗口", async () => {
+    const item = makeItem({
+      id: "item-window-anim",
+      title: "提醒窗完成动画",
+      remindAt: new Date("2026-12-21T15:00:00").getTime(),
+      version: 3,
+    });
+    const pending = [makeReminder(item, { key: "window-anim-key" })];
+    const mocks = baseApi({
+      reminderPending: vi.fn().mockResolvedValue(pending),
+      reminderAckDisplay: vi.fn(async () => [{ ...pending[0]!, state: "displayed", displayCount: 1 }]),
+      reminderActive: vi.fn().mockResolvedValue([]),
+      completeItem: vi.fn().mockResolvedValue({ ...item, status: "done", version: 4 }),
+    });
+    const events = captureEvents();
+    const user = userEvent.setup();
+    render(<ReminderWindow soundEnabled={false} />);
+    await waitFor(() => expect(events.count("reminder:show")).toBe(1));
+    act(() => events.emit("reminder:show", pending));
+    expect(await screen.findByText("提醒窗完成动画")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.reminderAckDisplay).toHaveBeenCalled());
+    const cardEl = document.querySelector(".reminder-card") as HTMLElement;
+    const phases: string[] = [];
+    const observer = new MutationObserver(() => {
+      const phase = cardEl.getAttribute("data-completing");
+      if (phase && phases[phases.length - 1] !== phase) phases.push(phase);
+    });
+    observer.observe(cardEl, { attributes: true, attributeFilter: ["data-completing"] });
+    await user.click(screen.getByRole("button", { name: "完成" }));
+    await waitFor(() => expect(mocks.completeItem).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(cardEl.dataset.completing).toMatch(/strike|wipe|collapse/));
+    expect(cardEl.querySelector(".strike-text")).toHaveTextContent("提醒窗完成动画");
+    expect(cardEl.querySelector(".reminder-done-btn")).toBeDisabled();
+    expect(mocks.reminderHide).not.toHaveBeenCalled();
+    await waitFor(() => expect(mocks.reminderHide).toHaveBeenCalled(), { timeout: 2500 });
+    observer.disconnect();
+    expect(phases).toEqual(["strike", "wipe", "collapse"]);
+  });
+
   it("主面板收边拉手保留未处理提醒小圆点，展开后有「未处理提醒」入口", async () => {
     const today = todayIso();
     const item = makeItem({ id: "item-unhandled", title: "未处理事项", remindAt: 1_795_000_000_000 });

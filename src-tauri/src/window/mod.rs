@@ -3194,6 +3194,24 @@ pub fn reminder_window_expanded() -> bool {
     REMINDER_WINDOW_EXPANDED.load(Ordering::SeqCst)
 }
 
+pub fn reminder_window_visible(app: &AppHandle) -> bool {
+    let Some(window) = app.get_webview_window("reminder") else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let Ok(hwnd) = window.hwnd() else {
+            return false;
+        };
+        unsafe { IsWindowVisible(hwnd.0 as _) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        window.is_visible().unwrap_or(false)
+    }
+}
+
 pub fn hide_reminder_window(app: &AppHandle) -> Result<()> {
     if let Some(window) = app.get_webview_window("reminder") {
         // SW_SHOWNOACTIVATE 绕过了 Tao 的可见性缓存。用同一原生接口隐藏，

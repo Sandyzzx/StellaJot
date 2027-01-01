@@ -2540,11 +2540,13 @@
   100% {
     -webkit-clip-path: inset(0 0 0 100%);
     clip-path: inset(0 0 0 100%);
-    transform: translateX(16px);
+    transform: translateX(28px);
   }
 }
-.main-dock .a3-card.is-completing.phase-wipe {
-  animation: a3-wipe-right 200ms cubic-bezier(0.33, 1, 0.68, 1) forwards;
+.main-dock .a3-card.is-completing.phase-wipe,
+.reminder-card.is-completing.phase-wipe,
+.reminder-batch-row.is-completing.phase-wipe {
+  animation: a3-wipe-right 340ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
 }
 @keyframes a3-count-deepen {
   0% { filter: brightness(1); }
@@ -2559,18 +2561,23 @@
   margin-bottom: 8px;
   transition: max-height 160ms ease, margin-bottom 160ms ease, padding-top 160ms ease, padding-bottom 160ms ease, border-width 160ms ease;
 }
-.main-dock .a3-card.is-completing .a3-card-body {
+.main-dock .a3-card.is-completing .a3-card-body,
+.main-dock .a3-card.is-completing .note-card-title {
   text-decoration: none !important;
   color: var(--ink) !important;
 }
 /* Let each wrapped line paint its own strike, including the short last line. */
-.a3-card.is-completing .strike-text {
+.a3-card.is-completing .strike-text,
+.reminder-card.is-completing .strike-text,
+.reminder-batch-row.is-completing .strike-text {
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
   background: linear-gradient(currentColor, currentColor) left center / 100% 1.5px no-repeat;
 }
-.a3-card.is-completing.phase-strike .strike-text {
-  animation: a3-strike 160ms linear forwards;
+.a3-card.is-completing.phase-strike .strike-text,
+.reminder-card.is-completing.phase-strike .strike-text,
+.reminder-batch-row.is-completing.phase-strike .strike-text {
+  animation: a3-strike 180ms linear forwards;
 }
 .main-dock .a3-card.is-completing.phase-collapse {
   opacity: 0;
@@ -2581,11 +2588,38 @@
   border-top-width: 0;
   border-bottom-width: 0;
   transition:
-    max-height 150ms ease,
-    margin-bottom 150ms ease,
-    padding-top 150ms ease,
-    padding-bottom 150ms ease,
-    border-width 150ms ease;
+    max-height 200ms ease,
+    margin-bottom 200ms ease,
+    padding-top 200ms ease,
+    padding-bottom 200ms ease,
+    border-width 200ms ease;
+}
+.reminder-card.is-completing {
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+}
+.reminder-card.is-completing.phase-collapse {
+  opacity: 0;
+}
+.reminder-batch-row.is-completing {
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  max-height: 120px;
+  transition:
+    max-height 200ms ease,
+    margin-bottom 200ms ease,
+    padding-top 200ms ease,
+    padding-bottom 200ms ease,
+    opacity 200ms ease;
+}
+.reminder-batch-row.is-completing.phase-collapse {
+  opacity: 0;
+  max-height: 0;
+  margin-bottom: -5px;
+  padding-top: 0;
+  padding-bottom: 0;
 }
 .note-list:has(.is-completing),
 .item-list:has(.is-completing) {
@@ -2687,6 +2721,9 @@
 @media (prefers-reduced-motion: reduce) {
   .a3-card,
   .a3-card *,
+  .reminder-card,
+  .reminder-card *,
+  .reminder-batch-row,
   .dock-confetti-stage,
   .notes-head .count,
   .completed-box {
