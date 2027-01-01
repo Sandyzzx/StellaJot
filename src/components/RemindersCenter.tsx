@@ -36,6 +36,12 @@ export interface RemindersCenterProps {
   onDismissUnhandled: (reminder: ReminderView) => Promise<void>;
   onJumpToDay: (day: string) => void;
   onOpenSource: (item: Item) => void;
+  departingItems?: ReadonlyArray<{
+    key: string;
+    item: Item;
+    isPending: boolean;
+    phase: "strike" | "wipe" | "collapse";
+  }>;
   /** 主面板收起时暂停 30s 倒计时定时器，避免后台无效重渲染 */
   suspended?: boolean;
 }
@@ -77,6 +83,7 @@ export function RemindersCenter({
   onDismissUnhandled,
   onJumpToDay,
   onOpenSource,
+  departingItems = [],
   suspended = false,
 }: RemindersCenterProps) {
   const [filter, setFilter] = useState<FilterMode>("all");
@@ -138,6 +145,33 @@ export function RemindersCenter({
     }
     return map;
   }, [unhandledReminders]);
+
+  const departingById = useMemo(() => {
+    const map = new Map<string, (typeof departingItems)[number]>();
+    for (const entry of departingItems) map.set(entry.item.id, entry);
+    return map;
+  }, [departingItems]);
+
+  const ghostBuckets = useMemo(() => {
+    const tomorrow = addDays(today, 1);
+    const weekEnd = addDays(today, 6);
+    const buckets: Record<
+      "pending" | "today" | "tomorrow" | "week" | "later",
+      Array<(typeof departingItems)[number]>
+    > = { pending: [], today: [], tomorrow: [], week: [], later: [] };
+    for (const entry of departingItems) {
+      if (entry.isPending) {
+        buckets.pending.push(entry);
+        continue;
+      }
+      const day = effectiveItemDay(entry.item);
+      if (!day || day === today) buckets.today.push(entry);
+      else if (day === tomorrow) buckets.tomorrow.push(entry);
+      else if (day <= weekEnd) buckets.week.push(entry);
+      else buckets.later.push(entry);
+    }
+    return buckets;
+  }, [departingItems, today]);
 
   const {
     pendingEntries,
@@ -328,24 +362,35 @@ export function RemindersCenter({
       unhandled?: ReminderView;
       showDayBadge?: boolean;
       showCountdown?: boolean;
+      ghost?: "strike" | "wipe" | "collapse";
+      ghostKey?: string;
     } = {},
   ) => {
-    const { isPending = false, unhandled, showDayBadge = false, showCountdown = false } = options;
-    const busy = busyKeys.has(`item:${item.id}`);
+    const {
+      isPending = false,
+      unhandled,
+      showDayBadge = false,
+      showCountdown = false,
+      ghost,
+      ghostKey,
+    } = options;
+    const isGhost = Boolean(ghost);
+    const busy = busyKeys.has(`item:${item.id}`) || isGhost;
     const repeatLabel = item.repeatRule ? formatRepeatSummary(item.repeatRule) : null;
-    const isEditing = editingId === item.id;
-    const moreOpen = moreMenuId === item.id;
+    const isEditing = !isGhost && editingId === item.id;
+    const moreOpen = !isGhost && moreMenuId === item.id;
     const itemDay = effectiveItemDay(item) ?? today;
     const countdown =
       showCountdown && item.remindAt !== null ? formatRelativeCountdown(item.remindAt, nowTick) : "";
 
     return (
       <li
-        key={item.id}
+        key={isGhost && ghostKey ? `departing-${ghostKey}` : item.id}
         className={`a3-card rc-card${item.urgent ? " is-urgent" : ""}${isPending ? " is-pending" : ""}${
           moreOpen || snoozeOpenId === item.id ? " is-menu-open" : ""
-        }`}
-        data-testid={unhandled ? `reminder-${item.id}` : `rc-item-${item.id}`}
+        }${ghost ? ` is-completing phase-${ghost}` : ""}`}
+        data-testid={isGhost ? `rc-departing-${item.id}` : unhandled ? `reminder-${item.id}` : `rc-item-${item.id}`}
+        data-completing={ghost}
       >
         <div className="rc-card-top">
           <button
@@ -353,14 +398,18 @@ export function RemindersCenter({
             className="item-check"
             aria-label={t(`完成 ${item.title}`, `Complete ${item.title}`)}
             disabled={busy}
-            onClick={() => void onCompleteItem(item, isPending, unhandled?.key)}
+            onClick={() => {
+              if (!isGhost) void onCompleteItem(item, isPending, unhandled?.key);
+            }}
           >
             <span className="check-circle" aria-hidden="true" />
           </button>
 
           <div className="rc-card-main">
             <div className="rc-card-title-row">
-              <span className="rc-card-title">{item.title}</span>
+              <span className="rc-card-title">
+                {isGhost ? <span className="strike-text">{item.title}</span> : item.title}
+              </span>
               {item.urgent ? <span className="rc-badge is-urgent">{t("重要", "Important")}</span> : null}
             </div>
             <div className="rc-card-meta">
@@ -416,6 +465,7 @@ export function RemindersCenter({
               disabled={busy}
               onClick={(event) => {
                 event.stopPropagation();
+                if (isGhost) return;
                 setSnoozeOpenId(null);
                 setMoreMenuId((cur) => (cur === item.id ? null : item.id));
               }}
@@ -636,12 +686,21 @@ export function RemindersCenter({
   const filteredWeek = weekList.filter((i) => matchFilter(i, false));
   const filteredLater = laterList.filter((i) => matchFilter(i, false));
 
+  const visiblePending = filteredPending.filter((entry) => !departingById.has(entry.item.id));
+  const visibleToday = filteredToday.filter((item) => !departingById.has(item.id));
+  const visibleTomorrow = filteredTomorrow.filter((item) => !departingById.has(item.id));
+  const visibleWeek = filteredWeek.filter((item) => !departingById.has(item.id));
+  const visibleLater = filteredLater.filter((item) => !departingById.has(item.id));
+  const visibleDone = doneList.filter((item) => !departingById.has(item.id));
+
+  const pendingGroupCount = visiblePending.length + ghostBuckets.pending.length;
+  const todayGroupCount = visibleToday.length + ghostBuckets.today.length;
+  const tomorrowGroupCount = visibleTomorrow.length + ghostBuckets.tomorrow.length;
+  const weekGroupCount = visibleWeek.length + ghostBuckets.week.length;
+  const laterGroupCount = visibleLater.length + ghostBuckets.later.length;
+
   const visibleCount =
-    filteredPending.length +
-    filteredToday.length +
-    filteredTomorrow.length +
-    filteredWeek.length +
-    filteredLater.length;
+    pendingGroupCount + todayGroupCount + tomorrowGroupCount + weekGroupCount + laterGroupCount;
 
   return (
     <section
@@ -767,7 +826,7 @@ export function RemindersCenter({
         </p>
       ) : (
         <div className="upcoming-groups">
-          {filteredPending.length > 0 ? (
+          {pendingGroupCount > 0 ? (
             <div
               className="upcoming-group"
               role="region"
@@ -775,10 +834,19 @@ export function RemindersCenter({
             >
               <header className="upcoming-group-head is-overdue">
                 <span>{t("待处理 / 已过期", "Pending / Overdue")}</span>
-                <span className="count">{filteredPending.length}</span>
+                <span className="count">{pendingGroupCount}</span>
               </header>
               <ul className="upcoming-list">
-                {filteredPending.map((entry) =>
+                {ghostBuckets.pending.map((ghost) =>
+                  renderCard(ghost.item, {
+                    isPending: true,
+                    showDayBadge: true,
+                    showCountdown: true,
+                    ghost: ghost.phase,
+                    ghostKey: ghost.key,
+                  }),
+                )}
+                {visiblePending.map((entry) =>
                   renderCard(entry.item, {
                     isPending: true,
                     unhandled: entry.unhandled ?? unhandledByItemId.get(entry.item.id),
@@ -790,7 +858,7 @@ export function RemindersCenter({
             </div>
           ) : null}
 
-          {filteredToday.length > 0 ? (
+          {todayGroupCount > 0 ? (
             <div className="upcoming-group">
               <header className="upcoming-group-head">
                 <button
@@ -801,15 +869,22 @@ export function RemindersCenter({
                   <strong>{t("今天", "Today")}</strong>
                   <span className="muted small">{weekdayLabel(today)}</span>
                 </button>
-                <span className="count">{filteredToday.length}</span>
+                <span className="count">{todayGroupCount}</span>
               </header>
               <ul className="upcoming-list">
-                {filteredToday.map((item) => renderCard(item, { showCountdown: true }))}
+                {ghostBuckets.today.map((ghost) =>
+                  renderCard(ghost.item, {
+                    showCountdown: true,
+                    ghost: ghost.phase,
+                    ghostKey: ghost.key,
+                  }),
+                )}
+                {visibleToday.map((item) => renderCard(item, { showCountdown: true }))}
               </ul>
             </div>
           ) : null}
 
-          {filteredTomorrow.length > 0 ? (
+          {tomorrowGroupCount > 0 ? (
             <div className="upcoming-group">
               <header className="upcoming-group-head">
                 <button
@@ -820,48 +895,65 @@ export function RemindersCenter({
                   <strong>{t("明天", "Tomorrow")}</strong>
                   <span className="muted small">{weekdayLabel(addDays(today, 1))}</span>
                 </button>
-                <span className="count">{filteredTomorrow.length}</span>
+                <span className="count">{tomorrowGroupCount}</span>
               </header>
               <ul className="upcoming-list">
-                {filteredTomorrow.map((item) => renderCard(item))}
+                {ghostBuckets.tomorrow.map((ghost) =>
+                  renderCard(ghost.item, { ghost: ghost.phase, ghostKey: ghost.key }),
+                )}
+                {visibleTomorrow.map((item) => renderCard(item))}
               </ul>
             </div>
           ) : null}
 
-          {filteredWeek.length > 0 ? (
+          {weekGroupCount > 0 ? (
             <div className="upcoming-group">
               <header className="upcoming-group-head">
                 <strong>{t("未来 7 天", "Next 7 days")}</strong>
-                <span className="count">{filteredWeek.length}</span>
+                <span className="count">{weekGroupCount}</span>
               </header>
               <ul className="upcoming-list">
-                {filteredWeek.map((item) => renderCard(item, { showDayBadge: true }))}
+                {ghostBuckets.week.map((ghost) =>
+                  renderCard(ghost.item, {
+                    showDayBadge: true,
+                    ghost: ghost.phase,
+                    ghostKey: ghost.key,
+                  }),
+                )}
+                {visibleWeek.map((item) => renderCard(item, { showDayBadge: true }))}
               </ul>
             </div>
           ) : null}
 
-          {filteredLater.length > 0 ? (
-            <details className="rc-fold-group">
+          {laterGroupCount > 0 ? (
+            <details className="rc-fold-group" open={ghostBuckets.later.length > 0 || undefined}>
               <summary className="rc-fold-summary">
                 <span>{t("更远计划", "Later")}</span>
-                <span className="count">{filteredLater.length}</span>
+                <span className="count">{laterGroupCount}</span>
               </summary>
               <ul className="upcoming-list">
-                {filteredLater.map((item) => renderCard(item, { showDayBadge: true }))}
+                {ghostBuckets.later.map((ghost) =>
+                  renderCard(ghost.item, {
+                    showDayBadge: true,
+                    ghost: ghost.phase,
+                    ghostKey: ghost.key,
+                  }),
+                )}
+                {visibleLater.map((item) => renderCard(item, { showDayBadge: true }))}
               </ul>
             </details>
           ) : null}
         </div>
       )}
 
-      {filter === "all" && doneList.length > 0 ? (
+      {filter === "all" && visibleDone.length > 0 ? (
         <details className="rc-fold-group rc-done-group">
           <summary className="rc-fold-summary">
             <span>{t("已完成提醒", "Completed reminders")}</span>
-            <span className="count">{doneList.length}</span>
+            <span className="count">{visibleDone.length}</span>
           </summary>
           <ul className="upcoming-list">
-            {doneList.map((item) => {
+            {visibleDone.map((item) => {
               const busy = busyKeys.has(`item:${item.id}`);
               const doneMoreOpen = moreMenuId === item.id;
               const itemDay = effectiveItemDay(item) ?? today;

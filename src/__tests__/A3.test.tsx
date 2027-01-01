@@ -17,6 +17,7 @@ import {
 } from "../lib/reminders";
 import { MainDock } from "../windows/MainDock";
 import { QuickBar } from "../windows/QuickBar";
+import { RemindersCenter } from "../components/RemindersCenter";
 import { SettingsDrawer } from "../windows/SettingsDrawer";
 import {
   defaultSettings,
@@ -1038,5 +1039,44 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     expect(await waitForHeaderCount(/提醒 1\/1/)).toHaveClass("is-all-done");
     expect(screen.queryByTestId("completion-confetti")).toBeNull();
     expect(mocks.playCompletionSound).not.toHaveBeenCalled();
+  });
+
+  it("提醒中心完成单条任务时同样渲染划线并向右擦除的离场卡", async () => {
+    const doneTask = makeItem({
+      id: "rc-departing-task",
+      title: "提醒中心离场动画",
+      planDay: todayIso(),
+      status: "done",
+      completedAt: Date.now(),
+    });
+    const noop = vi.fn().mockResolvedValue(undefined);
+    render(
+      <RemindersCenter
+        today={todayIso()}
+        items={[doneTask]}
+        unhandledReminders={[]}
+        loading={false}
+        busyKeys={new Set()}
+        departingItems={[
+          { key: "departing-1", item: doneTask, isPending: false, phase: "wipe" },
+        ]}
+        onCreateReminder={noop}
+        onCompleteItem={noop}
+        onReopenItem={noop}
+        onSnoozeItem={noop}
+        onUpdateReminder={noop}
+        onSkipRecurring={noop}
+        onDismissUnhandled={noop}
+        onJumpToDay={vi.fn()}
+        onOpenSource={vi.fn()}
+      />,
+    );
+    const ghost = screen.getByTestId("rc-departing-rc-departing-task");
+    expect(ghost).toHaveClass("a3-card", "rc-card", "is-completing", "phase-wipe");
+    expect(ghost).toHaveAttribute("data-completing", "wipe");
+    expect(ghost.querySelector(".strike-text")).toHaveTextContent("提醒中心离场动画");
+    expect(within(ghost).getByRole("button", { name: "完成 提醒中心离场动画" })).toBeDisabled();
+    // 离场期间不重复出现在已完成盒中。
+    expect(screen.queryByRole("checkbox", { name: "重新打开 提醒中心离场动画" })).toBeNull();
   });
 });

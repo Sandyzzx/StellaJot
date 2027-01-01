@@ -2317,6 +2317,35 @@ export function MainDock({
       await api.completeItem(opId, item.id, item.version);
       await api.reminderResolve(reminder.key, "completed").catch(() => undefined);
       const after = await refresh(true);
+      if (!reduceMotion && selectedDayRef.current === selectedDay) {
+        cancelDepartingForItem("item", item.id);
+        const seenKey = `item:${item.id}:${opId}`;
+        if (!seenCompletionOpsRef.current.has(seenKey)) {
+          seenCompletionOpsRef.current.add(seenKey);
+          const card: DepartingCard = {
+            kind: "item",
+            key: seenKey,
+            itemId: item.id,
+            opId,
+            phase: "strike",
+            entry: {
+              item,
+              isCarryover: true,
+              originalPlanDay: item.planDay,
+              overdueDays: 1,
+            },
+            group: "upcoming",
+            index: 0,
+          };
+          setDepartingCards((previous) => [
+            ...previous.filter(
+              (previousCard) => !(previousCard.kind === "item" && previousCard.itemId === item.id),
+            ),
+            card,
+          ]);
+          scheduleDeparture(card);
+        }
+      }
       if (
         after &&
         after.selectedDay === selectedDay &&
@@ -4223,6 +4252,17 @@ export function MainDock({
       unhandledReminders={reminders}
       loading={upcomingLoading}
       busyKeys={busyKeys}
+      departingItems={departingCards
+        .filter(
+          (card): card is Extract<DepartingCard, { kind: "item" }> =>
+            card.kind === "item" && card.group === "upcoming",
+        )
+        .map((card) => ({
+          key: card.key,
+          item: card.entry.item,
+          isPending: card.entry.isCarryover,
+          phase: card.phase,
+        }))}
       suspended={dockCollapsed}
       onCreateReminder={async (input: CreateItemInput) => {
         const opId = newOperationId();
