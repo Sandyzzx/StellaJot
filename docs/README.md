@@ -21,6 +21,7 @@
 | 文档 | 面向读者 | 维护范围 |
 | --- | --- | --- |
 | [../README.md](../README.md) | 用户 / 开发者 | 项目概览、快速上手、隐私声明、构建说明与目录结构 |
+| [../README.en.md](../README.en.md) | Global users | English README mirror (features, quick start, privacy, build) |
 | [../CHANGELOG.md](../CHANGELOG.md) | 用户 / 开发者 | 各版本发布记录与 `[Unreleased]` 演进日志 |
 | [../AGENTS.md](../AGENTS.md) | 开发与验收代理 | 视觉验收截图规范、IPC 三端契约一致性与发布门禁规则 |
 | [MCP.md](./MCP.md) | 用户 / Agent 集成者 | 本地 MCP 安全边界、配置步骤、客户端管理与全部 21 项工具清单 |

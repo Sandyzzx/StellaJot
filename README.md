@@ -2,11 +2,13 @@
 
 <img src="./src-tauri/icons/128x128.png" width="76" height="76" alt="StellaJot Icon" />
 
-# 星便签 · StellaJot
+# 星便签（StellaJot）
 
-**随手记下，适时想起。**
+**随手记录，连接智能。**
 
-一款 **完全离线 · 按日程流转 · 开箱即用** 的极简 Windows 桌面便签
+一款免费开源、轻量的本地优先桌面便签，为日常记录而生，为 AI 协作而设计。
+
+<sub>简体中文 · [English](./README.en.md)</sub>
 
 <br />
 
