@@ -124,6 +124,23 @@ struct CaptureWindowState {
     was_topmost: bool,
 }
 
+#[cfg(windows)]
+fn set_dwm_transitions_disabled(hwnd: isize, disabled: bool) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+    };
+    let value: i32 = i32::from(disabled);
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd as windows_sys::Win32::Foundation::HWND,
+            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+            (&value as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+    result >= 0
+}
+
 /// 截图窗口恢复清单：记录可见窗口、前台归属与置顶状态；集中隐藏，按存在状态恢复，
 /// 不强制置顶、不重复显示，也不把切走的外部应用拉回前台。
 #[cfg(windows)]
@@ -154,13 +171,18 @@ impl<'a> CaptureRestore<'a> {
             let Some(window) = app.get_webview_window(&label) else {
                 continue;
             };
-            if !window.is_visible().unwrap_or(false) {
-                continue;
-            }
             let Ok(hwnd) = window.hwnd() else {
                 continue;
             };
             let hwnd = hwnd.0 as isize;
+            let visible = unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(
+                    hwnd as windows_sys::Win32::Foundation::HWND,
+                )
+            } != 0;
+            if !visible {
+                continue;
+            }
             if hwnd == foreground {
                 foreground_label = Some(label.clone());
             }
@@ -179,13 +201,50 @@ impl<'a> CaptureRestore<'a> {
         }
     }
 
-    fn hide_all(&self) {
+    /// 隐藏全部已记录窗口，并返回是否成功为目标窗口禁用 DWM 过渡动画。
+    /// 透明 WebView2 窗口被隐藏后会经历约 250ms 的 DWM 淡出，淡出期间
+    /// `BitBlt` 仍会截到半透明残影；先禁用该窗口的过渡动画再隐藏可立即消失。
+    fn hide_all(&self) -> bool {
+        let mut all_transitions_disabled = true;
         for state in &self.states {
+            if !state.was_visible {
+                continue;
+            }
             unsafe {
+                let hwnd = state.hwnd as windows_sys::Win32::Foundation::HWND;
+                if windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) == 0 {
+                    continue;
+                }
+                if !set_dwm_transitions_disabled(state.hwnd, true) {
+                    all_transitions_disabled = false;
+                }
                 windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
-                    state.hwnd as windows_sys::Win32::Foundation::HWND,
+                    hwnd,
                     windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
                 );
+            }
+        }
+        all_transitions_disabled
+    }
+
+    /// 抓取前复核：若隐藏期间窗口标志/事件处理把窗口重新显示，再次立即隐藏。
+    fn ensure_hidden(&self) {
+        for state in &self.states {
+            if !state.was_visible {
+                continue;
+            }
+            unsafe {
+                let hwnd = state.hwnd as windows_sys::Win32::Foundation::HWND;
+                if windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) == 0 {
+                    continue;
+                }
+                if windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0 {
+                    let _ = set_dwm_transitions_disabled(state.hwnd, true);
+                    windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                        hwnd,
+                        windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                    );
+                }
             }
         }
     }
@@ -207,14 +266,19 @@ impl<'a> CaptureRestore<'a> {
                 let hwnd = state.hwnd as windows_sys::Win32::Foundation::HWND;
                 let exists =
                     windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) != 0;
+                if !exists {
+                    continue;
+                }
                 let already_visible =
                     windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0;
-                if exists && !already_visible {
+                if !already_visible {
                     windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
                         hwnd,
                         windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
                     );
                 }
+                // 立即恢复该窗口原本的 DWM 过渡动画设置。
+                let _ = set_dwm_transitions_disabled(state.hwnd, false);
             }
         }
         if allow_focus {
@@ -260,7 +324,10 @@ fn run_capture_region_flow(app: &AppHandle) -> Result<(bool, Option<crate::captu
     let hide_windows = crate::capture::should_hide_windows(hide_setting);
     let mut restore = CaptureRestore::new(app, hide_windows);
     // 先创建隐藏选区窗口与双缓冲，再按设置隐藏星便签窗口、等待合成并抓取干净底图。
-    let outcome = crate::capture::capture_region(|| restore.hide_all());
+    let outcome = crate::capture::capture_region(
+        || restore.hide_all(),
+        || restore.ensure_hidden(),
+    );
     match outcome {
         Ok(outcome) => {
             let captured = outcome.pixels.is_some();

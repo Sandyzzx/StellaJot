@@ -539,21 +539,28 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 }
 
 /// 等待桌面合成完成，确保被隐藏窗口不再残留在干净底图里。
-fn wait_for_composition() {
+/// `transitions_disabled` 为真表示已对目标窗口禁用 DWM 过渡动画，隐藏即时生效；
+/// 否则需退化为等待完整的隐藏淡出时长（约 250ms），再刷新合成帧。
+fn wait_for_composition(transitions_disabled: bool) {
+    if !transitions_disabled {
+        std::thread::sleep(Duration::from_millis(320));
+    }
     unsafe {
         DwmFlush();
     }
-    std::thread::sleep(Duration::from_millis(16));
+    std::thread::sleep(Duration::from_millis(20));
     unsafe {
         DwmFlush();
     }
 }
 
 /// 在隐藏窗口与绘图缓冲就绪后调用 `hide_windows`，等待合成、冻结桌面、预绘首帧，
-/// 再显示选区窗口并进入消息循环。调用方必须在返回后（含错误）恢复窗口。
-pub fn capture_region<F>(hide_windows: F) -> Result<SelectionOutcome>
+/// 再显示选区窗口并进入消息循环。`hide_windows` 返回是否已禁用窗口过渡动画；
+/// `ensure_hidden` 在抓取前复核隐藏状态。调用方必须在返回后（含错误）恢复窗口。
+pub fn capture_region<F, G>(hide_windows: F, ensure_hidden: G) -> Result<SelectionOutcome>
 where
-    F: FnOnce(),
+    F: FnOnce() -> bool,
+    G: FnOnce(),
 {
     unsafe {
         let origin_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -561,8 +568,10 @@ where
         let width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
         let height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
         let mut selection = Selection::new(origin_x, origin_y, width, height)?;
-        hide_windows();
-        wait_for_composition();
+        let transitions_disabled = hide_windows();
+        wait_for_composition(transitions_disabled);
+        ensure_hidden();
+        wait_for_composition(true);
         selection.freeze_clean_desktop()?;
         selection.prepare_first_frame();
         let ptr: *mut Selection = &mut selection;
