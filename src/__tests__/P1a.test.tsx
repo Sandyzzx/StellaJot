@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InlineNoteEditor } from "../components/InlineNoteEditor";
 import { LongNoteBody } from "../components/LongNoteBody";
@@ -305,6 +305,47 @@ describe("P1a 验收 A3 & A4：统一按键（便签 Enter/Ctrl+Enter 保存、S
     expect(cardInput.value).toBe("整理记录");
     await waitFor(() => expect(updateNote).toHaveBeenCalledTimes(1));
     expect(updateNote.mock.calls[0]?.[3]).toMatchObject({ tags: ["发布清单"] });
+  });
+
+  it("InlineNoteEditor 水合后的首帧聚焦不会覆盖用户已输入的标签查询与光标", async () => {
+    const note = makeNote({ id: "n-tag-hydrate", body: "原始正文", tags: [], version: 1 });
+    setRuntimeApi({
+      getDraft: vi.fn().mockResolvedValue(null),
+      saveDraft: vi.fn().mockResolvedValue(makeDraft({ ownerKey: "edit:n-tag-hydrate" })),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      listTags: vi.fn().mockResolvedValue([{ tag: "架构设计", count: 4 }]),
+    });
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
+
+    const view = render(
+      <InlineNoteEditor
+        note={note}
+        colors={defaultColorConfig().colors}
+        colorDisplay="dot"
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    const editor = (await screen.findByLabelText("编辑便签正文")) as HTMLTextAreaElement;
+    await waitFor(() => expect(editor).not.toBeDisabled());
+
+    // 水合后的聚焦帧尚未执行时用户已经输入，延迟聚焦不得覆盖正文光标与标签联想
+    fireEvent.change(editor, { target: { value: "推进需求 #架", selectionStart: 7, selectionEnd: 7 } });
+    expect(screen.getByRole("listbox", { name: "已有标签补全" })).toBeInTheDocument();
+    await act(async () => {
+      for (const callback of frames.splice(0)) callback(0);
+    });
+
+    expect(editor.value).toBe("推进需求 #架");
+    expect(editor.selectionStart).toBe(7);
+    expect(screen.getByRole("button", { name: "#架构设计" })).toBeInTheDocument();
+    view.unmount();
   });
 });
 

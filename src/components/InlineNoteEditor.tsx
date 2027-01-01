@@ -272,6 +272,7 @@ export function InlineNoteEditor({
   // 初次加载：优先恢复 edit:<id> 草稿，否则使用便签当前内容
   useEffect(() => {
     let alive = true;
+    let focusFrame: number | null = null;
     void (async () => {
       let existing: Draft | null = null;
       try {
@@ -317,9 +318,23 @@ export function InlineNoteEditor({
       setHydrated(true);
       const cursor = Math.max(0, Math.min(initialCursor ?? (existing?.body.length ?? bodyRef.current.length), bodyRef.current.length));
       lastCursorRef.current = { start: cursor, end: cursor };
-      requestAnimationFrame(() => {
+      const hydrationRevision = editRevisionRef.current;
+      focusFrame = requestAnimationFrame(() => {
+        focusFrame = null;
+        if (!alive) return;
         const element = textareaRef.current;
         if (!element) return;
+        // 水合后的首帧延迟聚焦不得覆盖用户在帧前已完成的输入、光标调整、输入法组词或新焦点。
+        if (
+          editRevisionRef.current !== hydrationRevision ||
+          composingRef.current ||
+          lastCursorRef.current.start !== cursor ||
+          lastCursorRef.current.end !== cursor
+        ) {
+          return;
+        }
+        const active = document.activeElement;
+        if (active && active !== element && active !== document.body) return;
         element.focus();
         try {
           element.setSelectionRange(cursor, cursor);
@@ -330,6 +345,10 @@ export function InlineNoteEditor({
     })();
     return () => {
       alive = false;
+      if (focusFrame !== null) {
+        cancelAnimationFrame(focusFrame);
+        focusFrame = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
