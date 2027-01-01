@@ -459,7 +459,10 @@ function TodayGroup({ title, items, renderItem }: TodayGroupProps) {
     </section>
   );
 }
-type CompletionPhase = "strike" | "collapse";
+type CompletionPhase = "strike" | "wipe" | "collapse";
+const COMPLETION_STRIKE_MS = 160;
+const COMPLETION_WIPE_RIGHT_MS = 200;
+const COMPLETION_COLLAPSE_MS = 150;
 
 type DepartingCard =
   | {
@@ -802,14 +805,21 @@ export function MainDock({
         window.setTimeout(() => {
           setDepartingCards((previous) =>
             previous.map((entry) =>
+              entry.key === card.key ? { ...entry, phase: "wipe" } : entry,
+            ),
+          );
+        }, COMPLETION_STRIKE_MS),
+        window.setTimeout(() => {
+          setDepartingCards((previous) =>
+            previous.map((entry) =>
               entry.key === card.key ? { ...entry, phase: "collapse" } : entry,
             ),
           );
-        }, 160),
+        }, COMPLETION_STRIKE_MS + COMPLETION_WIPE_RIGHT_MS),
         window.setTimeout(() => {
           seenCompletionOpsRef.current.delete(card.key);
           removeDeparting(card.key);
-        }, 320),
+        }, COMPLETION_STRIKE_MS + COMPLETION_WIPE_RIGHT_MS + COMPLETION_COLLAPSE_MS + 30),
       ];
       departingTimersRef.current.set(card.key, timers);
     },

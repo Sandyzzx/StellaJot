@@ -13,6 +13,21 @@ describe("A.2 样式回归（a1.css 为最后加载的覆盖层）", () => {
     expect(a1css).not.toMatch(/\.main-dock \.compose-slot:focus-within\s*\{[^}]*border-color:\s*var\(--primary\)/);
   });
 
+  it("完成单条任务先从左至右划线，再向右擦除并收拢离场", () => {
+    expect(a1css).toMatch(
+      /@keyframes a3-wipe-right\s*\{[\s\S]*?clip-path:\s*inset\(0 0 0 100%\)[\s\S]*?transform:\s*translateX\(16px\)/,
+    );
+    expect(a1css).toMatch(
+      /\.main-dock \.a3-card\.is-completing\.phase-wipe\s*\{[^}]*animation:\s*a3-wipe-right 200ms/,
+    );
+    expect(a1css).toMatch(
+      /\.main-dock \.a3-card\.is-completing\.phase-collapse\s*\{[^}]*max-height:\s*0/,
+    );
+    expect(a1css).not.toMatch(
+      /\.main-dock \.a3-card\.is-completing\.phase-wipe\s*\{[^}]*opacity:\s*0/,
+    );
+  });
+
   it("已保存/撤销反馈靠右、按内容占宽、仅撤销接收点击且不撑高", () => {
     const rule = a1css.match(/\.entry \.saved-feedback\.in-place \{([\s\S]*?)\n\}/)?.[1] ?? "";
     expect(rule).toContain("position: absolute");

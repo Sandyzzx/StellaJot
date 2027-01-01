@@ -852,7 +852,7 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     // 完成后保留短暂只读离场卡（划线 → 收拢），随后移除。
     const departing = document.querySelector(".a3-card.is-completing") as HTMLElement | null;
     if (departing) {
-      expect(departing.dataset.completing).toMatch(/strike|collapse/);
+      expect(departing.dataset.completing).toMatch(/strike|wipe|collapse/);
     }
     await waitFor(() => expect(mocks.playCompletionSound).toHaveBeenCalledTimes(1));
     const allDoneCount = await waitForHeaderCount(/提醒 1\/1/);

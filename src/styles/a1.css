@@ -2531,6 +2531,21 @@
   from { background-size: 0% 1.5px; }
   to { background-size: 100% 1.5px; }
 }
+@keyframes a3-wipe-right {
+  0% {
+    -webkit-clip-path: inset(0 0 0 0);
+    clip-path: inset(0 0 0 0);
+    transform: translateX(0);
+  }
+  100% {
+    -webkit-clip-path: inset(0 0 0 100%);
+    clip-path: inset(0 0 0 100%);
+    transform: translateX(16px);
+  }
+}
+.main-dock .a3-card.is-completing.phase-wipe {
+  animation: a3-wipe-right 200ms cubic-bezier(0.33, 1, 0.68, 1) forwards;
+}
 @keyframes a3-count-deepen {
   0% { filter: brightness(1); }
   35% { filter: brightness(0.86); }
@@ -2542,7 +2557,7 @@
   overflow: hidden;
   max-height: var(--depart-height, 600px);
   margin-bottom: 8px;
-  transition: max-height 160ms ease, margin-bottom 160ms ease, padding-top 160ms ease, padding-bottom 160ms ease, opacity 160ms ease, border-width 160ms ease;
+  transition: max-height 160ms ease, margin-bottom 160ms ease, padding-top 160ms ease, padding-bottom 160ms ease, border-width 160ms ease;
 }
 .main-dock .a3-card.is-completing .a3-card-body {
   text-decoration: none !important;
@@ -2558,13 +2573,19 @@
   animation: a3-strike 160ms linear forwards;
 }
 .main-dock .a3-card.is-completing.phase-collapse {
+  opacity: 0;
   max-height: 0;
   margin-bottom: 0;
   padding-top: 0;
   padding-bottom: 0;
   border-top-width: 0;
   border-bottom-width: 0;
-  opacity: 0;
+  transition:
+    max-height 150ms ease,
+    margin-bottom 150ms ease,
+    padding-top 150ms ease,
+    padding-bottom 150ms ease,
+    border-width 150ms ease;
 }
 .note-list:has(.is-completing),
 .item-list:has(.is-completing) {
