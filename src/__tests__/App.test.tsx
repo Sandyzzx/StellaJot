@@ -58,4 +58,40 @@ describe("App 窗口路由、设置与外观应用", () => {
     expect(await screen.findByLabelText("便签正文", {}, { timeout: 5000 })).toHaveValue("周五 16:00 前请老王确认报价单，税率暂按 6%。");
     window.location.hash = "";
   });
+
+  it("默认开启界面过渡动画，旧 system 值也按开启处理（不被系统减少动效覆盖）", async () => {
+    window.location.hash = "#main-dock";
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const mocks = {
+        getSettings: vi.fn().mockResolvedValue(
+          makeSettingsMap({ "window.reduce_motion": "system" }),
+        ),
+        listNotes: vi.fn().mockResolvedValue([]),
+        listItems: vi.fn().mockResolvedValue([]),
+        todayView: vi.fn().mockResolvedValue(makeTodayView()),
+        getDraft: vi.fn().mockResolvedValue(null),
+        parseTime: vi.fn().mockResolvedValue(makeParseResult()),
+        getNote: vi.fn().mockResolvedValue(makeNote()),
+        listAttachments: vi.fn().mockResolvedValue([]),
+      };
+      installApi(mocks);
+      render(<App />);
+      await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
+      await waitFor(() => expect(document.documentElement.dataset.reduceMotion).toBe("false"));
+      window.location.hash = "";
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });

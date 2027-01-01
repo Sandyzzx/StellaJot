@@ -209,7 +209,7 @@ export const defaultSettings: SettingEntry[] = makeSettingsMap({
   "schedule.carry_over_enabled": true,
   "schedule.prep_enabled": false,
   "window.appearance": "system",
-  "window.reduce_motion": "system",
+  "window.reduce_motion": "false",
   "data.trash_retention_days": 30,
   "data.backup_keep": 7,
   "capture.hide_windows": true,

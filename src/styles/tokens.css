@@ -118,17 +118,7 @@
   scroll-behavior: auto !important;
 }
 
-/* 跟随系统减少动效 */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
-    scroll-behavior: auto !important;
-  }
-}
+/* 界面过渡动画关闭时由上方 [data-reduce-motion="true"] 规则统一静态切换 */
 
 /* 高对比度 / 强制颜色模式：使用系统焦点色 */
 @media (forced-colors: active) {

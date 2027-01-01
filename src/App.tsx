@@ -110,7 +110,6 @@ export default function App() {
   const [settings, setSettings] = useState<SettingEntry[]>([]);
   const lastSettingsSigRef = useRef<string>("");
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
-  const systemReduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
   useEffect(() => {
     const onHashChange = () => setRoute(resolveRoute(window.location.hash));
@@ -188,14 +187,9 @@ export default function App() {
   const reduceMotionSetting = readSetting<string | boolean>(
     settings,
     "window.reduce_motion",
-    "system",
+    "false",
   );
-  const reduceMotion =
-    reduceMotionSetting === true || reduceMotionSetting === "true"
-      ? true
-      : reduceMotionSetting === false || reduceMotionSetting === "false"
-        ? false
-        : systemReduceMotion;
+  const reduceMotion = reduceMotionSetting === true || reduceMotionSetting === "true";
   const reminderSoundSetting = readSetting<unknown>(settings, "reminders.sound_enabled", true);
   const reminderSoundEnabled = !(
     reminderSoundSetting === false ||

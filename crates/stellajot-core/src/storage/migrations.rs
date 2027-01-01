@@ -36,7 +36,7 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("assistant.auto_call_daily_limit", "20"),
     ("window.appearance", "\"system\""),
     ("window.theme", "\"porcelain\""),
-    ("window.reduce_motion", "\"system\""),
+    ("window.reduce_motion", "false"),
     ("window.ai_orbit_seconds", "6"),
     ("data.trash_retention_days", "30"),
     ("data.backup_keep", "7"),

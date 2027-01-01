@@ -164,6 +164,8 @@ export function SettingsDrawer({
   const hotkeyBtnRef = useRef<HTMLButtonElement | null>(null);
   const [map, setMap] = useState<SettingMap>(() => toMap(settings ?? []));
   const updaterSourceValue = normalizeUpdaterSource(map["updater.source"]);
+  const reduceMotionStored = map["window.reduce_motion"];
+  const transitionsEnabled = !(reduceMotionStored === true || reduceMotionStored === "true");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -1855,17 +1857,27 @@ export function SettingsDrawer({
 
                 <label className="sj-row">
                   <span className="sj-row-left">
-                    <span className="sj-row-title">{t("关闭纸屑礼花与界面过渡动画", "Disable confetti and UI transition animations")}</span>
+                    <span className="sj-row-title">{t("界面过渡动画", "UI transition animations")}</span>
+                    <span className="sj-row-sub">
+                      {t(
+                        "控制纸屑礼花、完成离场与界面过渡；关闭后改为静态切换",
+                        "Controls confetti, completion exit and UI transition animations; when off, switches instantly",
+                      )}
+                    </span>
                   </span>
                   <select
                     className="sj-select"
-                    aria-label={t("关闭纸屑礼花与界面过渡动画", "Disable confetti and UI transition animations")}
-                    value={String(map["window.reduce_motion"] ?? "system")}
-                    onChange={(event) => void updateSetting("window.reduce_motion", event.target.value)}
+                    aria-label={t("界面过渡动画", "UI transition animations")}
+                    value={transitionsEnabled ? "on" : "off"}
+                    onChange={(event) =>
+                      void updateSetting(
+                        "window.reduce_motion",
+                        event.target.value === "on" ? "false" : "true",
+                      )
+                    }
                   >
-                    <option value="system">{t("跟随系统", "Follow system")}</option>
-                    <option value="true">{t("开启", "On")}</option>
-                    <option value="false">{t("关闭", "Off")}</option>
+                    <option value="on">{t("开启", "On")}</option>
+                    <option value="off">{t("关闭", "Off")}</option>
                   </select>
                 </label>
               </section>

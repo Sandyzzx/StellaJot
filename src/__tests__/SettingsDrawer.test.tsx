@@ -164,7 +164,9 @@ describe("SettingsDrawer 设置抽屉", () => {
     expect(screen.getByRole("radio", { name: "白瓷（默认）" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "星夜奶黄" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "松绿" })).toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText("关闭纸屑礼花与界面过渡动画"), "true");
+    const transitionSelect = screen.getByLabelText("界面过渡动画");
+    expect(transitionSelect).toHaveValue("on");
+    await user.selectOptions(transitionSelect, "off");
     await waitFor(() =>
       expect(mocks.setSetting).toHaveBeenCalledWith(
         expect.any(String),
@@ -172,6 +174,16 @@ describe("SettingsDrawer 设置抽屉", () => {
         "\"true\"",
       ),
     );
+    expect(screen.getByLabelText("界面过渡动画")).toHaveValue("off");
+    await user.selectOptions(screen.getByLabelText("界面过渡动画"), "on");
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "window.reduce_motion",
+        "\"false\"",
+      ),
+    );
+    expect(screen.getByLabelText("界面过渡动画")).toHaveValue("on");
     const captureToggle = screen.getByLabelText("截图时隐藏星便签窗口");
     expect(captureToggle).toBeChecked();
     await user.click(captureToggle);
@@ -182,6 +194,34 @@ describe("SettingsDrawer 设置抽屉", () => {
         "false",
       ),
     );
+  });
+
+  it("旧版 window.reduce_motion=true 显示为关闭，false/system 显示为开启", async () => {
+    setupSettingsMocks({
+      getSettings: vi.fn().mockResolvedValue(
+        makeSettingsMap({ "window.reduce_motion": "true" }),
+      ),
+    });
+    const first = render(<SettingsDrawer open onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByLabelText("界面过渡动画")).toHaveValue("off"));
+    first.unmount();
+
+    setupSettingsMocks({
+      getSettings: vi.fn().mockResolvedValue(
+        makeSettingsMap({ "window.reduce_motion": "false" }),
+      ),
+    });
+    const second = render(<SettingsDrawer open onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByLabelText("界面过渡动画")).toHaveValue("on"));
+    second.unmount();
+
+    setupSettingsMocks({
+      getSettings: vi.fn().mockResolvedValue(
+        makeSettingsMap({ "window.reduce_motion": "system" }),
+      ),
+    });
+    render(<SettingsDrawer open onClose={() => undefined} />);
+    await waitFor(() => expect(screen.getByLabelText("界面过渡动画")).toHaveValue("on"));
   });
 
   it("切换界面语言会写入 app.language 并立即生效", async () => {

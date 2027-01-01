@@ -2697,42 +2697,20 @@
   white-space: nowrap;
 }
 
-/* 减少动效：静态切换、禁用纸屑与位移；声音不受此设置影响 */
-:root[data-reduce-motion="true"] .a3-card,
-:root[data-reduce-motion="true"] .a3-card *,
-:root[data-reduce-motion="true"] .dock-confetti-stage,
-:root[data-reduce-motion="true"] .notes-head .count,
-:root[data-reduce-motion="true"] .completed-box {
-  animation: none !important;
-  transition: none !important;
-}
-:root[data-reduce-motion="true"] .dock-confetti-stage {
-  display: none !important;
-}
+/* 界面过渡动画关闭：静态切换、禁用纸屑与位移；声音不受此设置影响 */
 [data-reduce-motion="true"] .a3-card,
 [data-reduce-motion="true"] .a3-card *,
-[data-reduce-motion="true"] .dock-confetti-stage {
+[data-reduce-motion="true"] .reminder-card,
+[data-reduce-motion="true"] .reminder-card *,
+[data-reduce-motion="true"] .reminder-batch-row,
+[data-reduce-motion="true"] .dock-confetti-stage,
+[data-reduce-motion="true"] .notes-head .count,
+[data-reduce-motion="true"] .completed-box {
   animation: none !important;
   transition: none !important;
 }
 [data-reduce-motion="true"] .dock-confetti-stage {
   display: none !important;
-}
-@media (prefers-reduced-motion: reduce) {
-  .a3-card,
-  .a3-card *,
-  .reminder-card,
-  .reminder-card *,
-  .reminder-batch-row,
-  .dock-confetti-stage,
-  .notes-head .count,
-  .completed-box {
-    animation: none !important;
-    transition: none !important;
-  }
-  .dock-confetti-stage {
-    display: none !important;
-  }
 }
 
 /* ======================== v0.2.4 体验打磨样式 ======================== */
