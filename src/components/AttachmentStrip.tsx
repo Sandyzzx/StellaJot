@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../ipc/client";
 import { newOperationId, type Attachment, type OcrLine } from "../ipc/types";
+import { copyImageDataUrl } from "../lib/clipboard";
 import { errorText, parseJsonSafe } from "../lib/errors";
 import { resolveOhosMediaUrl } from "../platform/bridge";
 import { AudioPlayPill } from "./AudioPlayPill";
@@ -98,6 +99,8 @@ export function AttachmentStrip({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [viewerId, setViewerId] = useState<string | null>(null);
+  const [viewerCopyState, setViewerCopyState] = useState<"idle" | "busy" | "copied" | "error">("idle");
+  const [viewerCopyError, setViewerCopyError] = useState<string | null>(null);
   const [unblockConfirmAttachment, setUnblockConfirmAttachment] = useState<Attachment | null>(null);
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
   const viewerOpenedAtRef = useRef<number>(0);
@@ -166,6 +169,9 @@ export function AttachmentStrip({
     [viewerAttachment],
   );
   const viewerBounds = useMemo(() => linesBounds(viewerLines), [viewerLines]);
+  const viewerPreview = viewerAttachment
+    ? previews[`${viewerAttachment.id}:${viewerAttachment.version}`]
+    : undefined;
 
   const openLargePreview = useCallback((attachmentId: string) => {
     void api
@@ -174,9 +180,24 @@ export function AttachmentStrip({
       .catch(() => undefined);
   }, []);
 
+  const handleCopyViewerImage = useCallback(async () => {
+    if (!viewerPreview || viewerPreview === "error") return;
+    setViewerCopyState("busy");
+    setViewerCopyError(null);
+    try {
+      await copyImageDataUrl(viewerPreview.dataUrl);
+      setViewerCopyState("copied");
+    } catch (err) {
+      setViewerCopyState("error");
+      setViewerCopyError(`复制图片失败：${errorText(err)}`);
+    }
+  }, [viewerPreview]);
+
   const openViewer = (attachment: Attachment) => {
     viewerOpenedAtRef.current = Date.now();
     setViewerId(attachment.id);
+    setViewerCopyState("idle");
+    setViewerCopyError(null);
     setHighlightIndex(null);
     setNatural(null);
   };
@@ -617,7 +638,7 @@ export function AttachmentStrip({
           }}
         >
           <div
-            className="modal image-viewer"
+            className="modal image-viewer is-resizable"
             role="dialog"
             aria-modal="true"
             aria-label="原图查看器"
@@ -636,18 +657,48 @@ export function AttachmentStrip({
               <div className="button-row">
                 <button
                   type="button"
+                  className="btn tiny"
+                  disabled={!viewerPreview || viewerPreview === "error" || viewerCopyState === "busy"}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void handleCopyViewerImage();
+                  }}
+                >
+                  {viewerCopyState === "busy"
+                    ? "复制中…"
+                    : viewerCopyState === "copied"
+                      ? "已复制"
+                      : "复制图片"}
+                </button>
+                <button
+                  type="button"
                   className="btn tiny primary"
-                  onClick={() => openLargePreview(viewerAttachment.id)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openLargePreview(viewerAttachment.id);
+                  }}
                 >
                   放大查看
                 </button>
-                <button type="button" className="btn tiny" onClick={() => setViewerId(null)}>
+                <button
+                  type="button"
+                  className="btn tiny"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setViewerId(null);
+                  }}
+                >
                   关闭
                 </button>
               </div>
             </header>
+            {viewerCopyError ? (
+              <p className="inline-error" role="alert">
+                {viewerCopyError}
+              </p>
+            ) : null}
             {(() => {
-              const preview = previews[`${viewerAttachment.id}:${viewerAttachment.version}`];
+              const preview = viewerPreview;
               if (!preview || preview === "error") {
                 return <p className="muted">原图暂不可用。</p>;
               }

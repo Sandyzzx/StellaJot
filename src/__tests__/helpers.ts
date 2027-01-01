@@ -212,4 +212,5 @@ export const defaultSettings: SettingEntry[] = makeSettingsMap({
   "window.reduce_motion": "system",
   "data.trash_retention_days": 30,
   "data.backup_keep": 7,
+  "capture.hide_windows": true,
 });

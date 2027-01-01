@@ -452,6 +452,8 @@ export function QuickBar({
   const lastQuickBarHeightRef = useRef(0);
   const textRef = useRef("");
   const draftRef = useRef<Draft | null>(null);
+  // 本窗口主动丢弃/提交草稿时记录其 ID，忽略随后广播回来的同 ID draft:changed，避免误清刚显示的保存反馈。
+  const selfRemovedDraftsRef = useRef<Set<string>>(new Set());
   const draftFailedRef = useRef(false);
   const attachmentsRef = useRef<DraftAttachmentView[]>([]);
   const composingRef = useRef(false);
@@ -1037,6 +1039,24 @@ export function QuickBar({
     [clearTimers],
   );
 
+  const clearRemovedDraftState = useCallback(() => {
+    const day = entryDayRef.current || todayIso();
+    resetComposerState(day);
+    setOwnerOverride(null);
+    draftOwnerRef.current = `new:${embeddedRef.current ? "dock" : "quick"}:${day}`;
+    clearEmergencyDraft(draftOwnerRef.current);
+    lastSavedRef.current = {
+      body: "",
+      contextJson: buildContext(false, {
+        color: NONE_COLOR,
+        day,
+        todoDay: day,
+        todoDueAt: null,
+        todoQuick: null,
+      }),
+    };
+  }, [resetComposerState]);
+
   const loadOwnerDraft = useCallback(
     async (ownerKey: string) => {
       let existing: Draft | null = null;
@@ -1321,6 +1341,32 @@ export function QuickBar({
       unlisteners.forEach((fn) => fn());
     };
   }, [embedded]);
+
+  // 外部丢弃/提交当前草稿（例如在主面板草稿箱或回收站操作）时，立即清空本窗口残留草稿，避免再次丢弃报错。
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void events
+      .onDraftChanged((payload) => {
+        if (!alive || typeof payload !== "string") return;
+        if (selfRemovedDraftsRef.current.delete(payload)) return;
+        const current = draftRef.current;
+        if (current && payload === current.id) {
+          clearTimers();
+          clearRemovedDraftState();
+          onDraftChangedRef.current?.();
+        }
+      })
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [clearRemovedDraftState, clearTimers]);
 
   // 首次打开时原生聚焦事件可能早于浮窗挂载。
   useEffect(() => {
@@ -2201,26 +2247,24 @@ export function QuickBar({
     const current = draftRef.current;
     try {
       if (current) {
+        selfRemovedDraftsRef.current.add(current.id);
         await api.deleteDraft(newOperationId(), current.id, current.version);
       }
     } catch (err) {
-      setError(`丢弃草稿失败：${errorText(err)}`);
-      return;
+      selfRemovedDraftsRef.current.delete(current?.id ?? "");
+      // 草稿可能已在其他窗口被丢弃：复核当前 owner 下是否仍存在，已不存在则按已丢弃静默收口。
+      if (current) {
+        const stillExists = await api.getDraft(draftOwnerRef.current).catch(() => current);
+        if (stillExists) {
+          setError(`丢弃草稿失败：${errorText(err)}`);
+          return;
+        }
+      } else {
+        setError(`丢弃草稿失败：${errorText(err)}`);
+        return;
+      }
     }
-    resetComposerState(entryDayRef.current || todayIso());
-    setOwnerOverride(null);
-    draftOwnerRef.current = `new:${embeddedRef.current ? "dock" : "quick"}:${entryDayRef.current || todayIso()}`;
-    clearEmergencyDraft(draftOwnerRef.current);
-    lastSavedRef.current = {
-      body: "",
-      contextJson: buildContext(false, {
-        color: NONE_COLOR,
-        day: entryDayRef.current,
-        todoDay: entryDayRef.current,
-        todoDueAt: null,
-        todoQuick: null,
-      }),
-    };
+    clearRemovedDraftState();
     onDraftChangedRef.current?.();
     textareaRef.current?.focus();
   };
@@ -2472,6 +2516,7 @@ export function QuickBar({
           searchable: true,
         } satisfies CreateItemInput);
         if (draftRef.current) {
+          selfRemovedDraftsRef.current.add(draftRef.current.id);
           await api
             .deleteDraft(newOperationId(), draftRef.current.id, draftRef.current.version)
             .catch(() => undefined);
@@ -2516,6 +2561,7 @@ export function QuickBar({
       };
       let note: Note;
       if (currentDraft) {
+        selfRemovedDraftsRef.current.add(currentDraft.id);
         note = await api.commitDraftToNote(opId, currentDraft.id, currentDraft.version, noteInput);
       } else {
         note = await api.createNote(opId, noteInput);

@@ -8,7 +8,7 @@ import {
 } from "react";
 import { api } from "../ipc/client";
 import { newOperationId, type Attachment } from "../ipc/types";
-import { copyText } from "../lib/clipboard";
+import { copyImageDataUrl, copyText } from "../lib/clipboard";
 import { errorText, isIpcCode, parseJsonSafe } from "../lib/errors";
 import { resolveOhosMediaUrl } from "../platform/bridge";
 import { AudioPlayPill } from "./AudioPlayPill";
@@ -154,6 +154,24 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
       id: string;
       openedAt: number;
     } | null>(null);
+    const [viewerCopyState, setViewerCopyState] = useState<"idle" | "busy" | "copied" | "error">("idle");
+    const [viewerCopyError, setViewerCopyError] = useState<string | null>(null);
+    useEffect(() => {
+      setViewerCopyState("idle");
+      setViewerCopyError(null);
+    }, [viewer?.id]);
+    const handleCopyViewerImage = useCallback(async () => {
+      if (!viewer) return;
+      setViewerCopyState("busy");
+      setViewerCopyError(null);
+      try {
+        await copyImageDataUrl(viewer.dataUrl);
+        setViewerCopyState("copied");
+      } catch (err) {
+        setViewerCopyState("error");
+        setViewerCopyError(`复制图片失败：${errorText(err)}`);
+      }
+    }, [viewer]);
     const openLargePreview = useCallback((attachmentId: string) => {
       void api
         .openAttachmentPreviewWindow(attachmentId)
@@ -866,7 +884,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
             }}
           >
             <div
-              className="modal image-viewer"
+              className="modal image-viewer is-resizable"
               role="dialog"
               aria-modal="true"
               aria-label="原图查看"
@@ -882,16 +900,46 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                 <div className="button-row">
                   <button
                     type="button"
+                    className="btn tiny"
+                    disabled={viewerCopyState === "busy"}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void handleCopyViewerImage();
+                    }}
+                  >
+                    {viewerCopyState === "busy"
+                      ? "复制中…"
+                      : viewerCopyState === "copied"
+                        ? "已复制"
+                        : "复制图片"}
+                  </button>
+                  <button
+                    type="button"
                     className="btn tiny primary"
-                    onClick={() => openLargePreview(viewer.id)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openLargePreview(viewer.id);
+                    }}
                   >
                     放大查看
                   </button>
-                  <button type="button" className="btn tiny" onClick={() => setViewer(null)}>
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setViewer(null);
+                    }}
+                  >
                     关闭
                   </button>
                 </div>
               </header>
+              {viewerCopyError ? (
+                <p className="inline-error" role="alert">
+                  {viewerCopyError}
+                </p>
+              ) : null}
               <div className="viewer-body">
                 <figure className="viewer-figure">
                   <img

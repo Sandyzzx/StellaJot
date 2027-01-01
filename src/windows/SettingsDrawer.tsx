@@ -160,6 +160,7 @@ export function SettingsDrawer({
   }, [open]);
 
   const [backups, setBackups] = useState<BackupEntry[]>([]);
+  const [backupListRoot, setBackupListRoot] = useState<string | undefined>(undefined);
   const [backupNote, setBackupNote] = useState<string | null>(null);
   const [lastBackupPath, setLastBackupPath] = useState<string | null>(null);
   const [backupDir, setBackupDir] = useState("");
@@ -386,11 +387,14 @@ export function SettingsDrawer({
     [],
   );
 
-  const refreshBackups = useCallback(async () => {
+  const refreshBackups = useCallback(async (root?: string) => {
     try {
-      const list = await api.listBackups();
+      const list = await api.listBackups(root);
       setBackups(list);
-      if (list.length > 0 && !backupDir) {
+      if (root) {
+        setBackupListRoot(root);
+        setBackupDir(list[0]?.backupDir ?? "");
+      } else if (list.length > 0 && !backupDir) {
         setBackupDir(list[0]?.backupDir ?? "");
       }
     } catch (err) {
@@ -1056,13 +1060,16 @@ export function SettingsDrawer({
     setError(null);
     setBackupNote(null);
     try {
-      const report = await api.createBackup();
+      const picked = await api.pickDirectory("选择备份保存目录");
+      if (!picked || !picked.trim()) return;
+      const backupRoot = picked.trim();
+      const report = await api.createBackup(backupRoot);
       setLastBackupPath(report.backupDir);
       const label = report.fileName || report.backupDir;
       setBackupNote(
         `已创建一致性备份：${label}（${formatBytes(report.totalBytes)}，${report.attachmentCount} 个附件，保留 ${report.retained} 份）`,
       );
-      await refreshBackups();
+      await refreshBackups(backupRoot);
     } catch (err) {
       setBackupNote(`创建备份失败：${errorText(err)}`);
     } finally {
@@ -1136,13 +1143,13 @@ export function SettingsDrawer({
   const runExport = async () => {
     setError(null);
     setExportNote(null);
-    if (!exportDir.trim()) {
-      setExportNote("请填写 Markdown 导出目录。");
-      return;
-    }
     setBusy(true);
     try {
-      const report = await api.exportMarkdown(exportDir.trim(), false);
+      const picked = await api.pickDirectory("选择 Markdown 导出目录");
+      if (!picked || !picked.trim()) return;
+      const targetDir = picked.trim();
+      setExportDir(targetDir);
+      const report = await api.exportMarkdown(targetDir, false);
       setExportNote(
         `已导出 ${report.notes} 条便签、${report.attachments} 个附件到 ${report.exportDir}`,
       );
@@ -1735,6 +1742,22 @@ export function SettingsDrawer({
                     {shortcut.hint ? <p className="field-hint">{shortcut.hint}</p> : null}
                   </div>
                 ) : null}
+
+                <label className="sj-row">
+                  <span className="sj-row-left">
+                    <span className="sj-row-title">截图时隐藏星便签窗口</span>
+                    <span className="sj-row-sub">截图时自动隐藏主面板、快捷栏、独立便签与原图预览，完成后恢复</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="sj-switch"
+                    aria-label="截图时隐藏星便签窗口"
+                    checked={map["capture.hide_windows"] !== false}
+                    onChange={(event) =>
+                      void updateSetting("capture.hide_windows", event.target.checked)
+                    }
+                  />
+                </label>
 
                 <label className="sj-row">
                   <span className="sj-row-left">
@@ -2959,7 +2982,7 @@ export function SettingsDrawer({
                     <button
                       type="button"
                       className="btn tiny"
-                      onClick={() => void refreshBackups()}
+                      onClick={() => void refreshBackups(backupListRoot)}
                     >
                       刷新备份列表
                     </button>

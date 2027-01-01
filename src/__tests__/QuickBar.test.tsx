@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { QUICK_BAR_MAX_HEIGHT, QuickBar } from "../windows/QuickBar";
@@ -36,6 +36,8 @@ function setupMocks(overrides: Record<string, unknown> = {}) {
     }),
     runOcrJobs: vi.fn().mockResolvedValue([]),
     getBatchForOperation: vi.fn().mockResolvedValue("batch-1"),
+    copyImageToClipboard: vi.fn().mockResolvedValue(true),
+    openAttachmentPreviewWindow: vi.fn().mockResolvedValue("img-preview"),
     undoBatch: vi.fn().mockResolvedValue({
       sourceBatchId: "batch-1",
       undoBatchId: "batch-2",
@@ -246,6 +248,49 @@ describe("QuickBar 快捷输入（记录、截图命令与防误触；内置助�
     expect(input.value).toBe("");
   });
 
+  it("草稿在其它窗口被丢弃后收到 draft:changed 立即清空快捷输入残留", async () => {
+    const mocks = setupMocks({
+      getDraft: vi.fn().mockResolvedValue(makeDraft({ body: "待丢弃草稿", version: 2 })),
+      listAttachments: vi.fn().mockResolvedValue([]),
+    });
+    const listeners: Array<(payload: unknown) => void> = [];
+    setEventSubscriber(async (event, handler) => {
+      if (event === "draft:changed") listeners.push(handler as (payload: unknown) => void);
+      return () => undefined;
+    });
+    render(<QuickBar />);
+    const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
+    await waitFor(() => expect(input.value).toBe("待丢弃草稿"));
+    expect(screen.getByRole("button", { name: "丢弃草稿" })).toBeInTheDocument();
+    await waitFor(() => expect(listeners.length).toBeGreaterThan(0));
+    await act(async () => {
+      for (const listener of listeners) listener("draft-1");
+    });
+    await waitFor(() => expect(input.value).toBe(""));
+    expect(screen.queryByRole("button", { name: "丢弃草稿" })).toBeNull();
+    expect(mocks.deleteDraft).not.toHaveBeenCalled();
+    expect(screen.queryByText(/丢弃草稿失败/)).toBeNull();
+  });
+
+  it("草稿已被其它窗口丢弃时再次点击丢弃不报红并静默收口", async () => {
+    const mocks = setupMocks({
+      getDraft: vi
+        .fn()
+        .mockResolvedValueOnce(makeDraft({ body: "残留草稿", version: 4 }))
+        .mockResolvedValue(null),
+      listAttachments: vi.fn().mockResolvedValue([]),
+      deleteDraft: vi.fn().mockRejectedValue({ code: "NOT_FOUND", message: "草稿不存在" }),
+    });
+    render(<QuickBar />);
+    const input = screen.getByLabelText("快捷输入") as HTMLTextAreaElement;
+    await waitFor(() => expect(input.value).toBe("残留草稿"));
+    await userEvent.setup().click(screen.getByRole("button", { name: "丢弃草稿" }));
+    await waitFor(() => expect(input.value).toBe(""));
+    expect(mocks.deleteDraft).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/丢弃草稿失败/)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("提交前等待较长时自动防抖保存草稿，提交使用 commitDraftToNote 原子转存", async () => {
     const mocks = setupMocks();
     vi.useFakeTimers();
@@ -371,6 +416,20 @@ it("截图先写入草稿并立即显示缩略图，OCR 完成后可校对并只
   await waitFor(() => expect(mocks.addAttachmentBytes).toHaveBeenCalledTimes(1));
   expect(String(mocks.addAttachmentBytes.mock.calls[0]?.[3])).toMatch(/^data:image\/png;base64,/);
   await waitFor(() => expect(screen.getByRole("button", { name: "提取文字" })).toBeInTheDocument());
+
+  // 截图缩略图查看界面新增「复制图片」，可调整大小（is-resizable）；关闭不误触放大预览
+  await user.click(screen.getByRole("button", { name: /查看原图/ }));
+  const viewer = await screen.findByRole("dialog", { name: "原图查看" });
+  expect(viewer).toHaveClass("is-resizable");
+  const copyBtn = within(viewer).getByRole("button", { name: "复制图片" });
+  await user.click(copyBtn);
+  await waitFor(() => expect(mocks.copyImageToClipboard).toHaveBeenCalledTimes(1));
+  expect(String(mocks.copyImageToClipboard.mock.calls[0]?.[0])).toMatch(/^data:image\/png;base64,/);
+  expect(await within(viewer).findByRole("button", { name: "已复制" })).toBeInTheDocument();
+  await user.click(within(viewer).getByRole("button", { name: "关闭" }));
+  expect(screen.queryByRole("dialog", { name: "原图查看" })).toBeNull();
+  expect(mocks.openAttachmentPreviewWindow).not.toHaveBeenCalled();
+
   // 无需先保存便签即可只归档图片；OCR 状态不是“识别中”后显示“提取文字”
   await user.click(screen.getByRole("button", { name: "提取文字" }));
   const editor = await screen.findByLabelText(/识别文字校对/);

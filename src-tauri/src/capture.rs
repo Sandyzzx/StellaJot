@@ -53,6 +53,11 @@ fn hint_region(width: i32) -> RECT {
 }
 
 /// 选区最终像素（仅原始清晰 RGB，不含暗层/边线/提示）。编码在恢复窗口之后。
+/// 截图时是否隐藏星便签自身窗口；未设置或值非法时默认隐藏。
+pub fn should_hide_windows(setting: Option<bool>) -> bool {
+    setting.unwrap_or(true)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturedPixels {
     pub width: u32,
@@ -590,6 +595,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hide_windows_defaults_to_true_and_respects_explicit_false() {
+        assert!(should_hide_windows(None));
+        assert!(should_hide_windows(Some(true)));
+        assert!(!should_hide_windows(Some(false)));
+    }
 
     #[test]
     fn shrinking_selection_restores_same_dim_pixels_and_keeps_original_rgb() {

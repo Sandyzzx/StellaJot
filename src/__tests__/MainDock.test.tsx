@@ -98,6 +98,7 @@ function setupMocks(overrides: Record<string, unknown> = {}) {
     hideMainDock: vi.fn().mockResolvedValue(undefined),
     exportToday: vi.fn().mockResolvedValue({ path: "today.md", count: 1, skipped: 0 }),
     exportDay: vi.fn().mockResolvedValue({ path: "day.md", count: 2, skipped: 0 }),
+    pickDirectory: vi.fn().mockResolvedValue("D:\\StellaJot-export"),
     resizeQuickBar: vi.fn().mockResolvedValue(112),
     quickBarTransformStart: vi.fn().mockResolvedValue(undefined),
     setQuickBarAutoHeight: vi.fn().mockResolvedValue(true),
@@ -551,16 +552,20 @@ describe("MainDock v1.3 阶段 A", () => {
     render(<MainDock />);
     await waitFor(() => expect(mocks.todayView).toHaveBeenCalled());
     await user.click(screen.getByRole("button", { name: "列表更多操作" }));
-    await user.click(screen.getByRole("menuitem", { name: "导出当前选中日" }));
-    await waitFor(() => expect(mocks.exportToday).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("menuitem", { name: "导出今日" }));
+    await waitFor(() => expect(mocks.exportToday).toHaveBeenCalledWith("D:\\StellaJot-export"));
+    expect(mocks.pickDirectory).toHaveBeenCalledWith("选择导出目录");
 
     await user.click(screen.getByRole("button", { name: new RegExp(`^${otherDay}`) }));
     await user.click(screen.getByRole("button", { name: "列表更多操作" }));
-    await user.click(screen.getByRole("menuitem", { name: "导出当前选中日" }));
-    await waitFor(() => expect(mocks.exportDay).toHaveBeenCalledWith(otherDay));
+    await user.click(screen.getByRole("menuitem", { name: /^导出 / }));
+    await waitFor(() =>
+      expect(mocks.exportDay).toHaveBeenCalledWith(otherDay, "D:\\StellaJot-export"),
+    );
 
     fireEvent.keyDown(window, { key: "e", ctrlKey: true, shiftKey: true });
     await waitFor(() => expect(mocks.exportDay).toHaveBeenCalledTimes(2));
+    expect(mocks.pickDirectory).toHaveBeenCalledTimes(3);
   });
 
   it("主面板单一输入框：可选颜色与待办日期/时间/提醒；普通输入保存到选中日", async () => {

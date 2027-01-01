@@ -3164,6 +3164,129 @@ async function main() {
       })()`,
     );
 
+    // v0.5.2：设置新增「截图时隐藏星便签窗口」默认开启；导出今日文案与可复制/可调整大小的原图查看弹窗
+    const openCaptureHideSetting = `(async () => {
+      const settingsBtn = document.querySelector('button[aria-label="设置"]');
+      if (settingsBtn) settingsBtn.click();
+      for (let i = 0; i < 40; i++) {
+        const toggle = document.querySelector('input[aria-label="截图时隐藏星便签窗口"]');
+        if (toggle) {
+          toggle.scrollIntoView({ block: "center" });
+          await new Promise(r => setTimeout(r, 180));
+          return "capture-hide-toggle:checked=" + toggle.checked;
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      return "capture-hide-toggle:missing";
+    })()`;
+    await captureScenario(
+      cdp,
+      url,
+      "33-v052-settings-capture-hide-320.png",
+      320,
+      780,
+      { theme: "porcelain", v030Samples: true },
+      openCaptureHideSetting,
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "33a-v052-settings-capture-hide-440.png",
+      440,
+      780,
+      { theme: "porcelain", v030Samples: true },
+      openCaptureHideSetting,
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "33b-v052-export-today-menu-320.png",
+      320,
+      780,
+      { theme: "porcelain", v030Samples: true },
+      `(async () => {
+        for (let i = 0; i < 40; i++) {
+          const btn = document.querySelector('button[aria-label="列表更多操作"]');
+          if (btn) { btn.click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        await new Promise(r => setTimeout(r, 150));
+        const item = Array.from(document.querySelectorAll('[role="menuitem"]')).find(el => el.textContent && el.textContent.trim() === "导出今日");
+        return item ? "export-menu:today-label-ok" : "export-menu:missing";
+      })()`,
+    );
+    const previewLines = Array.from({ length: 16 }, (_, i) => ({
+      text: `第 ${i + 1} 行：合成 OCR 识别文字，用于验证大量文字时原图查看弹窗可调整大小并完整滚动阅读。`,
+      score: 0.96,
+      box: [[20, 10 + i * 26], [620, 10 + i * 26], [620, 32 + i * 26], [20, 32 + i * 26]],
+    }));
+    const previewDraft = {
+      id: "draft-preview-lines",
+      ownerKey: "new:quick:" + TODAY,
+      body: "查看截图原图与识别文字",
+      contextJson: JSON.stringify({ day: TODAY, color: "none" }),
+      localOnly: false,
+      version: 1,
+      updatedAt: NOW,
+    };
+    const previewAttachment = {
+      id: "att-preview-lines",
+      noteId: null,
+      draftId: previewDraft.id,
+      relPath: "receipt-preview.png",
+      digest: "d".repeat(64),
+      ocrStatus: "done",
+      ocrRaw: previewLines.map(l => l.text).join("\n"),
+      ocrEdited: null,
+      linesJson: JSON.stringify(previewLines),
+      modelVersion: "pp-ocrv6-tiny",
+      version: 1,
+      createdAt: NOW,
+      deletedAt: null,
+    };
+    for (const [name, width, height] of [
+      ["33c-v052-image-preview-copy-320.png", 320, 640],
+      ["33d-v052-image-preview-copy-440.png", 440, 680],
+    ]) {
+      await captureScenario(
+        cdp,
+        url,
+        name,
+        width,
+        height,
+        {
+          hash: "quick-bar",
+          waitSelector: ".quickbar-screen",
+          draft: previewDraft,
+          attachments: [previewAttachment],
+          previews: {
+            "att-preview-lines": {
+              mimeType: "image/svg+xml",
+              dataUrl: DEMO_IMG,
+              relPath: previewAttachment.relPath,
+            },
+          },
+        },
+        `(async () => {
+          for (let i = 0; i < 50; i++) {
+            const thumb = document.querySelector('button.composer-thumb');
+            if (thumb) { thumb.click(); break; }
+            await new Promise(r => setTimeout(r, 80));
+          }
+          for (let i = 0; i < 50; i++) {
+            const modal = document.querySelector('.image-viewer');
+            if (modal) {
+              const copy = Array.from(modal.querySelectorAll('button')).find(b => b.textContent && b.textContent.trim() === "复制图片");
+              const rect = modal.getBoundingClientRect();
+              return "preview-modal:copy=" + Boolean(copy) + ",lines=" + modal.querySelectorAll('.viewer-lines li').length + ",w=" + Math.round(rect.width) + ",h=" + Math.round(rect.height);
+            }
+            await new Promise(r => setTimeout(r, 80));
+          }
+          return "preview-modal:missing";
+        })()`,
+      );
+    }
+
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {
     cdp.close();

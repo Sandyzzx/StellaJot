@@ -1021,6 +1021,7 @@ pub fn run() {
             commands::inspect_backup,
             commands::stage_in_place_restore,
             commands::pick_backup_path,
+            commands::pick_directory,
             commands::open_in_explorer,
             // v0.2 P4：独立加密私密空间
             commands::vault_status,

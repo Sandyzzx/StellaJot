@@ -81,17 +81,38 @@ pub fn list_day_notes(state: SharedState<'_>, day: String) -> Result<Vec<Note>> 
 }
 
 #[tauri::command]
-pub async fn export_today(state: SharedState<'_>) -> Result<crate::storage::daily::DailyExport> {
-    let db=state.db.clone();
-    tauri::async_runtime::spawn_blocking(move ||db.export_today(crate::util::now_ms())).await
-        .map_err(|e|ApiError::internal(e.to_string()))?
+pub async fn export_today(
+    state: SharedState<'_>,
+    export_dir: Option<String>,
+) -> Result<crate::storage::daily::DailyExport> {
+    if let Some(ref dir) = export_dir {
+        reject_unc_or_device_path(dir, "导出目录")?;
+    }
+    let db = state.db.clone();
+    let export_dir = export_dir.filter(|dir| !dir.trim().is_empty()).map(std::path::PathBuf::from);
+    tauri::async_runtime::spawn_blocking(move || {
+        db.export_today_to(export_dir.as_deref(), crate::util::now_ms())
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
 }
 
 #[tauri::command]
-pub async fn export_day(state: SharedState<'_>, day: String) -> Result<crate::storage::daily::DailyExport> {
-    let db=state.db.clone();
-    tauri::async_runtime::spawn_blocking(move ||db.export_day(&day, crate::util::now_ms())).await
-        .map_err(|e|ApiError::internal(e.to_string()))?
+pub async fn export_day(
+    state: SharedState<'_>,
+    day: String,
+    export_dir: Option<String>,
+) -> Result<crate::storage::daily::DailyExport> {
+    if let Some(ref dir) = export_dir {
+        reject_unc_or_device_path(dir, "导出目录")?;
+    }
+    let db = state.db.clone();
+    let export_dir = export_dir.filter(|dir| !dir.trim().is_empty()).map(std::path::PathBuf::from);
+    tauri::async_runtime::spawn_blocking(move || {
+        db.export_day_to(&day, export_dir.as_deref(), crate::util::now_ms())
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
 }
 
 #[cfg(windows)]
@@ -115,18 +136,17 @@ struct CaptureRestore<'a> {
 
 #[cfg(windows)]
 impl<'a> CaptureRestore<'a> {
-    fn new(app: &'a AppHandle) -> Self {
-        let mut labels: Vec<String> = app
-            .webview_windows()
-            .into_keys()
-            .filter(|label| {
-                matches!(label.as_str(), "main-dock" | "quick-bar" | "reminder")
-                    || label.starts_with("note-win-")
-            })
-            .collect();
+    fn new(app: &'a AppHandle, hide_windows: bool) -> Self {
+        let mut labels: Vec<String> = if hide_windows {
+            app.webview_windows().into_keys().collect()
+        } else {
+            Vec::new()
+        };
         labels.sort();
-        let foreground = unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize
+        let foreground = if hide_windows {
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize }
+        } else {
+            0
         };
         let mut states = Vec::new();
         let mut foreground_label = None;
@@ -226,8 +246,20 @@ fn run_capture_region_flow(app: &AppHandle) -> Result<(bool, Option<crate::captu
         .map_err(|_| ApiError::internal("已有截图正在进行"))?;
     // 截图期间由 RAII 保护推迟自动收边，结束/异常退出自动释放。
     let dock_defer = crate::window::begin_system_defer("screenshot", "capture-region");
-    let mut restore = CaptureRestore::new(app);
-    // 先创建隐藏选区窗口与双缓冲，再集中隐藏窗口、等待合成并抓取干净底图。
+    let hide_setting = app
+        .try_state::<std::sync::Arc<crate::AppState>>()
+        .map(|state| {
+            state
+                .db
+                .get_setting_json("capture.hide_windows")
+                .ok()
+                .flatten()
+                .and_then(|value| value.as_bool())
+        })
+        .unwrap_or(None);
+    let hide_windows = crate::capture::should_hide_windows(hide_setting);
+    let mut restore = CaptureRestore::new(app, hide_windows);
+    // 先创建隐藏选区窗口与双缓冲，再按设置隐藏星便签窗口、等待合成并抓取干净底图。
     let outcome = crate::capture::capture_region(|| restore.hide_all());
     match outcome {
         Ok(outcome) => {
@@ -1135,6 +1167,17 @@ pub async fn pick_backup_path(kind: String) -> Result<Option<String>> {
     tauri::async_runtime::spawn_blocking(move || crate::platform_win::pick_backup_path(&kind))
         .await
         .map_err(|error| ApiError::internal(format!("打开系统文件选择器失败：{error}")))?
+}
+
+#[tauri::command]
+pub async fn pick_directory(title: Option<String>) -> Result<Option<String>> {
+    let title = title
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "选择文件夹".to_string());
+    tauri::async_runtime::spawn_blocking(move || crate::platform_win::pick_directory(&title))
+        .await
+        .map_err(|error| ApiError::internal(format!("打开系统文件夹选择器失败：{error}")))?
 }
 
 #[tauri::command]

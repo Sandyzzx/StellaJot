@@ -67,6 +67,7 @@ import {
   type TodayItem,
   type TodayView,
 } from "../ipc/types";
+import { copyImageDataUrl } from "../lib/clipboard";
 import { errorText, isIpcCode, undoOperation } from "../lib/errors";
 import {
   addDays,
@@ -1374,10 +1375,12 @@ export function MainDock({
     if (exporting.current) return;
     exporting.current = true;
     try {
+      const exportDir = await api.pickDirectory("选择导出目录");
+      if (!exportDir) return;
       if (selectedDay === todayIso()) {
-        show(await exportMessage(), { tone: "success", durationMs: 9000 });
+        show(await exportMessage(exportDir), { tone: "success", durationMs: 9000 });
       } else {
-        const { path, count, skipped } = await api.exportDay(selectedDay);
+        const { path, count, skipped } = await api.exportDay(selectedDay, exportDir);
         show(
           `已导出 ${selectedDay} 共 ${count} 条${skipped ? `，跳过 ${skipped} 条仅本地记录` : ""} · ${path}`,
           { tone: "success", durationMs: 9000 },
@@ -4511,14 +4514,14 @@ export function MainDock({
                     <button
                       type="button"
                       role="menuitem"
-                      aria-label="导出当前选中日"
+                      aria-label={selectedDay === todayIso() ? "导出今日" : `导出 ${formatCalendarDay(selectedDay)}`}
                       aria-keyshortcuts="Control+Shift+E"
                       onClick={() => {
                         setListMoreOpen(false);
                         void exportDay();
                       }}
                     >
-                      导出 {formatCalendarDay(selectedDay)} Markdown
+                      {selectedDay === todayIso() ? "导出今日" : `导出 ${formatCalendarDay(selectedDay)}`}
                     </button>
                   </div>
                 ) : null}
@@ -5518,7 +5521,7 @@ export function MainDock({
           }}
         >
           <section
-            className="modal image-preview-modal"
+            className="modal image-preview-modal is-resizable"
             role="dialog"
             aria-label="原图预览"
             onClick={(event) => {
@@ -5538,16 +5541,40 @@ export function MainDock({
                 <span className="muted"> · {previewModal.relPath}</span>
               </div>
               <div className="button-row">
+                <button
+                  type="button"
+                  className="btn tiny"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void copyImageDataUrl(previewModal.dataUrl)
+                      .then(() => show("已复制图片到剪贴板", { tone: "success", durationMs: 2200 }))
+                      .catch((err) =>
+                        show("复制图片失败", { tone: "error", detail: errorText(err) }),
+                      );
+                  }}
+                >
+                  复制图片
+                </button>
                 {previewModal.attachmentId ? (
                   <button
                     type="button"
                     className="btn tiny primary"
-                    onClick={() => openLargeAttachment(previewModal.attachmentId!)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openLargeAttachment(previewModal.attachmentId!);
+                    }}
                   >
                     放大查看
                   </button>
                 ) : null}
-                <button type="button" className="btn tiny" onClick={() => setPreviewModal(null)}>
+                <button
+                  type="button"
+                  className="btn tiny"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setPreviewModal(null);
+                  }}
+                >
                   关闭
                 </button>
               </div>

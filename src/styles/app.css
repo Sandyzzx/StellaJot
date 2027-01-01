@@ -2178,20 +2178,35 @@ details.today-group.is-completed[open] summary {
   gap: 6px;
 }
 
-/* 原图查看器 */
-.image-viewer {
+/* 原图查看器：可拖拽调整大小，识别文字随弹窗自适应铺开 */
+.image-viewer,
+.image-preview-modal {
   width: min(94vw, 860px);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  min-width: min(280px, calc(100vw - 24px));
+  min-height: 180px;
+  overflow: auto;
+  resize: both;
 }
 
-.viewer-body {
+.image-viewer .modal-head,
+.image-preview-modal .modal-head {
+  flex-wrap: wrap;
+}
+
+.image-viewer .viewer-body {
   display: flex;
+  flex: 1 1 auto;
   flex-wrap: wrap;
   gap: 10px;
+  min-height: 0;
 }
 
 .viewer-figure {
   position: relative;
   flex: 1 1 300px;
+  min-width: 0;
   margin: 0;
   border-radius: 8px;
   overflow: hidden;
@@ -2229,11 +2244,17 @@ details.today-group.is-completed[open] summary {
   stroke-width: 2.2;
 }
 
-.viewer-lines {
-  flex: 0 0 190px;
-  max-height: 300px;
-  overflow-y: auto;
+.image-viewer .viewer-lines {
+  flex: 1 1 190px;
+  min-width: 0;
+  max-width: 340px;
+  max-height: none;
+  overflow: visible;
   gap: 2px;
+}
+
+.image-preview-modal .preview-image {
+  max-height: calc(100vh - 150px);
 }
 
 .line-btn {
@@ -2342,9 +2363,9 @@ details.today-group.is-completed[open] summary {
     grid-template-columns: 1fr;
   }
 
-  .viewer-lines {
-    flex-basis: auto;
-    max-height: 180px;
+  .image-viewer .viewer-lines {
+    flex-basis: 100%;
+    max-width: none;
   }
 
   .settings-drawer {

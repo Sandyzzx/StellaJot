@@ -7,7 +7,7 @@ use crate::{
     util::{local_time, parse_date, parse_tz},
 };
 use rusqlite::params;
-use std::{collections::HashSet, fs, io::Write};
+use std::{collections::HashSet, fs, io::Write, path::Path};
 
 #[derive(serde::Serialize)]
 pub struct DailyExport {
@@ -26,16 +26,29 @@ impl Database {
         })
     }
     pub fn export_today(&self, now: i64) -> Result<DailyExport> {
+        self.export_today_to(None, now)
+    }
+
+    pub fn export_today_to(&self, export_dir: Option<&Path>, now: i64) -> Result<DailyExport> {
         let view = self.query_today_view(Some(now), None, None, None)?;
-        self.export_day_with_view(&view.today, now, Some(&view))
+        self.export_day_with_view(&view.today, now, Some(&view), export_dir)
     }
 
     /// 导出任意选中日的 Markdown（按记录时间正序；跳过仅本地；不导出未插入 OCR 文本）。
     pub fn export_day(&self, day: &str, now: i64) -> Result<DailyExport> {
+        self.export_day_to(day, None, now)
+    }
+
+    pub fn export_day_to(
+        &self,
+        day: &str,
+        export_dir: Option<&Path>,
+        now: i64,
+    ) -> Result<DailyExport> {
         parse_date(day)?;
         let view = self.query_today_view(Some(now), None, None, None)?;
         let day_view = if view.today == day { Some(&view) } else { None };
-        self.export_day_with_view(day, now, day_view)
+        self.export_day_with_view(day, now, day_view, export_dir)
     }
 
     fn export_day_with_view(
@@ -43,6 +56,7 @@ impl Database {
         day: &str,
         now: i64,
         view: Option<&super::models::TodayView>,
+        export_dir: Option<&Path>,
     ) -> Result<DailyExport> {
         let tz_name = self
             .get_setting_json("app.tz")?
@@ -182,7 +196,9 @@ impl Database {
                 }
             ));
         }
-        let dir = self.data_dir().join("exports");
+        let dir = export_dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.data_dir().join("exports"));
         fs::create_dir_all(&dir)?;
         let path = dir.join(format!("星便签-{day}-{now}.md"));
         let mut out = fs::OpenOptions::new()
@@ -355,5 +371,35 @@ mod tests {
         let other = db.export_day("2026-12-19", 1_795_000_000_001).unwrap();
         assert_eq!(other.count, 0);
         assert!(!fs::read_to_string(&other.path).unwrap().contains("选中日正文"));
+    }
+
+    #[test]
+    fn export_day_and_today_can_target_user_selected_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory(root.path()).unwrap();
+        db.create_note(
+            "n-custom-dir",
+            CreateNoteInput {
+                day: Some("2026-12-20".into()),
+                body: "自定义导出目录".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let chosen = root.path().join("chosen-export");
+        let report = db
+            .export_day_to("2026-12-20", Some(&chosen), 1_795_000_000_000)
+            .unwrap();
+        let path = std::path::PathBuf::from(&report.path);
+        assert_eq!(path.parent(), Some(chosen.as_path()));
+        assert!(path.is_file());
+        assert!(!root.path().join("exports").join("星便签-2026-12-20-1795000000000.md").exists());
+
+        let today_dir = root.path().join("today-export");
+        let today_report = db
+            .export_today_to(Some(&today_dir), crate::util::now_ms())
+            .unwrap();
+        assert_eq!(std::path::Path::new(&today_report.path).parent(), Some(today_dir.as_path()));
+        assert!(std::path::Path::new(&today_report.path).is_file());
     }
 }

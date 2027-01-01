@@ -34,7 +34,7 @@ export function Icon({ name }: { name: keyof typeof paths }) {
   );
 }
 
-export async function exportMessage() {
-  const { path, count, skipped } = await api.exportToday();
+export async function exportMessage(exportDir: string) {
+  const { path, count, skipped } = await api.exportToday(exportDir);
   return "已导出 " + count + " 条" + (skipped ? "，跳过 " + skipped + " 条仅本地记录" : "") + " · " + path;
 }

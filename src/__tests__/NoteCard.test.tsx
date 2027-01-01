@@ -41,6 +41,7 @@ function setupMocks(overrides: Record<string, unknown> = {}) {
     addAttachmentBytes: vi.fn().mockResolvedValue(attachment),
     createNote: vi.fn().mockResolvedValue(makeNote({ id: "note-copy" })),
     getBatchForOperation: vi.fn().mockResolvedValue("batch-1"),
+    copyImageToClipboard: vi.fn().mockResolvedValue(true),
     undoBatch: vi.fn().mockResolvedValue({ sourceBatchId: "batch-1", undoBatchId: "batch-2", restored: [] }),
     openNoteWindow: vi.fn().mockResolvedValue("note-win-note-1"),
     setWindowAlwaysOnTop: vi.fn().mockResolvedValue(true),
@@ -253,6 +254,11 @@ describe("NoteCard 便签编辑与独立便签卡", () => {
     expect(box).toHaveAttribute("data-highlighted", "false");
     await user.click(within(viewer).getByRole("button", { name: /税率暂按 6%/ }));
     expect(viewer.querySelector('[data-line-index="1"]')).toHaveAttribute("data-highlighted", "true");
+    expect(viewer).toHaveClass("is-resizable");
+    await user.click(within(viewer).getByRole("button", { name: "复制图片" }));
+    await waitFor(() =>
+      expect(mocks.copyImageToClipboard).toHaveBeenCalledWith("data:image/png;base64,QUJD"),
+    );
   });
 
   it("粘贴截图到便签卡片调用 addAttachmentBytes 挂载到便签并触发离线 OCR", async () => {

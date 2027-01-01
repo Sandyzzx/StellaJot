@@ -79,6 +79,8 @@ pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("voice.enabled", "true"),
     // v0.5.1：录音来源（mic=仅麦克风 / mic_and_system=麦克风+系统声音 / system=仅系统声音）
     ("voice.input_source", "\"mic\""),
+    // 截图时自动隐藏星便签自身窗口（主面板 / 快捷栏 / 独立便签 / 原图预览），完成后恢复
+    ("capture.hide_windows", "true"),
 ];
 
 pub const MAIN_TABLES: &[&str] = &[

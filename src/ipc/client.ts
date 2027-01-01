@@ -144,8 +144,10 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
  * Tauri IPC 客户端。命令名与 `src-tauri/src/lib.rs` 的 generate_handler! 一一对应。
  */
 const tauriApi = {
-  exportToday: () => call<{path:string; count:number; skipped:number}>("export_today"),
-  exportDay: (day: string) => call<{path:string; count:number; skipped:number}>("export_day", { day }),
+  exportToday: (exportDir?: string) =>
+    call<{path:string; count:number; skipped:number}>("export_today", { exportDir }),
+  exportDay: (day: string, exportDir?: string) =>
+    call<{path:string; count:number; skipped:number}>("export_day", { day, exportDir }),
   listDayNotes: (day:string) => call<Note[]>("list_day_notes",{day}),
   captureRegion: () => call<string|null>("capture_region"),
   dockMoveHandle: (offset:number,finish:boolean,pointerY?:number,gestureId?:string) =>
@@ -504,6 +506,8 @@ const tauriApi = {
     call<InPlaceRestoreReport>("stage_in_place_restore", { backupPath, restartNow }),
   pickBackupPath: (kind: "zip" = "zip") =>
     call<string | null>("pick_backup_path", { kind }),
+  pickDirectory: (title?: string) =>
+    call<string | null>("pick_directory", { title: title ?? null }),
   openInExplorer: (path: string) =>
     call<boolean>("open_in_explorer", { path }),
   exportMarkdown: (exportDir: string, includeLocalOnly = false) =>

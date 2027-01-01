@@ -32,6 +32,7 @@ function setupSettingsMocks(overrides: Record<string, unknown> = {}) {
       valueJson,
     })),
     listBackups: vi.fn().mockResolvedValue([backupEntry]),
+    pickDirectory: vi.fn().mockResolvedValue("D:\\StellaJot-export"),
     createBackup: vi.fn().mockResolvedValue({
       backupDir: "D:\\StellaJot\\backups\\backup-new.zip",
       createdAt: 1_795_000_500_000,
@@ -171,6 +172,16 @@ describe("SettingsDrawer 设置抽屉", () => {
         "\"true\"",
       ),
     );
+    const captureToggle = screen.getByLabelText("截图时隐藏星便签窗口");
+    expect(captureToggle).toBeChecked();
+    await user.click(captureToggle);
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "capture.hide_windows",
+        "false",
+      ),
+    );
   });
 
   it("备份列表、创建备份与 Markdown 导出精简干净（已移除旧版目录、恢复到独立目录与窗口重置）", async () => {
@@ -188,9 +199,12 @@ describe("SettingsDrawer 设置抽屉", () => {
     expect(backupList).toHaveTextContent("3 个附件");
 
     await user.click(screen.getByRole("button", { name: "立即创建备份" }));
-    await waitFor(() => expect(mocks.createBackup).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.createBackup).toHaveBeenCalledWith("D:\\StellaJot-export"));
+    expect(mocks.pickDirectory).toHaveBeenCalledWith("选择备份保存目录");
     expect(await screen.findByText(/已创建一致性备份/)).toHaveTextContent("backup-new.zip");
-    await waitFor(() => expect(mocks.listBackups.mock.calls.length).toBeGreaterThanOrEqual(2));
+    await waitFor(() =>
+      expect(mocks.listBackups).toHaveBeenCalledWith("D:\\StellaJot-export"),
+    );
 
     // 已移除旧版备份文件夹、独立目标目录恢复和窗口重置
     expect(screen.queryByRole("button", { name: "选择旧版备份文件夹" })).toBeNull();
@@ -206,6 +220,7 @@ describe("SettingsDrawer 设置抽屉", () => {
     await waitFor(() =>
       expect(mocks.exportMarkdown).toHaveBeenCalledWith("D:\\StellaJot-export", false),
     );
+    expect(mocks.pickDirectory).toHaveBeenCalledWith("选择 Markdown 导出目录");
     expect(await screen.findByText(/已导出 2 条便签/)).toHaveTextContent(
       "已导出 2 条便签、1 个附件到 D:\\StellaJot-export",
     );
