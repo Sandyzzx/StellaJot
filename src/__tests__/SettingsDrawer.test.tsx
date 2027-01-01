@@ -184,6 +184,26 @@ describe("SettingsDrawer 设置抽屉", () => {
     );
   });
 
+  it("切换界面语言会写入 app.language 并立即生效", async () => {
+    const mocks = setupSettingsMocks();
+    const user = userEvent.setup();
+    render(<SettingsDrawer open onClose={() => undefined} />);
+    await waitFor(() => expect(mocks.getSettings).toHaveBeenCalled());
+    const select = await screen.findByRole("combobox", { name: "界面语言" });
+    expect(select).toHaveValue("zh-CN");
+    await user.selectOptions(select, "en-US");
+    await waitFor(() =>
+      expect(mocks.setSetting).toHaveBeenCalledWith(
+        expect.any(String),
+        "app.language",
+        "\"en-US\"",
+      ),
+    );
+    expect(
+      await screen.findByRole("combobox", { name: "Display language" }),
+    ).toBeInTheDocument();
+  });
+
   it("备份列表、创建备份与 Markdown 导出精简干净（已移除旧版目录、恢复到独立目录与窗口重置）", async () => {
     const mocks = setupSettingsMocks();
     const onOpenTrash = vi.fn();

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, events } from "../ipc/client";
 import { newOperationId, type ReminderView } from "../ipc/types";
 import { formatTime, msToIsoDate, relativeDayLabel, todayIso } from "../lib/format";
+import { t } from "../lib/i18n";
 import { COMPLETION_SOUND_COALESCE_MS, buildSnoozePresets } from "../lib/reminders";
 import { formatRepeatSummary } from "../lib/repeat";
 
@@ -18,27 +19,45 @@ export function missedDurationLabel(overdueMs: number): string {
   if (overdueMs >= 3_600_000) {
     const hours = Math.floor(overdueMs / 3_600_000);
     const minutes = Math.floor((overdueMs % 3_600_000) / 60_000);
-    return minutes > 0 ? `已错过 ${hours} 小时 ${minutes} 分钟` : `已错过 ${hours} 小时`;
+    return minutes > 0
+      ? t(`已错过 ${hours} 小时 ${minutes} 分钟`, `Missed by ${hours} h ${minutes} min`)
+      : t(`已错过 ${hours} 小时`, `Missed by ${hours} h`);
   }
-  if (overdueMs >= 60_000) return `已错过 ${Math.floor(overdueMs / 60_000)} 分钟`;
-  return "刚刚到期";
+  if (overdueMs >= 60_000) {
+    return t(
+      `已错过 ${Math.floor(overdueMs / 60_000)} 分钟`,
+      `Missed by ${Math.floor(overdueMs / 60_000)} min`,
+    );
+  }
+  return t("刚刚到期", "Just due");
 }
 
 export function reminderCardTitle(items: ReminderView[]): string {
-  if (items.length === 0) return "星便签 · 提醒";
-  if (items.length > 1) return `星便签 · ${items.length} 条提醒`;
-  return `星便签 · ${formatTime(items[0]!.remindAt)} 提醒`;
+  if (items.length === 0) return t("星便签 · 提醒", "StellaJot · Reminder");
+  if (items.length > 1) {
+    return t(`星便签 · ${items.length} 条提醒`, `StellaJot · ${items.length} reminders`);
+  }
+  return t(
+    `星便签 · ${formatTime(items[0]!.remindAt)} 提醒`,
+    `StellaJot · Reminder at ${formatTime(items[0]!.remindAt)}`,
+  );
 }
 
 export function reminderSecondaryLine(item: ReminderView): string {
   const today = todayIso();
   const repeatPart = item.item.repeatRule ? ` · ↻ ${formatRepeatSummary(item.item.repeatRule)}` : "";
-  const missedPrev = item.item.previousMissed ? " · 上次未完成" : "";
+  const missedPrev = item.item.previousMissed ? t(" · 上次未完成", " · Unfinished last time") : "";
   if (item.item.dueAt) {
-    return `截止 ${relativeDayLabel(msToIsoDate(item.item.dueAt), today)} ${formatTime(item.item.dueAt)}${repeatPart}${missedPrev}`;
+    return t(
+      `截止 ${relativeDayLabel(msToIsoDate(item.item.dueAt), today)} ${formatTime(item.item.dueAt)}${repeatPart}${missedPrev}`,
+      `Due ${relativeDayLabel(msToIsoDate(item.item.dueAt), today)} ${formatTime(item.item.dueAt)}${repeatPart}${missedPrev}`,
+    );
   }
   if (item.missed || item.overdueMs > 60_000) return `${missedDurationLabel(item.overdueMs)}${repeatPart}${missedPrev}`;
-  return `提醒 ${relativeDayLabel(msToIsoDate(item.remindAt), today)} ${formatTime(item.remindAt)}${repeatPart}${missedPrev}`;
+  return t(
+    `提醒 ${relativeDayLabel(msToIsoDate(item.remindAt), today)} ${formatTime(item.remindAt)}${repeatPart}${missedPrev}`,
+    `Reminder ${relativeDayLabel(msToIsoDate(item.remindAt), today)} ${formatTime(item.remindAt)}${repeatPart}${missedPrev}`,
+  );
 }
 
 function BellGlyph() {
@@ -345,7 +364,7 @@ export function ReminderWindow({
     <main
       className={`reminder-window ${reduceMotion ? "reduce-motion" : ""}`}
       role="dialog"
-      aria-label="到期提醒"
+      aria-label={t("到期提醒", "Due reminder")}
       onPointerEnter={() => setPaused(true)}
       onPointerLeave={() => setPaused(false)}
       onFocusCapture={() => setPaused(true)}
@@ -362,15 +381,18 @@ export function ReminderWindow({
             <BellGlyph />
           </span>
           <strong className="reminder-window-title">{reminderCardTitle(sortedItems)}</strong>
-          {hasUrgent ? <span className="reminder-urgent-pill">重要</span> : null}
+          {hasUrgent ? <span className="reminder-urgent-pill">{t("重要", "Important")}</span> : null}
           <button
             type="button"
             className="reminder-close"
-            aria-label="关闭提醒"
+            aria-label={t("关闭提醒", "Dismiss reminder")}
             title={
               primary?.item.repeatRule
-                ? "关闭本次提示（提醒仍未完成，不停止重复）"
-                : "关闭本次提示（提醒仍未完成）"
+                ? t(
+                    "关闭本次提示（提醒仍未完成，不停止重复）",
+                    "Dismiss this alert (reminder stays open; repeating continues)",
+                  )
+                : t("关闭本次提示（提醒仍未完成）", "Dismiss this alert (reminder stays open)")
             }
             onClick={() => void dismissAll()}
           >
@@ -383,8 +405,8 @@ export function ReminderWindow({
             className="reminder-window-body"
             role="button"
             tabIndex={0}
-            aria-label={`定位原条目 ${primary.item.title}`}
-            title="点击定位原条目"
+            aria-label={t(`定位原条目 ${primary.item.title}`, `Locate original item ${primary.item.title}`)}
+            title={t("点击定位原条目", "Click to locate original item")}
             onClick={() => void locateItem(primary)}
             onKeyDown={(event) => {
               if (event.key === "Enter" || event.key === " ") {
@@ -396,10 +418,14 @@ export function ReminderWindow({
             {total > 1 ? (
               <>
                 <p className="reminder-primary-line">
-                  {total} 条提醒{missedCount > 0 ? `（${missedCount} 条已错过）` : ""}
+                  {t(`${total} 条提醒`, `${total} reminders`)}
+                  {missedCount > 0 ? t(`（${missedCount} 条已错过）`, ` (${missedCount} missed)`) : ""}
                 </p>
                 <p className="reminder-secondary-line">
-                  {primary.item.title} 等 · 最新 {formatTime(sortedItems[total - 1]!.remindAt)}
+                  {t(
+                    `${primary.item.title} 等 · 最新 ${formatTime(sortedItems[total - 1]!.remindAt)}`,
+                    `${primary.item.title} and others · Latest ${formatTime(sortedItems[total - 1]!.remindAt)}`,
+                  )}
                 </p>
               </>
             ) : (
@@ -407,14 +433,14 @@ export function ReminderWindow({
                 <p className="reminder-primary-line">{primary.item.title}</p>
                 <p className="reminder-secondary-line">
                   {reminderSecondaryLine(primary)}
-                  {primary.missed ? " · 错过的提醒" : ""}
+                  {primary.missed ? t(" · 错过的提醒", " · Missed reminder") : ""}
                 </p>
               </>
             )}
           </div>
         ) : (
           <div className="reminder-window-body is-empty">
-            <p className="reminder-primary-line">正在读取提醒…</p>
+            <p className="reminder-primary-line">{t("正在读取提醒…", "Loading reminders…")}</p>
           </div>
         )}
 
@@ -425,18 +451,18 @@ export function ReminderWindow({
             aria-expanded={expanded}
             onClick={toggleExpanded}
           >
-            {expanded ? "收起" : `展开 ${total} 条`}
+            {expanded ? t("收起", "Collapse") : t(`展开 ${total} 条`, `Show all ${total}`)}
           </button>
         ) : null}
 
         {total > 1 && expanded ? (
-          <ul className="reminder-batch-list" aria-label="本批提醒">
+          <ul className="reminder-batch-list" aria-label={t("本批提醒", "Reminders in this batch")}>
             {sortedItems.map((entry) => (
               <li key={entry.key} className="reminder-batch-row" data-testid={`reminder-row-${entry.item.id}`}>
                 <button
                   type="button"
                   className="reminder-row-title"
-                  title="定位原条目"
+                  title={t("定位原条目", "Locate original item")}
                   onClick={() => void locateItem(entry)}
                 >
                   {entry.item.title}
@@ -446,18 +472,18 @@ export function ReminderWindow({
                   <button
                     type="button"
                     className="btn tiny"
-                    aria-label={`稍后提醒 ${entry.item.title}`}
+                    aria-label={t(`稍后提醒 ${entry.item.title}`, `Snooze ${entry.item.title}`)}
                     onClick={() => void snoozeItems([entry])}
                   >
-                    稍后
+                    {t("稍后", "Snooze")}
                   </button>
                   <button
                     type="button"
                     className="btn tiny primary"
-                    aria-label={`完成 ${entry.item.title}`}
+                    aria-label={t(`完成 ${entry.item.title}`, `Complete ${entry.item.title}`)}
                     onClick={() => void completeItems([entry])}
                   >
-                    完成
+                    {t("完成", "Complete")}
                   </button>
                 </span>
               </li>
@@ -471,15 +497,18 @@ export function ReminderWindow({
               <button
                 type="button"
                 className="btn tiny reminder-snooze-btn"
-                title="仅改变下一次提醒，不移动截止时间、日期或完成状态"
+                title={t(
+                  "仅改变下一次提醒，不移动截止时间、日期或完成状态",
+                  "Only changes the next alert; due time, date and status stay unchanged",
+                )}
                 onClick={() => void snoozeItems(sortedItems, 10)}
               >
-                10 分钟后提醒
+                {t("10 分钟后提醒", "Remind in 10 minutes")}
               </button>
               <button
                 type="button"
                 className="btn tiny reminder-snooze-caret"
-                aria-label="更多推迟选项"
+                aria-label={t("更多推迟选项", "More snooze options")}
                 aria-haspopup="menu"
                 aria-expanded={snoozeMenuOpen}
                 onClick={() => setSnoozeMenuOpen((open) => !open)}
@@ -487,7 +516,11 @@ export function ReminderWindow({
                 ▾
               </button>
               {snoozeMenuOpen ? (
-                <div className="reminder-snooze-menu" role="menu" aria-label="选择推迟时长">
+                <div
+                  className="reminder-snooze-menu"
+                  role="menu"
+                  aria-label={t("选择推迟时长", "Choose snooze duration")}
+                >
                   {extraSnoozePresets.map((preset) => (
                     <button
                       key={preset.id}
@@ -507,7 +540,7 @@ export function ReminderWindow({
               className="btn tiny primary reminder-done-btn"
               onClick={() => void completeItems(sortedItems)}
             >
-              完成
+              {t("完成", "Complete")}
             </button>
           </footer>
         ) : null}

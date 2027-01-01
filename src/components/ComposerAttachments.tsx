@@ -10,6 +10,7 @@ import { api } from "../ipc/client";
 import { newOperationId, type Attachment } from "../ipc/types";
 import { copyImageDataUrl, copyText } from "../lib/clipboard";
 import { errorText, isIpcCode, parseJsonSafe } from "../lib/errors";
+import { t } from "../lib/i18n";
 import { resolveOhosMediaUrl } from "../platform/bridge";
 import { AudioPlayPill } from "./AudioPlayPill";
 
@@ -63,6 +64,10 @@ function ocrTextOf(attachment: Attachment): string {
   return attachment.ocrEdited ?? attachment.ocrRaw ?? "";
 }
 
+function attachmentNounEn(noun: "图片" | "语音"): string {
+  return noun === "语音" ? "audio" : "image";
+}
+
 function isAudioAttachment(attachment?: Attachment, name?: string): boolean {
   if (attachment?.mediaKind === "audio") return true;
   const target = attachment?.relPath ?? name ?? "";
@@ -98,7 +103,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
       onRestoreLocal,
       onAttachmentDeleted,
       contextKey,
-      label = "草稿图片附件",
+      label = t("草稿图片附件", "Draft image attachments"),
       ocrMaxHeight = 380,
       onLayoutChange,
       onExpandedChange,
@@ -169,7 +174,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
         setViewerCopyState("copied");
       } catch (err) {
         setViewerCopyState("error");
-        setViewerCopyError(`复制图片失败：${errorText(err)}`);
+        setViewerCopyError(t(`复制图片失败：${errorText(err)}`, `Failed to copy image: ${errorText(err)}`));
       }
     }, [viewer]);
     const openLargePreview = useCallback((attachmentId: string) => {
@@ -326,7 +331,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
           await onChangedRef.current?.();
           return updated;
         } catch (err) {
-          setNote(`校对文字保存失败：${errorText(err)}`);
+          setNote(t(`校对文字保存失败：${errorText(err)}`, `Failed to save proofread text: ${errorText(err)}`));
           setOcrSaveFailed(true);
           return null;
         }
@@ -431,8 +436,8 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
           } catch (err) {
             setNote(
               isAudioAttachment(attachment)
-                ? `语音转文字失败：${errorText(err)}`
-                : `提取文字失败：${errorText(err)}`,
+                ? t(`语音转文字失败：${errorText(err)}`, `Audio transcription failed: ${errorText(err)}`)
+                : t(`提取文字失败：${errorText(err)}`, `Text extraction failed: ${errorText(err)}`),
             );
           } finally {
             setBusyId(null);
@@ -468,8 +473,8 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
         } catch (err) {
           setNote(
             isAudioAttachment(attachment)
-              ? `语音转文字失败：${errorText(err)}`
-              : `重试识别失败：${errorText(err)}`,
+              ? t(`语音转文字失败：${errorText(err)}`, `Audio transcription failed: ${errorText(err)}`)
+              : t(`重试识别失败：${errorText(err)}`, `Retry recognition failed: ${errorText(err)}`),
           );
         } finally {
           setBusyId(null);
@@ -517,9 +522,9 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
         } catch (err) {
           if (isIpcCode(err, "VERSION_CONFLICT")) {
             await onChanged();
-            setNote(`${noun}状态已更新，请重新查看后再删除。`);
+            setNote(t(`${noun}状态已更新，请重新查看后再删除。`, `The ${attachmentNounEn(noun)} was updated. Refresh and try deleting again.`));
           } else {
-            setNote(`删除${noun}失败：${errorText(err)}`);
+            setNote(t(`删除${noun}失败：${errorText(err)}`, `Failed to delete ${attachmentNounEn(noun)}: ${errorText(err)}`));
           }
         } finally {
           setBusyId(null);
@@ -541,7 +546,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
         await api.undoBatch(pending.batchId);
         await onChanged();
       } catch (err) {
-        setNote(`撤销删除失败：${errorText(err)}`);
+        setNote(t(`撤销删除失败：${errorText(err)}`, `Failed to undo delete: ${errorText(err)}`));
       }
     }, [clearUndoDelete, onChanged, onRestoreLocal, undoDelete]);
 
@@ -556,7 +561,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
           if (end > start) insertion = fullText.slice(start, end);
         }
         if (!insertion.trim()) {
-          setNote("没有可插入的识别文字");
+          setNote(t("没有可插入的识别文字", "No recognized text to insert"));
           return;
         }
         setBusyId(attachment.id);
@@ -568,15 +573,15 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
           }
           const updated = await runPersist(attachment.id);
           if (!updated) {
-            setNote("校对文字尚未保存成功，请先重试保存再插入");
+            setNote(t("校对文字尚未保存成功，请先重试保存再插入", "Proofread text hasn't been saved yet. Retry saving before inserting."));
             return;
           }
           onInsertText(insertion);
           setExpandedId(null);
-          setNote("已插入识别文字");
+          setNote(t("已插入识别文字", "Recognized text inserted"));
           setOcrSaveFailed(false);
         } catch (err) {
-          setNote(`插入失败：${errorText(err)}`);
+          setNote(t(`插入失败：${errorText(err)}`, `Insert failed: ${errorText(err)}`));
         } finally {
           setBusyId(null);
         }
@@ -626,7 +631,9 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
               selectedRange[1] > selectedRange[0] &&
               currentText.slice(selectedRange[0], selectedRange[1]).trim(),
           );
-          const insertLabel = hasSelection ? "插入选中内容" : "插入全部";
+          const insertLabel = hasSelection
+            ? t("插入选中内容", "Insert selection")
+            : t("插入全部", "Insert all");
           const canInsert = Boolean(attachment && currentText.trim());
           const audio = isAudioAttachment(attachment, item.name);
           return (
@@ -644,14 +651,14 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                       null
                     }
                     durationMs={attachment?.durationMs}
-                    label={`语音附件 ${item.name}`}
+                    label={t(`语音附件 ${item.name}`, `Audio attachment ${item.name}`)}
                   />
                 ) : (
                   <button
                     type="button"
                     className="composer-thumb"
-                    aria-label={`查看原图 ${item.name}`}
-                    title="单击预览，双击放大到独立窗口"
+                    aria-label={t(`查看原图 ${item.name}`, `View original image ${item.name}`)}
+                    title={t("单击预览，双击放大到独立窗口", "Click to preview, double-click to enlarge in a separate window")}
                     onClick={() => {
                       if (previewData && attachment) {
                         setViewer({
@@ -672,21 +679,21 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                     {previewData ? (
                       <img src={previewData} alt={item.name} />
                     ) : (
-                      <span className="thumb-placeholder">图片</span>
+                      <span className="thumb-placeholder">{t("图片", "Image")}</span>
                     )}
                   </button>
                 )}
                 <div className="composer-attachment-meta">
                   {item.status === "saving" ? (
                     <span className="ocr-line" role="status">
-                      正在保存…
+                      {t("正在保存…", "Saving…")}
                     </span>
                   ) : item.status === "error" ? (
                     <span className="ocr-line error" role="alert">
-                      {audio ? "语音保存失败" : "图片保存失败"}
+                      {audio ? t("语音保存失败", "Failed to save audio") : t("图片保存失败", "Failed to save image")}
                       {onRetrySave ? (
                         <button type="button" className="link-btn" onClick={() => void onRetrySave(item)}>
-                          重试
+                          {t("重试", "Retry")}
                         </button>
                       ) : null}
                     </span>
@@ -694,19 +701,19 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                     <>
                       {status === "queued" || status === "running" ? (
                         <span className="ocr-line" role="status">
-                          识别中…
+                          {t("识别中…", "Recognizing…")}
                         </span>
                       ) : null}
                       {status === "failed" ? (
                         <span className="ocr-line error" role="alert">
-                          文字识别失败
+                          {t("文字识别失败", "Text recognition failed")}
                           <button
                             type="button"
                             className="link-btn"
                             disabled={busy}
                             onClick={() => void retryOcr(attachment)}
                           >
-                            重试
+                            {t("重试", "Retry")}
                           </button>
                         </span>
                       ) : null}
@@ -720,15 +727,15 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                             onClick={() => void openEditor(attachment)}
                           >
                             {expanded
-                              ? "收起文字"
+                              ? t("收起文字", "Hide text")
                               : audio
                                 ? currentText.trim()
-                                  ? "查看转写"
-                                  : "离线转文字"
-                                : "提取文字"}
+                                  ? t("查看转写", "View transcription")
+                                  : t("离线转文字", "Transcribe offline")
+                                : t("提取文字", "Extract text")}
                           </button>
                           {status === "empty" && !currentText.trim() && !expanded ? (
-                            <span className="muted small">未识别到文字</span>
+                            <span className="muted small">{t("未识别到文字", "No text recognized")}</span>
                           ) : null}
                         </div>
                       ) : null}
@@ -741,8 +748,8 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                       type="button"
                       className="composer-att-delete-btn"
                       disabled={busy}
-                      aria-label={`删除${audio ? "语音" : "图片"} ${item.name}`}
-                      title={`删除${audio ? "语音" : "图片"} ${item.name}`}
+                      aria-label={t(`删除${audio ? "语音" : "图片"} ${item.name}`, `Delete ${audio ? "audio" : "image"} ${item.name}`)}
+                      title={t(`删除${audio ? "语音" : "图片"} ${item.name}`, `Delete ${audio ? "audio" : "image"} ${item.name}`)}
                       onClick={() => void deleteItem(item, itemIndex)}
                     >
                       ✕
@@ -751,8 +758,8 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                     <button
                       type="button"
                       className="composer-att-delete-btn"
-                      aria-label={`移除${audio ? "语音" : "图片"} ${item.name}`}
-                      title={`移除${audio ? "语音" : "图片"} ${item.name}`}
+                      aria-label={t(`移除${audio ? "语音" : "图片"} ${item.name}`, `Remove ${audio ? "audio" : "image"} ${item.name}`)}
+                      title={t(`移除${audio ? "语音" : "图片"} ${item.name}`, `Remove ${audio ? "audio" : "image"} ${item.name}`)}
                       onClick={() => void deleteItem(item, itemIndex)}
                     >
                       ✕
@@ -767,7 +774,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                     ref={(element) => {
                       textareaRefs.current[attachment.id] = element;
                     }}
-                    aria-label={`识别文字校对 ${item.name}`}
+                    aria-label={t(`识别文字校对 ${item.name}`, `Proofread recognized text ${item.name}`)}
                     rows={8}
                     value={currentText}
                     disabled={busy}
@@ -816,11 +823,15 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                       disabled={!currentText.trim()}
                       onClick={() =>
                         void copyText(currentText).then((ok) =>
-                          setNote(ok ? "已复制识别文字" : "剪贴板不可用，请手动选择文字复制"),
+                          setNote(
+                            ok
+                              ? t("已复制识别文字", "Recognized text copied")
+                              : t("剪贴板不可用，请手动选择文字复制", "Clipboard unavailable. Select the text and copy manually."),
+                          ),
                         )
                       }
                     >
-                      复制
+                      {t("复制", "Copy")}
                     </button>
                     <button
                       type="button"
@@ -828,7 +839,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                       disabled={busy}
                       onClick={() => void retryOcr(attachment)}
                     >
-                      重试
+                      {t("重试", "Retry")}
                     </button>
                   </div>
                 </div>
@@ -839,14 +850,17 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
         {undoDelete ? (
           <p className="attachment-status-note attachment-undo-bar" role="status">
             <span>
-              已删除{undoDelete.noun}「{undoDelete.name}」
+              {t(
+                `已删除${undoDelete.noun}「${undoDelete.name}」`,
+                `Deleted ${attachmentNounEn(undoDelete.noun)} "${undoDelete.name}"`,
+              )}
             </span>
             <button
               type="button"
               className="link-btn"
               onClick={() => void handleUndoDelete()}
             >
-              撤销
+              {t("撤销", "Undo")}
             </button>
           </p>
         ) : null}
@@ -866,7 +880,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                   void flushPendingOcrEdits();
                 }}
               >
-                重试
+                {t("重试", "Retry")}
               </button>
             ) : null}
           </p>
@@ -887,7 +901,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
               className="modal image-viewer is-resizable"
               role="dialog"
               aria-modal="true"
-              aria-label="原图查看"
+              aria-label={t("原图查看", "Original image")}
               onClick={(event) => {
                 event.stopPropagation();
                 if (Date.now() - viewer.openedAt < 400) {
@@ -896,7 +910,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
               }}
             >
               <header className="modal-head">
-                <strong>原图查看</strong>
+                <strong>{t("原图查看", "Original image")}</strong>
                 <div className="button-row">
                   <button
                     type="button"
@@ -908,10 +922,10 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                     }}
                   >
                     {viewerCopyState === "busy"
-                      ? "复制中…"
+                      ? t("复制中…", "Copying…")
                       : viewerCopyState === "copied"
-                        ? "已复制"
-                        : "复制图片"}
+                        ? t("已复制", "Copied")
+                        : t("复制图片", "Copy image")}
                   </button>
                   <button
                     type="button"
@@ -921,7 +935,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                       openLargePreview(viewer.id);
                     }}
                   >
-                    放大查看
+                    {t("放大查看", "Enlarge")}
                   </button>
                   <button
                     type="button"
@@ -931,7 +945,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                       setViewer(null);
                     }}
                   >
-                    关闭
+                    {t("关闭", "Close")}
                   </button>
                 </div>
               </header>
@@ -945,7 +959,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                   <img
                     src={viewer.dataUrl}
                     alt={viewer.name}
-                    title="双击在独立大窗口中放大查看"
+                    title={t("双击在独立大窗口中放大查看", "Double-click to enlarge in a separate window")}
                     onDoubleClick={() => openLargePreview(viewer.id)}
                   />
                   {(() => {
@@ -954,7 +968,7 @@ export const ComposerAttachments = forwardRef<ComposerAttachmentsHandle, Compose
                     const lines = parseLines(attachment?.linesJson ?? null);
                     if (lines.length === 0) return null;
                     return (
-                      <ol className="viewer-lines" aria-label="识别文字行">
+                      <ol className="viewer-lines" aria-label={t("识别文字行", "Recognized text lines")}>
                         {lines.map((line, index) => (
                           <li key={index}>{line.text}</li>
                         ))}

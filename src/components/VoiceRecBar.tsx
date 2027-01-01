@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { VoiceRecorderController } from "../hooks/useVoiceRecorder";
+import { t } from "../lib/i18n";
 
 function formatVoiceTimer(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -39,21 +40,21 @@ export function VoiceRecBar({ voice, isPrivate = false }: VoiceRecBarProps) {
   if (!voice.recording) return null;
   const sourceLabel =
     voice.activeSource === "mic_and_system"
-      ? "双录 · 麦+系统声"
+      ? t("双录 · 麦+系统声", "Dual · Mic + system audio")
       : voice.activeSource === "system"
-        ? "系统声"
-        : "麦克风";
+        ? t("系统声", "System audio")
+        : t("麦克风", "Microphone");
   const sourceTitle =
     voice.activeSource === "mic_and_system"
-      ? "正在同时录制麦克风与系统声音"
+      ? t("正在同时录制麦克风与系统声音", "Recording microphone and system audio together")
       : voice.activeSource === "system"
-        ? "正在内录系统声音"
-        : "正在通过麦克风录音";
+        ? t("正在内录系统声音", "Recording system audio")
+        : t("正在通过麦克风录音", "Recording via microphone");
   return (
     <div
       className={`voice-rec-bar voice-hud-card ${voice.paused ? "is-paused" : ""}`}
       role="region"
-      aria-label="语音录音控制条"
+      aria-label={t("语音录音控制条", "Voice recording controls")}
     >
       <div className="voice-rec-head">
         <div className="voice-rec-left">
@@ -86,23 +87,26 @@ export function VoiceRecBar({ voice, isPrivate = false }: VoiceRecBarProps) {
       </div>
       <p className="voice-rec-hint" aria-live="polite">
         {voice.busy
-          ? "正在本地离线转写音频，请稍候…"
+          ? t("正在本地离线转写音频，请稍候…", "Transcribing audio offline on this device, please wait…")
           : voice.paused
-            ? "已暂停录音，点击「继续」或「完成」"
+            ? t("已暂停录音，点击「继续」或「完成」", "Recording paused. Click “Resume” or “Done”.")
             : isPrivate
-              ? "本地离线加密录制中（不保留原声）…"
-              : "本地离线录制中，完成后自动转写…"}
+              ? t("本地离线加密录制中（不保留原声）…", "Encrypted offline recording (original audio not kept)…")
+              : t("本地离线录制中，完成后自动转写…", "Offline recording; transcription starts when done…")}
       </p>
       <div className="voice-rec-foot">
         {!isPrivate && !voice.isOhos ? (
-          <label className="voice-keep-toggle" title="停止后同步保留原始音频文件">
+          <label
+            className="voice-keep-toggle"
+            title={t("停止后同步保留原始音频文件", "Also keep the original audio file after stopping")}
+          >
             <input
               type="checkbox"
               checked={voice.keepAudio}
               disabled={voice.busy}
               onChange={(event) => voice.setKeepAudio(event.target.checked)}
             />
-            <span>保留原声</span>
+            <span>{t("保留原声", "Keep audio")}</span>
           </label>
         ) : (
           <span />
@@ -115,7 +119,7 @@ export function VoiceRecBar({ voice, isPrivate = false }: VoiceRecBarProps) {
               disabled={voice.busy}
               onClick={() => void voice.togglePause()}
             >
-              {voice.paused ? "继续" : "暂停"}
+              {voice.paused ? t("继续", "Resume") : t("暂停", "Pause")}
             </button>
           ) : null}
           <button
@@ -124,7 +128,7 @@ export function VoiceRecBar({ voice, isPrivate = false }: VoiceRecBarProps) {
             disabled={voice.busy}
             onClick={() => void voice.cancelRecording()}
           >
-            取消
+            {t("取消", "Cancel")}
           </button>
           <button
             type="button"
@@ -132,7 +136,7 @@ export function VoiceRecBar({ voice, isPrivate = false }: VoiceRecBarProps) {
             disabled={voice.busy}
             onClick={() => void voice.stopRecording()}
           >
-            {voice.busy ? "处理中…" : "完成"}
+            {voice.busy ? t("处理中…", "Processing…") : t("完成", "Done")}
           </button>
         </div>
       </div>
@@ -185,9 +189,13 @@ export function VoiceSplitButton({
         <button
           type="button"
           className={`tool voice-btn ${voice.recording ? "active is-recording" : ""}`}
-          aria-label={voice.recording ? "松开完成语音识别" : "按住说话流式识别"}
+          aria-label={
+            voice.recording
+              ? t("松开完成语音识别", "Release to finish")
+              : t("按住说话流式识别", "Hold to speak")
+          }
           aria-pressed={voice.recording}
-          title="按住说话流式识别（松开插入，上滑取消）"
+          title={t("按住说话流式识别（松开插入，上滑取消）", "Hold to speak (release to insert, swipe up to cancel)")}
           disabled={disabled || voice.busy}
           onPointerDown={(event) => {
             if (disabled || voice.busy || holdActiveRef.current) return;
@@ -229,7 +237,9 @@ export function VoiceSplitButton({
         >
           <MicGlyph />
           {showLabel ? (
-            <span className="tool-label">{voice.recording ? "松开插入" : "按住说话"}</span>
+            <span className="tool-label">
+              {voice.recording ? t("松开插入", "Release to insert") : t("按住说话", "Hold to speak")}
+            </span>
           ) : null}
         </button>
       );
@@ -238,9 +248,17 @@ export function VoiceSplitButton({
       <button
         type="button"
         className={`tool voice-btn ${voice.recording ? "active is-recording" : ""}`}
-        aria-label={voice.recording ? "停止录音并转写" : "语音输入"}
+        aria-label={
+          voice.recording
+            ? t("停止录音并转写", "Stop and transcribe")
+            : t("语音输入", "Voice input")
+        }
         aria-pressed={voice.recording}
-        title={voice.recording ? "结束并转写录音" : "语音输入（最长 120 分钟）"}
+        title={
+          voice.recording
+            ? t("结束并转写录音", "Stop and transcribe recording")
+            : t("语音输入（最长 120 分钟）", "Voice input (up to 120 minutes)")
+        }
         disabled={disabled || voice.busy}
         onClick={() =>
           void (voice.recording ? voice.stopRecording() : voice.startRecording())
@@ -248,7 +266,9 @@ export function VoiceSplitButton({
       >
         <MicGlyph />
         {showLabel ? (
-          <span className="tool-label">{voice.recording ? "录音中" : "语音"}</span>
+          <span className="tool-label">
+            {voice.recording ? t("录音中", "Recording") : t("语音", "Voice")}
+          </span>
         ) : null}
       </button>
     );
@@ -259,9 +279,17 @@ export function VoiceSplitButton({
       <button
         type="button"
         className={`tool voice-btn voice-main ${voice.recording ? "active is-recording" : ""}`}
-        aria-label={voice.recording ? "停止录音并转写" : "语音输入"}
+        aria-label={
+          voice.recording
+            ? t("停止录音并转写", "Stop and transcribe")
+            : t("语音输入", "Voice input")
+        }
         aria-pressed={voice.recording}
-        title={voice.recording ? "结束并转写录音" : "语音输入（最长 120 分钟）"}
+        title={
+          voice.recording
+            ? t("结束并转写录音", "Stop and transcribe recording")
+            : t("语音输入（最长 120 分钟）", "Voice input (up to 120 minutes)")
+        }
         disabled={disabled || voice.busy}
         onClick={() => {
           setMenuOpen(false);
@@ -270,23 +298,25 @@ export function VoiceSplitButton({
       >
         <MicGlyph />
         {showLabel ? (
-          <span className="tool-label">{voice.recording ? "录音中" : "语音"}</span>
+          <span className="tool-label">
+            {voice.recording ? t("录音中", "Recording") : t("语音", "Voice")}
+          </span>
         ) : null}
       </button>
       <button
         type="button"
         className={`tool voice-caret ${menuOpen ? "active" : ""}`}
-        aria-label="更多语音方式"
+        aria-label={t("更多语音方式", "More voice options")}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        title="导入本地音频文件"
+        title={t("导入本地音频文件", "Import local audio file")}
         disabled={disabled || voice.busy || voice.recording}
         onClick={() => setMenuOpen((open) => !open)}
       >
         ▾
       </button>
       {menuOpen ? (
-        <div className="voice-menu" role="menu" aria-label="语音输入选项">
+        <div className="voice-menu" role="menu" aria-label={t("语音输入选项", "Voice input options")}>
           <button
             type="button"
             role="menuitem"
@@ -295,7 +325,7 @@ export function VoiceSplitButton({
               void voice.importAudioFile();
             }}
           >
-            导入本地音频文件…
+            {t("导入本地音频文件…", "Import local audio file…")}
           </button>
         </div>
       ) : null}

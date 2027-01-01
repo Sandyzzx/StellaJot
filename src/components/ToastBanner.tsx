@@ -1,4 +1,5 @@
 import type { ToastState } from "../hooks/useToast";
+import { t } from "../lib/i18n";
 
 export interface ToastBannerProps {
   toast: ToastState | null;
@@ -24,7 +25,7 @@ export function ToastBanner({ toast, onDismiss }: ToastBannerProps) {
           {toast.action.label}
         </button>
       ) : null}
-      <button type="button" className="toast-close" aria-label="关闭提示" onClick={onDismiss}>
+      <button type="button" className="toast-close" aria-label={t("关闭提示", "Dismiss notification")} onClick={onDismiss}>
         ×
       </button>
     </div>

@@ -9,6 +9,7 @@
  */
 
 import { parseChecklistLine, tokenizeUrls } from "./checklist";
+import { t } from "./i18n";
 
 export const MAX_TAG_LENGTH = 24;
 export const MAX_TAGS_PER_NOTE = 12;
@@ -551,7 +552,13 @@ export function applyMarkdownFormat(
 
   if (action === "bold" || action === "italic" || action === "code") {
     const marker = action === "bold" ? "**" : action === "italic" ? "*" : "`";
-    const inner = selected || (action === "bold" ? "加粗文本" : action === "italic" ? "斜体文本" : "code");
+    const inner =
+      selected ||
+      (action === "bold"
+        ? t("加粗文本", "Bold text")
+        : action === "italic"
+          ? t("斜体文本", "Italic text")
+          : "code");
     const nextText = `${text.slice(0, s)}${marker}${inner}${marker}${text.slice(e)}`;
     return {
       nextText,
@@ -561,7 +568,7 @@ export function applyMarkdownFormat(
   }
 
   if (action === "codeblock") {
-    const inner = selected || "// 代码片段";
+    const inner = selected || t("// 代码片段", "// code snippet");
     const prefix = s > 0 && text[s - 1] !== "\n" ? "\n```\n" : "```\n";
     const suffix = e < text.length && text[e] !== "\n" ? "\n```\n" : "\n```";
     const nextText = `${text.slice(0, s)}${prefix}${inner}${suffix}${text.slice(e)}`;

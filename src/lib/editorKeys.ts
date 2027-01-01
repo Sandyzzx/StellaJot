@@ -1,7 +1,13 @@
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import { t } from "./i18n";
 
-export const BODY_KEY_HINT = "Enter / Ctrl+Enter 保存 · Shift+Enter 换行";
-export const NOTE_KEY_HINT = "Ctrl+Enter 保存 · Enter / Shift+Enter 换行";
+export function bodyKeyHint(): string {
+  return t("Enter / Ctrl+Enter 保存 · Shift+Enter 换行", "Enter / Ctrl+Enter to save · Shift+Enter for newline");
+}
+
+export function noteKeyHint(): string {
+  return t("Ctrl+Enter 保存 · Enter / Shift+Enter 换行", "Ctrl+Enter to save · Enter / Shift+Enter for newline");
+}
 
 /**
  * 统一正文输入按键判定：

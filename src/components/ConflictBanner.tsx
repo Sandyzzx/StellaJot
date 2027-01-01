@@ -1,3 +1,5 @@
+import { t } from "../lib/i18n";
+
 export interface ConflictData {
   localTitle: string;
   localBody: string;
@@ -27,34 +29,47 @@ export function ConflictBanner({
   busy = false,
 }: ConflictBannerProps) {
   return (
-    <section className="conflict-banner" role="alert" aria-label="版本冲突">
+    <section
+      className="conflict-banner"
+      role="alert"
+      aria-label={t("版本冲突", "Version conflict")}
+    >
       <header className="conflict-head">
-        <strong>版本冲突：内容已被其他窗口修改</strong>
+        <strong>{t("版本冲突：内容已被其他窗口修改", "Version conflict: content was modified in another window")}</strong>
         <p>
-          {conflict.reason ?? "已保留你的当前输入，未静默覆盖。请对比后选择处理方式。"}
+          {conflict.reason ??
+            t(
+              "已保留你的当前输入，未静默覆盖。请对比后选择处理方式。",
+              "Your current input was kept and was not silently overwritten. Compare both versions and choose how to proceed.",
+            )}
         </p>
       </header>
       <div className="conflict-compare">
         <article className="conflict-col">
-          <h4>你的当前输入</h4>
+          <h4>{t("你的当前输入", "Your current input")}</h4>
           <div className="conflict-field">
-            <span className="conflict-label">标题</span>
-            <p className="conflict-title">{conflict.localTitle || "（无标题）"}</p>
+            <span className="conflict-label">{t("标题", "Title")}</span>
+            <p className="conflict-title">{conflict.localTitle || t("（无标题）", "(Untitled)")}</p>
           </div>
           <div className="conflict-field">
-            <span className="conflict-label">正文</span>
-            <pre className="conflict-body">{conflict.localBody || "（空）"}</pre>
+            <span className="conflict-label">{t("正文", "Body")}</span>
+            <pre className="conflict-body">{conflict.localBody || t("（空）", "(Empty)")}</pre>
           </div>
         </article>
         <article className="conflict-col conflict-latest">
-          <h4>数据库最新版本（v{conflict.latestVersion}）</h4>
+          <h4>
+            {t(
+              `数据库最新版本（v${conflict.latestVersion}）`,
+              `Latest database version (v${conflict.latestVersion})`,
+            )}
+          </h4>
           <div className="conflict-field">
-            <span className="conflict-label">标题</span>
-            <p className="conflict-title">{conflict.latestTitle || "（无标题）"}</p>
+            <span className="conflict-label">{t("标题", "Title")}</span>
+            <p className="conflict-title">{conflict.latestTitle || t("（无标题）", "(Untitled)")}</p>
           </div>
           <div className="conflict-field">
-            <span className="conflict-label">正文</span>
-            <pre className="conflict-body">{conflict.latestBody || "（空）"}</pre>
+            <span className="conflict-label">{t("正文", "Body")}</span>
+            <pre className="conflict-body">{conflict.latestBody || t("（空）", "(Empty)")}</pre>
           </div>
         </article>
       </div>
@@ -65,7 +80,7 @@ export function ConflictBanner({
           disabled={busy}
           onClick={() => void onKeepMine()}
         >
-          保留我的并覆盖保存
+          {t("保留我的并覆盖保存", "Keep mine and overwrite")}
         </button>
         <button
           type="button"
@@ -73,7 +88,7 @@ export function ConflictBanner({
           disabled={busy}
           onClick={() => void onAdoptLatest()}
         >
-          放弃本地采用最新
+          {t("放弃本地采用最新", "Discard local and use latest")}
         </button>
         <button
           type="button"
@@ -81,7 +96,7 @@ export function ConflictBanner({
           disabled={busy}
           onClick={() => void onSaveAsNew()}
         >
-          另存为新便签
+          {t("另存为新便签", "Save as new note")}
         </button>
       </div>
     </section>

@@ -1,9 +1,13 @@
 import { IpcError, api } from "../ipc/client";
+import { t } from "./i18n";
 
 export function errorText(error: unknown): string {
   if (error instanceof IpcError) {
     return error.currentVersion !== null
-      ? `${error.message}（当前版本 ${error.currentVersion}）`
+      ? t(
+          `${error.message}（当前版本 ${error.currentVersion}）`,
+          `${error.message} (current version ${error.currentVersion})`,
+        )
       : error.message;
   }
   return error instanceof Error ? error.message : String(error);
@@ -39,9 +43,10 @@ export function readFileAsDataUrl(file: Blob): Promise<string> {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") resolve(reader.result);
-      else reject(new Error("无法读取图片数据"));
+      else reject(new Error(t("无法读取图片数据", "Unable to read image data")));
     };
-    reader.onerror = () => reject(reader.error ?? new Error("读取图片失败"));
+    reader.onerror = () =>
+      reject(reader.error ?? new Error(t("读取图片失败", "Failed to read image")));
     reader.readAsDataURL(file);
   });
 }
@@ -59,7 +64,7 @@ export async function undoOperation(operationId: string): Promise<string> {
   if (!batchId) {
     throw new IpcError({
       code: "NOT_FOUND",
-      message: "未找到可撤销的操作批次。",
+      message: t("未找到可撤销的操作批次。", "No undoable operation batch found."),
       currentVersion: null,
       details: null,
     });

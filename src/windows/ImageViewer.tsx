@@ -23,6 +23,7 @@ import {
   type AnnotationTool,
 } from "../lib/annotationCanvas";
 import { errorText, isIpcCode } from "../lib/errors";
+import { t } from "../lib/i18n";
 
 export interface ImageViewerProps {
   attachmentId: string;
@@ -61,19 +62,30 @@ function sameAnnotationSnapshot(a: AnnotationSnapshot, b: AnnotationSnapshot): b
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 4;
 
-const DRAW_TOOL_GROUPS: Array<Array<{ id: DrawTool; label: string; title: string }>> = [
+const DRAW_TOOL_GROUPS: Array<
+  Array<{ id: DrawTool; label: string; labelEn: string; title: string; titleEn: string }>
+> = [
   [
-    { id: "rect", label: "矩形", title: "框选重点" },
-    { id: "arrow", label: "箭头", title: "指向标注" },
-    { id: "brush", label: "画笔", title: "自由手绘" },
-    { id: "text", label: "文字", title: "添加文字说明" },
+    { id: "rect", label: "矩形", labelEn: "Rectangle", title: "框选重点", titleEn: "Highlight an area" },
+    { id: "arrow", label: "箭头", labelEn: "Arrow", title: "指向标注", titleEn: "Point-out annotation" },
+    { id: "brush", label: "画笔", labelEn: "Brush", title: "自由手绘", titleEn: "Freehand drawing" },
+    { id: "text", label: "文字", labelEn: "Text", title: "添加文字说明", titleEn: "Add a text caption" },
   ],
   [
-    { id: "mosaic", label: "马赛克", title: "弱化背景信息" },
-    { id: "redact", label: "遮挡", title: "不透明实色遮挡敏感信息" },
-    { id: "eraser", label: "橡皮擦", title: "仅擦除标注层，不伤原图" },
+    { id: "mosaic", label: "马赛克", labelEn: "Mosaic", title: "弱化背景信息", titleEn: "Obscure background details" },
+    { id: "redact", label: "遮挡", labelEn: "Redact", title: "不透明实色遮挡敏感信息", titleEn: "Opaque cover for sensitive info" },
+    { id: "eraser", label: "橡皮擦", labelEn: "Eraser", title: "仅擦除标注层，不伤原图", titleEn: "Erase annotations only; original stays intact" },
   ],
 ];
+
+const ANNOTATION_COLOR_LABELS_EN: Record<string, string> = {
+  绯红: "Crimson",
+  琥珀: "Amber",
+  松绿: "Pine green",
+  钴蓝: "Cobalt blue",
+  墨黑: "Ink black",
+  纯白: "Pure white",
+};
 
 function toolOptionKind(tool: AnnotationTool): "none" | "stroke" | "text" | "mosaic" | "redact" | "eraser" {
   if (tool === "pan" || tool === "mosaic") return tool === "mosaic" ? "mosaic" : "none";
@@ -386,11 +398,11 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         if (savedPreview) {
           // 已拿到保存成图但原图读取失败：保持只读成图，不暴露任何未遮挡内容。
           setAnnotationLocked(true);
-          setLockReason("原图暂时无法读取，已锁定为只读成图");
+          setLockReason(t("原图暂时无法读取，已锁定为只读成图", "Original image is temporarily unavailable; locked to read-only composite"));
         } else {
           setPreview(null);
         }
-        setError(`读取原图失败：${errorText(err)}`);
+        setError(t(`读取原图失败：${errorText(err)}`, `Failed to read original image: ${errorText(err)}`));
         setLoading(false);
       }
     })();
@@ -820,14 +832,14 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       } else if (compositeImageRef.current && natural) {
         pngDataUrl = exportFlattenedPng(compositeImageRef.current, [], natural.width, natural.height);
       } else {
-        throw new Error("图片尚未加载完成，无法复制");
+        throw new Error(t("图片尚未加载完成，无法复制", "Image is not ready to copy yet"));
       }
       await api.copyImageToClipboard(pngDataUrl);
       if (token !== sessionTokenRef.current) return;
-      setNotice({ text: "已复制处理后的图片，便签原件未变" });
+      setNotice({ text: t("已复制处理后的图片，便签原件未变", "Copied the processed image; the original note is unchanged") });
     } catch (err) {
       if (token !== sessionTokenRef.current) return;
-      setError(`复制图片失败：${errorText(err)}`);
+      setError(t(`复制图片失败：${errorText(err)}`, `Failed to copy image: ${errorText(err)}`));
     } finally {
       if (token === sessionTokenRef.current) {
         setBusy(false);
@@ -837,13 +849,13 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
 
   const handleSaveAnnotation = useCallback(async (): Promise<boolean> => {
     if (annotationLocked) {
-      setError("标注数据异常，已锁定为只读成图，无法保存新标注");
+      setError(t("标注数据异常，已锁定为只读成图，无法保存新标注", "Annotation data is invalid; locked to read-only composite, cannot save new annotations"));
       return false;
     }
     const token = sessionTokenRef.current;
     const baseImage = baseImageRef.current;
     if (!editableReady || !baseImage || !natural) {
-      setError("原图尚未加载完成，暂时无法保存标注");
+      setError(t("原图尚未加载完成，暂时无法保存标注", "Original image is not ready; cannot save annotations yet"));
       return false;
     }
     const effectiveOps = effectiveOpsWithText();
@@ -967,16 +979,16 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       );
       setNotice({
         text: isVault
-          ? "加密标注已保存，加密原图已安全保留"
+          ? t("加密标注已保存，加密原图已安全保留", "Encrypted annotations saved; the encrypted original is safely preserved")
           : firstRedaction
-            ? "本机保留原图和识别文字。此附件的识别内容不再提供给外部助手"
-            : "标注已保存，原图已安全保留",
+            ? t("本机保留原图和识别文字。此附件的识别内容不再提供给外部助手", "The original image and recognized text stay on this device. This attachment's recognized content will no longer be provided to external assistants")
+            : t("标注已保存，原图已安全保留", "Annotations saved; the original image is safely preserved"),
         showCheckNote,
       });
       return true;
     } catch (err) {
       if (token !== sessionTokenRef.current) return false;
-      setError(`保存标注失败：${errorText(err)}`);
+      setError(t(`保存标注失败：${errorText(err)}`, `Failed to save annotations: ${errorText(err)}`));
       return false;
     } finally {
       if (token === sessionTokenRef.current) {
@@ -1050,14 +1062,14 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
       setOriginalKeyTick((tick) => tick + 1);
       setNotice({
         text: isVault
-          ? "已还原为加密原图"
+          ? t("已还原为加密原图", "Restored to the encrypted original")
           : updated.ocrExternalBlocked
-            ? "已还原为原图（OCR 外发限制仍独立保留）"
-            : "已还原为原图",
+            ? t("已还原为原图（OCR 外发限制仍独立保留）", "Restored to the original image (OCR external-sharing restriction still applies)")
+            : t("已还原为原图", "Restored to the original image"),
       });
     } catch (err) {
       if (token !== sessionTokenRef.current) return;
-      setError(`还原原图失败：${errorText(err)}`);
+      setError(t(`还原原图失败：${errorText(err)}`, `Failed to restore original image: ${errorText(err)}`));
     } finally {
       if (token === sessionTokenRef.current) {
         setBusy(false);
@@ -1109,25 +1121,25 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         }
       : undefined;
 
-  const fileLabel = preview?.relPath.split("/").pop() ?? "截图原图";
+  const fileLabel = preview?.relPath.split("/").pop() ?? t("截图原图", "Original screenshot");
   const hasSavedAnnotation = Boolean(preview?.hasAnnotation || originalPreview?.hasAnnotation);
   const noteIdForCheck = originalPreview?.noteId ?? preview?.noteId ?? null;
   const optionKind = toolOptionKind(annotationLocked ? "pan" : tool);
   const showImage = Boolean(preview) && (!editableReady || annotationLocked);
 
   return (
-    <div className="img-viewer-window" role="dialog" aria-label="截图原图预览窗口">
+    <div className="img-viewer-window" role="dialog" aria-label={t("截图原图预览窗口", "Original screenshot preview window")}>
       <header className="img-viewer-bar" data-tauri-drag-region>
         <div className="img-viewer-title" data-tauri-drag-region>
           <strong>{fileLabel}</strong>
-          {isVault ? <span className="img-viewer-badge">加密原图</span> : null}
+          {isVault ? <span className="img-viewer-badge">{t("加密原图", "Encrypted original")}</span> : null}
           {natural ? (
             <span className="img-viewer-dim">
               {natural.width} × {natural.height}
             </span>
           ) : null}
           {preview?.ocrExternalBlocked ? (
-            <span className="img-viewer-badge">已限制外发 OCR</span>
+            <span className="img-viewer-badge">{t("已限制外发 OCR", "External OCR restricted")}</span>
           ) : null}
         </div>
         <div className="img-viewer-actions">
@@ -1138,14 +1150,14 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
               disabled={busy}
               onClick={() => setRestoreConfirmOpen(true)}
             >
-              还原原图
+              {t("还原原图", "Restore original")}
             </button>
           ) : null}
           <button
             type="button"
             className="btn tiny"
-            aria-label="缩小"
-            title="缩小（-）"
+            aria-label={t("缩小", "Zoom out")}
+            title={t("缩小（-）", "Zoom out (-)")}
             onClick={() => stepZoom(-0.25)}
           >
             −
@@ -1156,8 +1168,8 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
           <button
             type="button"
             className="btn tiny"
-            aria-label="放大"
-            title="放大（+）"
+            aria-label={t("放大", "Zoom in")}
+            title={t("放大（+）", "Zoom in (+)")}
             onClick={() => stepZoom(0.25)}
           >
             +
@@ -1166,16 +1178,16 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
             type="button"
             className={`btn tiny ${zoomMode === "fit" ? "primary" : ""}`}
             aria-pressed={zoomMode === "fit"}
-            title="适应窗口（0）"
+            title={t("适应窗口（0）", "Fit to window (0)")}
             onClick={resetFit}
           >
-            适应
+            {t("适应", "Fit")}
           </button>
           <button
             type="button"
             className={`btn tiny ${zoomMode === "custom" && Math.round(scale * 100) === 100 ? "primary" : ""}`}
             aria-pressed={zoomMode === "custom" && Math.round(scale * 100) === 100}
-            title="原始尺寸（1）"
+            title={t("原始尺寸（1）", "Actual size (1)")}
             onClick={setActualSize}
           >
             1:1
@@ -1183,8 +1195,8 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
           <button
             type="button"
             className="img-viewer-close"
-            aria-label="关闭原图预览"
-            title="关闭（Esc）"
+            aria-label={t("关闭原图预览", "Close original preview")}
+            title={t("关闭（Esc）", "Close (Esc)")}
             onClick={requestClose}
           >
             ×
@@ -1194,8 +1206,8 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
 
       {annotationLocked ? (
         <div className="img-viewer-lock-banner" role="alert">
-          <strong>标注数据异常，为保护遮挡内容已锁定为只读成图</strong>
-          {lockReason ? <span className="img-viewer-lock-reason">（{lockReason}）</span> : null}
+          <strong>{t("标注数据异常，为保护遮挡内容已锁定为只读成图", "Annotation data is invalid; locked to a read-only composite to protect redacted content")}</strong>
+          {lockReason ? <span className="img-viewer-lock-reason">{t(`（${lockReason}）`, `(${lockReason})`)}</span> : null}
           <div className="img-viewer-lock-actions">
             <button
               type="button"
@@ -1203,7 +1215,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
               disabled={busy}
               onClick={() => void handleCopyFlattened()}
             >
-              复制成图
+              {t("复制成图", "Copy composite")}
             </button>
             <button
               type="button"
@@ -1211,7 +1223,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
               disabled={busy}
               onClick={() => setRestoreConfirmOpen(true)}
             >
-              还原原图
+              {t("还原原图", "Restore original")}
             </button>
           </div>
         </div>
@@ -1228,7 +1240,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         onMouseUp={stopDrag}
         onMouseLeave={stopDrag}
       >
-        {loading ? <p className="muted">正在加载原图…</p> : null}
+        {loading ? <p className="muted">{t("正在加载原图…", "Loading original image…")}</p> : null}
         {error ? (
           <p className="inline-error img-viewer-floating-msg" role="alert">
             {error}
@@ -1243,7 +1255,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 className="btn tiny"
                 onClick={() => void api.openNoteWindow(noteIdForCheck, false, true)}
               >
-                核对正文
+                {t("核对正文", "Check note text")}
               </button>
             ) : null}
           </div>
@@ -1275,7 +1287,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
             <img
               key={`original-${currentId}-${originalKeyTick}`}
               src={originalPreview.dataUrl}
-              alt={`${fileLabel} 原图底图`}
+              alt={t(`${fileLabel} 原图底图`, `${fileLabel} original base image`)}
               className="img-annotator-hidden-source"
               onLoad={(event) => {
                 const img = event.currentTarget;
@@ -1289,7 +1301,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
             {originalReady ? (
               <canvas
                 ref={canvasRef}
-                aria-label="截图标注画布"
+                aria-label={t("截图标注画布", "Screenshot annotation canvas")}
                 className={
                   zoomMode === "fit" ? "img-viewer-canvas is-fit" : "img-viewer-canvas is-custom"
                 }
@@ -1311,8 +1323,8 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 <input
                   ref={textInputRef}
                   type="text"
-                  aria-label="标注文字内容"
-                  placeholder="输入标注文字，回车确认"
+                  aria-label={t("标注文字内容", "Annotation text")}
+                  placeholder={t("输入标注文字，回车确认", "Enter annotation text, press Enter to confirm")}
                   value={textDraft.value}
                   style={{ color, fontSize: `${fontSize}px` }}
                   onChange={(event) =>
@@ -1349,8 +1361,8 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 <button
                   type="button"
                   className="img-annotator-text-confirm"
-                  aria-label="确认文字"
-                  title="确认文字（Enter）"
+                  aria-label={t("确认文字", "Confirm text")}
+                  title={t("确认文字（Enter）", "Confirm text (Enter)")}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={commitTextDraft}
                 >
@@ -1364,19 +1376,19 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
 
       <section
         className={`img-annotator-toolbar ${annotationLocked ? "is-locked" : ""}`}
-        aria-label="标注工具栏"
+        aria-label={t("标注工具栏", "Annotation toolbar")}
         aria-disabled={annotationLocked || undefined}
       >
-        <div className="img-annotator-tools" role="group" aria-label="绘图工具">
+        <div className="img-annotator-tools" role="group" aria-label={t("绘图工具", "Drawing tools")}>
           <button
             type="button"
             className={`btn tiny ${tool === "pan" ? "primary" : ""}`}
             aria-pressed={tool === "pan"}
             disabled={annotationLocked}
-            title="抓手：拖动平移，滚轮缩放，双击切换适应 / 1:1"
+            title={t("抓手：拖动平移，滚轮缩放，双击切换适应 / 1:1", "Hand: drag to pan, scroll to zoom, double-click to toggle Fit / 1:1")}
             onClick={() => selectTool("pan")}
           >
-            抓手
+            {t("抓手", "Hand")}
           </button>
           <span className="img-annotator-sep" aria-hidden="true" />
           {DRAW_TOOL_GROUPS[0]!.map((item) => (
@@ -1386,10 +1398,10 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
               className={`btn tiny ${tool === item.id ? "primary" : ""}`}
               aria-pressed={tool === item.id}
               disabled={annotationLocked || busy}
-              title={item.title}
+              title={t(item.title, item.titleEn)}
               onClick={() => selectTool(item.id)}
             >
-              {item.label}
+              {t(item.label, item.labelEn)}
             </button>
           ))}
           <span className="img-annotator-sep" aria-hidden="true" />
@@ -1400,10 +1412,10 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
               className={`btn tiny ${tool === item.id ? "primary" : ""}`}
               aria-pressed={tool === item.id}
               disabled={annotationLocked || busy}
-              title={item.title}
+              title={t(item.title, item.titleEn)}
               onClick={() => selectTool(item.id)}
             >
-              {item.label}
+              {t(item.label, item.labelEn)}
             </button>
           ))}
         </div>
@@ -1411,12 +1423,15 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         {optionKind !== "none" ? (
           <div className="img-annotator-options">
             {optionKind === "stroke" || optionKind === "text" || optionKind === "redact" ? (
-              <div className="img-annotator-colors" role="group" aria-label="标注颜色">
+              <div className="img-annotator-colors" role="group" aria-label={t("标注颜色", "Annotation color")}>
                 {ANNOTATION_COLORS.map((swatch) => (
                   <button
                     key={swatch.id}
                     type="button"
-                    aria-label={`颜色 ${swatch.label}`}
+                    aria-label={t(
+                      `颜色 ${swatch.label}`,
+                      `Color ${ANNOTATION_COLOR_LABELS_EN[swatch.label] ?? swatch.label}`,
+                    )}
                     aria-pressed={color === swatch.id}
                     className={`img-color-dot ${color === swatch.id ? "is-active" : ""}`}
                     style={{ backgroundColor: swatch.id }}
@@ -1427,13 +1442,13 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
             ) : null}
             {optionKind === "mosaic" ? (
               <label className="img-annotator-size">
-                <span>块度</span>
+                <span>{t("块度", "Block size")}</span>
                 <input
                   type="range"
                   min={8}
                   max={32}
                   step={2}
-                  aria-label="马赛克块度"
+                  aria-label={t("马赛克块度", "Mosaic block size")}
                   value={mosaicBlock}
                   onChange={(event) => setMosaicBlock(Number(event.target.value))}
                 />
@@ -1441,13 +1456,13 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
             ) : null}
             {optionKind === "stroke" ? (
               <label className="img-annotator-size">
-                <span>线宽</span>
+                <span>{t("线宽", "Stroke width")}</span>
                 <input
                   type="range"
                   min={2}
                   max={14}
                   step={1}
-                  aria-label="线宽"
+                  aria-label={t("线宽", "Stroke width")}
                   value={strokeWidth}
                   onChange={(event) => setStrokeWidth(Number(event.target.value))}
                 />
@@ -1455,13 +1470,13 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
             ) : null}
             {optionKind === "text" ? (
               <label className="img-annotator-size">
-                <span>字号</span>
+                <span>{t("字号", "Font size")}</span>
                 <input
                   type="range"
                   min={14}
                   max={48}
                   step={2}
-                  aria-label="字号"
+                  aria-label={t("字号", "Font size")}
                   value={fontSize}
                   onChange={(event) => setFontSize(Number(event.target.value))}
                 />
@@ -1469,13 +1484,13 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
             ) : null}
             {optionKind === "eraser" ? (
               <label className="img-annotator-size">
-                <span>擦除半径</span>
+                <span>{t("擦除半径", "Eraser radius")}</span>
                 <input
                   type="range"
                   min={8}
                   max={48}
                   step={2}
-                  aria-label="擦除半径"
+                  aria-label={t("擦除半径", "Eraser radius")}
                   value={eraserWidth}
                   onChange={(event) => setEraserWidth(Number(event.target.value))}
                 />
@@ -1490,19 +1505,19 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
             type="button"
             className="btn tiny"
             disabled={ops.length === 0 || busy || annotationLocked}
-            title="撤销（Ctrl+Z）"
+            title={t("撤销（Ctrl+Z）", "Undo (Ctrl+Z)")}
             onClick={handleUndo}
           >
-            撤销
+            {t("撤销", "Undo")}
           </button>
           <button
             type="button"
             className="btn tiny"
             disabled={redoStack.length === 0 || busy || annotationLocked}
-            title="重做（Ctrl+Y）"
+            title={t("重做（Ctrl+Y）", "Redo (Ctrl+Y)")}
             onClick={handleRedo}
           >
-            重做
+            {t("重做", "Redo")}
           </button>
           <span className="img-annotator-sep" aria-hidden="true" />
           <button
@@ -1511,7 +1526,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
             disabled={busy || !preview}
             onClick={() => void handleCopyFlattened()}
           >
-            复制图片
+            {t("复制图片", "Copy image")}
           </button>
           <button
             type="button"
@@ -1519,7 +1534,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
             disabled={busy || !editableReady || annotationLocked}
             onClick={() => void handleSaveAnnotation()}
           >
-            保存标注
+            {t("保存标注", "Save annotations")}
           </button>
         </div>
       </section>
@@ -1528,32 +1543,32 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
         {helpExpanded ? (
           <span className="img-viewer-foot-text">
             {annotationLocked
-              ? "标注数据异常，只读保护中 · 滚轮缩放 · 双击切换适应 / 1:1 · Esc 关闭"
-              : "抓手拖动平移 · 滚轮缩放 · 双击切换适应 / 1:1 · 按住空格临时平移 · Ctrl+Z 撤销 / Ctrl+Y 重做"}
+              ? t("标注数据异常，只读保护中 · 滚轮缩放 · 双击切换适应 / 1:1 · Esc 关闭", "Annotation data invalid; read-only protection · Scroll to zoom · Double-click to toggle Fit / 1:1 · Esc to close")
+              : t("抓手拖动平移 · 滚轮缩放 · 双击切换适应 / 1:1 · 按住空格临时平移 · Ctrl+Z 撤销 / Ctrl+Y 重做", "Hand: drag to pan · Scroll to zoom · Double-click to toggle Fit / 1:1 · Hold Space to pan · Ctrl+Z undo / Ctrl+Y redo")}
           </span>
         ) : (
-          <span className="img-viewer-foot-text muted">操作说明已收起</span>
+          <span className="img-viewer-foot-text muted">{t("操作说明已收起", "Help collapsed")}</span>
         )}
         <button
           type="button"
           className="img-viewer-help-btn"
           aria-expanded={helpExpanded}
-          aria-label={helpExpanded ? "收起操作说明" : "查看操作说明"}
-          title={helpExpanded ? "收起操作说明" : "查看操作说明"}
+          aria-label={helpExpanded ? t("收起操作说明", "Collapse help") : t("查看操作说明", "Show help")}
+          title={helpExpanded ? t("收起操作说明", "Collapse help") : t("查看操作说明", "Show help")}
           onClick={toggleHelpExpanded}
         >
-          {helpExpanded ? "收起" : "?"}
+          {helpExpanded ? t("收起", "Collapse") : "?"}
         </button>
       </footer>
 
       {pendingAction ? (
         <div className="modal-backdrop" role="presentation">
-          <div className="modal img-viewer-confirm" role="alertdialog" aria-label="未保存标注确认">
-            <h3>有未保存的标注</h3>
+          <div className="modal img-viewer-confirm" role="alertdialog" aria-label={t("未保存标注确认", "Unsaved annotations confirmation")}>
+            <h3>{t("有未保存的标注", "You have unsaved annotations")}</h3>
             <p>
               {pendingAction.kind === "switch"
-                ? "切换到另一张截图前，是否先保存当前标注？"
-                : "关闭预览窗口前，是否先保存当前标注？"}
+                ? t("切换到另一张截图前，是否先保存当前标注？", "Save the current annotations before switching to another screenshot?")
+                : t("关闭预览窗口前，是否先保存当前标注？", "Save the current annotations before closing the preview window?")}
             </p>
             <div className="button-row">
               <button
@@ -1562,7 +1577,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 disabled={busy}
                 onClick={() => void resolvePendingAction("save")}
               >
-                保存后继续
+                {t("保存后继续", "Save and continue")}
               </button>
               <button
                 type="button"
@@ -1570,7 +1585,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 disabled={busy}
                 onClick={() => void resolvePendingAction("discard")}
               >
-                放弃修改
+                {t("放弃修改", "Discard changes")}
               </button>
               <button
                 type="button"
@@ -1578,7 +1593,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 disabled={busy}
                 onClick={() => void resolvePendingAction("cancel")}
               >
-                继续编辑
+                {t("继续编辑", "Keep editing")}
               </button>
             </div>
           </div>
@@ -1587,12 +1602,12 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
 
       {restoreConfirmOpen ? (
         <div className="modal-backdrop" role="presentation">
-          <div className="modal img-viewer-confirm" role="alertdialog" aria-label="确认还原原图">
-            <h3>还原原图</h3>
+          <div className="modal img-viewer-confirm" role="alertdialog" aria-label={t("确认还原原图", "Confirm restoring original image")}>
+            <h3>{t("还原原图", "Restore original image")}</h3>
             <p>
               {annotationLocked
-                ? "标注数据异常已锁定为只读成图。还原原图将解除遮挡保护并切回未遮挡的原始图片，确定继续吗？此操作仍会独立保留已生效的 OCR 外发限制。"
-                : "确定切回未标注的原图吗？今后普通图片导出将使用原图；此操作可撤销，已生效的 OCR 外发限制会独立保留。"}
+                ? t("标注数据异常已锁定为只读成图。还原原图将解除遮挡保护并切回未遮挡的原始图片，确定继续吗？此操作仍会独立保留已生效的 OCR 外发限制。", "Annotation data is invalid and locked to a read-only composite. Restoring the original will remove redaction protection and switch back to the unredacted original image. Continue? Any active OCR external-sharing restriction will still remain in effect.")
+                : t("确定切回未标注的原图吗？今后普通图片导出将使用原图；此操作可撤销，已生效的 OCR 外发限制会独立保留。", "Switch back to the unannotated original image? Future regular image exports will use the original. This can be undone; any active OCR external-sharing restriction will still remain in effect.")}
             </p>
             <div className="button-row">
               <button
@@ -1601,7 +1616,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 disabled={busy}
                 onClick={() => void handleRestoreOriginal()}
               >
-                确认还原
+                {t("确认还原", "Restore")}
               </button>
               <button
                 type="button"
@@ -1609,7 +1624,7 @@ export function ImageViewer({ attachmentId }: ImageViewerProps) {
                 disabled={busy}
                 onClick={() => setRestoreConfirmOpen(false)}
               >
-                取消
+                {t("取消", "Cancel")}
               </button>
             </div>
           </div>

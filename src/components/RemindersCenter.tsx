@@ -9,6 +9,7 @@ import {
   relativeDayLabel,
   weekdayLabel,
 } from "../lib/format";
+import { t } from "../lib/i18n";
 import { parseChineseNlpReminder } from "../lib/nlpReminder";
 import { buildSnoozePresets, formatRelativeCountdown } from "../lib/reminders";
 import { formatRepeatSummary } from "../lib/repeat";
@@ -273,18 +274,18 @@ export function RemindersCenter({
           type="button"
           className="btn tiny rc-snooze-main"
           disabled={busy}
-          title="推迟 10 分钟后再次提醒"
+          title={t("推迟 10 分钟后再次提醒", "Remind again in 10 minutes")}
           onClick={() => {
             setSnoozeOpenId(null);
             void onSnoozeItem(item, 10, unhandled?.key);
           }}
         >
-          10 分钟后提醒
+          {t("10 分钟后提醒", "Remind in 10 minutes")}
         </button>
         <button
           type="button"
           className="btn tiny rc-snooze-caret"
-          aria-label={`更多推迟选项 ${item.title}`}
+          aria-label={t(`更多推迟选项 ${item.title}`, `More snooze options for ${item.title}`)}
           aria-haspopup="menu"
           aria-expanded={open}
           disabled={busy}
@@ -293,7 +294,11 @@ export function RemindersCenter({
           ▾
         </button>
         {open ? (
-          <div className="rc-snooze-menu" role="menu" aria-label={`推迟 ${item.title}`}>
+          <div
+            className="rc-snooze-menu"
+            role="menu"
+            aria-label={t(`推迟 ${item.title}`, `Snooze ${item.title}`)}
+          >
             {snoozePresets
               .filter((preset) => preset.minutes !== 10)
               .map((preset) => (
@@ -346,7 +351,7 @@ export function RemindersCenter({
           <button
             type="button"
             className="item-check"
-            aria-label={`完成 ${item.title}`}
+            aria-label={t(`完成 ${item.title}`, `Complete ${item.title}`)}
             disabled={busy}
             onClick={() => void onCompleteItem(item, isPending, unhandled?.key)}
           >
@@ -356,7 +361,7 @@ export function RemindersCenter({
           <div className="rc-card-main">
             <div className="rc-card-title-row">
               <span className="rc-card-title">{item.title}</span>
-              {item.urgent ? <span className="rc-badge is-urgent">重要</span> : null}
+              {item.urgent ? <span className="rc-badge is-urgent">{t("重要", "Important")}</span> : null}
             </div>
             <div className="rc-card-meta">
               <button
@@ -368,8 +373,12 @@ export function RemindersCenter({
                       : " is-remind"
                     : ""
                 }`}
-                aria-label={`修改提醒 ${item.title}`}
-                title={item.remindAt !== null ? formatDateTime(item.remindAt) : "设置提醒时间"}
+                aria-label={t(`修改提醒 ${item.title}`, `Edit reminder ${item.title}`)}
+                title={
+                  item.remindAt !== null
+                    ? formatDateTime(item.remindAt)
+                    : t("设置提醒时间", "Set reminder time")
+                }
                 onClick={() => setEditingId((cur) => (cur === item.id ? null : item.id))}
               >
                 {item.remindAt !== null ? (
@@ -381,16 +390,18 @@ export function RemindersCenter({
                     {countdown ? ` · ${countdown}` : ""}
                   </>
                 ) : (
-                  <>+ 设提醒</>
+                  <>{t("+ 设提醒", "+ Set reminder")}</>
                 )}
               </button>
               {repeatLabel ? (
                 <span className="rc-badge is-repeat">↻ {repeatLabel}</span>
               ) : null}
               {unhandled?.missed ? (
-                <span className="rc-badge is-missed">错过的提醒</span>
+                <span className="rc-badge is-missed">{t("错过的提醒", "Missed reminder")}</span>
               ) : isPending && item.planDay && item.planDay < today ? (
-                <span className="rc-badge is-missed">原定 {formatCalendarDay(item.planDay)}</span>
+                <span className="rc-badge is-missed">
+                  {t(`原定 ${formatCalendarDay(item.planDay)}`, `Originally due ${formatCalendarDay(item.planDay)}`)}
+                </span>
               ) : null}
             </div>
           </div>
@@ -399,7 +410,7 @@ export function RemindersCenter({
             <button
               type="button"
               className="icon-btn note-more-btn a3-more-btn"
-              aria-label={`更多 ${item.title}`}
+              aria-label={t(`更多 ${item.title}`, `More actions for ${item.title}`)}
               aria-haspopup="menu"
               aria-expanded={moreOpen}
               disabled={busy}
@@ -415,7 +426,7 @@ export function RemindersCenter({
               <div
                 className="note-more-menu a3-more-menu"
                 role="menu"
-                aria-label={`提醒操作 ${item.title}`}
+                aria-label={t(`提醒操作 ${item.title}`, `Reminder actions for ${item.title}`)}
                 onClick={(event) => event.stopPropagation()}
               >
                 <button
@@ -426,7 +437,7 @@ export function RemindersCenter({
                     setEditingId((cur) => (cur === item.id ? null : item.id));
                   }}
                 >
-                  修改提醒与时间
+                  {t("修改提醒与时间", "Edit reminder and time")}
                 </button>
                 {onToggleUrgent ? (
                   <button
@@ -437,7 +448,7 @@ export function RemindersCenter({
                       void onToggleUrgent(item);
                     }}
                   >
-                    {item.urgent ? "取消重要" : "设为重要"}
+                    {item.urgent ? t("取消重要", "Unmark important") : t("设为重要", "Mark as important")}
                   </button>
                 ) : null}
                 {item.noteId ? (
@@ -449,7 +460,7 @@ export function RemindersCenter({
                       onOpenSource(item);
                     }}
                   >
-                    查看关联便签
+                    {t("查看关联便签", "View linked note")}
                   </button>
                 ) : null}
                 <button
@@ -460,7 +471,7 @@ export function RemindersCenter({
                     onJumpToDay(itemDay);
                   }}
                 >
-                  跳至所属日期
+                  {t("跳至所属日期", "Go to date")}
                 </button>
                 {item.repeatRule ? (
                   <>
@@ -472,7 +483,7 @@ export function RemindersCenter({
                         void onSkipRecurring(item);
                       }}
                     >
-                      跳过本次
+                      {t("跳过本次", "Skip this occurrence")}
                     </button>
                     {onStopRepeat ? (
                       <button
@@ -483,7 +494,7 @@ export function RemindersCenter({
                           void onStopRepeat(item);
                         }}
                       >
-                        停止重复
+                        {t("停止重复", "Stop repeating")}
                       </button>
                     ) : null}
                     {onDeleteOccurrence ? (
@@ -496,7 +507,7 @@ export function RemindersCenter({
                           void onDeleteOccurrence(item);
                         }}
                       >
-                        只删本次
+                        {t("只删本次", "Delete this occurrence only")}
                       </button>
                     ) : null}
                     {onDeleteSeries ? (
@@ -509,7 +520,7 @@ export function RemindersCenter({
                           void onDeleteSeries(item);
                         }}
                       >
-                        删除整个系列…
+                        {t("删除整个系列…", "Delete entire series…")}
                       </button>
                     ) : null}
                   </>
@@ -523,7 +534,7 @@ export function RemindersCenter({
                       void onDeleteItem(item);
                     }}
                   >
-                    删除提醒
+                    {t("删除提醒", "Delete reminder")}
                   </button>
                 ) : null}
               </div>
@@ -541,7 +552,7 @@ export function RemindersCenter({
                   disabled={busy}
                   onClick={() => void onCompleteItem(item, true, unhandled?.key)}
                 >
-                  完成
+                  {t("完成", "Complete")}
                 </button>
                 {renderSnoozeControl(item, unhandled)}
                 <button
@@ -550,7 +561,7 @@ export function RemindersCenter({
                   disabled={busy}
                   onClick={() => setEditingId((cur) => (cur === item.id ? null : item.id))}
                 >
-                  改期
+                  {t("改期", "Reschedule")}
                 </button>
                 {unhandled ? (
                   <>
@@ -559,15 +570,15 @@ export function RemindersCenter({
                       className="link-btn"
                       onClick={() => onOpenSource(item)}
                     >
-                      查看来源
+                      {t("查看来源", "View source")}
                     </button>
                     <button
                       type="button"
                       className="link-btn"
-                      aria-label={`关闭提醒 ${item.title}`}
+                      aria-label={t(`关闭提醒 ${item.title}`, `Dismiss reminder ${item.title}`)}
                       onClick={() => void onDismissUnhandled(unhandled)}
                     >
-                      关闭
+                      {t("关闭", "Close")}
                     </button>
                   </>
                 ) : null}
@@ -577,10 +588,13 @@ export function RemindersCenter({
                 type="button"
                 className="link-btn rc-skip-btn"
                 disabled={busy}
-                title="不标记完成，直接推进到下一个重复周期"
+                title={t(
+                  "不标记完成，直接推进到下一个重复周期",
+                  "Skip without completing and advance to the next occurrence",
+                )}
                 onClick={() => void onSkipRecurring(item)}
               >
-                跳过本次
+                {t("跳过本次", "Skip this occurrence")}
               </button>
             ) : null}
           </div>
@@ -630,13 +644,16 @@ export function RemindersCenter({
     filteredLater.length;
 
   return (
-    <section className="reminders-center upcoming-view" aria-label="提醒中心">
+    <section
+      className="reminders-center upcoming-view"
+      aria-label={t("提醒中心", "Reminders")}
+    >
       <header className="rc-head">
         <div className="rc-head-title">
-          <strong>提醒中心</strong>
-          <span className="muted small">共 {openTotal} 项</span>
+          <strong>{t("提醒中心", "Reminders")}</strong>
+          <span className="muted small">{t(`共 ${openTotal} 项`, `${openTotal} items`)}</span>
         </div>
-        <div className="rc-filter-bar" role="tablist" aria-label="提醒筛选">
+        <div className="rc-filter-bar" role="tablist" aria-label={t("提醒筛选", "Filter reminders")}>
           <button
             type="button"
             role="tab"
@@ -644,7 +661,7 @@ export function RemindersCenter({
             className={`rc-filter-pill${filter === "all" ? " is-active" : ""}`}
             onClick={() => setFilter("all")}
           >
-            全部
+            {t("全部", "All")}
           </button>
           <button
             type="button"
@@ -655,7 +672,7 @@ export function RemindersCenter({
             }`}
             onClick={() => setFilter("pending")}
           >
-            待处理{pendingEntries.length > 0 ? ` ${pendingEntries.length}` : ""}
+            {t("待处理", "Pending")}{pendingEntries.length > 0 ? ` ${pendingEntries.length}` : ""}
           </button>
           <button
             type="button"
@@ -664,7 +681,7 @@ export function RemindersCenter({
             className={`rc-filter-pill${filter === "recurring" ? " is-active" : ""}`}
             onClick={() => setFilter("recurring")}
           >
-            重复{recurringTotal > 0 ? ` ${recurringTotal}` : ""}
+            {t("重复", "Recurring")}{recurringTotal > 0 ? ` ${recurringTotal}` : ""}
           </button>
         </div>
       </header>
@@ -680,8 +697,11 @@ export function RemindersCenter({
           <input
             type="text"
             className="rc-quick-input"
-            aria-label="快速新建提醒"
-            placeholder="添加提醒，如「明早9点 交报销单」…"
+            aria-label={t("快速新建提醒", "Quick add reminder")}
+            placeholder={t(
+              "添加提醒，如「明早9点 交报销单」…",
+              "Add a reminder, e.g. “Submit expense report tomorrow 9am”…",
+            )}
             value={quickText}
             disabled={submitting}
             onChange={(event) => {
@@ -694,18 +714,22 @@ export function RemindersCenter({
           <button
             type="submit"
             className="btn tiny primary save-btn rc-quick-submit"
-            aria-label="提交新提醒"
+            aria-label={t("提交新提醒", "Add reminder")}
             disabled={!quickText.trim() || submitting}
           >
             <Icon name="enter" />
           </button>
         </div>
         {parsedNlp ? (
-          <div className="rc-nlp-row" role="status" aria-label="自然语言时间识别">
+          <div
+            className="rc-nlp-row"
+            role="status"
+            aria-label={t("自然语言时间识别", "Natural language time detection")}
+          >
             <button
               type="button"
               className="rc-nlp-chip"
-              title="点击取消自动识别，按纯文字保存"
+              title={t("点击取消自动识别，按纯文字保存", "Click to ignore detected time and save as plain text")}
               onClick={() => setNlpIgnoredFor(quickText.trim())}
             >
               <span>🔔 {parsedNlp.label}</span>
@@ -717,28 +741,40 @@ export function RemindersCenter({
               aria-pressed={quickUrgent || parsedNlp.urgent}
               onClick={() => setQuickUrgent((v) => !v)}
             >
-              {quickUrgent || parsedNlp.urgent ? "✓ 重要" : "+ 重要"}
+              {quickUrgent || parsedNlp.urgent
+                ? t("✓ 重要", "✓ Important")
+                : t("+ 重要", "+ Important")}
             </button>
           </div>
         ) : null}
       </form>
 
       {loading && visibleCount === 0 ? (
-        <p className="empty-hint">正在汇总提醒…</p>
+        <p className="empty-hint">{t("正在汇总提醒…", "Loading reminders…")}</p>
       ) : visibleCount === 0 ? (
         <p className="empty-hint">
           {filter === "pending"
-            ? "暂无待处理或已过期的提醒"
+            ? t("暂无待处理或已过期的提醒", "No pending or overdue reminders")
             : filter === "recurring"
-              ? "还没有设置重复提醒，试试输入「每周五17点 发周报」"
-              : "当前没有提醒，可在上方直接输入「明早9点 提醒事项」"}
+              ? t(
+                  "还没有设置重复提醒，试试输入「每周五17点 发周报」",
+                  "No recurring reminders yet. Try “Weekly report every Friday 5pm”",
+                )
+              : t(
+                  "当前没有提醒，可在上方直接输入「明早9点 提醒事项」",
+                  "No reminders. Try typing “Remind me tomorrow 9am” above",
+                )}
         </p>
       ) : (
         <div className="upcoming-groups">
           {filteredPending.length > 0 ? (
-            <div className="upcoming-group" role="region" aria-label="待处理提醒">
+            <div
+              className="upcoming-group"
+              role="region"
+              aria-label={t("待处理提醒", "Pending reminders")}
+            >
               <header className="upcoming-group-head is-overdue">
-                <span>待处理 / 已过期</span>
+                <span>{t("待处理 / 已过期", "Pending / Overdue")}</span>
                 <span className="count">{filteredPending.length}</span>
               </header>
               <ul className="upcoming-list">
@@ -762,7 +798,7 @@ export function RemindersCenter({
                   className="upcoming-day-link"
                   onClick={() => onJumpToDay(today)}
                 >
-                  <strong>今天</strong>
+                  <strong>{t("今天", "Today")}</strong>
                   <span className="muted small">{weekdayLabel(today)}</span>
                 </button>
                 <span className="count">{filteredToday.length}</span>
@@ -781,7 +817,7 @@ export function RemindersCenter({
                   className="upcoming-day-link"
                   onClick={() => onJumpToDay(addDays(today, 1))}
                 >
-                  <strong>明天</strong>
+                  <strong>{t("明天", "Tomorrow")}</strong>
                   <span className="muted small">{weekdayLabel(addDays(today, 1))}</span>
                 </button>
                 <span className="count">{filteredTomorrow.length}</span>
@@ -795,7 +831,7 @@ export function RemindersCenter({
           {filteredWeek.length > 0 ? (
             <div className="upcoming-group">
               <header className="upcoming-group-head">
-                <strong>未来 7 天</strong>
+                <strong>{t("未来 7 天", "Next 7 days")}</strong>
                 <span className="count">{filteredWeek.length}</span>
               </header>
               <ul className="upcoming-list">
@@ -807,7 +843,7 @@ export function RemindersCenter({
           {filteredLater.length > 0 ? (
             <details className="rc-fold-group">
               <summary className="rc-fold-summary">
-                <span>更远计划</span>
+                <span>{t("更远计划", "Later")}</span>
                 <span className="count">{filteredLater.length}</span>
               </summary>
               <ul className="upcoming-list">
@@ -821,7 +857,7 @@ export function RemindersCenter({
       {filter === "all" && doneList.length > 0 ? (
         <details className="rc-fold-group rc-done-group">
           <summary className="rc-fold-summary">
-            <span>已完成提醒</span>
+            <span>{t("已完成提醒", "Completed reminders")}</span>
             <span className="count">{doneList.length}</span>
           </summary>
           <ul className="upcoming-list">
@@ -839,7 +875,7 @@ export function RemindersCenter({
                       type="checkbox"
                       checked
                       disabled={busy}
-                      aria-label={`重新打开 ${item.title}`}
+                      aria-label={t(`重新打开 ${item.title}`, `Reopen ${item.title}`)}
                       onChange={() => void onReopenItem(item)}
                     />
                     <div className="rc-card-main">
@@ -854,7 +890,7 @@ export function RemindersCenter({
                       <button
                         type="button"
                         className="icon-btn note-more-btn a3-more-btn"
-                        aria-label={`更多 ${item.title}`}
+                        aria-label={t(`更多 ${item.title}`, `More actions for ${item.title}`)}
                         aria-haspopup="menu"
                         aria-expanded={doneMoreOpen}
                         disabled={busy}
@@ -869,7 +905,7 @@ export function RemindersCenter({
                         <div
                           className="note-more-menu a3-more-menu"
                           role="menu"
-                          aria-label={`已完成提醒操作 ${item.title}`}
+                          aria-label={t(`已完成提醒操作 ${item.title}`, `Completed reminder actions for ${item.title}`)}
                           onClick={(event) => event.stopPropagation()}
                         >
                           <button
@@ -880,7 +916,7 @@ export function RemindersCenter({
                               void onReopenItem(item);
                             }}
                           >
-                            重新打开
+                            {t("重新打开", "Reopen")}
                           </button>
                           <button
                             type="button"
@@ -890,7 +926,7 @@ export function RemindersCenter({
                               onJumpToDay(itemDay);
                             }}
                           >
-                            跳至所属日期
+                            {t("跳至所属日期", "Go to date")}
                           </button>
                           {onDeleteItem ? (
                             <button
@@ -902,7 +938,7 @@ export function RemindersCenter({
                                 void onDeleteItem(item);
                               }}
                             >
-                              删除提醒
+                              {t("删除提醒", "Delete reminder")}
                             </button>
                           ) : null}
                         </div>

@@ -342,6 +342,7 @@ function buildMockInitScript(scenario) {
 
       const settings = [
         { key: "window.theme", valueJson: JSON.stringify(SCENARIO.theme || "starry") },
+        { key: "app.language", valueJson: JSON.stringify(SCENARIO.language || "zh-CN") },
         { key: "app.theme", valueJson: JSON.stringify(SCENARIO.theme === "dusk" ? "dark" : "light") },
         { key: "app.tz", valueJson: JSON.stringify("Asia/Shanghai") },
         { key: "app.idle_collapse_sec", valueJson: JSON.stringify("manual") },
@@ -3314,6 +3315,121 @@ async function main() {
         })()`,
       );
     }
+
+    // v0.6.0：English UI smoke capture（主面板 / 设置 / 快捷浮窗 / 提醒中心）
+    await captureScenario(
+      cdp,
+      url,
+      "34-en-home-320.png",
+      320,
+      780,
+      { theme: "porcelain", v030Samples: true, v051RemindersDemo: true, language: "en-US" },
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "34a-en-settings-320.png",
+      320,
+      780,
+      { theme: "porcelain", v030Samples: true, language: "en-US" },
+      `(async () => {
+        for (let i = 0; i < 40; i++) {
+          const btn = document.querySelector('.dock-settings-btn, button[aria-label="Settings"]');
+          if (btn) { btn.click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector('.settings-drawer')) {
+            await new Promise(r => setTimeout(r, 220));
+            return "en-settings-open:" + document.documentElement.lang;
+          }
+          await new Promise(r => setTimeout(r, 100));
+        }
+        return "en-settings-missing";
+      })()`,
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "34b-en-quickbar-440.png",
+      440,
+      420,
+      { hash: "quick-bar", waitSelector: ".quickbar-screen", language: "en-US" },
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "34c-en-reminders-320.png",
+      320,
+      780,
+      { theme: "porcelain", v030Samples: true, v051RemindersDemo: true, language: "en-US" },
+      `(async () => {
+        for (let i = 0; i < 40; i++) {
+          const tabs = document.querySelectorAll('.dock-nav-tab');
+          if (tabs.length > 1) { tabs[1].click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        for (let i = 0; i < 40; i++) {
+          const input = document.querySelector('.rc-quick-input');
+          if (input) {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(input, "Tomorrow 9am submit report");
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            await new Promise(r => setTimeout(r, 220));
+            return "en-reminders-ready:" + document.documentElement.lang;
+          }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        return "en-reminders-missing";
+      })()`,
+    );
+
+    await captureScenario(
+      cdp,
+      url,
+      "34d-en-notes-320.png",
+      320,
+      780,
+      { theme: "porcelain", v030Samples: true, memoryOn: true, language: "en-US" },
+      `(async () => {
+        for (let i = 0; i < 40; i++) {
+          const tabs = document.querySelectorAll('.dock-nav-tab');
+          if (tabs.length > 2) { tabs[2].click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector('.library-note-card')) {
+            await new Promise(r => setTimeout(r, 220));
+            return "en-notes-ready";
+          }
+          await new Promise(r => setTimeout(r, 100));
+        }
+        return "en-notes-missing";
+      })()`,
+    );
+    await captureScenario(
+      cdp,
+      url,
+      "34e-en-vault-locked-320.png",
+      320,
+      780,
+      { theme: "porcelain", vaultUnlocked: false, language: "en-US" },
+      `(async () => {
+        for (let i = 0; i < 40; i++) {
+          const tabs = document.querySelectorAll('.dock-nav-tab');
+          if (tabs.length > 3) { tabs[3].click(); break; }
+          await new Promise(r => setTimeout(r, 80));
+        }
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector('.vault-lock-screen, .vault-panel, .vault-card')) {
+            await new Promise(r => setTimeout(r, 220));
+            return "en-vault-ready";
+          }
+          await new Promise(r => setTimeout(r, 100));
+        }
+        return "en-vault-missing";
+      })()`,
+    );
 
     console.log("ALL_SCREENSHOTS_DONE");
   } finally {

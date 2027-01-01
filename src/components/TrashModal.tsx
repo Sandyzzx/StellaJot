@@ -7,6 +7,7 @@ import {
 } from "../ipc/types";
 import { errorText } from "../lib/errors";
 import { formatDateTime, formatStamp, remainingDays } from "../lib/format";
+import { t } from "../lib/i18n";
 import { LongNoteBody } from "./LongNoteBody";
 
 export interface TrashPanelProps {
@@ -21,11 +22,18 @@ export interface TrashModalProps {
   onChanged?: () => void;
 }
 
-const KIND_LABEL: Record<string, string> = {
-  note: "便签",
-  item: "提醒",
-  attachment: "附件",
-};
+function kindLabel(kind: string, fallback?: string): string {
+  switch (kind) {
+    case "note":
+      return t("便签", "Note");
+    case "item":
+      return t("提醒", "Reminder");
+    case "attachment":
+      return t("附件", "Attachment");
+    default:
+      return fallback ?? kind;
+  }
+}
 
 const PAGE_SIZE = 100;
 
@@ -50,7 +58,7 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
       setNextCursor(page.nextCursor);
       setError(null);
     } catch (err) {
-      setError(`读取回收站失败：${errorText(err)}`);
+      setError(t(`读取回收站失败：${errorText(err)}`, `Failed to load trash: ${errorText(err)}`));
     } finally {
       setLoading(false);
     }
@@ -77,7 +85,7 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
       setNextCursor(page.nextCursor);
       setError(null);
     } catch (err) {
-      setError(`加载更多失败：${errorText(err)}`);
+      setError(t(`加载更多失败：${errorText(err)}`, `Failed to load more: ${errorText(err)}`));
     } finally {
       setLoadingMore(false);
     }
@@ -107,11 +115,16 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
     try {
       await api.restoreFromTrash(newOperationId(), entry.targetKind, entry.id);
       setPurgePreview(null);
-      setStatus(`已恢复${KIND_LABEL[entry.targetKind] ?? "项目"}「${entry.title || "（无标题）"}」`);
+      setStatus(
+        t(
+          `已恢复${kindLabel(entry.targetKind, "项目")}「${entry.title || "（无标题）"}」`,
+          `Restored ${kindLabel(entry.targetKind, "item")} “${entry.title || "(Untitled)"}”`,
+        ),
+      );
       await reload();
       onChanged?.();
     } catch (err) {
-      setError(`恢复失败：${errorText(err)}`);
+      setError(t(`恢复失败：${errorText(err)}`, `Restore failed: ${errorText(err)}`));
     } finally {
       setBusy(false);
     }
@@ -132,10 +145,16 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
       setPurgePreview(null);
       const protectedNote =
         report.protectedItems && report.protectedItems > 0
-          ? `（已保护 ${report.protectedItems} 条单独恢复的提醒）`
+          ? t(
+              `（已保护 ${report.protectedItems} 条单独恢复的提醒）`,
+              ` (${report.protectedItems} separately restored reminders protected)`,
+            )
           : "";
       setStatus(
-        `已彻底删除${KIND_LABEL[entry.targetKind] ?? "项目"}「${entry.title || "（无标题）"}」${protectedNote}`,
+        t(
+          `已彻底删除${kindLabel(entry.targetKind, "项目")}「${entry.title || "（无标题）"}」${protectedNote}`,
+          `Permanently deleted ${kindLabel(entry.targetKind, "item")} “${entry.title || "(Untitled)"}”${protectedNote}`,
+        ),
       );
       await reload();
       onChanged?.();
@@ -149,9 +168,14 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
         msg.includes("已变化");
       if (isChanged) {
         await reload();
-        setError("该回收站条目状态已变化，已刷新列表，请确认后再操作。");
+        setError(
+          t(
+            "该回收站条目状态已变化，已刷新列表，请确认后再操作。",
+            "This trash item has changed. The list was refreshed; please review and try again.",
+          ),
+        );
       } else {
-        setError(`彻底删除失败：${msg}`);
+        setError(t(`彻底删除失败：${msg}`, `Permanent delete failed: ${msg}`));
       }
     } finally {
       setBusy(false);
@@ -167,7 +191,9 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
       const preview = await api.previewPurgeTrash(purgeAll);
       setPurgePreview(preview);
     } catch (err) {
-      setError(`预览清理范围失败：${errorText(err)}`);
+      setError(
+        t(`预览清理范围失败：${errorText(err)}`, `Failed to preview cleanup: ${errorText(err)}`),
+      );
     } finally {
       setBusy(false);
     }
@@ -188,14 +214,20 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
       setPurgePreview(null);
       const removedTotal = report.notes + report.items + report.attachments;
       const prefix = currentPreview.purgeAll
-        ? `已清空回收站 ${removedTotal} 项`
-        : `已清理过期项 ${removedTotal} 项`;
+        ? t(`已清空回收站 ${removedTotal} 项`, `Emptied trash: ${removedTotal} items`)
+        : t(`已清理过期项 ${removedTotal} 项`, `Cleaned expired items: ${removedTotal} items`);
       const pendingSuffix =
         report.filesPendingCleanup && report.filesPendingCleanup > 0
-          ? `；${report.filesPendingCleanup} 个附件文件暂被占用，将在下次启动或清理时自动移除`
+          ? t(
+              `；${report.filesPendingCleanup} 个附件文件暂被占用，将在下次启动或清理时自动移除`,
+              `; ${report.filesPendingCleanup} attachment files are in use and will be removed on next launch or cleanup`,
+            )
           : "";
       setStatus(
-        `${prefix}（便签 ${report.notes}、提醒 ${report.items}、附件 ${report.attachments}${pendingSuffix}）`,
+        t(
+          `${prefix}（便签 ${report.notes}、提醒 ${report.items}、附件 ${report.attachments}${pendingSuffix}）`,
+          `${prefix} (Notes ${report.notes}, Reminders ${report.items}, Attachments ${report.attachments}${pendingSuffix})`,
+        ),
       );
       await reload();
       onChanged?.();
@@ -215,9 +247,17 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
         } catch {
           setPurgePreview(null);
         }
-        setError("回收站内容已变化，已刷新最新范围，请重新确认后再操作。");
+        setError(
+          t(
+            "回收站内容已变化，已刷新最新范围，请重新确认后再操作。",
+            "Trash contents changed. The latest scope was refreshed; please review and confirm again.",
+          ),
+        );
       } else {
-        setError(`${currentPreview.purgeAll ? "清空回收站" : "清理过期项"}失败：${msg}`);
+        const actionLabel = currentPreview.purgeAll
+          ? t("清空回收站", "Empty trash")
+          : t("清理过期项", "Clean expired items");
+        setError(t(`${actionLabel}失败：${msg}`, `${actionLabel} failed: ${msg}`));
       }
     } finally {
       setBusy(false);
@@ -231,18 +271,18 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
     : 0;
 
   return (
-    <section className="dock-panel-root" aria-label="回收站">
+    <section className="dock-panel-root" aria-label={t("回收站", "Trash")}>
       <header className="dock-panel-head">
-        <strong>回收站 · 共 {total} 项</strong>
+        <strong>{t(`回收站 · 共 ${total} 项`, `Trash · ${total} items`)}</strong>
         {onBack ? (
           <div className="dock-panel-actions">
             <button type="button" className="btn tiny" onClick={onBack}>
-              返回便签
+              {t("返回便签", "Back to notes")}
             </button>
           </div>
         ) : null}
       </header>
-      <div className="dock-panel-subbar" role="toolbar" aria-label="回收站批量操作">
+      <div className="dock-panel-subbar" role="toolbar" aria-label={t("回收站批量操作", "Trash bulk actions")}>
         {total > 0 ? (
           <button
             type="button"
@@ -250,7 +290,7 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
             disabled={busy}
             onClick={() => void openPurgePreview(false)}
           >
-            清理过期项
+            {t("清理过期项", "Clean expired items")}
           </button>
         ) : null}
         <button
@@ -259,14 +299,14 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
           disabled={busy || total === 0}
           onClick={() => void openPurgePreview(true)}
         >
-          清空回收站
+          {t("清空回收站", "Empty trash")}
         </button>
       </div>
 
       {total > entries.length && entries.length > 0 ? (
         <div className="trash-page-bar" aria-live="polite">
           <span className="muted small">
-            已显示 {entries.length} / {total} 项
+            {t(`已显示 ${entries.length} / ${total} 项`, `Showing ${entries.length} / ${total}`)}
           </span>
           {nextCursor ? (
             <button
@@ -275,7 +315,7 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
               disabled={loadingMore || busy}
               onClick={() => void handleLoadMore()}
             >
-              {loadingMore ? "加载中…" : "加载更多"}
+              {loadingMore ? t("加载中…", "Loading…") : t("加载更多", "Load more")}
             </button>
           ) : null}
         </div>
@@ -296,22 +336,35 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
         <div
           className="dock-panel-confirm"
           role="alertdialog"
-          aria-label={purgePreview.purgeAll ? "确认清空回收站" : "确认清理过期项"}
+          aria-label={
+            purgePreview.purgeAll
+              ? t("确认清空回收站", "Confirm empty trash")
+              : t("确认清理过期项", "Confirm clean expired items")
+          }
         >
           {purgePreview.total === 0 ? (
             <p>
-              当前没有可清理的{purgePreview.purgeAll ? "回收站" : "过期"}记录。
+              {t(`当前没有可清理的${purgePreview.purgeAll ? "回收站" : "过期"}记录。`, purgePreview.purgeAll ? "There are no trash records to clean up." : "There are no expired records to clean up.")}
             </p>
           ) : (
             <p>
-              将永久删除全部页中共 <strong>{purgePreview.total}</strong> 项（便签{" "}
-              {purgePreview.notes}、提醒 {purgePreview.items}、附件{" "}
-              {purgePreview.attachments}），此操作无法撤销。
+              {t("将永久删除全部页中共 ", "This will permanently delete all ")}
+              <strong>{purgePreview.total}</strong>
+              {t(" 项（便签 ", " items across all pages (Notes ")}
+              {purgePreview.notes}
+              {t("、提醒 ", ", Reminders ")}
+              {purgePreview.items}
+              {t("、附件 ", ", Attachments ")}
+              {purgePreview.attachments}
+              {t("），此操作无法撤销。", "). This cannot be undone.")}
             </p>
           )}
           {protectedSum > 0 ? (
             <p className="muted small">
-              另有 {protectedSum} 项受保护记录（如已恢复提醒或未到期附件关联）将保持安全、不会被删除。
+              {t(
+                `另有 ${protectedSum} 项受保护记录（如已恢复提醒或未到期附件关联）将保持安全、不会被删除。`,
+                `${protectedSum} protected records (such as restored reminders or unexpired attachment links) will remain safe and will not be deleted.`,
+              )}
             </p>
           ) : null}
           <div className="button-row">
@@ -322,7 +375,7 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
               disabled={busy}
               onClick={() => setPurgePreview(null)}
             >
-              取消
+              {t("取消", "Cancel")}
             </button>
             <button
               type="button"
@@ -330,19 +383,19 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
               disabled={busy || purgePreview.total === 0}
               onClick={() => void handleConfirmPurge()}
             >
-              {purgePreview.purgeAll ? "确认清空" : "确认清理"}
+              {purgePreview.purgeAll ? t("确认清空", "Confirm empty") : t("确认清理", "Confirm clean")}
             </button>
           </div>
         </div>
       ) : null}
 
       {loading && entries.length === 0 ? (
-        <p className="empty-hint vault-empty">正在读取回收站…</p>
+        <p className="empty-hint vault-empty">{t("正在读取回收站…", "Loading trash…")}</p>
       ) : entries.length === 0 ? (
-        <p className="empty-hint vault-empty">回收站是空的</p>
+        <p className="empty-hint vault-empty">{t("回收站是空的", "Trash is empty")}</p>
       ) : (
         <>
-          <ul className="notes-list vault-card-list" aria-label="回收站列表">
+          <ul className="notes-list vault-card-list" aria-label={t("回收站列表", "Trash list")}>
             {entries.map((entry) => {
               const daysLeft = remainingDays(entry.expiresAt);
               const urgent = daysLeft <= 3;
@@ -351,7 +404,9 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
                 includeTime: false,
               });
               const countdownText =
-                daysLeft <= 0 ? "即将自动清除" : `${daysLeft} 天后自动清除`;
+                daysLeft <= 0
+                  ? t("即将自动清除", "Auto-delete soon")
+                  : t(`${daysLeft} 天后自动清除`, `Auto-deletes in ${daysLeft} days`);
               const entryKey = `${entry.targetKind}:${entry.id}`;
               return (
                 <li
@@ -359,13 +414,16 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
                   className="a3-card vault-a3-card color-none"
                 >
                   <LongNoteBody
-                    text={entry.title || "（无标题）"}
+                    text={entry.title || t("（无标题）", "(Untitled)")}
                     showOpenWindow={false}
                   />
                   <div className="dock-entry-foot trash-entry-foot">
                     <div
                       className="dock-entry-meta trash-entry-meta"
-                      title={`删除于 ${formatDateTime(entry.deletedAt)} · 到期 ${formatDateTime(entry.expiresAt)}`}
+                      title={t(
+                        `删除于 ${formatDateTime(entry.deletedAt)} · 到期 ${formatDateTime(entry.expiresAt)}`,
+                        `Deleted ${formatDateTime(entry.deletedAt)} · Expires ${formatDateTime(entry.expiresAt)}`,
+                      )}
                     >
                       <span
                         className={`kind-badge ${
@@ -375,10 +433,10 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
                         }`}
                       >
                         {entry.targetKind === "note" && entry.pinnedToLibrary
-                          ? "笔记"
-                          : (KIND_LABEL[entry.targetKind] ?? entry.targetKind)}
+                          ? t("笔记", "Library note")
+                          : kindLabel(entry.targetKind)}
                       </span>
-                      <span>{deletedRelative}删除</span>
+                      <span>{t(`${deletedRelative}删除`, `Deleted ${deletedRelative}`)}</span>
                       <span aria-hidden="true">·</span>
                       <span className={urgent ? "trash-expiring-soon" : undefined}>
                         {countdownText}
@@ -389,10 +447,13 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
                         type="button"
                         className="btn tiny trash-delete-ghost"
                         disabled={busy}
-                        aria-label={`彻底删除${entry.title || "该条目"}`}
+                        aria-label={t(
+                          `彻底删除${entry.title || "该条目"}`,
+                          `Permanently delete ${entry.title || "this item"}`,
+                        )}
                         onClick={() => void handlePurgeEntry(entry)}
                       >
-                        彻底删除
+                        {t("彻底删除", "Delete permanently")}
                       </button>
                       <button
                         type="button"
@@ -400,7 +461,7 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
                         disabled={busy}
                         onClick={() => void handleRestore(entry)}
                       >
-                        恢复
+                        {t("恢复", "Restore")}
                       </button>
                     </div>
                   </div>
@@ -416,7 +477,12 @@ export function TrashPanel({ active = true, onBack, onChanged }: TrashPanelProps
                 disabled={loadingMore || busy}
                 onClick={() => void handleLoadMore()}
               >
-                {loadingMore ? "正在加载…" : `加载更多（还有 ${Math.max(0, total - entries.length)} 项）`}
+                {loadingMore
+                  ? t("正在加载…", "Loading…")
+                  : t(
+                      `加载更多（还有 ${Math.max(0, total - entries.length)} 项）`,
+                      `Load more (${Math.max(0, total - entries.length)} remaining)`,
+                    )}
               </button>
             </div>
           ) : null}
@@ -434,7 +500,7 @@ export function TrashModal({ open, onClose, onChanged }: TrashModalProps) {
         className="modal trash-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="回收站"
+        aria-label={t("回收站", "Trash")}
         onClick={(event) => event.stopPropagation()}
       >
         <TrashPanel active={open} onBack={onClose} onChanged={onChanged} />

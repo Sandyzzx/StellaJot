@@ -3,6 +3,7 @@ import { api, events } from "./ipc/client";
 import type { SettingEntry } from "./ipc/types";
 import { parseJsonSafe } from "./lib/errors";
 import { parseColorConfig } from "./lib/colors";
+import { resolveLanguage, setLanguage } from "./lib/i18n";
 import { isInputHintEnabled } from "./lib/memory";
 import { getPlatformCapabilities, isHarmonyOS, nativeMobile } from "./platform/bridge";
 
@@ -178,6 +179,9 @@ export default function App() {
   }, []);
 
   const isMobileShell = getPlatformCapabilities().platform === "harmonyos-mobile";
+  const language = resolveLanguage(readSetting<unknown>(settings, "app.language", "zh-CN"));
+  // 在任何子组件渲染前同步当前语言，确保多窗口（主面板/快捷栏/提醒窗/原图窗）共用同一语言。
+  setLanguage(language);
   const palette = resolveThemePalette(settings, systemDark, isMobileShell);
   const effectiveTheme = palette === "dusk" ? "dark" : "light";
 
@@ -232,7 +236,8 @@ export default function App() {
     root.dataset.palette = palette;
     root.dataset.reduceMotion = reduceMotion ? "true" : "false";
     root.dataset.platform = getPlatformCapabilities().platform;
-  }, [effectiveTheme, palette, reduceMotion]);
+    root.lang = language;
+  }, [effectiveTheme, palette, reduceMotion, language]);
 
   // 鸿蒙折叠屏内外屏尺寸、折叠状态与系统安全区（状态栏/手势条）实时同步至 CSS 变量。
   useEffect(() => {

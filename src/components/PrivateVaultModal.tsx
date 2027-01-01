@@ -41,6 +41,7 @@ import { beginDockDefer } from "../lib/dock";
 import { ColorPicker } from "./ColorPicker";
 import { LongNoteBody } from "./LongNoteBody";
 import { Icon } from "./Tools";
+import { t } from "../lib/i18n";
 
 export interface PrivateVaultPanelProps {
   /** 是否可见 / 挂载生效。切离私密区时直接卸载或置 false。 */
@@ -139,9 +140,9 @@ function fileToBase64(file: File): Promise<string> {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") resolve(reader.result);
-      else reject(new Error("读取图片失败"));
+      else reject(new Error(t("读取图片失败", "Failed to read image")));
     };
-    reader.onerror = () => reject(new Error("读取图片失败"));
+    reader.onerror = () => reject(new Error(t("读取图片失败", "Failed to read image")));
     reader.readAsDataURL(file);
   });
 }
@@ -342,7 +343,7 @@ export function PrivateVaultPanel({
       return true;
     } catch (err) {
       if (mountedRef.current) {
-        setError(`加密草稿暂存失败：${errorText(err)}，请重试或手动保存`);
+        setError(t(`加密草稿暂存失败：${errorText(err)}，请重试或手动保存`, `Failed to cache encrypted draft: ${errorText(err)}. Please retry or save manually.`));
       }
       return false;
     }
@@ -368,7 +369,7 @@ export function PrivateVaultPanel({
       if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
         return;
       }
-      setError(`读取私密便签失败：${errorText(err)}`);
+      setError(t(`读取私密便签失败：${errorText(err)}`, `Failed to load private notes: ${errorText(err)}`));
     }
   }, []);
 
@@ -384,7 +385,7 @@ export function PrivateVaultPanel({
       if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
         return;
       }
-      setError(`读取私密回收站失败：${errorText(err)}`);
+      setError(t(`读取私密回收站失败：${errorText(err)}`, `Failed to load Private Trash: ${errorText(err)}`));
     }
   }, []);
 
@@ -424,7 +425,7 @@ export function PrivateVaultPanel({
       return next;
     } catch (err) {
       if (!mountedRef.current || gen !== requestGenRef.current) return null;
-      setError(`读取私密空间状态失败：${errorText(err)}`);
+      setError(t(`读取私密空间状态失败：${errorText(err)}`, `Failed to read Private Space status: ${errorText(err)}`));
       return null;
     }
   }, [clearUnlockedMemoryState, onLockStateChange]);
@@ -440,7 +441,7 @@ export function PrivateVaultPanel({
         clearUnlockedMemoryState();
         setStatus((prev) => (prev ? { ...prev, unlocked: false, sessionToken: 0 } : prev));
         onLockStateChange?.(false);
-        setNotice("私密空间已锁定");
+        setNotice(t("私密空间已锁定", "Private Space is locked"));
       })
       .then((fn) => {
         if (alive) unlisteners.push(fn);
@@ -467,7 +468,7 @@ export function PrivateVaultPanel({
         if (payload.maxDurationMs > 0) {
           setVoiceMaxDurationMs(payload.maxDurationMs);
           if (payload.durationMs >= payload.maxDurationMs) {
-            setNotice("已达 120 分钟录音上限，点击完成可转写保存");
+            setNotice(t("已达 120 分钟录音上限，点击完成可转写保存", "Reached the 120-minute recording limit; click Done to transcribe and save"));
           }
         }
       })
@@ -631,7 +632,7 @@ export function PrivateVaultPanel({
           })
           .catch(() => {
             if (mountedRef.current && gen === requestGenRef.current && token === sessionTokenRef.current) {
-              setError("加密草稿暂存失败，最新修改可能未保存，请重试保存");
+              setError(t("加密草稿暂存失败，最新修改可能未保存，请重试保存", "Failed to cache encrypted draft; recent changes may not be saved. Please try saving again."));
             }
           });
       }, 300);
@@ -642,7 +643,7 @@ export function PrivateVaultPanel({
   const startVaultVoiceRecording = useCallback(async () => {
     if (voiceBusy || voiceRecordingRef.current) return;
     if (typeof api.voiceStartRecording !== "function") {
-      setError("当前环境不支持语音录音");
+      setError(t("当前环境不支持语音录音", "Voice recording is not supported in this environment"));
       return;
     }
     setVoiceBusy(true);
@@ -655,7 +656,7 @@ export function PrivateVaultPanel({
       setVoicePaused(false);
       setVoiceRecording(true);
     } catch (err) {
-      setError(`启动私密语音录音失败：${errorText(err)}`);
+      setError(t(`启动私密语音录音失败：${errorText(err)}`, `Failed to start private voice recording: ${errorText(err)}`));
     } finally {
       setVoiceBusy(false);
     }
@@ -670,7 +671,7 @@ export function PrivateVaultPanel({
         : await api.voicePauseRecording();
       setVoicePaused(next.paused);
     } catch (err) {
-      setError(`切换录音状态失败：${errorText(err)}`);
+      setError(t(`切换录音状态失败：${errorText(err)}`, `Failed to change recording state: ${errorText(err)}`));
     } finally {
       setVoiceBusy(false);
     }
@@ -728,7 +729,7 @@ export function PrivateVaultPanel({
     } catch (err) {
       setVoiceRecording(false);
       setVoicePaused(false);
-      setError(`结束私密语音录音失败：${errorText(err)}`);
+      setError(t(`结束私密语音录音失败：${errorText(err)}`, `Failed to finish private voice recording: ${errorText(err)}`));
     } finally {
       setVoiceBusy(false);
     }
@@ -754,7 +755,7 @@ export function PrivateVaultPanel({
           })
           .catch(() => {
             if (mountedRef.current && gen === requestGenRef.current && token === sessionTokenRef.current) {
-              setError("加密编辑草稿暂存失败，请重试保存");
+              setError(t("加密编辑草稿暂存失败，请重试保存", "Failed to cache encrypted edit draft; please try saving again"));
             }
           });
       }, 300);
@@ -769,7 +770,7 @@ export function PrivateVaultPanel({
       await api.vaultOpenImagePreview(attId);
     } catch (err) {
       if (mountedRef.current) {
-        setError(`打开加密原图失败：${errorText(err)}`);
+        setError(t(`打开加密原图失败：${errorText(err)}`, `Failed to open encrypted original: ${errorText(err)}`));
       }
     }
   }, []);
@@ -786,11 +787,11 @@ export function PrivateVaultPanel({
   const handleInitVault = async () => {
     setError(null);
     if (passphrase.length < 6) {
-      setError("独立口令至少需要 6 个字符");
+      setError(t("独立口令至少需要 6 个字符", "Passphrase must be at least 6 characters"));
       return;
     }
     if (passphrase !== confirmPass) {
-      setError("两次输入的口令不一致");
+      setError(t("两次输入的口令不一致", "Passphrases do not match"));
       return;
     }
     const gen = ++requestGenRef.current;
@@ -811,7 +812,7 @@ export function PrivateVaultPanel({
       setRecoveryToConfirm(res.recoveryKey);
     } catch (err) {
       if (!mountedRef.current || gen !== requestGenRef.current) return;
-      setError(`初始化私密空间失败：${errorText(err)}`);
+      setError(t(`初始化私密空间失败：${errorText(err)}`, `Failed to initialize Private Space: ${errorText(err)}`));
     } finally {
       if (mountedRef.current && gen === requestGenRef.current) setBusy(false);
     }
@@ -821,7 +822,7 @@ export function PrivateVaultPanel({
     setError(null);
     setNotice(null);
     if (!passphrase.trim()) {
-      setError(useRecovery ? "请输入恢复密钥" : "请输入独立口令");
+      setError(useRecovery ? t("请输入恢复密钥", "Enter your recovery key") : t("请输入独立口令", "Enter your passphrase"));
       return;
     }
     const gen = ++requestGenRef.current;
@@ -860,7 +861,7 @@ export function PrivateVaultPanel({
       const next = await api.vaultLock();
       if (!mountedRef.current) return;
       setStatus(next);
-      setNotice("私密空间已锁定");
+      setNotice(t("私密空间已锁定", "Private Space is locked"));
     } finally {
       if (mountedRef.current) setBusy(false);
     }
@@ -892,7 +893,7 @@ export function PrivateVaultPanel({
       if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
         return;
       }
-      setError(`添加加密图片失败：${errorText(err)}`);
+      setError(t(`添加加密图片失败：${errorText(err)}`, `Failed to add encrypted image: ${errorText(err)}`));
     } finally {
       if (mountedRef.current && gen === requestGenRef.current) setBusy(false);
     }
@@ -903,7 +904,7 @@ export function PrivateVaultPanel({
       const dataUrl = await fileToBase64(file);
       await attachEncryptedDataUrl(dataUrl, file.name || "private.png", target);
     } catch (err) {
-      setError(`读取图片失败：${errorText(err)}`);
+      setError(t(`读取图片失败：${errorText(err)}`, `Failed to read image: ${errorText(err)}`));
     }
   };
 
@@ -932,7 +933,7 @@ export function PrivateVaultPanel({
         await attachEncryptedDataUrl(dataUrl, `private-shot-${stamp}.png`, target);
       }
     } catch (err) {
-      if (mountedRef.current) setError(`私密截图失败：${errorText(err)}`);
+      if (mountedRef.current) setError(t(`私密截图失败：${errorText(err)}`, `Private screenshot failed: ${errorText(err)}`));
     } finally {
       defer.end();
       if (mountedRef.current) setBusyScreenshot(false);
@@ -1002,14 +1003,14 @@ export function PrivateVaultPanel({
       setComposeColor("none");
       setComposeAttachments([]);
       setDraftDirty(false);
-      setNotice("已加密保存");
+      setNotice(t("已加密保存", "Encrypted and saved"));
       requestAnimationFrame(() => syncAutoHeight(composeInputRef.current, 36, 160));
       await loadNotes(searchQuery, token, gen);
     } catch (err) {
       if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
         return;
       }
-      setError(`保存私密便签失败：${errorText(err)}`);
+      setError(t(`保存私密便签失败：${errorText(err)}`, `Failed to save private note: ${errorText(err)}`));
     } finally {
       if (mountedRef.current && gen === requestGenRef.current) setSubmitting(false);
     }
@@ -1042,13 +1043,13 @@ export function PrivateVaultPanel({
       setEditColor("none");
       setEditAttachments([]);
       setEditDirty(false);
-      setNotice("已加密保存");
+      setNotice(t("已加密保存", "Encrypted and saved"));
       await loadNotes(searchQuery, token, gen);
     } catch (err) {
       if (!mountedRef.current || gen !== requestGenRef.current || token !== sessionTokenRef.current) {
         return;
       }
-      setError(`保存私密便签失败：${errorText(err)}`);
+      setError(t(`保存私密便签失败：${errorText(err)}`, `Failed to save private note: ${errorText(err)}`));
     } finally {
       if (mountedRef.current && gen === requestGenRef.current) setSubmitting(false);
     }
@@ -1174,11 +1175,11 @@ export function PrivateVaultPanel({
     setError(null);
     setNotice(null);
     if (changeNewPass.length < 6) {
-      setError("新口令至少需要 6 个字符");
+      setError(t("新口令至少需要 6 个字符", "New passphrase must be at least 6 characters"));
       return;
     }
     if (changeNewPass !== changeConfirmPass) {
-      setError("两次输入的新口令不一致");
+      setError(t("两次输入的新口令不一致", "New passphrases do not match"));
       return;
     }
     const gen = requestGenRef.current;
@@ -1195,10 +1196,10 @@ export function PrivateVaultPanel({
       setChangeCurrent("");
       setChangeNewPass("");
       setChangeConfirmPass("");
-      setNotice("口令已更新");
+      setNotice(t("口令已更新", "Passphrase updated"));
     } catch (err) {
       if (!mountedRef.current || gen !== requestGenRef.current) return;
-      setError(`更换口令失败：${errorText(err)}`);
+      setError(t(`更换口令失败：${errorText(err)}`, `Failed to change passphrase: ${errorText(err)}`));
     } finally {
       if (mountedRef.current && gen === requestGenRef.current) setBusy(false);
     }
@@ -1208,7 +1209,7 @@ export function PrivateVaultPanel({
     setError(null);
     setNotice(null);
     if (!regenPassphrase.trim()) {
-      setError("请输入当前独立口令以重新生成恢复密钥");
+      setError(t("请输入当前独立口令以重新生成恢复密钥", "Enter your current passphrase to regenerate the recovery key"));
       return;
     }
     const gen = requestGenRef.current;
@@ -1226,10 +1227,10 @@ export function PrivateVaultPanel({
       setStatus(res.status);
       setRegenPassphrase("");
       setRecoveryToConfirm(res.recoveryKey);
-      setNotice("已重新生成恢复密钥，旧恢复密钥对当前库已失效");
+      setNotice(t("已重新生成恢复密钥，旧恢复密钥对当前库已失效", "Recovery key regenerated; the old recovery key no longer works for this vault"));
     } catch (err) {
       if (!mountedRef.current || gen !== requestGenRef.current) return;
-      setError(`重新生成恢复密钥失败：${errorText(err)}`);
+      setError(t(`重新生成恢复密钥失败：${errorText(err)}`, `Failed to regenerate recovery key: ${errorText(err)}`));
     } finally {
       if (mountedRef.current && gen === requestGenRef.current) setBusy(false);
     }
@@ -1244,10 +1245,10 @@ export function PrivateVaultPanel({
       clearUnlockedMemoryState();
       setStatus(next);
       onLockStateChange?.(false);
-      setNotice("已清空本机私密空间并重置密钥，请设置新口令");
+      setNotice(t("已清空本机私密空间并重置密钥，请设置新口令", "Cleared Private Space on this device and reset the key. Please set a new passphrase."));
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(`重置私密空间失败：${errorText(err)}`);
+      setError(t(`重置私密空间失败：${errorText(err)}`, `Failed to reset Private Space: ${errorText(err)}`));
       setResetStep(0);
     } finally {
       if (mountedRef.current) setBusy(false);
@@ -1261,7 +1262,7 @@ export function PrivateVaultPanel({
   const canShowRecoveryKey = isUnlockedNow && Boolean(recoveryToConfirm);
 
   return (
-    <section className="vault-inline-root" aria-label="私密空间">
+    <section className="vault-inline-root" aria-label={t("私密空间", "Private Space")}>
       {(!hideHeaderLock && isUnlockedNow) || error || notice ? (
         <div className="vault-inline-head">
           {!hideHeaderLock && isUnlockedNow ? (
@@ -1272,11 +1273,11 @@ export function PrivateVaultPanel({
                   className="btn tiny"
                   onClick={() => setInnerView("main")}
                 >
-                  返回私密
+                  {t("返回私密", "Back to Private Space")}
                 </button>
               ) : (
                 <span className="vault-space-label">
-                  <VaultLockIcon size={14} /> 私密空间
+                  <VaultLockIcon size={14} /> {t("私密空间", "Private Space")}
                 </span>
               )}
               <button
@@ -1285,7 +1286,7 @@ export function PrivateVaultPanel({
                 disabled={busy}
                 onClick={() => void handleLock()}
               >
-                锁定
+                {t("锁定", "Lock")}
               </button>
             </div>
           ) : null}
@@ -1306,12 +1307,12 @@ export function PrivateVaultPanel({
       <div className="vault-scroll-body">
       {/* 1. 仅当已解锁且会话有效时展示一次性恢复密钥 */}
       {canShowRecoveryKey ? (
-        <div className="vault-panel vault-lock-card" aria-label="保存恢复密钥">
-          <h3>请立即妥善保存恢复密钥</h3>
+        <div className="vault-panel vault-lock-card" aria-label={t("保存恢复密钥", "Save recovery key")}>
+          <h3>{t("请立即妥善保存恢复密钥", "Save your recovery key now")}</h3>
           <p className="field-hint">
-            此恢复密钥仅展示这一次，请离线妥善保存。锁定或离开私密空间后将不再显示。
+            {t("此恢复密钥仅展示这一次，请离线妥善保存。锁定或离开私密空间后将不再显示。", "This recovery key is shown only once. Store it safely offline. It will no longer be shown after locking or leaving Private Space.")}
           </p>
-          <code className="vault-recovery-code" aria-label="一次性恢复密钥">
+          <code className="vault-recovery-code" aria-label={t("一次性恢复密钥", "One-time recovery key")}>
             {recoveryToConfirm}
           </code>
           <div className="button-row">
@@ -1321,11 +1322,11 @@ export function PrivateVaultPanel({
               onClick={() => {
                 if (!isUnlockedNow || !recoveryToConfirm) return;
                 void copyText(recoveryToConfirm).then((ok) =>
-                  setNotice(ok ? "已复制恢复密钥，请妥善保管并尽快清空剪贴板" : "请手动复制恢复密钥"),
+                  setNotice(ok ? t("已复制恢复密钥，请妥善保管并尽快清空剪贴板", "Recovery key copied; store it safely and clear your clipboard soon") : t("请手动复制恢复密钥", "Please copy the recovery key manually")),
                 );
               }}
             >
-              复制恢复密钥
+              {t("复制恢复密钥", "Copy recovery key")}
             </button>
             <button
               type="button"
@@ -1336,34 +1337,34 @@ export function PrivateVaultPanel({
                 void loadNotes("", sessionTokenRef.current, requestGenRef.current);
               }}
             >
-              我已妥善保存恢复密钥
+              {t("我已妥善保存恢复密钥", "I have saved the recovery key")}
             </button>
           </div>
         </div>
       ) : !status?.initialized ? (
         /* 2. 首次初始化设置独立口令 */
-        <div className="vault-panel vault-lock-card" aria-label="设置私密空间口令">
+        <div className="vault-panel vault-lock-card" aria-label={t("设置私密空间口令", "Set Private Space passphrase")}>
           <div className="vault-lock-icon-box" aria-hidden="true">
             <VaultLockIcon size={22} />
           </div>
-          <h3>设置独立口令</h3>
+          <h3>{t("设置独立口令", "Set a passphrase")}</h3>
           <label className="vault-stack-field">
-            <span>独立口令（至少 6 位）</span>
+            <span>{t("独立口令（至少 6 位）", "Passphrase (at least 6 characters)")}</span>
             <input
               type="password"
-              aria-label="设置独立口令"
-              placeholder="输入至少 6 位口令"
+              aria-label={t("设置独立口令", "Set a passphrase")}
+              placeholder={t("输入至少 6 位口令", "Enter a passphrase of at least 6 characters")}
               value={passphrase}
               disabled={busy}
               onChange={(event) => setPassphrase(event.target.value)}
             />
           </label>
           <label className="vault-stack-field">
-            <span>确认口令</span>
+            <span>{t("确认口令", "Confirm passphrase")}</span>
             <input
               type="password"
-              aria-label="确认独立口令"
-              placeholder="再次输入独立口令"
+              aria-label={t("确认独立口令", "Confirm passphrase")}
+              placeholder={t("再次输入独立口令", "Re-enter passphrase")}
               value={confirmPass}
               disabled={busy}
               onChange={(event) => setConfirmPass(event.target.value)}
@@ -1381,25 +1382,25 @@ export function PrivateVaultPanel({
             disabled={busy}
             onClick={() => void handleInitVault()}
           >
-            启用私密空间
+            {t("启用私密空间", "Enable Private Space")}
           </button>
         </div>
       ) : !isUnlockedNow ? (
         /* 3. 锁定态解锁卡片（不展示任何数量、标题、缩略图或历史查询） */
-        <div className="vault-panel vault-lock-card" aria-label="解锁私密空间">
+        <div className="vault-panel vault-lock-card" aria-label={t("解锁私密空间", "Unlock Private Space")}>
           <div className="vault-lock-icon-box" aria-hidden="true">
             <VaultLockIcon size={22} />
           </div>
           <div className="vault-lock-heading">
-            <h3>{useRecovery ? "使用恢复密钥解锁" : "私密空间已锁定"}</h3>
-            <p className="vault-lock-sub">本地独立口令加密 · 切离即清屏</p>
+            <h3>{useRecovery ? t("使用恢复密钥解锁", "Unlock with recovery key") : t("私密空间已锁定", "Private Space is locked")}</h3>
+            <p className="vault-lock-sub">{t("本地独立口令加密 · 切离即清屏", "Encrypted locally with a passphrase · Cleared when you leave")}</p>
           </div>
           <label className="vault-stack-field">
-            <span>{useRecovery ? "恢复密钥" : "独立口令"}</span>
+            <span>{useRecovery ? t("恢复密钥", "Recovery key") : t("独立口令", "Passphrase")}</span>
             <input
               type={useRecovery ? "text" : "password"}
-              aria-label={useRecovery ? "输入恢复密钥" : "输入独立口令"}
-              placeholder={useRecovery ? "SJ-XXXX-..." : "输入独立口令"}
+              aria-label={useRecovery ? t("输入恢复密钥", "Enter recovery key") : t("输入独立口令", "Enter passphrase")}
+              placeholder={useRecovery ? "SJ-XXXX-..." : t("输入独立口令", "Enter passphrase")}
               value={passphrase}
               disabled={busy}
               autoFocus
@@ -1418,7 +1419,7 @@ export function PrivateVaultPanel({
             disabled={busy}
             onClick={() => void handleUnlock()}
           >
-            解锁
+            {t("解锁", "Unlock")}
           </button>
           <div className="vault-lock-foot">
             <button
@@ -1430,7 +1431,7 @@ export function PrivateVaultPanel({
                 setError(null);
               }}
             >
-              {useRecovery ? "改用口令解锁" : "用恢复密钥解锁"}
+              {useRecovery ? t("改用口令解锁", "Unlock with passphrase instead") : t("用恢复密钥解锁", "Unlock with recovery key")}
             </button>
             <div className="vault-lock-danger-wrap">
               <button
@@ -1438,7 +1439,7 @@ export function PrivateVaultPanel({
                 className="link-btn vault-danger-link"
                 onClick={() => setResetStep(1)}
               >
-                忘记口令 / 重置密钥并清空
+                {t("忘记口令 / 重置密钥并清空", "Forgot passphrase / Reset key and wipe")}
               </button>
             </div>
           </div>
@@ -1449,16 +1450,16 @@ export function PrivateVaultPanel({
           <div className="vault-search-toolbar">
             <input
               type="search"
-              aria-label="在私密空间中搜索"
-              placeholder="搜索私密便签…"
+              aria-label={t("在私密空间中搜索", "Search Private Space")}
+              placeholder={t("搜索私密便签…", "Search private notes…")}
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
             />
             <button
               type="button"
               className="vault-icon-btn"
-              title="私密回收站"
-              aria-label="私密回收站"
+              title={t("私密回收站", "Private Trash")}
+              aria-label={t("私密回收站", "Private Trash")}
               onClick={() => setInnerView("trash")}
             >
               <VaultTrashIcon />
@@ -1466,8 +1467,8 @@ export function PrivateVaultPanel({
             <button
               type="button"
               className="vault-icon-btn"
-              title="私密管理"
-              aria-label="私密管理"
+              title={t("私密管理", "Private Space settings")}
+              aria-label={t("私密管理", "Private Space settings")}
               onClick={() => setInnerView("manage")}
             >
               <VaultGearIcon />
@@ -1476,10 +1477,10 @@ export function PrivateVaultPanel({
 
           {notes.length === 0 ? (
             <p className="empty-hint vault-empty">
-              {searchQuery.trim() ? "没有匹配的私密便签。" : "还没有私密便签。"}
+              {searchQuery.trim() ? t("没有匹配的私密便签。", "No matching private notes.") : t("还没有私密便签。", "No private notes yet.")}
             </p>
           ) : (
-            <ul className="notes-list vault-card-list" aria-label="私密便签列表">
+            <ul className="notes-list vault-card-list" aria-label={t("私密便签列表", "Private notes list")}>
               {notes.map((note) => {
                 const isEditing = editingNote?.id === note.id;
                 const tintHex = resolveColorDef(note.color || "none", colors)?.hex ?? "transparent";
@@ -1504,9 +1505,9 @@ export function PrivateVaultPanel({
                       <textarea
                         ref={editInputRef}
                         className="inline-editor-body"
-                        aria-label="编辑私密便签正文"
+                        aria-label={t("编辑私密便签正文", "Edit private note body")}
                         rows={1}
-                        placeholder="写点什么…"
+                        placeholder={t("写点什么…", "Write something…")}
                         value={editBody}
                         disabled={submitting}
                         onPaste={handlePasteInEdit}
@@ -1531,7 +1532,7 @@ export function PrivateVaultPanel({
                         }}
                       />
                       {editAttachments.length > 0 ? (
-                        <ul className="vault-draft-atts" aria-label="编辑中加密附件">
+                        <ul className="vault-draft-atts" aria-label={t("编辑中加密附件", "Encrypted attachments in edit")}>
                           {editAttachments.map((att) => {
                             return (
                               <li key={att.id} className="vault-draft-att-item">
@@ -1539,8 +1540,8 @@ export function PrivateVaultPanel({
                                 <button
                                   type="button"
                                   className="vault-draft-att-remove"
-                                  aria-label={`移除 ${att.originalName}`}
-                                  title="移除加密图片"
+                                  aria-label={t(`移除 ${att.originalName}`, `Remove ${att.originalName}`)}
+                                  title={t("移除加密图片", "Remove encrypted image")}
                                   onClick={async () => {
                                     await api.vaultDeleteAttachment(att.id);
                                     setEditAttachments((prevList) =>
@@ -1555,12 +1556,12 @@ export function PrivateVaultPanel({
                           })}
                         </ul>
                       ) : null}
-                      <div className="inline-editor-tools" role="toolbar" aria-label="编辑私密工具">
+                      <div className="inline-editor-tools" role="toolbar" aria-label={t("编辑私密工具", "Private edit tools")}>
                         <button
                           type="button"
                           className="tool danger delete-btn"
-                          aria-label="删除便签"
-                          title="删除到私密回收站"
+                          aria-label={t("删除便签", "Delete note")}
+                          title={t("删除到私密回收站", "Move to Private Trash")}
                           disabled={submitting}
                           onClick={() => void handleDeleteEditingNote()}
                         >
@@ -1581,8 +1582,8 @@ export function PrivateVaultPanel({
                           <button
                             type="button"
                             className="tool shot-main"
-                            aria-label="截图"
-                            title="截图并加密保存"
+                            aria-label={t("截图", "Screenshot")}
+                            title={t("截图并加密保存", "Capture and save encrypted")}
                             disabled={busy || busyScreenshot || submitting}
                             onClick={() => void handleCapturePrivateScreenshot("edit")}
                           >
@@ -1592,8 +1593,8 @@ export function PrivateVaultPanel({
                             <button
                               type="button"
                               className="tool shot-caret"
-                              aria-label="选择本地图片"
-                              title="选择本地图片并加密保存"
+                              aria-label={t("选择本地图片", "Choose local image")}
+                              title={t("选择本地图片并加密保存", "Choose a local image and save encrypted")}
                               disabled={busy || busyScreenshot || submitting}
                               onClick={() => editFileInputRef.current?.click()}
                             >
@@ -1615,8 +1616,8 @@ export function PrivateVaultPanel({
                         <button
                           type="button"
                           className="tool checklist-btn"
-                          aria-label="切换清单"
-                          title="切换当前行或选中行为清单"
+                          aria-label={t("切换清单", "Toggle checklist")}
+                          title={t("切换当前行或选中行为清单", "Toggle checklist for the current line or selection")}
                           disabled={submitting}
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => {
@@ -1647,8 +1648,8 @@ export function PrivateVaultPanel({
                         <button
                           type="button"
                           className="tool primary save-btn"
-                          aria-label="保存"
-                          title="Enter / Ctrl+Enter 保存，Shift+Enter 换行，Esc 收起保留草稿"
+                          aria-label={t("保存", "Save")}
+                          title={t("Enter / Ctrl+Enter 保存，Shift+Enter 换行，Esc 收起保留草稿", "Enter / Ctrl+Enter to save, Shift+Enter for a new line, Esc to collapse and keep draft")}
                           disabled={submitting}
                           onClick={() => void handleSaveEditNote()}
                         >
@@ -1662,7 +1663,7 @@ export function PrivateVaultPanel({
                       className="a3-card-main note-card-main"
                       role="button"
                       tabIndex={0}
-                      aria-label="编辑私密便签"
+                      aria-label={t("编辑私密便签", "Edit private note")}
                       onClick={(event) => {
                         const target = event.target as HTMLElement | null;
                         if (target?.closest("button,input,a,.vault-note-atts,.long-note-actions")) {
@@ -1678,7 +1679,7 @@ export function PrivateVaultPanel({
                       }}
                     >
                       <LongNoteBody
-                        text={note.body || "（加密图片）"}
+                        text={note.body || t("（加密图片）", "(Encrypted image)")}
                         showOpenWindow={false}
                         allowUrls
                         onOpenUrl={(url) => void api.openExternalUrl(url).catch(() => undefined)}
@@ -1701,7 +1702,7 @@ export function PrivateVaultPanel({
                             })
                             .catch((err) => {
                               if (tokenAtCall !== sessionTokenRef.current) return;
-                              setError(`更新清单失败：${errorText(err)}`);
+                              setError(t(`更新清单失败：${errorText(err)}`, `Failed to update checklist: ${errorText(err)}`));
                             });
                         }}
                       />
@@ -1729,7 +1730,7 @@ export function PrivateVaultPanel({
                               className="color-dot"
                               style={{ background: def.hex }}
                               title={def.name}
-                              aria-label={`颜色 ${def.name}`}
+                              aria-label={t(`颜色 ${def.name}`, `Color ${def.name}`)}
                             />
                           );
                         })() : null}
@@ -1743,9 +1744,9 @@ export function PrivateVaultPanel({
                           return (
                             <span
                               className={`checklist-progress-tag ${doneAll ? "is-all-done" : ""}`}
-                              aria-label={`清单已完成 ${prog.done}/${prog.total}`}
+                              aria-label={t(`清单已完成 ${prog.done}/${prog.total}`, `Checklist completed ${prog.done}/${prog.total}`)}
                             >
-                              已完成 {prog.done}/{prog.total}
+                              {t(`已完成 ${prog.done}/${prog.total}`, `Completed ${prog.done}/${prog.total}`)}
                             </span>
                           );
                         })()}
@@ -1755,7 +1756,7 @@ export function PrivateVaultPanel({
                       <button
                         type="button"
                         className="a3-more-btn"
-                        aria-label="更多操作"
+                        aria-label={t("更多操作", "More actions")}
                         aria-expanded={moreMenuId === note.id}
                         onClick={() =>
                           setMoreMenuId((cur) => (cur === note.id ? null : note.id))
@@ -1770,7 +1771,7 @@ export function PrivateVaultPanel({
                             role="menuitem"
                             onClick={() => void handleStartEditNote(note)}
                           >
-                            编辑
+                            {t("编辑", "Edit")}
                           </button>
                           <button
                             type="button"
@@ -1778,11 +1779,11 @@ export function PrivateVaultPanel({
                             onClick={() => {
                               setMoreMenuId(null);
                               void copyText(note.body).then((ok) =>
-                                setNotice(ok ? "已复制到剪贴板，请注意隐私安全" : "请手动复制正文"),
+                                setNotice(ok ? t("已复制到剪贴板，请注意隐私安全", "Copied to clipboard; please keep privacy in mind") : t("请手动复制正文", "Please copy the text manually")),
                               );
                             }}
                           >
-                            复制正文
+                            {t("复制正文", "Copy text")}
                           </button>
                           <button
                             type="button"
@@ -1798,7 +1799,7 @@ export function PrivateVaultPanel({
                               );
                             }}
                           >
-                            删除
+                            {t("删除", "Delete")}
                           </button>
                         </div>
                       ) : null}
@@ -1813,9 +1814,9 @@ export function PrivateVaultPanel({
         </div>
       ) : innerView === "trash" ? (
         /* 5. 私密回收站子页 */
-        <div className="vault-trash-view" aria-label="私密回收站">
+        <div className="vault-trash-view" aria-label={t("私密回收站", "Private Trash")}>
           <div className="vault-subhead">
-            <strong>私密回收站 · {trashNotes.length} 条</strong>
+            <strong>{t(`私密回收站 · ${trashNotes.length} 条`, `Private Trash · ${trashNotes.length} items`)}</strong>
             <button
               type="button"
               className="btn tiny trash-delete-ghost"
@@ -1823,14 +1824,14 @@ export function PrivateVaultPanel({
               onClick={async () => {
                 await api.vaultPurgeTrash();
                 await loadTrash(sessionTokenRef.current, requestGenRef.current);
-                setNotice("已清空私密回收站");
+                setNotice(t("已清空私密回收站", "Private Trash emptied"));
               }}
             >
-              清空
+              {t("清空", "Empty")}
             </button>
           </div>
           {trashNotes.length === 0 ? (
-            <p className="empty-hint vault-empty">私密回收站是空的。</p>
+            <p className="empty-hint vault-empty">{t("私密回收站是空的。", "Private Trash is empty.")}</p>
           ) : (
             <ul className="notes-list vault-card-list">
               {trashNotes.map((note) => {
@@ -1843,12 +1844,15 @@ export function PrivateVaultPanel({
                   style={{ "--note-tint": tintHex } as React.CSSProperties}
                 >
                   <LongNoteBody
-                    text={note.body || "（加密图片）"}
+                    text={note.body || t("（加密图片）", "(Encrypted image)")}
                     showOpenWindow={false}
                   />
                   <div className="vault-note-foot">
                     <span className="muted small" title={formatDateTime(note.deletedAt ?? note.updatedAt)}>
-                      {formatStamp(note.deletedAt ?? note.updatedAt, { context: "list" })}删除
+                      {t(
+                        `${formatStamp(note.deletedAt ?? note.updatedAt, { context: "list" })}删除`,
+                        `Deleted ${formatStamp(note.deletedAt ?? note.updatedAt, { context: "list" })}`,
+                      )}
                     </span>
                     <button
                       type="button"
@@ -1856,10 +1860,10 @@ export function PrivateVaultPanel({
                       onClick={async () => {
                         await api.vaultRestoreNote(note.id);
                         await loadTrash(sessionTokenRef.current, requestGenRef.current);
-                        setNotice("已恢复到私密空间");
+                        setNotice(t("已恢复到私密空间", "Restored to Private Space"));
                       }}
                     >
-                      恢复
+                      {t("恢复", "Restore")}
                     </button>
                   </div>
                 </li>
@@ -1870,62 +1874,62 @@ export function PrivateVaultPanel({
         </div>
       ) : (
         /* 6. 私密管理子页 */
-        <div className="vault-manage-view" aria-label="私密空间管理">
+        <div className="vault-manage-view" aria-label={t("私密空间管理", "Private Space settings")}>
           <div className="vault-manage-card">
             <label className="vault-select-row">
-              <span>空闲自动锁定</span>
+              <span>{t("空闲自动锁定", "Auto-lock when idle")}</span>
               <select
-                aria-label="私密空间自动锁定时间"
+                aria-label={t("私密空间自动锁定时间", "Private Space auto-lock time")}
                 value={String(status.idleTimeoutMin)}
                 onChange={async (event) => {
                   const next = await api.vaultSetIdleTimeout(Number(event.target.value));
                   setStatus(next);
-                  setNotice(`已更新为 ${next.idleTimeoutMin} 分钟`);
+                  setNotice(t(`已更新为 ${next.idleTimeoutMin} 分钟`, `Updated to ${next.idleTimeoutMin} min`));
                 }}
               >
-                <option value="1">1 分钟</option>
-                <option value="3">3 分钟（默认）</option>
-                <option value="10">10 分钟</option>
+                <option value="1">{t("1 分钟", "1 minute")}</option>
+                <option value="3">{t("3 分钟（默认）", "3 minutes (default)")}</option>
+                <option value="10">{t("10 分钟", "10 minutes")}</option>
               </select>
             </label>
           </div>
 
           <div className="vault-manage-card">
-            <h4>更换口令</h4>
+            <h4>{t("更换口令", "Change passphrase")}</h4>
             <label className="check-row">
               <input
                 type="checkbox"
                 checked={changeUseRecovery}
                 onChange={(event) => setChangeUseRecovery(event.target.checked)}
               />
-              <span>使用恢复密钥验证</span>
+              <span>{t("使用恢复密钥验证", "Verify with recovery key")}</span>
             </label>
             <label className="vault-stack-field">
-              <span>{changeUseRecovery ? "当前恢复密钥" : "当前口令"}</span>
+              <span>{changeUseRecovery ? t("当前恢复密钥", "Current recovery key") : t("当前口令", "Current passphrase")}</span>
               <input
                 type={changeUseRecovery ? "text" : "password"}
-                aria-label="当前口令或恢复密钥"
-                placeholder={changeUseRecovery ? "SJ-XXXX-..." : "输入当前口令"}
+                aria-label={t("当前口令或恢复密钥", "Current passphrase or recovery key")}
+                placeholder={changeUseRecovery ? "SJ-XXXX-..." : t("输入当前口令", "Enter current passphrase")}
                 value={changeCurrent}
                 onChange={(event) => setChangeCurrent(event.target.value)}
               />
             </label>
             <label className="vault-stack-field">
-              <span>新口令（至少 6 位）</span>
+              <span>{t("新口令（至少 6 位）", "New passphrase (at least 6 characters)")}</span>
               <input
                 type="password"
-                aria-label="新口令"
-                placeholder="输入至少 6 位新口令"
+                aria-label={t("新口令", "New passphrase")}
+                placeholder={t("输入至少 6 位新口令", "Enter a new passphrase of at least 6 characters")}
                 value={changeNewPass}
                 onChange={(event) => setChangeNewPass(event.target.value)}
               />
             </label>
             <label className="vault-stack-field">
-              <span>确认新口令</span>
+              <span>{t("确认新口令", "Confirm new passphrase")}</span>
               <input
                 type="password"
-                aria-label="确认新口令"
-                placeholder="再次输入新口令"
+                aria-label={t("确认新口令", "Confirm new passphrase")}
+                placeholder={t("再次输入新口令", "Re-enter new passphrase")}
                 value={changeConfirmPass}
                 onChange={(event) => setChangeConfirmPass(event.target.value)}
               />
@@ -1937,22 +1941,22 @@ export function PrivateVaultPanel({
                 disabled={busy}
                 onClick={() => void handleChangePassphrase()}
               >
-                更新口令
+                {t("更新口令", "Update passphrase")}
               </button>
             </div>
           </div>
 
           <div className="vault-manage-card">
-            <h4>重新生成恢复密钥</h4>
+            <h4>{t("重新生成恢复密钥", "Regenerate recovery key")}</h4>
             <p className="field-hint">
-              验证当前独立口令后仅替换恢复密钥槽，不删除内容。新密钥仅展示一次，旧密钥对当前库立即失效。
+              {t("验证当前独立口令后仅替换恢复密钥槽，不删除内容。新密钥仅展示一次，旧密钥对当前库立即失效。", "Verifying your current passphrase only replaces the recovery key slot without deleting content. The new key is shown only once, and the old key stops working for this vault immediately.")}
             </p>
             <label className="vault-stack-field">
-              <span>当前独立口令</span>
+              <span>{t("当前独立口令", "Current passphrase")}</span>
               <input
                 type="password"
-                aria-label="验证口令以重生成恢复密钥"
-                placeholder="输入当前独立口令"
+                aria-label={t("验证口令以重生成恢复密钥", "Verify passphrase to regenerate recovery key")}
+                placeholder={t("输入当前独立口令", "Enter current passphrase")}
                 value={regenPassphrase}
                 onChange={(event) => setRegenPassphrase(event.target.value)}
               />
@@ -1964,20 +1968,20 @@ export function PrivateVaultPanel({
                 disabled={busy || !regenPassphrase.trim()}
                 onClick={() => void handleRegenerateRecoveryKey()}
               >
-                重新生成恢复密钥
+                {t("重新生成恢复密钥", "Regenerate recovery key")}
               </button>
             </div>
           </div>
 
           <div className="vault-manage-card is-danger">
             <div className="vault-danger-row">
-              <span>忘记口令或需彻底重建时</span>
+              <span>{t("忘记口令或需彻底重建时", "If you forgot your passphrase or need a full rebuild")}</span>
               <button
                 type="button"
                 className="btn tiny danger"
                 onClick={() => setResetStep(1)}
               >
-                重置密钥并清空私密空间
+                {t("重置密钥并清空私密空间", "Reset key and wipe Private Space")}
               </button>
             </div>
           </div>
@@ -1988,7 +1992,7 @@ export function PrivateVaultPanel({
       {isUnlockedNow && !canShowRecoveryKey && innerView === "main" ? (
         <section
           className="compose-slot bento-compose-bottom vault-compose-bottom"
-          aria-label="私密便签输入区"
+          aria-label={t("私密便签输入区", "Private note composer")}
         >
           <div
             className={`vault-composer-card ${dropTarget === "compose" ? "is-drop-target" : ""}`}
@@ -1997,13 +2001,13 @@ export function PrivateVaultPanel({
             onDrop={(event) => handleImageDrop(event, "compose")}
           >
             {hasOrdinaryDraft ? (
-              <p className="vault-ordinary-hint">普通草稿仍保留，私密便签单独保存</p>
+              <p className="vault-ordinary-hint">{t("普通草稿仍保留，私密便签单独保存", "Your regular draft is still kept; private notes are saved separately")}</p>
             ) : null}
             <textarea
               ref={composeInputRef}
               rows={1}
-              aria-label="私密便签正文"
-              placeholder="记一条私密便签…"
+              aria-label={t("私密便签正文", "Private note body")}
+              placeholder={t("记一条私密便签…", "Write a private note…")}
               value={composeBody}
               disabled={submitting}
               onPaste={handlePasteInCompose}
@@ -2027,7 +2031,7 @@ export function PrivateVaultPanel({
               }}
             />
             {composeAttachments.length > 0 ? (
-              <ul className="vault-draft-atts" aria-label="私密草稿加密附件">
+              <ul className="vault-draft-atts" aria-label={t("私密草稿加密附件", "Encrypted attachments in private draft")}>
                 {composeAttachments.map((att) => {
                   return (
                     <li key={att.id} className="vault-draft-att-item">
@@ -2035,8 +2039,8 @@ export function PrivateVaultPanel({
                       <button
                         type="button"
                         className="vault-draft-att-remove"
-                        aria-label={`移除 ${att.originalName}`}
-                        title="移除加密图片"
+                        aria-label={t(`移除 ${att.originalName}`, `Remove ${att.originalName}`)}
+                        title={t("移除加密图片", "Remove encrypted image")}
                         onClick={async () => {
                           await api.vaultDeleteAttachment(att.id);
                           setComposeAttachments((prevList) =>
@@ -2052,7 +2056,7 @@ export function PrivateVaultPanel({
               </ul>
             ) : null}
             {voiceRecording ? (
-              <div className="voice-rec-bar" role="region" aria-label="私密语音录音控制条">
+              <div className="voice-rec-bar" role="region" aria-label={t("私密语音录音控制条", "Private voice recording controls")}>
                 <div className="voice-rec-left">
                   <span
                     className={`voice-rec-dot ${voicePaused ? "is-paused" : ""}`}
@@ -2084,7 +2088,7 @@ export function PrivateVaultPanel({
                     disabled={voiceBusy}
                     onClick={() => void toggleVaultVoicePause()}
                   >
-                    {voicePaused ? "继续" : "暂停"}
+                    {voicePaused ? t("继续", "Resume") : t("暂停", "Pause")}
                   </button>
                   <button
                     type="button"
@@ -2092,7 +2096,7 @@ export function PrivateVaultPanel({
                     disabled={voiceBusy}
                     onClick={() => void cancelVaultVoiceRecording()}
                   >
-                    取消
+                    {t("取消", "Cancel")}
                   </button>
                   <button
                     type="button"
@@ -2100,18 +2104,18 @@ export function PrivateVaultPanel({
                     disabled={voiceBusy}
                     onClick={() => void finishVaultVoiceRecording()}
                   >
-                    完成
+                    {t("完成", "Done")}
                   </button>
                 </div>
               </div>
             ) : null}
-            <div className="composer-tools vault-unified-tools" role="toolbar" aria-label="私密输入工具">
+            <div className="composer-tools vault-unified-tools" role="toolbar" aria-label={t("私密输入工具", "Private composer tools")}>
               <div className="shot-split">
                 <button
                   type="button"
                   className="tool shot-main"
-                  title="截图并加密保存"
-                  aria-label="私密截图"
+                  title={t("截图并加密保存", "Capture and save encrypted")}
+                  aria-label={t("私密截图", "Private screenshot")}
                   disabled={busy || busyScreenshot || submitting}
                   onClick={() => void handleCapturePrivateScreenshot("compose")}
                 >
@@ -2121,8 +2125,8 @@ export function PrivateVaultPanel({
                   <button
                     type="button"
                     className="tool shot-caret"
-                    title="选择本地图片并加密保存"
-                    aria-label="添加加密图片"
+                    title={t("选择本地图片并加密保存", "Choose a local image and save encrypted")}
+                    aria-label={t("添加加密图片", "Add encrypted image")}
                     disabled={busy || busyScreenshot || submitting}
                     onClick={() => fileInputRef.current?.click()}
                   >
@@ -2147,10 +2151,10 @@ export function PrivateVaultPanel({
                   className={`tool voice-btn ${voiceRecording ? "is-recording" : ""}`}
                   title={
                     voiceRecording
-                      ? "结束并转写录音"
-                      : "私密语音输入（本地离线转写，不落明文音频）"
+                      ? t("结束并转写录音", "Stop and transcribe recording")
+                      : t("私密语音输入（本地离线转写，不落明文音频）", "Private voice input (local offline transcription; no plaintext audio saved)")
                   }
-                  aria-label={voiceRecording ? "结束录音" : "私密语音输入"}
+                  aria-label={voiceRecording ? t("结束录音", "Stop recording") : t("私密语音输入", "Private voice input")}
                   aria-pressed={voiceRecording}
                   disabled={busy || voiceBusy || submitting}
                   onClick={() => {
@@ -2167,8 +2171,8 @@ export function PrivateVaultPanel({
               <button
                 type="button"
                 className="tool checklist-btn"
-                title="切换清单（行首 [] + 空格也可）"
-                aria-label="切换清单"
+                title={t("切换清单（行首 [] + 空格也可）", "Toggle checklist (or type [] + Space at line start)")}
+                aria-label={t("切换清单", "Toggle checklist")}
                 disabled={submitting}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
@@ -2205,8 +2209,8 @@ export function PrivateVaultPanel({
               <button
                 type="button"
                 className="tool primary save-btn vault-save-btn"
-                aria-label="保存"
-                title="保存私密便签（Enter）"
+                aria-label={t("保存", "Save")}
+                title={t("保存私密便签（Enter）", "Save private note (Enter)")}
                 disabled={submitting}
                 onClick={() => void handleSaveCompose()}
               >
@@ -2220,10 +2224,10 @@ export function PrivateVaultPanel({
       {/* 两次独立确认：均默认聚焦「取消」，Esc 立即取消 */}
       {resetStep === 1 ? (
         <div className="modal-backdrop" role="presentation">
-          <div className="modal vault-confirm" role="alertdialog" aria-label="重置私密空间第一次确认">
-            <h3>重置密钥并清空私密空间</h3>
+          <div className="modal vault-confirm" role="alertdialog" aria-label={t("重置私密空间第一次确认", "Reset Private Space first confirmation")}>
+            <h3>{t("重置密钥并清空私密空间", "Reset key and wipe Private Space")}</h3>
             <p>
-              重置会删除本机当前私密空间的全部便签、附件、草稿和私密回收站内容。普通便签不受影响。
+              {t("重置会删除本机当前私密空间的全部便签、附件、草稿和私密回收站内容。普通便签不受影响。", "Resetting will delete all notes, attachments, drafts, and Private Trash contents in Private Space on this device. Regular sticky notes are unaffected.")}
             </p>
             <div className="button-row">
               <button
@@ -2232,14 +2236,14 @@ export function PrivateVaultPanel({
                 className="btn tiny"
                 onClick={() => setResetStep(0)}
               >
-                取消
+                {t("取消", "Cancel")}
               </button>
               <button
                 type="button"
                 className="btn tiny danger"
                 onClick={() => setResetStep(2)}
               >
-                继续重置
+                {t("继续重置", "Continue reset")}
               </button>
             </div>
           </div>
@@ -2248,10 +2252,10 @@ export function PrivateVaultPanel({
 
       {resetStep === 2 ? (
         <div className="modal-backdrop" role="presentation">
-          <div className="modal vault-confirm" role="alertdialog" aria-label="重置私密空间第二次确认">
-            <h3>最终确认：清空并重置密钥</h3>
+          <div className="modal vault-confirm" role="alertdialog" aria-label={t("重置私密空间第二次确认", "Reset Private Space second confirmation")}>
+            <h3>{t("最终确认：清空并重置密钥", "Final confirmation: wipe and reset key")}</h3>
             <p>
-              确定清空并重置密钥？此操作无法撤销。已有备份不会删除，恢复旧备份仍需当时的口令或恢复密钥。
+              {t("确定清空并重置密钥？此操作无法撤销。已有备份不会删除，恢复旧备份仍需当时的口令或恢复密钥。", "Wipe and reset the key? This action cannot be undone. Existing backups will not be deleted; restoring an old backup still requires the passphrase or recovery key from that time.")}
             </p>
             <div className="button-row">
               <button
@@ -2261,7 +2265,7 @@ export function PrivateVaultPanel({
                 disabled={busy}
                 onClick={() => setResetStep(0)}
               >
-                取消
+                {t("取消", "Cancel")}
               </button>
               <button
                 type="button"
@@ -2269,7 +2273,7 @@ export function PrivateVaultPanel({
                 disabled={busy}
                 onClick={() => void handleFinalResetAndWipe()}
               >
-                确认删除并重置
+                {t("确认删除并重置", "Confirm delete and reset")}
               </button>
             </div>
           </div>
@@ -2297,7 +2301,7 @@ export function PrivateVaultModal({
         className="modal vault-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="私密空间"
+        aria-label={t("私密空间", "Private Space")}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
@@ -2309,11 +2313,11 @@ export function PrivateVaultModal({
       >
         <header className="modal-head vault-head">
           <div className="vault-title-group">
-            <strong>私密空间</strong>
+            <strong>{t("私密空间", "Private Space")}</strong>
           </div>
           <div className="button-row">
             <button type="button" className="btn tiny" onClick={onClose}>
-              关闭
+              {t("关闭", "Close")}
             </button>
           </div>
         </header>

@@ -1,4 +1,5 @@
 import { api } from "../ipc/client";
+import { t } from "../lib/i18n";
 
 const paths = {
   scan: "M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3M8 9h8m-4 0v7m-2 0h4",
@@ -36,5 +37,8 @@ export function Icon({ name }: { name: keyof typeof paths }) {
 
 export async function exportMessage(exportDir: string) {
   const { path, count, skipped } = await api.exportToday(exportDir);
-  return "已导出 " + count + " 条" + (skipped ? "，跳过 " + skipped + " 条仅本地记录" : "") + " · " + path;
+  return t(
+    `已导出 ${count} 条${skipped ? `，跳过 ${skipped} 条仅本地记录` : ""} · ${path}`,
+    `Exported ${count} items${skipped ? `, skipped ${skipped} local-only items` : ""} · ${path}`,
+  );
 }

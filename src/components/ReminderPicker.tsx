@@ -9,6 +9,7 @@ import {
   relativeDayLabel,
   todayIso,
 } from "../lib/format";
+import { t } from "../lib/i18n";
 import {
   QUICK_CLOCK_SLOTS,
   RELATIVE_REMINDER_PRESETS,
@@ -85,19 +86,27 @@ function previewText(
   urgent: boolean,
 ): string {
   const repeatPart = repeatRule ? ` · ↻ ${formatRepeatSummary(repeatRule)}` : "";
-  const urgentPart = urgent && remindAt !== null ? " · 重要" : "";
+  const urgentPart = urgent && remindAt !== null ? t(" · 重要", " · Important") : "";
   const remindPart =
     remindAt !== null
-      ? `${relativeDayLabel(msToIsoDate(remindAt), today)} ${formatTime(remindAt)} 提醒${
-          offset !== null ? `（提前 ${Math.abs(offset)} 分钟）` : ""
-        }${repeatPart}${urgentPart}`
-      : "未设置提醒";
+      ? t(
+          `${relativeDayLabel(msToIsoDate(remindAt), today)} ${formatTime(remindAt)} 提醒${
+            offset !== null ? `（提前 ${Math.abs(offset)} 分钟）` : ""
+          }${repeatPart}${urgentPart}`,
+          `${relativeDayLabel(msToIsoDate(remindAt), today)} ${formatTime(remindAt)} reminder${
+            offset !== null ? ` (${Math.abs(offset)} min before)` : ""
+          }${repeatPart}${urgentPart}`,
+        )
+      : t("未设置提醒", "No reminder set");
   if (dueAt !== null) {
     const sameDay =
       remindAt !== null && msToIsoDate(dueAt) === msToIsoDate(remindAt);
     const duePart = sameDay
-      ? `${formatTime(dueAt)} 截止`
-      : `${relativeDayLabel(msToIsoDate(dueAt), today)} ${formatTime(dueAt)} 截止`;
+      ? t(`${formatTime(dueAt)} 截止`, `${formatTime(dueAt)} due`)
+      : t(
+          `${relativeDayLabel(msToIsoDate(dueAt), today)} ${formatTime(dueAt)} 截止`,
+          `${relativeDayLabel(msToIsoDate(dueAt), today)} ${formatTime(dueAt)} due`,
+        );
     return `${remindPart} · ${duePart}`;
   }
   if (remindAt !== null) return remindPart;
@@ -414,7 +423,7 @@ export function ReminderPicker({
 
   const chooseRelative = (offset: number) => {
     if (draft.dueAt === null) {
-      setCustomError("请先在「更多」中设置明确的截止时间，再选相对提醒");
+      setCustomError(t("请先在「更多」中设置明确的截止时间，再选相对提醒", "Set an explicit due time under \"More\" before choosing a relative reminder"));
       return;
     }
     const nextAt = draft.dueAt + offset * 60_000;
@@ -430,14 +439,14 @@ export function ReminderPicker({
     // A prefilled plan date alone is not a reminder when only setting a deadline.
     const deadlineOnly = !hasTime && draft.remindAt === null && dueText !== "";
     if (hasDate !== hasTime && !deadlineOnly) {
-      setCustomError("请同时选择提醒日期和具体时刻");
+      setCustomError(t("请同时选择提醒日期和具体时刻", "Choose both a reminder date and time"));
       return;
     }
     let next = { ...draft };
     if (hasDate && hasTime) {
       const ms = localDateTimeMs(customDate, customTime);
       if (ms === null) {
-        setCustomError("提醒日期或时刻无效");
+        setCustomError(t("提醒日期或时刻无效", "Invalid reminder date or time"));
         return;
       }
       next.remindAt = ms;
@@ -457,14 +466,14 @@ export function ReminderPicker({
     if (dueEditable && dueText.trim() !== "") {
       const due = localInputToMs(dueText);
       if (due === null) {
-        setCustomError("截止时间格式无效");
+        setCustomError(t("截止时间格式无效", "Invalid due time format"));
         return;
       }
       next.dueAt = due;
       if (next.offset !== null) next.remindAt = due + next.offset * 60_000;
     } else if (dueEditable && dueText.trim() === "" && dueAt !== null) {
       if (!allowClearDue) {
-        setCustomError("已有截止时间不能在此清除；请直接修改具体时刻");
+        setCustomError(t("已有截止时间不能在此清除；请直接修改具体时刻", "An existing due time can't be cleared here; edit the time directly"));
         return;
       }
       next.dueAt = null;
@@ -531,10 +540,14 @@ export function ReminderPicker({
     if (!allowRepeat || target.remindAt === null) return null;
     const rule = target.repeatRule;
     const unitLabel =
-      rule?.freq === "daily" ? "天" : rule?.freq === "weekly" ? "周" : "个月";
+      rule?.freq === "daily"
+        ? t("天", "day(s)")
+        : rule?.freq === "weekly"
+          ? t("周", "week(s)")
+          : t("个月", "month(s)");
     return (
-      <div className="reminder-repeat-section" role="group" aria-label="重复规则">
-        <span className="reminder-repeat-label">重复</span>
+      <div className="reminder-repeat-section" role="group" aria-label={t("重复规则", "Repeat rule")}>
+        <span className="reminder-repeat-label">{t("重复", "Repeat")}</span>
         <div className="reminder-repeat-chips">
           {REPEAT_FREQ_OPTIONS.map((opt) => {
             const active = (rule?.freq ?? "none") === opt.value;
@@ -554,25 +567,25 @@ export function ReminderPicker({
         {rule && rule.freq !== "weekdays" ? (
           <div className="reminder-repeat-extra">
             <label className="reminder-repeat-interval">
-              <span>每</span>
+              <span>{t("每", "Every")}</span>
               <input
                 type="number"
                 min={1}
                 max={99}
-                aria-label="重复间隔"
+                aria-label={t("重复间隔", "Repeat interval")}
                 value={rule.interval ?? 1}
                 onChange={(event) => changeRepeatInterval(Number(event.target.value))}
               />
               <span>{unitLabel}</span>
             </label>
-            <div className="reminder-repeat-basis" role="group" aria-label="重复基准">
+            <div className="reminder-repeat-basis" role="group" aria-label={t("重复基准", "Repeat basis")}>
               <button
                 type="button"
                 className={`chip ${(rule.basis ?? "schedule") === "schedule" ? "active" : ""}`}
                 aria-pressed={(rule.basis ?? "schedule") === "schedule"}
                 onClick={() => changeRepeatBasis("schedule")}
               >
-                按计划日
+                {t("按计划日", "By scheduled date")}
               </button>
               <button
                 type="button"
@@ -580,13 +593,13 @@ export function ReminderPicker({
                 aria-pressed={rule.basis === "completion"}
                 onClick={() => changeRepeatBasis("completion")}
               >
-                按完成日
+                {t("按完成日", "By completion date")}
               </button>
             </div>
           </div>
         ) : null}
         {rule?.freq === "weekly" ? (
-          <div className="reminder-repeat-weekdays" role="group" aria-label="选择重复星期">
+          <div className="reminder-repeat-weekdays" role="group" aria-label={t("选择重复星期", "Select repeat weekdays")}>
             {WEEKDAY_OPTIONS.map((wd) => {
               const selected = (rule.byWeekday ?? []).includes(wd.value);
               return (
@@ -605,20 +618,20 @@ export function ReminderPicker({
         ) : null}
         {rule?.freq === "monthly" ? (
           <label className="reminder-repeat-monthday">
-            <span>每月</span>
+            <span>{t("每月", "Every month on day")}</span>
             <select
-              aria-label="每月重复日期"
+              aria-label={t("每月重复日期", "Day of month to repeat")}
               value={rule.byMonthday ?? 1}
               onChange={(event) => changeRepeatMonthday(Number(event.target.value))}
             >
               {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
                 <option key={d} value={d}>
-                  {d} 日
+                  {t(`${d} 日`, `${d}`)}
                 </option>
               ))}
             </select>
             {(rule.byMonthday ?? 1) >= 29 ? (
-              <span className="field-hint">月末无该日时取当月最后一天</span>
+              <span className="field-hint">{t("月末无该日时取当月最后一天", "Uses the last day of the month when the day doesn't exist")}</span>
             ) : null}
           </label>
         ) : null}
@@ -631,13 +644,13 @@ export function ReminderPicker({
     return (
       <label className="reminder-urgent-row">
         <span className="reminder-urgent-text">
-          <strong>重要</strong>
-          <span className="muted small">弹窗常驻，直到手动处理</span>
+          <strong>{t("重要", "Important")}</strong>
+          <span className="muted small">{t("弹窗常驻，直到手动处理", "Stays on screen until handled")}</span>
         </span>
         <input
           type="checkbox"
           className="reminder-urgent-switch"
-          aria-label="重要"
+          aria-label={t("重要", "Important")}
           checked={target.urgent}
           onChange={(event) => toggleUrgent(event.target.checked)}
         />
@@ -646,13 +659,13 @@ export function ReminderPicker({
   };
 
   return (
-    <div className="reminder-panel" role="dialog" aria-label="选择提醒">
+    <div className="reminder-panel" role="dialog" aria-label={t("选择提醒", "Choose reminder")}>
       <header className="reminder-panel-head">
         <div>
-          <strong>{customOnly ? "自定义提醒" : "提醒"}</strong>
+          <strong>{customOnly ? t("自定义提醒", "Custom reminder") : t("提醒", "Reminder")}</strong>
           {!customOnly ? (
             <span className="reminder-candidate-day" data-candidate-day={effectiveCandidate}>
-              提醒候选日：{candidateLabel}（{effectiveCandidate}）
+              {t(`提醒候选日：${candidateLabel}（${effectiveCandidate}）`, `Candidate day: ${candidateLabel} (${effectiveCandidate})`)}
             </span>
           ) : null}
         </div>
@@ -660,28 +673,34 @@ export function ReminderPicker({
           <button
             type="button"
             className="link-btn"
-            aria-label={customOnly ? "关闭自定义提醒" : "关闭提醒选择"}
+            aria-label={customOnly ? t("关闭自定义提醒", "Close custom reminder") : t("关闭提醒选择", "Close reminder picker")}
             onClick={onClose}
           >
-            {customOnly ? "关闭" : "完成"}
+            {customOnly ? t("关闭", "Close") : t("完成", "Done")}
           </button>
         ) : null}
       </header>
 
       {differsFromPlan ? (
         <p className="reminder-candidate-note" role="note">
-          原计划 {planDay}，不改原计划日；本次提醒以{candidateLabel}为候选日。
+          {t(
+            `原计划 ${planDay}，不改原计划日；本次提醒以${candidateLabel}为候选日。`,
+            `Original plan: ${planDay} (unchanged); this reminder uses ${candidateLabel} as the candidate day.`,
+          )}
         </p>
       ) : null}
       {dueDay ? (
         <p className="reminder-candidate-note" role="note">
-          截止日为 {dueDay}（全天）；相对提醒仅适用于具体截止时刻。
+          {t(
+            `截止日为 ${dueDay}（全天）；相对提醒仅适用于具体截止时刻。`,
+            `Due date: ${dueDay} (all day); relative reminders only apply to a specific due time.`,
+          )}
         </p>
       ) : null}
 
       {!customOnly ? (
         <div className="reminder-smart-wrap">
-          <div className="reminder-smart-grid" role="group" aria-label="快捷提醒">
+          <div className="reminder-smart-grid" role="group" aria-label={t("快捷提醒", "Quick reminders")}>
             {smartPresets.map((preset) => {
               const selected = display.remindAt === preset.at && display.offset === null;
               return (
@@ -716,7 +735,7 @@ export function ReminderPicker({
               else openCustom();
             }}
           >
-            {customOpen ? "收起自定义" : "自定义日期与时刻"}
+            {customOpen ? t("收起自定义", "Hide custom") : t("自定义日期与时刻", "Custom date & time")}
           </button>
         </div>
       ) : null}
@@ -724,15 +743,21 @@ export function ReminderPicker({
       {!customOnly && lateConfirmAt !== null ? (
         <div className="reminder-late-confirm" role="alert">
           <p>
-            所选提醒 {formatTime(lateConfirmAt)} 晚于已有截止时间
-            {local.dueAt !== null ? ` ${formatTime(local.dueAt)}` : ""}，仍要设置并替换原提醒吗？
+            {t(
+              `所选提醒 ${formatTime(lateConfirmAt)} 晚于已有截止时间${
+                local.dueAt !== null ? ` ${formatTime(local.dueAt)}` : ""
+              }，仍要设置并替换原提醒吗？`,
+              `The selected reminder ${formatTime(lateConfirmAt)} is later than the due time${
+                local.dueAt !== null ? ` ${formatTime(local.dueAt)}` : ""
+              }. Set it anyway and replace the current reminder?`,
+            )}
           </p>
           <div className="reminder-past-actions">
             <button type="button" className="btn tiny primary" onClick={confirmLate}>
-              仍要设置
+              {t("仍要设置", "Set anyway")}
             </button>
             <button type="button" className="btn tiny" onClick={() => setLateConfirmAt(null)}>
-              取消
+              {t("取消", "Cancel")}
             </button>
           </div>
         </div>
@@ -740,10 +765,10 @@ export function ReminderPicker({
 
       {pastTime !== null ? (
         <div className="reminder-past" role="alert">
-          <p>这个时间已经过去（{formatTime(pastTime)}）</p>
+          <p>{t(`这个时间已经过去（${formatTime(pastTime)}）`, `This time has already passed (${formatTime(pastTime)})`)}</p>
           <div className="reminder-past-actions">
             <button type="button" className="btn tiny primary" onClick={chooseNow}>
-              现在提醒
+              {t("现在提醒", "Remind now")}
             </button>
             <button
               type="button"
@@ -753,10 +778,10 @@ export function ReminderPicker({
                 setCustomError(null);
               }}
             >
-              重新选择
+              {t("重新选择", "Choose again")}
             </button>
             <button type="button" className="btn tiny" onClick={chooseNone}>
-              不提醒
+              {t("不提醒", "No reminder")}
             </button>
           </div>
         </div>
@@ -766,10 +791,10 @@ export function ReminderPicker({
         <div className="reminder-custom-panel">
           <div className="reminder-custom-fields">
             <label className="reminder-custom-field">
-              <span>提醒日期</span>
+              <span>{t("提醒日期", "Reminder date")}</span>
               <input
                 type="date"
-                aria-label="自定义提醒日期"
+                aria-label={t("自定义提醒日期", "Custom reminder date")}
                 value={customDate}
                 onChange={(event) =>
                   handleCustomTimeChange(event.target.value, customTime)
@@ -777,10 +802,10 @@ export function ReminderPicker({
               />
             </label>
             <label className="reminder-custom-field">
-              <span>提醒时刻</span>
+              <span>{t("提醒时刻", "Reminder time")}</span>
               <input
                 type="time"
-                aria-label="自定义提醒时间"
+                aria-label={t("自定义提醒时间", "Custom reminder time")}
                 value={customTime}
                 onChange={(event) =>
                   handleCustomTimeChange(customDate, event.target.value)
@@ -798,11 +823,11 @@ export function ReminderPicker({
                 setCustomError(null);
               }}
             >
-              {draft.repeatRule ? "清除提醒并停止重复" : "清除提醒"}
+              {draft.repeatRule ? t("清除提醒并停止重复", "Clear reminder and stop repeating") : t("清除提醒", "Clear reminder")}
             </button>
           </div>
 
-          <div className="reminder-clock-slots" role="group" aria-label="常用时刻">
+          <div className="reminder-clock-slots" role="group" aria-label={t("常用时刻", "Common times")}>
             {QUICK_CLOCK_SLOTS.map((slot) => (
               <button
                 key={slot}
@@ -824,26 +849,29 @@ export function ReminderPicker({
             aria-expanded={moreOpen}
             onClick={() => setMoreOpen((open) => !open)}
           >
-            更多
+            {t("更多", "More")}
           </button>
           {moreOpen ? (
             <div className="reminder-more-panel">
               {dueEditable ? (
                 <label className="reminder-custom-field">
-                  <span>截止时间（可选）</span>
+                  <span>{t("截止时间（可选）", "Due time (optional)")}</span>
                   <input
                     type="datetime-local"
-                    aria-label="可选截止时间"
+                    aria-label={t("可选截止时间", "Optional due time")}
                     value={dueText}
                     onChange={(event) => handleDueTextChange(event.target.value)}
                   />
                 </label>
               ) : (
                 <p className="reminder-candidate-note">
-                  既有截止期限不可在此清除（{dueDay ? `${dueDay} 全天` : "保持原截止时刻"}）。
+                  {t(
+                    `既有截止期限不可在此清除（${dueDay ? `${dueDay} 全天` : "保持原截止时刻"}）。`,
+                    `The existing due time can't be cleared here (${dueDay ? `${dueDay} all day` : "the original due time is kept"}).`,
+                  )}
                 </p>
               )}
-              <div className="reminder-presets" role="group" aria-label="相对截止时间的提醒">
+              <div className="reminder-presets" role="group" aria-label={t("相对截止时间的提醒", "Remind relative to due time")}>
                 {RELATIVE_REMINDER_PRESETS.map((preset) => {
                   const active = draft.offset === preset.offset && draft.remindAt !== null;
                   const disabled = draft.dueAt === null;
@@ -862,7 +890,12 @@ export function ReminderPicker({
                 })}
               </div>
               {draft.dueAt === null ? (
-                <p className="field-hint">设置明确截止时间后可选相对提醒；相对提醒会随截止时间移动。</p>
+                <p className="field-hint">
+                  {t(
+                    "设置明确截止时间后可选相对提醒；相对提醒会随截止时间移动。",
+                    "Relative reminders become available once a specific due time is set, and they move with the due time.",
+                  )}
+                </p>
               ) : null}
             </div>
           ) : null}
@@ -874,10 +907,10 @@ export function ReminderPicker({
           ) : null}
           <div className="reminder-custom-actions">
             <button type="button" className="btn tiny" onClick={cancelCustom}>
-              取消
+              {t("取消", "Cancel")}
             </button>
             <button type="button" className="btn tiny primary" onClick={submitCustom}>
-              完成
+              {t("完成", "Done")}
             </button>
           </div>
         </div>
@@ -888,7 +921,10 @@ export function ReminderPicker({
 
       <p className="reminder-preview" role="status">
         {pastTime !== null
-          ? `原定 ${relativeDayLabel(msToIsoDate(pastTime), today)} ${formatTime(pastTime)}（已过去）`
+          ? t(
+              `原定 ${relativeDayLabel(msToIsoDate(pastTime), today)} ${formatTime(pastTime)}（已过去）`,
+              `Originally ${relativeDayLabel(msToIsoDate(pastTime), today)} ${formatTime(pastTime)} (passed)`,
+            )
           : previewText(
               today,
               display.dueAt,
@@ -908,7 +944,7 @@ export function ReminderPicker({
             aria-pressed={display.remindAt === null}
             onClick={chooseNone}
           >
-            {display.repeatRule ? "不提醒（同时停止重复）" : "不提醒"}
+            {display.repeatRule ? t("不提醒（同时停止重复）", "No reminder (also stop repeating)") : t("不提醒", "No reminder")}
           </button>
         </div>
       ) : null}

@@ -1,5 +1,6 @@
 import type { SettingEntry } from "../ipc/types";
 import { parseJsonSafe } from "./errors";
+import { t } from "./i18n";
 
 export interface MemoryAccessFlags {
   enabled: boolean;
@@ -38,13 +39,13 @@ export function isInputHintEnabled(entries: SettingEntry[]): boolean {
 export function sourceKindLabel(kind: string): string {
   switch (kind) {
     case "note":
-      return "便签";
+      return t("便签", "Note");
     case "item":
-      return "提醒";
+      return t("提醒", "Reminder");
     case "attachment":
-      return "截图";
+      return t("截图", "Screenshot");
     default:
-      return "记录";
+      return t("记录", "Record");
   }
 }
 

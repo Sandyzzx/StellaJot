@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { api } from "../ipc/client";
 import type { SearchHit, SearchResponse } from "../ipc/types";
 import { errorText } from "../lib/errors";
+import { t } from "../lib/i18n";
 
 export interface SearchPanelProps {
   onOpenHit?: (hit: SearchHit) => void | Promise<void>;
@@ -21,18 +22,44 @@ const FILTERS: Array<{ value: SourceFilter; label: string }> = [
   { value: "attachment", label: "附件文字" },
 ];
 
-const KIND_LABEL: Record<string, string> = {
-  note: "便签",
-  item: "提醒",
-  attachment: "附件文字",
-};
+function filterLabel(value: SourceFilter): string {
+  switch (value) {
+    case "all":
+      return t("全部", "All");
+    case "note":
+      return t("便签", "Notes");
+    case "item":
+      return t("提醒", "Reminders");
+    case "attachment":
+      return t("附件文字", "Attachment text");
+  }
+}
+
+function kindLabel(kind: string): string {
+  switch (kind) {
+    case "note":
+      return t("便签", "Note");
+    case "item":
+      return t("提醒", "Reminder");
+    case "attachment":
+      return t("附件文字", "Attachment text");
+    default:
+      return kind;
+  }
+}
 
 function hitBadge(hit: SearchHit): { label: string; className: string } | null {
-  if (hit.exact) return { label: "精确", className: "exact-badge" };
+  if (hit.exact) return { label: t("精确", "Exact"), className: "exact-badge" };
   const matchKind = hit.matchKind ?? "keyword";
-  if (matchKind === "hybrid") return { label: "混合", className: "match-badge match-hybrid" };
-  if (matchKind === "semantic") return { label: "语义", className: "match-badge match-semantic" };
-  if (matchKind === "keyword") return { label: "关键词", className: "match-badge match-keyword" };
+  if (matchKind === "hybrid") {
+    return { label: t("混合", "Hybrid"), className: "match-badge match-hybrid" };
+  }
+  if (matchKind === "semantic") {
+    return { label: t("语义", "Semantic"), className: "match-badge match-semantic" };
+  }
+  if (matchKind === "keyword") {
+    return { label: t("关键词", "Keyword"), className: "match-badge match-keyword" };
+  }
   return null;
 }
 
@@ -60,7 +87,12 @@ export function SearchPanel({
     event?.preventDefault();
     const queryText = text.trim();
     if (!queryText) {
-      setError("请输入搜索词，例如“老王”“报价”或“确认报价”。");
+      setError(
+        t(
+          "请输入搜索词，例如“老王”“报价”或“确认报价”。",
+          "Enter a search term, e.g. “invoice”, “quote”, or “confirm quote”.",
+        ),
+      );
       return;
     }
     const request = ++latestSearch.current;
@@ -76,7 +108,9 @@ export function SearchPanel({
       });
       if (request === latestSearch.current) setResult(response);
     } catch (err) {
-      if (request === latestSearch.current) setError(`搜索失败：${errorText(err)}`);
+      if (request === latestSearch.current) {
+        setError(t(`搜索失败：${errorText(err)}`, `Search failed: ${errorText(err)}`));
+      }
     } finally {
       if (request === latestSearch.current) setSearching(false);
     }
@@ -91,23 +125,23 @@ export function SearchPanel({
   };
 
   return (
-    <section className="search-panel" aria-label="中文混合搜索">
+    <section className="search-panel" aria-label={t("中文混合搜索", "Hybrid search")}>
       <form className="search-form" onSubmit={(event) => void runSearch(event)}>
         <div className="search-input-row">
           <input
             type="search"
-            aria-label="搜索便签、提醒与截图文字"
-            placeholder="输入关键词或大意"
+            aria-label={t("搜索便签、提醒与截图文字", "Search notes, reminders and screenshot text")}
+            placeholder={t("输入关键词或大意", "Enter keywords or a general idea")}
             value={text}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={handleKeyDown}
           />
           <button type="submit" className="btn primary" disabled={searching}>
-            {searching ? "搜索中…" : "搜索"}
+            {searching ? t("搜索中…", "Searching…") : t("搜索", "Search")}
           </button>
         </div>
         <div className="search-filters">
-          <div className="chip-group" role="group" aria-label="来源类型筛选">
+          <div className="chip-group" role="group" aria-label={t("来源类型筛选", "Filter by source type")}>
             {visibleFilters.map((item) => (
               <button
                 key={item.value}
@@ -116,24 +150,24 @@ export function SearchPanel({
                 aria-pressed={effectiveFilter === item.value}
                 onClick={() => setFilter(item.value)}
               >
-                {item.label}
+                {t(item.label, filterLabel(item.value))}
               </button>
             ))}
           </div>
           <label className="date-filter">
-            <span>起</span>
+            <span>{t("起", "From")}</span>
             <input
               type="date"
-              aria-label="起始日期"
+              aria-label={t("起始日期", "Start date")}
               value={dateFrom}
               onChange={(event) => setDateFrom(event.target.value)}
             />
           </label>
           <label className="date-filter">
-            <span>止</span>
+            <span>{t("止", "To")}</span>
             <input
               type="date"
-              aria-label="结束日期"
+              aria-label={t("结束日期", "End date")}
               value={dateTo}
               onChange={(event) => setDateTo(event.target.value)}
             />
@@ -155,18 +189,29 @@ export function SearchPanel({
                 result.mode === "hybrid" ? "search-mode-hybrid" : "search-mode-lexical"
               }`}
             >
-              {result.mode === "hybrid" ? "混合检索" : "关键词检索"}
+              {result.mode === "hybrid"
+                ? t("混合检索", "Hybrid search")
+                : t("关键词检索", "Keyword search")}
             </span>
             <span>
-              “{result.query}” · {result.hits.length} 条结果 · 耗时 {result.elapsedMs} ms
+              {t(
+                `“${result.query}” · ${result.hits.length} 条结果 · 耗时 ${result.elapsedMs} ms`,
+                `“${result.query}” · ${result.hits.length} results · ${result.elapsedMs} ms`,
+              )}
               {result.normalizedTerms.length > 0
-                ? ` · 词：${result.normalizedTerms.join(" / ")}`
+                ? t(
+                    ` · 词：${result.normalizedTerms.join(" / ")}`,
+                    ` · Terms: ${result.normalizedTerms.join(" / ")}`,
+                  )
                 : ""}
             </span>
           </p>
           {result.hits.length === 0 ? (
             <p className="empty-hint" role="note">
-              没有找到匹配的记录。可尝试更短的中文关键词、换一种说法，或放宽日期与来源范围；星便签不会编造不存在的记录。
+              {t(
+                "没有找到匹配的记录。可尝试更短的中文关键词、换一种说法，或放宽日期与来源范围；星便签不会编造不存在的记录。",
+                "No matching records found. Try shorter keywords, a different phrasing, or a wider date and source range; StellaJot never makes up records.",
+              )}
             </p>
           ) : (
             <ul className="hit-list">
@@ -181,19 +226,29 @@ export function SearchPanel({
                     >
                       <span className="hit-head">
                         <span className={`kind-badge kind-${hit.sourceKind}`}>
-                          {KIND_LABEL[hit.sourceKind] ?? hit.sourceKind}
+                          {kindLabel(hit.sourceKind)}
                         </span>
-                        <strong className="hit-title">{hit.title || "（无标题）"}</strong>
+                        <strong className="hit-title">{hit.title || t("（无标题）", "(Untitled)")}</strong>
                         {badge ? <span className={badge.className}>{badge.label}</span> : null}
                       </span>
                       <span className="hit-snippet">{hit.snippet}</span>
                       <span className="hit-meta">
-                        <span>{hit.date ?? "无日期"}</span>
-                        <span>来源类型 {KIND_LABEL[hit.sourceKind] ?? hit.sourceKind}</span>
-                        <span>来源 ID {hit.sourceId.slice(0, 8)}</span>
+                        <span>{hit.date ?? t("无日期", "No date")}</span>
+                        <span>
+                          {t(
+                            `来源类型 ${kindLabel(hit.sourceKind)}`,
+                            `Source type: ${kindLabel(hit.sourceKind)}`,
+                          )}
+                        </span>
+                        <span>{t(`来源 ID ${hit.sourceId.slice(0, 8)}`, `Source ID ${hit.sourceId.slice(0, 8)}`)}</span>
                         <span>v{hit.sourceVersion}</span>
                         {typeof hit.semanticScore === "number" ? (
-                          <span>语义相似度 {hit.semanticScore.toFixed(2)}</span>
+                          <span>
+                            {t(
+                              `语义相似度 ${hit.semanticScore.toFixed(2)}`,
+                              `Semantic similarity ${hit.semanticScore.toFixed(2)}`,
+                            )}
+                          </span>
                         ) : null}
                       </span>
                     </button>
@@ -207,11 +262,23 @@ export function SearchPanel({
         <p className="empty-hint">
           {memoryEnabled
             ? showAttachmentFilter
-              ? "可搜索便签、提醒和附件文字，并支持按大意语义查找。搜索全程在本机完成。"
-              : "可搜索便签和提醒，并支持按大意语义查找。搜索全程在本机完成。"
+              ? t(
+                  "可搜索便签、提醒和附件文字，并支持按大意语义查找。搜索全程在本机完成。",
+                  "Search notes, reminders and attachment text, including semantic search by meaning. Everything stays on this device.",
+                )
+              : t(
+                  "可搜索便签和提醒，并支持按大意语义查找。搜索全程在本机完成。",
+                  "Search notes and reminders, including semantic search by meaning. Everything stays on this device.",
+                )
             : showAttachmentFilter
-              ? "可搜索便签、提醒和附件文字。搜索全程在本机完成。"
-              : "可搜索便签和提醒。搜索全程在本机完成。"}
+              ? t(
+                  "可搜索便签、提醒和附件文字。搜索全程在本机完成。",
+                  "Search notes, reminders and attachment text. Everything stays on this device.",
+                )
+              : t(
+                  "可搜索便签和提醒。搜索全程在本机完成。",
+                  "Search notes and reminders. Everything stays on this device.",
+                )}
         </p>
       )}
     </section>

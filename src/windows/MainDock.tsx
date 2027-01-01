@@ -68,6 +68,7 @@ import {
   type TodayView,
 } from "../ipc/types";
 import { copyImageDataUrl } from "../lib/clipboard";
+import { t } from "../lib/i18n";
 import { errorText, isIpcCode, undoOperation } from "../lib/errors";
 import {
   addDays,
@@ -128,7 +129,7 @@ type ViewMode = "main" | "search";
 
 /** 去标题后的卡片显示文本：取正文首个非空行；旧数据仍已在迁移时并入正文。 */
 function noteDisplayTitle(note: Note): string {
-  return firstLine(note.body) || (note.coverId ? "图片便签" : "空白便签");
+  return firstLine(note.body) || (note.coverId ? t("图片便签", "Image note") : t("空白便签", "Empty note"));
 }
 
 export interface DaySummary {
@@ -244,7 +245,7 @@ function NoteCover({
   if (isAudioPreview && preview) {
     return (
       <div className="note-cover-audio">
-        <AudioPlayPill compact src={preview.dataUrl} label="便签语音" />
+        <AudioPlayPill compact src={preview.dataUrl} label={t("便签语音", "Note audio")} />
       </div>
     );
   }
@@ -254,8 +255,8 @@ function NoteCover({
       className="note-cover"
       type="button"
       disabled={!preview}
-      aria-label="查看便签原图"
-      title="单击预览，双击放大到独立窗口"
+      aria-label={t("查看便签原图", "View note image")}
+      title={t("单击预览，双击放大到独立窗口", "Click to preview, double-click to enlarge in a separate window")}
       onClick={(event) => {
         event.stopPropagation();
         if (preview) onOpen(preview, id);
@@ -265,7 +266,7 @@ function NoteCover({
         if (preview) onOpenLarge(id);
       }}
     >
-      {preview ? <img alt="便签图片" src={preview.dataUrl} /> : failed ? "图片暂不可用" : "图片加载中…"}
+      {preview ? <img alt={t("便签图片", "Note image")} src={preview.dataUrl} /> : failed ? t("图片暂不可用", "Image unavailable") : t("图片加载中…", "Loading image…")}
     </button>
   );
 }
@@ -286,7 +287,10 @@ async function loadScheduleItems() {
 function monthDayLabel(day: string): string {
   const date = new Date(`${day}T00:00:00`);
   if (Number.isNaN(date.getTime())) return monthLabel(day);
-  return `${date.getMonth() + 1}月${date.getDate()}日 ${weekdayLabel(day)}`;
+  return t(
+    `${date.getMonth() + 1}月${date.getDate()}日 ${weekdayLabel(day)}`,
+    `${date.getMonth() + 1}/${date.getDate()} ${weekdayLabel(day)}`,
+  );
 }
 
 function BellGlyph({ filled }: { filled: boolean }) {
@@ -416,7 +420,7 @@ function ColorMark({
   if (!def) return null;
   if (display === "tag") {
     return (
-      <span className="color-tag mono" title={def.name} tabIndex={0} aria-label={`标签 #${def.name}`}>
+      <span className="color-tag mono" title={def.name} tabIndex={0} aria-label={t(`标签 #${def.name}`, `Tag #${def.name}`)}>
         #{def.name}
       </span>
     );
@@ -426,7 +430,7 @@ function ColorMark({
       className="color-dot-wrap"
       role="img"
       tabIndex={0}
-      aria-label={`颜色 ${def.name}`}
+      aria-label={t(`颜色 ${def.name}`, `Color ${def.name}`)}
       title={def.name}
     >
       <span className="color-dot" style={{ background: def.hex }} aria-hidden="true" />
@@ -1010,7 +1014,7 @@ export function MainDock({
       await api.dockCollapseRight();
       if (aliveRef.current) setDockCollapsed(true);
     } catch (err) {
-      if (aliveRef.current) show("收起到右侧失败", { tone: "error", detail: errorText(err) });
+      if (aliveRef.current) show(t("收起到右侧失败", "Failed to collapse to the right"), { tone: "error", detail: errorText(err) });
     }
   }, [flushComposers, rememberFocus, show]);
 
@@ -1028,7 +1032,7 @@ export function MainDock({
       await api.dockCollapseRight();
       if (aliveRef.current) setDockCollapsed(true);
     } catch (err) {
-      if (aliveRef.current) show("收起到右侧失败", { tone: "error", detail: errorText(err) });
+      if (aliveRef.current) show(t("收起到右侧失败", "Failed to collapse to the right"), { tone: "error", detail: errorText(err) });
     }
   }, [flushComposers, rememberFocus, show]);
 
@@ -1037,7 +1041,7 @@ export function MainDock({
       await api.dockExpandRight();
       if (aliveRef.current) setDockCollapsed(false);
     } catch (err) {
-      if (aliveRef.current) show("展开主面板失败", { tone: "error", detail: errorText(err) });
+      if (aliveRef.current) show(t("展开主面板失败", "Failed to expand main panel"), { tone: "error", detail: errorText(err) });
     }
   }, [show]);
 
@@ -1261,9 +1265,9 @@ export function MainDock({
     try {
       void Promise.resolve(
         api.dockMoveHandle(state.offset, true, dockEdge === "top" ? undefined : finalY, state.gestureId),
-      ).catch((err) => show("位置保存失败", { tone: "error", detail: errorText(err) }));
+      ).catch((err) => show(t("位置保存失败", "Failed to save position"), { tone: "error", detail: errorText(err) }));
     } catch (err) {
-      show("位置保存失败", { tone: "error", detail: errorText(err) });
+      show(t("位置保存失败", "Failed to save position"), { tone: "error", detail: errorText(err) });
     }
   };
 
@@ -1355,7 +1359,7 @@ export function MainDock({
       setToastConsumedId(null);
       return;
     }
-    const undoable = toast.tone === "success" && toast.action?.label === "撤销";
+    const undoable = toast.tone === "success" && toast.action?.label === t("撤销", "Undo");
     if (
       viewMode === "main" &&
       homeView === "schedule" &&
@@ -1375,19 +1379,22 @@ export function MainDock({
     if (exporting.current) return;
     exporting.current = true;
     try {
-      const exportDir = await api.pickDirectory("选择导出目录");
+      const exportDir = await api.pickDirectory(t("选择导出目录", "Choose export folder"));
       if (!exportDir) return;
       if (selectedDay === todayIso()) {
         show(await exportMessage(exportDir), { tone: "success", durationMs: 9000 });
       } else {
         const { path, count, skipped } = await api.exportDay(selectedDay, exportDir);
         show(
-          `已导出 ${selectedDay} 共 ${count} 条${skipped ? `，跳过 ${skipped} 条仅本地记录` : ""} · ${path}`,
+          t(
+            `已导出 ${selectedDay} 共 ${count} 条${skipped ? `，跳过 ${skipped} 条仅本地记录` : ""} · ${path}`,
+            `Exported ${count} items for ${selectedDay}${skipped ? `, skipped ${skipped} local-only items` : ""} · ${path}`,
+          ),
           { tone: "success", durationMs: 9000 },
         );
       }
     } catch (e) {
-      show("导出失败", { tone: "error", detail: errorText(e) });
+      show(t("导出失败", "Export failed"), { tone: "error", detail: errorText(e) });
     } finally {
       exporting.current = false;
     }
@@ -1524,7 +1531,7 @@ export function MainDock({
         return { ...summary, selectedDay: dayAtFetch };
       } catch (err) {
         if (!aliveRef.current) return null;
-        if (!silent) setError(`加载主面板失败：${errorText(err)}`);
+        if (!silent) setError(t(`加载主面板失败：${errorText(err)}`, `Failed to load main panel: ${errorText(err)}`));
         return null;
       } finally {
         if (aliveRef.current) setLoading(false);
@@ -1916,7 +1923,7 @@ export function MainDock({
 
   const undoAction = useCallback(
     (operationId: string, onSuccess?: () => void) => ({
-      label: "撤销",
+      label: t("撤销", "Undo"),
       onClick: async () => {
         // 撤销先取消未完成划线/收拢/纸屑，再恢复服务端原排序与颜色；不播放奖励。
         clearAllCompletionEffects();
@@ -1928,13 +1935,13 @@ export function MainDock({
         } catch (err) {
           dismiss();
           if (isIpcCode(err, "UNDO_CONFLICT")) {
-            show("撤销冲突：条目已被后续修改，请重新查看当前内容", {
+            show(t("撤销冲突：条目已被后续修改，请重新查看当前内容", "Undo conflict: this item was changed later. Please review its current content."), {
               tone: "error",
               detail: errorText(err),
             });
             await refresh(true);
           } else {
-            show("撤销失败", { tone: "error", detail: errorText(err) });
+            show(t("撤销失败", "Undo failed"), { tone: "error", detail: errorText(err) });
           }
         }
       },
@@ -1976,14 +1983,14 @@ export function MainDock({
       try {
         await api.updateNote(opId, note.id, note.version, { done: false });
         await refresh(true);
-        show("已重新打开", {
+        show(t("已重新打开", "Reopened"), {
           tone: "success",
           durationMs: 5000,
           action: undoAction(opId),
         });
       } catch (err) {
         cancelDepartingForItem("note", note.id);
-        show("重新打开失败", { tone: "error", detail: errorText(err) });
+        show(t("重新打开失败", "Failed to reopen"), { tone: "error", detail: errorText(err) });
         if (err instanceof IpcError && err.code === "VERSION_CONFLICT") await refresh(true);
       } finally {
         markBusy(key, false);
@@ -2018,7 +2025,7 @@ export function MainDock({
         }
       }
       // 普通便签仍保留个人勾选与历史状态，但不计入待办进度，也不触发完成庆祝或音效。
-      show("已完成", {
+      show(t("已完成", "Completed"), {
         tone: "success",
         durationMs: 5000,
         action: undoAction(opId),
@@ -2027,10 +2034,10 @@ export function MainDock({
       // 写入失败：保留原卡与正文、不划线/不响铃/不庆祝，提示原因。
       cancelDepartingForItem("note", note.id);
       if (err instanceof IpcError && err.code === "VERSION_CONFLICT") {
-        show("更新失败：便签已被修改", { tone: "error", detail: errorText(err) });
+        show(t("更新失败：便签已被修改", "Update failed: the note was modified"), { tone: "error", detail: errorText(err) });
         await refresh(true);
       } else {
-        show("更新失败", { tone: "error", detail: errorText(err) });
+        show(t("更新失败", "Update failed"), { tone: "error", detail: errorText(err) });
       }
     } finally {
       markPressing(key, false);
@@ -2049,7 +2056,7 @@ export function MainDock({
       await api.deleteNote(opId, note.id, note.version);
       if (editingNoteId === note.id) closeEditor();
       await refresh(true);
-      show("已移入回收站", {
+      show(t("已移入回收站", "Moved to Trash"), {
         tone: "success",
         durationMs: 5000,
         action: undoAction(opId, () => {
@@ -2057,7 +2064,7 @@ export function MainDock({
         }),
       });
     } catch (err) {
-      show("删除失败", { tone: "error", detail: errorText(err) });
+      show(t("删除失败", "Delete failed"), { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT") || isIpcCode(err, "NOT_FOUND")) await refresh(true);
     } finally {
       markBusy(key, false);
@@ -2112,14 +2119,14 @@ export function MainDock({
         celebrateAllDone(opId, after, after.selectedDay);
         maybePlayCompletionSound();
       }
-      show("已完成", { tone: "success", durationMs: 5000, action: undoAction(opId) });
+      show(t("已完成", "Completed"), { tone: "success", durationMs: 5000, action: undoAction(opId) });
     } catch (err) {
       cancelDepartingForItem("item", item.id);
       if (err instanceof IpcError && err.code === "VERSION_CONFLICT") {
-        show("完成失败：条目已被修改", { tone: "error", detail: errorText(err) });
+        show(t("完成失败：条目已被修改", "Complete failed: this item was modified"), { tone: "error", detail: errorText(err) });
         await refresh(true);
       } else {
-        show("完成失败", { tone: "error", detail: errorText(err) });
+        show(t("完成失败", "Complete failed"), { tone: "error", detail: errorText(err) });
       }
     } finally {
       markPressing(key, false);
@@ -2137,9 +2144,9 @@ export function MainDock({
       const opId = newOperationId();
       await api.updateItem(opId, item.id, item.version, { status: "open" });
       await refresh(true);
-      show("已重新打开", { tone: "success", durationMs: 5000, action: undoAction(opId) });
+      show(t("已重新打开", "Reopened"), { tone: "success", durationMs: 5000, action: undoAction(opId) });
     } catch (err) {
-      show("重新打开失败", { tone: "error", detail: errorText(err) });
+      show(t("重新打开失败", "Failed to reopen"), { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
     } finally {
       markBusy(key, false);
@@ -2160,12 +2167,12 @@ export function MainDock({
       await api.deferItem(opId, item.id, item.version, deferDay);
       setDeferOpenId(null);
       await refresh(true);
-      show("已改期（仅调整计划日，不改变截止时间）", {
+      show(t("已改期（仅调整计划日，不改变截止时间）", "Rescheduled (planned day changed only; due time unchanged)"), {
         tone: "success",
         action: undoAction(opId),
       });
     } catch (err) {
-      show("改期失败", { tone: "error", detail: errorText(err) });
+      show(t("改期失败", "Reschedule failed"), { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
     } finally {
       markBusy(key, false);
@@ -2181,9 +2188,9 @@ export function MainDock({
       const opId = newOperationId();
       await api.deleteItem(opId, item.id, item.version);
       await refresh(true);
-      show("已移入回收站", { tone: "success", action: undoAction(opId) });
+      show(t("已移入回收站", "Moved to Trash"), { tone: "success", action: undoAction(opId) });
     } catch (err) {
-      show("删除失败", { tone: "error", detail: errorText(err) });
+      show(t("删除失败", "Delete failed"), { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
     } finally {
       markBusy(key, false);
@@ -2198,9 +2205,9 @@ export function MainDock({
       const opId = newOperationId();
       await api.skipRecurringOccurrence(opId, item.id, item.version, item.occurrenceKey);
       await refresh(true);
-      show("已跳过本次，推进到下一期", { tone: "success", action: undoAction(opId) });
+      show(t("已跳过本次，推进到下一期", "Skipped this occurrence; moved to next"), { tone: "success", action: undoAction(opId) });
     } catch (err) {
-      show("跳过失败", { tone: "error", detail: errorText(err) });
+      show(t("跳过失败", "Skip failed"), { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
     } finally {
       markBusy(key, false);
@@ -2215,9 +2222,9 @@ export function MainDock({
       const opId = newOperationId();
       await api.stopRecurringSeries(opId, item.id, item.version, item.occurrenceKey);
       await refresh(true);
-      show("已停止重复，保留为一次性提醒", { tone: "success", action: undoAction(opId) });
+      show(t("已停止重复，保留为一次性提醒", "Repeat stopped; kept as a one-time reminder"), { tone: "success", action: undoAction(opId) });
     } catch (err) {
-      show("停止重复失败", { tone: "error", detail: errorText(err) });
+      show(t("停止重复失败", "Failed to stop repeating"), { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
     } finally {
       markBusy(key, false);
@@ -2233,9 +2240,9 @@ export function MainDock({
       const opId = newOperationId();
       await api.deleteRecurringItem(opId, item.id, item.version, "occurrence", item.occurrenceKey);
       await refresh(true);
-      show("已删除本次并生成下一期", { tone: "success", action: undoAction(opId) });
+      show(t("已删除本次并生成下一期", "Deleted this occurrence and created the next"), { tone: "success", action: undoAction(opId) });
     } catch (err) {
-      show("删除失败", { tone: "error", detail: errorText(err) });
+      show(t("删除失败", "Delete failed"), { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
     } finally {
       markBusy(key, false);
@@ -2247,7 +2254,7 @@ export function MainDock({
       const preview = await api.previewRecurringSeries(item.id);
       setDeleteSeriesConfirm({ item, preview });
     } catch (err) {
-      show("读取重复系列信息失败", { tone: "error", detail: errorText(err) });
+      show(t("读取重复系列信息失败", "Failed to load recurring series details"), { tone: "error", detail: errorText(err) });
     }
   };
 
@@ -2269,12 +2276,12 @@ export function MainDock({
         item.occurrenceKey,
       );
       await refresh(true);
-      show(`已将整个重复系列（共 ${res.deletedCount} 条）移入回收站`, {
+      show(t(`已将整个重复系列（共 ${res.deletedCount} 条）移入回收站`, `Moved the entire recurring series (${res.deletedCount} items) to Trash`), {
         tone: "success",
         action: undoAction(opId),
       });
     } catch (err) {
-      show("删除系列失败", { tone: "error", detail: errorText(err) });
+      show(t("删除系列失败", "Failed to delete series"), { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
     } finally {
       markBusy(key, false);
@@ -2312,13 +2319,13 @@ export function MainDock({
         maybePlayCompletionSound();
       }
       await refreshUnhandled();
-      show("已完成提醒事项", { tone: "success", action: undoAction(opId) });
+      show(t("已完成提醒事项", "Reminder completed"), { tone: "success", action: undoAction(opId) });
     } catch (err) {
       if (isIpcCode(err, "VERSION_CONFLICT")) {
         await refresh(true);
         await refreshUnhandled();
       }
-      show("完成失败", { tone: "error", detail: errorText(err) });
+      show(t("完成失败", "Complete failed"), { tone: "error", detail: errorText(err) });
     }
   };
 
@@ -2332,10 +2339,10 @@ export function MainDock({
       await refreshUpcoming();
       show(
         minutes === 10
-          ? "已稍后 10 分钟提醒"
+          ? t("已稍后 10 分钟提醒", "Snoozed for 10 minutes")
           : minutes < 60
-            ? `已推迟 ${minutes} 分钟后提醒`
-            : "已推迟提醒时间",
+            ? t(`已推迟 ${minutes} 分钟后提醒`, `Snoozed for ${minutes} minutes`)
+            : t("已推迟提醒时间", "Reminder postponed"),
         { tone: "success", durationMs: 2400 },
       );
     } catch (err) {
@@ -2343,7 +2350,7 @@ export function MainDock({
         await refresh(true);
         await refreshUnhandled();
       }
-      show("延后提醒失败", { tone: "error", detail: errorText(err) });
+      show(t("延后提醒失败", "Snooze failed"), { tone: "error", detail: errorText(err) });
     }
   };
 
@@ -2384,9 +2391,9 @@ export function MainDock({
       setReminderEditId(null);
       await refresh(true);
       await refreshUpcoming();
-      show(next.remindAt !== null ? "已更新提醒" : "已关闭提醒", { tone: "success", durationMs: 2000 });
+      show(next.remindAt !== null ? t("已更新提醒", "Reminder updated") : t("已关闭提醒", "Reminder turned off"), { tone: "success", durationMs: 2000 });
     } catch (err) {
-      show("更新提醒失败", { tone: "error", detail: errorText(err) });
+      show(t("更新提醒失败", "Failed to update reminder"), { tone: "error", detail: errorText(err) });
       if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
     } finally {
       markBusy(key, false);
@@ -2425,7 +2432,7 @@ export function MainDock({
       setHomeView("schedule");
       openEditor(note);
     } catch (err) {
-      show("打开便签失败", { tone: "error", detail: errorText(err) });
+      show(t("打开便签失败", "Failed to open note"), { tone: "error", detail: errorText(err) });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedDay, show]);
@@ -2487,7 +2494,7 @@ export function MainDock({
         await api.openNoteWindow(noteId, false);
       }
     } catch (err) {
-      show("打开独立窗口失败", { tone: "error", detail: errorText(err) });
+      show(t("打开独立窗口失败", "Failed to open separate window"), { tone: "error", detail: errorText(err) });
     }
   };
 
@@ -2511,13 +2518,13 @@ export function MainDock({
         photo.base64Data,
       );
       await refresh(true);
-      show("已插入图片便签", {
+      show(t("已插入图片便签", "Image note inserted"), {
         tone: "success",
         durationMs: 3600,
         action: undoAction(opId),
       });
     } catch (err) {
-      show("拍照或插入图片失败", { tone: "error", detail: errorText(err) });
+      show(t("拍照或插入图片失败", "Failed to take photo or insert image"), { tone: "error", detail: errorText(err) });
     }
   }, [refresh, selectedDay, show, undoAction]);
 
@@ -2548,7 +2555,7 @@ export function MainDock({
         }
       }
       await refresh(true);
-      show(text ? "已语音记下" : "已保存语音便签", {
+      show(text ? t("已语音记下", "Voice note captured") : t("已保存语音便签", "Voice note saved"), {
         tone: "success",
         durationMs: 3600,
         action: undoAction(opId),
@@ -2579,7 +2586,7 @@ export function MainDock({
             setMobileComposerOpen(true);
           }
           requestAnimationFrame(() => {
-            const el = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="快捷输入"]');
+            const el = document.querySelector<HTMLTextAreaElement>(".quickbar-input");
             el?.focus();
           });
         }
@@ -2677,7 +2684,7 @@ export function MainDock({
           if (item.planDay) setSelectedDay(item.planDay);
         }
       } catch (err) {
-        show("定位提醒失败", { tone: "error", detail: errorText(err) });
+        show(t("定位提醒失败", "Failed to locate reminder"), { tone: "error", detail: errorText(err) });
       }
       return;
     }
@@ -2686,7 +2693,7 @@ export function MainDock({
         const preview = await api.readAttachmentPreview(hit.sourceId);
         setPreviewModal({ ...preview, attachmentId: hit.sourceId, openedAt: Date.now() });
       } catch (err) {
-        show("读取截图原图失败", { tone: "error", detail: errorText(err) });
+        show(t("读取截图原图失败", "Failed to load original screenshot"), { tone: "error", detail: errorText(err) });
       }
     }
   };
@@ -2714,7 +2721,7 @@ export function MainDock({
       try {
         const note = await api.getNote(noteId);
         if (note.deletedAt !== null) {
-          show("原便签已在回收站，请先在回收站恢复后再继续编辑", { tone: "error" });
+          show(t("原便签已在回收站，请先在回收站恢复后再继续编辑", "The original note is in Trash. Restore it from Trash before editing."), { tone: "error" });
           return;
         }
         setScheduleRange("day");
@@ -2736,7 +2743,7 @@ export function MainDock({
           });
         }
       } catch (err) {
-        show("打开编辑草稿失败", { tone: "error", detail: errorText(err) });
+        show(t("打开编辑草稿失败", "Failed to open edit draft"), { tone: "error", detail: errorText(err) });
       }
       return;
     }
@@ -2775,7 +2782,7 @@ export function MainDock({
     try {
       await api.setSetting(newOperationId(), "notes.sort", JSON.stringify(next));
     } catch (err) {
-      show("保存排序偏好失败", { tone: "error", detail: errorText(err) });
+      show(t("保存排序偏好失败", "Failed to save sort preference"), { tone: "error", detail: errorText(err) });
       await refreshSettings();
     }
   };
@@ -2786,7 +2793,7 @@ export function MainDock({
         await api.setSetting(newOperationId(), "notes.library_sort", JSON.stringify(next));
         await refreshSettings();
       } catch (err) {
-        show("保存笔记排序偏好失败", { tone: "error", detail: errorText(err) });
+        show(t("保存笔记排序偏好失败", "Failed to save notes sort preference"), { tone: "error", detail: errorText(err) });
       }
     },
     [refreshSettings, show],
@@ -2810,14 +2817,14 @@ export function MainDock({
           await api.setSetting(newOperationId(), "notes.sort", JSON.stringify("manual"));
         }
         await refresh(true);
-        show(switchedToManual ? "已切换为手动排序" : "已更新便签顺序", {
+        show(switchedToManual ? t("已切换为手动排序", "Switched to manual order") : t("已更新便签顺序", "Note order updated"), {
           tone: "success",
           durationMs: 4200,
           action: undoAction(opId),
         });
       } catch (err) {
         await refresh(true);
-        show("保存便签排序失败", { tone: "error", detail: errorText(err) });
+        show(t("保存便签排序失败", "Failed to save note order"), { tone: "error", detail: errorText(err) });
       }
     },
     [colorConfig.sort, refresh, show, undoAction],
@@ -2842,7 +2849,7 @@ export function MainDock({
   const handleOpenExternalUrl = useCallback(
     (url: string) => {
       void api.openExternalUrl(url).catch((err) => {
-        show("打开链接失败", { tone: "error", detail: errorText(err) });
+        show(t("打开链接失败", "Failed to open link"), { tone: "error", detail: errorText(err) });
       });
     },
     [show],
@@ -2851,7 +2858,7 @@ export function MainDock({
   const handleToggleNoteChecklist = useCallback(
     async (note: Note, noteDraft: Draft | null, lineIndex: number) => {
       if (noteDraft) {
-        show("该便签有未保存的修改，请先继续编辑", { tone: "info" });
+        show(t("该便签有未保存的修改，请先继续编辑", "This note has unsaved changes. Continue editing it first."), { tone: "info" });
         openEditor(note, null);
         return;
       }
@@ -2864,7 +2871,7 @@ export function MainDock({
       try {
         await api.updateNote(opId, note.id, note.version, { body: nextText });
         await refresh(true);
-        show("已更新清单项", {
+        show(t("已更新清单项", "Checklist item updated"), {
           tone: "success",
           durationMs: 5000,
           action: undoAction(opId),
@@ -2872,9 +2879,9 @@ export function MainDock({
       } catch (err) {
         if (isIpcCode(err, "VERSION_CONFLICT")) {
           await refresh(true);
-          show("便签已在别处更新，已刷新最新内容，请核对后再勾选", { tone: "error" });
+          show(t("便签已在别处更新，已刷新最新内容，请核对后再勾选", "The note was updated elsewhere. Latest content reloaded—please review before checking."), { tone: "error" });
         } else {
-          show("更新清单项失败", { tone: "error", detail: errorText(err) });
+          show(t("更新清单项失败", "Failed to update checklist item"), { tone: "error", detail: errorText(err) });
         }
       } finally {
         markBusy(busyKey, false);
@@ -2901,8 +2908,8 @@ export function MainDock({
     const displayBody = hasBodyText
       ? note.body
       : note.coverId
-        ? "图片便签"
-        : "（空白便签）";
+        ? t("图片便签", "Image note")
+        : t("（空白便签）", "(Empty note)");
     const canDragSticky = !isMobileShell && !ghost && !isCompleted && !editing && activeNotes.length > 1;
     const isDraggingSticky = canDragSticky && stickyReorder.draggingId === note.id;
     const isStickyDropBefore =
@@ -2928,7 +2935,7 @@ export function MainDock({
           <input
             type="checkbox"
             className="item-check note-check a3-check"
-            aria-label={`${isCompleted ? "重新打开" : "完成"}便签 ${title}`}
+            aria-label={t(`${isCompleted ? "重新打开" : "完成"}便签 ${title}`, `${isCompleted ? "Reopen" : "Complete"} note ${title}`)}
             checked={isCompleted || pressing}
             disabled={Boolean(ghost) || busy || editing}
             onClick={(event) => event.stopPropagation()}
@@ -2959,7 +2966,7 @@ export function MainDock({
                   void refresh(true);
                   if (updated.day && updated.day !== selectedDay) {
                     setInlineSaved(null);
-                    show(`已移到${relativeDayLabel(updated.day)}`, {
+                    show(t(`已移到${relativeDayLabel(updated.day)}`, `Moved to ${relativeDayLabel(updated.day)}`), {
                       tone: "success",
                       durationMs: 5000,
                       action: undoAction(operationId),
@@ -2967,7 +2974,7 @@ export function MainDock({
                   } else {
                     showInlineSaved(
                       updated.id,
-                      options?.overwrite ? "已保存并覆盖最新版本" : "已保存",
+                      options?.overwrite ? t("已保存并覆盖最新版本", "Saved and overwrote the latest version") : t("已保存", "Saved"),
                       operationId,
                     );
                   }
@@ -2975,7 +2982,7 @@ export function MainDock({
                 onDeleteUndo={(operationId) => {
                   closeEditor();
                   void refresh(true);
-                  show("已移入回收站", { tone: "success", durationMs: 5000, action: undoAction(operationId) });
+                  show(t("已移入回收站", "Moved to Trash"), { tone: "success", durationMs: 5000, action: undoAction(operationId) });
                 }}
               />
             </div>
@@ -2984,7 +2991,7 @@ export function MainDock({
               className="a3-card-main note-card-main"
               role={ghost ? undefined : "button"}
               tabIndex={ghost ? undefined : 0}
-              aria-label={ghost ? undefined : `编辑便签 ${title}`}
+              aria-label={ghost ? undefined : t(`编辑便签 ${title}`, `Edit note ${title}`)}
               onClick={
                 ghost
                   ? undefined
@@ -3044,7 +3051,7 @@ export function MainDock({
               <button
                 type="button"
                 className="icon-btn note-more-btn a3-more-btn"
-                aria-label={`更多 ${title}`}
+                aria-label={t(`更多 ${title}`, `More ${title}`)}
                 aria-haspopup="menu"
                 aria-expanded={!ghost && moreMenuId === note.id}
                 disabled={Boolean(ghost)}
@@ -3062,7 +3069,7 @@ export function MainDock({
                 ⋯
               </button>
               {!ghost && moreMenuId === note.id ? (
-                <div className="note-more-menu a3-more-menu" role="menu" aria-label={`便签操作 ${title}`}>
+                <div className="note-more-menu a3-more-menu" role="menu" aria-label={t(`便签操作 ${title}`, `Note actions ${title}`)}>
                   <button
                     type="button"
                     role="menuitem"
@@ -3071,7 +3078,7 @@ export function MainDock({
                       void openStandalone(note.id);
                     }}
                   >
-                    在独立窗口打开
+                    {t("在独立窗口打开", "Open in separate window")}
                   </button>
                   <button
                     type="button"
@@ -3089,7 +3096,7 @@ export function MainDock({
                       }
                     }}
                   >
-                    管理标签
+                    {t("管理标签", "Manage tags")}
                   </button>
                   <button
                     type="button"
@@ -3103,17 +3110,17 @@ export function MainDock({
                         });
                         await refresh(true);
                         setNotesRefreshKey((k) => k + 1);
-                        show("已转为笔记（可在「笔记」页查看）", {
+                        show(t("已转为笔记（可在「笔记」页查看）", "Converted to note (view it on the Notes page)"), {
                           tone: "success",
                           durationMs: 4500,
                           action: undoAction(opId),
                         });
                       } catch (err) {
-                        show("转为笔记失败", { tone: "error", detail: errorText(err) });
+                        show(t("转为笔记失败", "Failed to convert to note"), { tone: "error", detail: errorText(err) });
                       }
                     }}
                   >
-                    转为笔记
+                    {t("转为笔记", "Convert to note")}
                   </button>
                   {!isCompleted && !noteDraft && note.body.trim().length > 0 && checklistStats(note.body).total === 0 ? (
                     <button
@@ -3127,18 +3134,18 @@ export function MainDock({
                         try {
                           await api.updateNote(opId, note.id, note.version, { body: nextText });
                           await refresh(true);
-                          show("已转为清单", {
+                          show(t("已转为清单", "Converted to checklist"), {
                             tone: "success",
                             durationMs: 5000,
                             action: undoAction(opId),
                           });
                         } catch (err) {
-                          show("转为清单失败", { tone: "error", detail: errorText(err) });
+                          show(t("转为清单失败", "Failed to convert to checklist"), { tone: "error", detail: errorText(err) });
                           if (isIpcCode(err, "VERSION_CONFLICT")) await refresh(true);
                         }
                       }}
                     >
-                      全部转为清单
+                      {t("全部转为清单", "Convert all to checklist")}
                     </button>
                   ) : null}
                   {noteDraft ? (
@@ -3151,17 +3158,17 @@ export function MainDock({
                         try {
                           await api.deleteDraft(opId, noteDraft.id, noteDraft.version);
                           await refreshDrafts();
-                          show("已丢弃未保存的修改", {
+                          show(t("已丢弃未保存的修改", "Discarded unsaved changes"), {
                             tone: "success",
                             durationMs: 5000,
                             action: undoAction(opId),
                           });
                         } catch (err) {
-                          show("丢弃修改失败", { tone: "error", detail: errorText(err) });
+                          show(t("丢弃修改失败", "Failed to discard changes"), { tone: "error", detail: errorText(err) });
                         }
                       }}
                     >
-                      丢弃修改
+                      {t("丢弃修改", "Discard changes")}
                     </button>
                   ) : null}
                   <button
@@ -3173,7 +3180,7 @@ export function MainDock({
                       void handleDeleteNote(note);
                     }}
                   >
-                    删除
+                    {t("删除", "Delete")}
                   </button>
                 </div>
               ) : null}
@@ -3199,7 +3206,7 @@ export function MainDock({
                       void Promise.resolve(undoAction(savedFeedback.opId).onClick());
                     }}
                   >
-                    撤销
+                    {t("撤销", "Undo")}
                   </button>
                 </div>
               ) : (
@@ -3211,17 +3218,17 @@ export function MainDock({
                   {clStats.total > 0 ? (
                     <span
                       className="checklist-progress-tag"
-                      aria-label={`清单进度 已完成 ${clStats.done}/${clStats.total}`}
+                      aria-label={t(`清单进度 已完成 ${clStats.done}/${clStats.total}`, `Checklist progress: ${clStats.done}/${clStats.total} completed`)}
                     >
-                      已完成 {clStats.done}/{clStats.total}
+                      {t(`已完成 ${clStats.done}/${clStats.total}`, `${clStats.done}/${clStats.total} completed`)}
                     </span>
                   ) : null}
                   {selectedDay === today && note.day && note.day < today ? (
                     <span
                       className="carryover-tag"
-                      title={`原记录于 ${note.day}，已顺延至今天（未修改原记录日期）`}
+                      title={t(`原记录于 ${note.day}，已顺延至今天（未修改原记录日期）`, `Originally recorded on ${note.day}, carried over to today (original date unchanged)`)}
                     >
-                      原 {relativeDayLabel(note.day, today)}
+                      {t(`原 ${relativeDayLabel(note.day, today)}`, `From ${relativeDayLabel(note.day, today)}`)}
                     </span>
                   ) : null}
                   {(note.tags ?? []).slice(0, 3).map((tag) => (
@@ -3240,7 +3247,7 @@ export function MainDock({
                       #{tag}
                     </button>
                   ))}
-                  {note.localOnly ? <span className="local-only-tag">仅本地</span> : null}
+                  {note.localOnly ? <span className="local-only-tag">{t("仅本地", "Local only")}</span> : null}
                 </>
               )}
             </div>
@@ -3253,10 +3260,10 @@ export function MainDock({
                 key={link.noteId}
                 type="button"
                 className="sticky-provenance-link"
-                title={`打开整理笔记《${link.noteTitle}》`}
+                title={t(`打开整理笔记《${link.noteTitle}》`, `Open organized note “${link.noteTitle}”`)}
                 onClick={() => void openStandalone(link.noteId, true)}
               >
-                ↗ 已整理至《{link.noteTitle}》
+                {t(`↗ 已整理至《${link.noteTitle}》`, `↗ Organized into “${link.noteTitle}”`)}
               </button>
             ))}
           </div>
@@ -3276,7 +3283,7 @@ export function MainDock({
                   await refresh(true);
                   setNotesRefreshKey((k) => k + 1);
                 } catch (err) {
-                  show("更新标签失败", { tone: "error", detail: errorText(err) });
+                  show(t("更新标签失败", "Failed to update tags"), { tone: "error", detail: errorText(err) });
                 }
               }}
             />
@@ -3285,20 +3292,20 @@ export function MainDock({
               className="link-btn card-tag-done-btn"
               onClick={() => setTagEditingNoteId(null)}
             >
-              完成
+              {t("完成", "Done")}
             </button>
           </div>
         ) : null}
         {!editing && noteDraft && !ghost ? (
           <div className="card-draft-hint" onClick={(event) => event.stopPropagation()}>
-            <span>有未保存的修改</span>
+            <span>{t("有未保存的修改", "Unsaved changes")}</span>
             <span aria-hidden="true">·</span>
             <button
               type="button"
               className="link-btn"
               onClick={() => openEditor(note, null)}
             >
-              继续
+              {t("继续", "Continue")}
             </button>
           </div>
         ) : null}
@@ -3346,7 +3353,7 @@ export function MainDock({
               }}
             >
               <span>{isCompleted ? "↺" : "✓"}</span>
-              <span>{isCompleted ? "恢复" : "完成"}</span>
+              <span>{isCompleted ? t("恢复", "Restore") : t("完成", "Complete")}</span>
             </button>
             <button
               type="button"
@@ -3358,7 +3365,7 @@ export function MainDock({
               }}
             >
               <span>🗑</span>
-              <span>删除</span>
+              <span>{t("删除", "Delete")}</span>
             </button>
           </div>
           <div
@@ -3446,7 +3453,7 @@ export function MainDock({
           <input
             type="checkbox"
             className="item-check a3-check"
-            aria-label={`${isDone ? "重新打开" : "完成"} ${item.title}`}
+            aria-label={t(`${isDone ? "重新打开" : "完成"} ${item.title}`, `${isDone ? "Reopen" : "Complete"} ${item.title}`)}
             checked={isDone || pressing}
             disabled={Boolean(ghost) || busy}
             onClick={(event) => event.stopPropagation()}
@@ -3465,7 +3472,7 @@ export function MainDock({
             <button
               type="button"
               className="icon-btn note-more-btn a3-more-btn"
-              aria-label={`更多 ${item.title}`}
+              aria-label={t(`更多 ${item.title}`, `More ${item.title}`)}
               aria-haspopup="menu"
               aria-expanded={moreOpen}
               disabled={Boolean(ghost)}
@@ -3478,7 +3485,7 @@ export function MainDock({
               ⋯
             </button>
             {moreOpen ? (
-              <div className="note-more-menu a3-more-menu" role="menu" aria-label={`待办操作 ${item.title}`}>
+              <div className="note-more-menu a3-more-menu" role="menu" aria-label={t(`待办操作 ${item.title}`, `Task actions ${item.title}`)}>
                 {showPendingOperations && item.kind === "todo" ? (
                   <button
                     type="button"
@@ -3488,7 +3495,7 @@ export function MainDock({
                       handleDeferClick(item);
                     }}
                   >
-                    改期
+                    {t("改期", "Reschedule")}
                   </button>
                 ) : null}
                 {showPendingOperations && item.repeatRule ? (
@@ -3501,7 +3508,7 @@ export function MainDock({
                         void handleSkipOccurrence(item);
                       }}
                     >
-                      跳过本次
+                      {t("跳过本次", "Skip this occurrence")}
                     </button>
                     <button
                       type="button"
@@ -3511,7 +3518,7 @@ export function MainDock({
                         void handleStopRepeat(item);
                       }}
                     >
-                      停止重复
+                      {t("停止重复", "Stop repeating")}
                     </button>
                     <button
                       type="button"
@@ -3522,7 +3529,7 @@ export function MainDock({
                         void handleDeleteOccurrence(item);
                       }}
                     >
-                      只删本次
+                      {t("只删本次", "Delete this occurrence only")}
                     </button>
                     <button
                       type="button"
@@ -3533,7 +3540,7 @@ export function MainDock({
                         void handlePromptDeleteSeries(item);
                       }}
                     >
-                      删除整个系列…
+                      {t("删除整个系列…", "Delete entire series…")}
                     </button>
                   </>
                 ) : (
@@ -3546,7 +3553,7 @@ export function MainDock({
                       void handleDeleteItem(item);
                     }}
                   >
-                    删除
+                    {t("删除", "Delete")}
                   </button>
                 )}
               </div>
@@ -3583,31 +3590,31 @@ export function MainDock({
                 ) : null}
                 <span className="a3-deadline-tail">
                   {item.dueAt !== null && deadline.datePart
-                    ? `截止 ${formatTime(item.dueAt)}`
+                    ? t(`截止 ${formatTime(item.dueAt)}`, `Due ${formatTime(item.dueAt)}`)
                     : deadline.text}
                 </span>
               </span>
             ) : null}
-            {isOverdue ? <span className="overdue-tag">逾期</span> : null}
+            {isOverdue ? <span className="overdue-tag">{t("逾期", "Overdue")}</span> : null}
             {item.repeatRule ? (
               <span
                 className="a3-repeat-tag"
-                title={`重复规则：${formatRepeatSummary(item.repeatRule)}`}
+                title={t(`重复规则：${formatRepeatSummary(item.repeatRule)}`, `Repeat rule: ${formatRepeatSummary(item.repeatRule)}`)}
               >
                 ↻ {formatRepeatSummary(item.repeatRule)}
               </span>
             ) : null}
             {!isDone && item.previousMissed ? (
-              <span className="a3-missed-tag" title="上一期未在规定周期内完成，已自动推进到本期">
-                上次未完成
+              <span className="a3-missed-tag" title={t("上一期未在规定周期内完成，已自动推进到本期", "Previous occurrence was not completed within its period and was rolled forward")}>
+                {t("上次未完成", "Missed last time")}
               </span>
             ) : null}
             {isDone ? (
               <span className="a3-done-meta">
-                完成于 {formatTime(item.completedAt ?? item.updatedAt)}
+                {t(`完成于 ${formatTime(item.completedAt ?? item.updatedAt)}`, `Completed at ${formatTime(item.completedAt ?? item.updatedAt)}`)}
               </span>
             ) : null}
-            {item.localOnly ? <span className="local-only-tag">仅本地</span> : null}
+            {item.localOnly ? <span className="local-only-tag">{t("仅本地", "Local only")}</span> : null}
           </div>
           {showReminder || showReschedule ? (
             <div className="a3-card-foot-right">
@@ -3615,9 +3622,9 @@ export function MainDock({
                 <button
                   type="button"
                   className={`reminder-edit-btn a3-bell-btn ${item.remindAt !== null ? "is-set" : ""}`}
-                  aria-label={`修改提醒 ${item.title}`}
+                  aria-label={t(`修改提醒 ${item.title}`, `Edit reminder ${item.title}`)}
                   aria-expanded={reminderEditId === item.id}
-                  title={item.remindAt !== null ? `下一次提醒 ${formatDateTime(item.remindAt)}` : "添加提醒"}
+                  title={item.remindAt !== null ? t(`下一次提醒 ${formatDateTime(item.remindAt)}`, `Next reminder ${formatDateTime(item.remindAt)}`) : t("添加提醒", "Add reminder")}
                   disabled={busy}
                   onClick={() => toggleReminderEditor(item)}
                 >
@@ -3625,7 +3632,7 @@ export function MainDock({
                   {item.remindAt !== null ? (
                     <span className="a3-reminder-time">{reminderText}</span>
                   ) : (
-                    <span className="a3-action-label a3-empty-reminder-label">添加提醒</span>
+                    <span className="a3-action-label a3-empty-reminder-label">{t("添加提醒", "Add reminder")}</span>
                   )}
                 </button>
               ) : null}
@@ -3633,13 +3640,13 @@ export function MainDock({
                 <button
                   type="button"
                   className="a3-reschedule-btn"
-                  aria-label={`改期 ${item.title}`}
-                  title="改期（仅调整计划日，不改变截止时间）"
+                  aria-label={t(`改期 ${item.title}`, `Reschedule ${item.title}`)}
+                  title={t("改期（仅调整计划日，不改变截止时间）", "Reschedule (changes planned day only, not due time)")}
                   disabled={busy}
                   onClick={() => handleDeferClick(item)}
                 >
                   <RescheduleGlyph />
-                  <span className="a3-action-label a3-reschedule-label">改期</span>
+                  <span className="a3-action-label a3-reschedule-label">{t("改期", "Reschedule")}</span>
                 </button>
               ) : null}
             </div>
@@ -3650,11 +3657,11 @@ export function MainDock({
         ) : null}
         {!ghost && !isDone && deferOpenId === item.id ? (
           <div className="defer-editor">
-            <p className="defer-hint">仅调整计划日，不改变截止时间</p>
+            <p className="defer-hint">{t("仅调整计划日，不改变截止时间", "Changes planned day only; due time stays the same")}</p>
             <div className="defer-controls">
               <input
                 type="date"
-                aria-label="新的计划日"
+                aria-label={t("新的计划日", "New planned day")}
                 value={deferDay}
                 onChange={(event) => setDeferDay(event.target.value)}
               />
@@ -3664,10 +3671,10 @@ export function MainDock({
                 disabled={busy || !deferDay}
                 onClick={() => void handleConfirmDefer(item)}
               >
-                确认改期
+                {t("确认改期", "Confirm reschedule")}
               </button>
               <button type="button" className="btn tiny" onClick={() => setDeferOpenId(null)}>
-                取消
+                {t("取消", "Cancel")}
               </button>
             </div>
           </div>
@@ -3789,7 +3796,7 @@ export function MainDock({
       setRenamingClusterKey(null);
       setRenameValue("");
     } catch (err) {
-      show("主题改名失败", { tone: "error", detail: errorText(err) });
+      show(t("主题改名失败", "Failed to rename topic"), { tone: "error", detail: errorText(err) });
     }
   };
 
@@ -3800,11 +3807,11 @@ export function MainDock({
       setClusters((previous) => previous.filter((entry) => entry.clusterKey !== cluster.clusterKey));
       setMutedCount((previous) => previous + 1);
       setRenamingClusterKey((current) => (current === cluster.clusterKey ? null : current));
-      show("已忽略该主题", {
+      show(t("已忽略该主题", "Topic ignored"), {
         tone: "success",
         durationMs: 5000,
         action: {
-          label: "撤销",
+          label: t("撤销", "Undo"),
           onClick: async () => {
             try {
               await api.updateMemoryCluster(newOperationId(), cluster.clusterKey, undefined, false);
@@ -3812,13 +3819,13 @@ export function MainDock({
               dismiss();
             } catch (err) {
               dismiss();
-              show("撤销失败", { tone: "error", detail: errorText(err) });
+              show(t("撤销失败", "Undo failed"), { tone: "error", detail: errorText(err) });
             }
           },
         },
       });
     } catch (err) {
-      show("忽略主题失败", { tone: "error", detail: errorText(err) });
+      show(t("忽略主题失败", "Failed to ignore topic"), { tone: "error", detail: errorText(err) });
     }
   };
 
@@ -3836,7 +3843,7 @@ export function MainDock({
         if (item.planDay) setSelectedDay(item.planDay);
         setFocusedItem(item);
       } catch (err) {
-        show("定位原记录失败", { tone: "error", detail: errorText(err) });
+        show(t("定位原记录失败", "Failed to locate original record"), { tone: "error", detail: errorText(err) });
       }
       return;
     }
@@ -3845,7 +3852,7 @@ export function MainDock({
       setSelectedDay(entry.date);
       return;
     }
-    show(`原文：${entry.snippet || entry.title}`, { tone: "info" });
+    show(t(`原文：${entry.snippet || entry.title}`, `Original: ${entry.snippet || entry.title}`), { tone: "info" });
   };
 
   const clusterNoteIds = (cluster: MemoryCluster): string[] => {
@@ -3869,8 +3876,8 @@ export function MainDock({
       const titleLabel = info.draftedTitle || info.label;
       show(
         titleLabel
-          ? `已基于 ${count} 条便签整理为笔记《${titleLabel}》`
-          : `已基于 ${count} 条便签整理为笔记`,
+          ? t(`已基于 ${count} 条便签整理为笔记《${titleLabel}》`, `Organized ${count} notes into “${titleLabel}”`)
+          : t(`已基于 ${count} 条便签整理为笔记`, `Organized ${count} notes into a new note`),
         {
           tone: "success",
           durationMs: 5000,
@@ -3885,7 +3892,7 @@ export function MainDock({
     setOpenClusterMenuKey(null);
     const noteIds = clusterNoteIds(cluster);
     if (noteIds.length === 0) {
-      show("该脉络中暂无可整理的便签记录", { tone: "info" });
+      show(t("该脉络中暂无可整理的便签记录", "No notes to organize in this topic yet"), { tone: "info" });
       return;
     }
     try {
@@ -3893,7 +3900,7 @@ export function MainDock({
       const drafted = await api.draftNoteFromSelection(
         opId,
         noteIds,
-        `${cluster.title} · 整理笔记`,
+        t(`${cluster.title} · 整理笔记`, `${cluster.title} · Organized note`),
       );
       setNotesSubTab("notes");
       setFocusedLibraryNoteId(drafted.id);
@@ -3908,7 +3915,7 @@ export function MainDock({
         label: cluster.title,
       });
     } catch (err) {
-      show("整理为笔记失败", { tone: "error", detail: errorText(err) });
+      show(t("整理为笔记失败", "Failed to organize into a note"), { tone: "error", detail: errorText(err) });
     }
   };
 
@@ -3916,14 +3923,14 @@ export function MainDock({
     setOpenClusterMenuKey(null);
     const noteIds = clusterNoteIds(cluster);
     if (noteIds.length === 0) {
-      show("该脉络中暂无可打标签的便签", { tone: "info" });
+      show(t("该脉络中暂无可打标签的便签", "No notes to tag in this topic yet"), { tone: "info" });
       return;
     }
     const rawTag = cluster.title
       .replace(/[·•\s/\\]+/g, "-")
       .replace(/^-+|-+$/g, "")
       .slice(0, 20);
-    const tagName = rawTag || "主题标签";
+    const tagName = rawTag || t("主题标签", "Topic tag");
     try {
       let updatedCount = 0;
       for (const id of noteIds) {
@@ -3946,34 +3953,34 @@ export function MainDock({
       await refresh(true);
       show(
         updatedCount > 0
-          ? `已为 ${updatedCount} 条便签添加 #${tagName} 标签`
-          : `相关便签均已包含 #${tagName}`,
+          ? t(`已为 ${updatedCount} 条便签添加 #${tagName} 标签`, `Added #${tagName} tag to ${updatedCount} notes`)
+          : t(`相关便签均已包含 #${tagName}`, `All related notes already have #${tagName}`),
         { tone: "success", durationMs: 3500 },
       );
     } catch (err) {
-      show("转为 #标签 失败", { tone: "error", detail: errorText(err) });
+      show(t("转为 #标签 失败", "Failed to convert to #tag"), { tone: "error", detail: errorText(err) });
     }
   };
 
   const renderTopicsView = () => (
-    <section className="topics-view" aria-label="主题脉络">
+    <section className="topics-view" aria-label={t("主题脉络", "Topics")}>
       <header className="notes-head topics-head">
         <h3>
-          ✦ 脉络
-          <span className="notes-section-badge is-auto">自动</span>
-          <span className="count">{clusters.length} 个主题</span>
+          {t("✦ 脉络", "✦ Topics")}
+          <span className="notes-section-badge is-auto">{t("自动", "Auto")}</span>
+          <span className="count">{t(`${clusters.length} 个主题`, `${clusters.length} topics`)}</span>
         </h3>
       </header>
       {clustersLoading && clusters.length === 0 ? (
-        <p className="empty-hint">正在整理主题脉络…</p>
+        <p className="empty-hint">{t("正在整理主题脉络…", "Organizing topics…")}</p>
       ) : null}
       {!clustersLoading && clusters.length === 0 ? (
         <p className="empty-hint topics-empty">
-          还没有形成主题脉络。零散记录保持独立，不需要整理；当几条记录讲同一件事时，会安静地出现在这里。
+          {t("还没有形成主题脉络。零散记录保持独立，不需要整理；当几条记录讲同一件事时，会安静地出现在这里。", "No topics yet. Scattered notes stay on their own—no need to organize them. When several notes cover the same thing, a topic will quietly appear here.")}
         </p>
       ) : null}
       {mutedCount > 0 ? (
-        <p className="muted small topics-muted-note">已忽略 {mutedCount} 个主题</p>
+        <p className="muted small topics-muted-note">{t(`已忽略 ${mutedCount} 个主题`, `${mutedCount} topics ignored`)}</p>
       ) : null}
       <ul className="topic-list">
         {clusters.map((cluster) => {
@@ -3981,7 +3988,7 @@ export function MainDock({
           const span =
             cluster.firstDate || cluster.latestDate
               ? formatDateRange(cluster.firstDate, cluster.latestDate)
-              : "未定日期";
+              : t("未定日期", "No date");
           const renaming = renamingClusterKey === cluster.clusterKey;
           const menuOpen = openClusterMenuKey === cluster.clusterKey;
           return (
@@ -4004,11 +4011,11 @@ export function MainDock({
                   <span className="topic-meta">
                     <span>{span}</span>
                     <span aria-hidden="true">·</span>
-                    <span>{cluster.recordCount} 条</span>
+                    <span>{t(`${cluster.recordCount} 条`, `${cluster.recordCount} items`)}</span>
                     {cluster.todoCount > 0 ? (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span>提醒 {cluster.todoCount}</span>
+                        <span>{t(`提醒 ${cluster.todoCount}`, `Reminders ${cluster.todoCount}`)}</span>
                       </>
                     ) : null}
                   </span>
@@ -4017,7 +4024,7 @@ export function MainDock({
                   <button
                     type="button"
                     className="topic-more-btn"
-                    aria-label={`更多操作 ${cluster.title}`}
+                    aria-label={t(`更多操作 ${cluster.title}`, `More actions ${cluster.title}`)}
                     aria-haspopup="menu"
                     aria-expanded={menuOpen}
                     onClick={() =>
@@ -4029,42 +4036,42 @@ export function MainDock({
                     ⋯
                   </button>
                   {menuOpen ? (
-                    <div className="topic-menu" role="menu" aria-label={`主题操作 ${cluster.title}`}>
+                    <div className="topic-menu" role="menu" aria-label={t(`主题操作 ${cluster.title}`, `Topic actions ${cluster.title}`)}>
                       <button
                         type="button"
                         role="menuitem"
                         className="topic-menu-item"
-                        aria-label={`整理为笔记 ${cluster.title}`}
+                        aria-label={t(`整理为笔记 ${cluster.title}`, `Organize into note ${cluster.title}`)}
                         onClick={() => void draftClusterToNote(cluster)}
                       >
-                        整理为笔记
+                        {t("整理为笔记", "Organize into note")}
                       </button>
                       <button
                         type="button"
                         role="menuitem"
                         className="topic-menu-item"
-                        aria-label={`转为标签 ${cluster.title}`}
+                        aria-label={t(`转为标签 ${cluster.title}`, `Convert to tag ${cluster.title}`)}
                         onClick={() => void convertClusterToTag(cluster)}
                       >
-                        转为 #标签
+                        {t("转为 #标签", "Convert to #tag")}
                       </button>
                       <button
                         type="button"
                         role="menuitem"
                         className="topic-menu-item"
-                        aria-label={`重命名主题 ${cluster.title}`}
+                        aria-label={t(`重命名主题 ${cluster.title}`, `Rename topic ${cluster.title}`)}
                         onClick={() => beginRenameCluster(cluster)}
                       >
-                        改名
+                        {t("改名", "Rename")}
                       </button>
                       <button
                         type="button"
                         role="menuitem"
                         className="topic-menu-item danger"
-                        aria-label={`忽略主题 ${cluster.title}`}
+                        aria-label={t(`忽略主题 ${cluster.title}`, `Ignore topic ${cluster.title}`)}
                         onClick={() => void muteCluster(cluster)}
                       >
-                        忽略此主题
+                        {t("忽略此主题", "Ignore this topic")}
                       </button>
                     </div>
                   ) : null}
@@ -4082,13 +4089,13 @@ export function MainDock({
                   }}
                 >
                   <input
-                    aria-label="主题名称"
+                    aria-label={t("主题名称", "Topic name")}
                     value={renameValue}
                     maxLength={40}
                     onChange={(event) => setRenameValue(event.target.value)}
                   />
                   <button type="submit" className="btn tiny primary" disabled={!renameValue.trim()}>
-                    保存
+                    {t("保存", "Save")}
                   </button>
                   <button
                     type="button"
@@ -4098,7 +4105,7 @@ export function MainDock({
                       setRenameValue("");
                     }}
                   >
-                    取消
+                    {t("取消", "Cancel")}
                   </button>
                 </form>
               ) : null}
@@ -4115,7 +4122,7 @@ export function MainDock({
                         onClick={() => void openTimelineEntry(entry)}
                       >
                         <span className="topic-date" title={entry.date ?? undefined}>
-                          {entry.date ? formatCalendarDay(entry.date) : "未定日期"}
+                          {entry.date ? formatCalendarDay(entry.date) : t("未定日期", "No date")}
                         </span>
                         <span className="topic-entry-body">
                           <span className="topic-entry-title">{entry.title}</span>
@@ -4130,11 +4137,11 @@ export function MainDock({
                                 </span>
                               ) : null}
                               {entry.status === "done" ? (
-                                <span className="topic-status is-done">已完成</span>
+                                <span className="topic-status is-done">{t("已完成", "Completed")}</span>
                               ) : entry.status === "open" ? (
-                                <span className="topic-status">未完成</span>
+                                <span className="topic-status">{t("未完成", "Open")}</span>
                               ) : entry.status === "archived" ? (
-                                <span className="topic-status">已归档</span>
+                                <span className="topic-status">{t("已归档", "Archived")}</span>
                               ) : null}
                             </span>
                           ) : null}
@@ -4151,14 +4158,14 @@ export function MainDock({
                     className="btn tiny primary"
                     onClick={() => void draftClusterToNote(cluster)}
                   >
-                    整理为笔记
+                    {t("整理为笔记", "Organize into note")}
                   </button>
                   <button
                     type="button"
                     className="btn tiny"
                     onClick={() => void convertClusterToTag(cluster)}
                   >
-                    转为 #标签
+                    {t("转为 #标签", "Convert to #tag")}
                   </button>
                 </div>
               ) : null}
@@ -4173,27 +4180,27 @@ export function MainDock({
     <div className="today-panel">
       {renderTaskGroup(
         "events",
-        "固定事件",
+        t("固定事件", "Fixed events"),
         view.events.filter((entry) => entry.item.status !== "done"),
       )}
       {renderTaskGroup(
         "due",
-        "今日截止",
+        t("今日截止", "Due today"),
         view.dueToday.filter((entry) => entry.item.status !== "done"),
       )}
       {renderTaskGroup(
         "planned",
-        "今日计划",
+        t("今日计划", "Planned today"),
         view.planned.filter((entry) => entry.item.status !== "done"),
       )}
       {renderTaskGroup(
         "prep",
-        "提前准备",
+        t("提前准备", "Prepare ahead"),
         view.prep.filter((entry) => entry.item.status !== "done"),
       )}
       {renderTaskGroup(
         "past",
-        "往日未完成",
+        t("往日未完成", "Past incomplete"),
         view.pastIncomplete.filter((entry) => entry.item.status !== "done"),
       )}
     </div>
@@ -4213,9 +4220,9 @@ export function MainDock({
           await api.createItem(opId, input);
           await refresh(true);
           await refreshUpcoming();
-          show("已创建提醒", { tone: "success", durationMs: 2200, action: undoAction(opId) });
+          show(t("已创建提醒", "Reminder created"), { tone: "success", durationMs: 2200, action: undoAction(opId) });
         } catch (err) {
-          show("创建提醒失败", { tone: "error", detail: errorText(err) });
+          show(t("创建提醒失败", "Failed to create reminder"), { tone: "error", detail: errorText(err) });
         }
       }}
       onCompleteItem={async (item, isOverdue, unhandledKey) => {
@@ -4261,14 +4268,14 @@ export function MainDock({
           await refreshUnhandled();
           show(
             minutes === 10
-              ? "已稍后 10 分钟提醒"
+              ? t("已稍后 10 分钟提醒", "Snoozed for 10 minutes")
               : minutes < 60
-                ? `已推迟 ${minutes} 分钟后提醒`
-                : "已推迟提醒时间",
+                ? t(`已推迟 ${minutes} 分钟后提醒`, `Snoozed for ${minutes} minutes`)
+                : t("已推迟提醒时间", "Reminder postponed"),
             { tone: "success", durationMs: 2400 },
           );
         } catch (err) {
-          show("延后提醒失败", { tone: "error", detail: errorText(err) });
+          show(t("延后提醒失败", "Snooze failed"), { tone: "error", detail: errorText(err) });
           if (isIpcCode(err, "VERSION_CONFLICT")) {
             await refresh(true);
             await refreshUpcoming();
@@ -4287,9 +4294,9 @@ export function MainDock({
           await api.skipRecurringOccurrence(opId, item.id, item.version, item.occurrenceKey);
           await refresh(true);
           await refreshUpcoming();
-          show("已跳过本次并推进到下一周期", { tone: "success", action: undoAction(opId) });
+          show(t("已跳过本次并推进到下一周期", "Skipped this occurrence; advanced to next cycle"), { tone: "success", action: undoAction(opId) });
         } catch (err) {
-          show("跳过本次失败", { tone: "error", detail: errorText(err) });
+          show(t("跳过本次失败", "Failed to skip this occurrence"), { tone: "error", detail: errorText(err) });
           if (isIpcCode(err, "VERSION_CONFLICT")) await refreshUpcoming();
         } finally {
           markBusy(key, false);
@@ -4305,13 +4312,13 @@ export function MainDock({
           await api.updateItem(opId, item.id, item.version, { urgent: nextUrgent });
           await refresh(true);
           await refreshUpcoming();
-          show(nextUrgent ? "已标记为重要提醒" : "已取消重要标记", {
+          show(nextUrgent ? t("已标记为重要提醒", "Marked as important") : t("已取消重要标记", "Important mark removed"), {
             tone: "success",
             durationMs: 2400,
             action: undoAction(opId),
           });
         } catch (err) {
-          show("更新重要标记失败", { tone: "error", detail: errorText(err) });
+          show(t("更新重要标记失败", "Failed to update important mark"), { tone: "error", detail: errorText(err) });
           if (isIpcCode(err, "VERSION_CONFLICT")) await refreshUpcoming();
         } finally {
           markBusy(key, false);
@@ -4367,7 +4374,7 @@ export function MainDock({
     if (scheduleRange === "week7") {
       return renderUpcomingView();
     }
-    const title = selectedDay === today ? "今日便签" : "当日便签";
+    const title = selectedDay === today ? t("今日便签", "Today's notes") : t("当日便签", "Notes for this day");
     const allDone = allTasksDone;
     const showCelebration = Boolean(celebration) && allDone && !reduceMotion;
     const activeNoteCards = (() => {
@@ -4400,7 +4407,7 @@ export function MainDock({
       taskTotalCount > 0 ? Math.round((taskCompletedCount / taskTotalCount) * 100) : 0;
     return (
       <div className="schedule-view">
-        <section className="bento-hero" aria-label="当日概览与周历">
+        <section className="bento-hero" aria-label={t("当日概览与周历", "Day overview and week calendar")}>
           <header className="notes-head bento-hero-top" data-celebrating={showCelebration ? "true" : "false"}>
             <div className="bento-hero-left">
               <div className="bento-date-row">
@@ -4411,7 +4418,7 @@ export function MainDock({
                     className="month-label month-cal-trigger bento-hero-date"
                     aria-haspopup="dialog"
                     aria-expanded={monthCalOpen}
-                    title="打开月历快速跳转"
+                    title={t("打开月历快速跳转", "Open month calendar to jump to a date")}
                     onClick={() => setMonthCalOpen((open) => !open)}
                   >
                     <span>{monthDayLabel(selectedDay)}</span>
@@ -4437,8 +4444,8 @@ export function MainDock({
                   />
                 </div>
                 {selectedDay !== today ? (
-                  <button type="button" className="today-link bento-today-btn" aria-label="回今天" onClick={goToday}>
-                    回今天
+                  <button type="button" className="today-link bento-today-btn" aria-label={t("回今天", "Back to today")} onClick={goToday}>
+                    {t("回今天", "Back to today")}
                   </button>
                 ) : null}
               </div>
@@ -4449,7 +4456,7 @@ export function MainDock({
                     className="count note-count"
                     data-note-count={noteCount}
                   >
-                    便签 {noteCount} 条
+                    {t(`便签 ${noteCount} 条`, `${noteCount} notes`)}
                   </span>
                   {taskTotalCount > 0 ? (
                     <span
@@ -4459,7 +4466,7 @@ export function MainDock({
                       data-all-done={allDone ? "true" : "false"}
                       data-task-progress={`${taskCompletedCount}/${taskTotalCount}`}
                     >
-                      提醒 {taskCompletedCount}/{taskTotalCount}
+                      {t(`提醒 ${taskCompletedCount}/${taskTotalCount}`, `Reminders ${taskCompletedCount}/${taskTotalCount}`)}
                     </span>
                   ) : null}
                 </span>
@@ -4469,7 +4476,7 @@ export function MainDock({
               {taskTotalCount > 0 ? (
                 <div
                   className={`bento-ring-pill ${allDone ? "is-all-done" : ""}`}
-                  title={`提醒完成进度 ${taskCompletedCount}/${taskTotalCount}`}
+                  title={t(`提醒完成进度 ${taskCompletedCount}/${taskTotalCount}`, `Reminder progress ${taskCompletedCount}/${taskTotalCount}`)}
                   aria-hidden="true"
                 >
                   <span
@@ -4485,43 +4492,43 @@ export function MainDock({
                 <button
                   type="button"
                   className="icon-btn notes-head-more-btn"
-                  aria-label="列表更多操作"
+                  aria-label={t("列表更多操作", "More list actions")}
                   aria-haspopup="menu"
                   aria-expanded={listMoreOpen}
-                  title="排序与导出"
+                  title={t("排序与导出", "Sort and export")}
                   onClick={() => setListMoreOpen((open) => !open)}
                 >
                   ⋯
                 </button>
                 {listMoreOpen ? (
-                  <div className="a3-more-menu notes-head-more-menu" role="menu" aria-label="列表操作">
+                  <div className="a3-more-menu notes-head-more-menu" role="menu" aria-label={t("列表操作", "List actions")}>
                     <button
                       type="button"
                       role="menuitem"
-                      aria-label="切换排序方式"
+                      aria-label={t("切换排序方式", "Change sort order")}
                       onClick={() => {
                         setListMoreOpen(false);
                         void toggleSort();
                       }}
                     >
-                      排序：
+                      {t("排序：", "Sort: ")}
                       {colorConfig.sort === "time"
-                        ? "按时间（切为按颜色）"
+                        ? t("按时间（切为按颜色）", "By time (switch to color)")
                         : colorConfig.sort === "color"
-                          ? "按颜色（切为手动排序）"
-                          : "手动排序（切为按时间）"}
+                          ? t("按颜色（切为手动排序）", "By color (switch to manual)")
+                          : t("手动排序（切为按时间）", "Manual (switch to time)")}
                     </button>
                     <button
                       type="button"
                       role="menuitem"
-                      aria-label={selectedDay === todayIso() ? "导出今日" : `导出 ${formatCalendarDay(selectedDay)}`}
+                      aria-label={selectedDay === todayIso() ? t("导出今日", "Export today") : t(`导出 ${formatCalendarDay(selectedDay)}`, `Export ${formatCalendarDay(selectedDay)}`)}
                       aria-keyshortcuts="Control+Shift+E"
                       onClick={() => {
                         setListMoreOpen(false);
                         void exportDay();
                       }}
                     >
-                      {selectedDay === todayIso() ? "导出今日" : `导出 ${formatCalendarDay(selectedDay)}`}
+                      {selectedDay === todayIso() ? t("导出今日", "Export today") : t(`导出 ${formatCalendarDay(selectedDay)}`, `Export ${formatCalendarDay(selectedDay)}`)}
                     </button>
                   </div>
                 ) : null}
@@ -4529,16 +4536,16 @@ export function MainDock({
             </div>
           </header>
 
-          <nav className="week-strip bento-week" aria-label="七天周日历">
+          <nav className="week-strip bento-week" aria-label={t("七天周日历", "7-day week calendar")}>
             <button
               type="button"
               className="week-nav"
-              aria-label="上一周"
+              aria-label={t("上一周", "Previous week")}
               onClick={() => setSelectedDay((day) => addDays(day, -7))}
             >
               ‹
             </button>
-            <div className="week-days" role="group" aria-label="七天日期">
+            <div className="week-days" role="group" aria-label={t("七天日期", "7 days")}>
               {week.map((day) => {
                 const selected = day === selectedDay;
                 const isToday = day === today;
@@ -4550,9 +4557,14 @@ export function MainDock({
                     key={day}
                     type="button"
                     className={`week-day ${selected ? "selected" : ""} ${isToday ? "today" : ""}`}
-                    aria-label={`${day} ${weekdayLabel(day)}${isToday ? " 今天" : ""}${
-                      hasOpenTodo ? " 有未完成提醒" : hasContent ? " 有事项" : ""
-                    }`}
+                    aria-label={t(
+                      `${day} ${weekdayLabel(day)}${isToday ? " 今天" : ""}${
+                        hasOpenTodo ? " 有未完成提醒" : hasContent ? " 有事项" : ""
+                      }`,
+                      `${day} ${weekdayLabel(day)}${isToday ? " today" : ""}${
+                        hasOpenTodo ? " has unfinished reminders" : hasContent ? " has items" : ""
+                      }`,
+                    )}
                     aria-pressed={selected}
                     onClick={() => {
                       setSelectedDay(day);
@@ -4562,13 +4574,13 @@ export function MainDock({
                     <span className="week-weekday">{weekdayLabel(day).slice(-1)}</span>
                     <span className="week-date">{Number(day.slice(-2))}</span>
                     {isToday ? (
-                      <span className="today-underline" data-testid={`today-dot-${day}`} aria-label="今天" />
+                      <span className="today-underline" data-testid={`today-dot-${day}`} aria-label={t("今天", "Today")} />
                     ) : null}
                     {hasContent ? (
                       <span
                         className={`day-dot ${hasOpenTodo ? "is-open-todo" : ""}`}
                         data-testid={`day-dot-${day}`}
-                        aria-label={hasOpenTodo ? "有未完成提醒" : "有事项"}
+                        aria-label={hasOpenTodo ? t("有未完成提醒", "Has unfinished reminders") : t("有事项", "Has items")}
                       />
                     ) : null}
                   </button>
@@ -4578,7 +4590,7 @@ export function MainDock({
             <button
               type="button"
               className="week-nav"
-              aria-label="下一周"
+              aria-label={t("下一周", "Next week")}
               onClick={() => setSelectedDay((day) => addDays(day, 7))}
             >
               ›
@@ -4594,7 +4606,7 @@ export function MainDock({
               )}
             </ul>
           ) : notesForDay.length === 0 ? (
-            <p className="empty-hint">这一天还没有便签</p>
+            <p className="empty-hint">{t("这一天还没有便签", "No notes for this day yet")}</p>
           ) : null}
         </section>
 
@@ -4602,17 +4614,17 @@ export function MainDock({
           todayView ? (
             renderTodayPanel(todayView)
           ) : (
-            <p className="empty-hint">{loading ? "正在加载今日视图…" : "今日视图暂不可用。"}</p>
+            <p className="empty-hint">{loading ? t("正在加载今日视图…", "Loading today's view…") : t("今日视图暂不可用。", "Today's view is unavailable.")}</p>
           )
         ) : (
-          <section className="day-history" aria-label="当日日程与完成历史">
+          <section className="day-history" aria-label={t("当日日程与完成历史", "Day schedule and completion history")}>
             <header className="group-head">
               <h3>
-                当日日程与完成历史 <span className="count">{dayHistoryItems.length}</span>
+                {t("当日日程与完成历史", "Day schedule and completion history")} <span className="count">{dayHistoryItems.length}</span>
               </h3>
             </header>
             {historyGroupItems.length === 0 ? (
-              <p className="empty-hint">这一天没有计划、截止或完成记录。</p>
+              <p className="empty-hint">{t("这一天没有计划、截止或完成记录。", "No planned, due, or completed records for this day.")}</p>
             ) : (
               <ul className="item-list">
                 {historyGroupItems.map((entry, index) => {
@@ -4635,7 +4647,7 @@ export function MainDock({
             className={`completed-box today-group is-completed ${
               allDone ? "is-all-done" : ""
             }`}
-            aria-label="已完成盒子"
+            aria-label={t("已完成盒子", "Completed box")}
             open={completedOpen}
             onToggle={(event) => setCompletedOpen(event.currentTarget.open)}
           >
@@ -4643,10 +4655,10 @@ export function MainDock({
               <span aria-hidden="true">{completedOpen ? "⌄" : "›"}</span>
               <span>
                 {allDone
-                  ? (selectedDay === today ? "今日" : "当日") + "提醒全部完成"
-                  : "已完成"}
+                  ? t(`${selectedDay === today ? "今日" : "当日"}提醒全部完成`, selectedDay === today ? "All reminders completed today" : "All reminders completed")
+                  : t("已完成", "Completed")}
               </span>
-              {!allDone && <span className="count">{completedEntries.length} 条</span>}
+              {!allDone && <span className="count">{t(`${completedEntries.length} 条`, `${completedEntries.length} items`)}</span>}
             </summary>
             <ul className="note-list completed-list">
               {completedEntries.map((entry, index) =>
@@ -4674,10 +4686,10 @@ export function MainDock({
   const resetHandlePosition = async () => {
     try {
       await api.resetDockHandlePosition();
-      if (aliveRef.current) show("已恢复拉手默认位置", { tone: "success", durationMs: 2000 });
+      if (aliveRef.current) show(t("已恢复拉手默认位置", "Handle position reset to default"), { tone: "success", durationMs: 2000 });
     } catch (err) {
       if (aliveRef.current) {
-        show("恢复默认位置失败", { tone: "error", detail: errorText(err) });
+        show(t("恢复默认位置失败", "Failed to reset position"), { tone: "error", detail: errorText(err) });
       }
     }
   };
@@ -4688,7 +4700,7 @@ export function MainDock({
     homeView === "schedule" &&
     toastConsumed &&
     toast?.tone === "success" &&
-    toast.action?.label === "撤销" &&
+    toast.action?.label === t("撤销", "Undo") &&
     !composerHasText
       ? { message: toast.message, undo: toast.action.onClick }
       : undefined;
@@ -4698,12 +4710,12 @@ export function MainDock({
         data-collapsed="true"
         data-edge={dockEdge}
         role="region"
-        aria-label="主面板已收起"
+        aria-label={t("主面板已收起", "Main panel collapsed")}
       >
         <button
           type="button"
           className={`dock-edge-handle edge-${dockEdge}`}
-          aria-label="展开主面板"
+          aria-label={t("展开主面板", "Expand main panel")}
           aria-describedby="dock-handle-help"
           onContextMenu={(event) => {
             event.preventDefault();
@@ -4726,22 +4738,22 @@ export function MainDock({
           <span aria-hidden="true" />
           <span id="dock-handle-help" className="visually-hidden">
             {dockEdge === "top"
-              ? "单击展开，按住左右拖动调整位置；右键可恢复默认位置。"
-              : "单击展开，按住上下拖动调整位置；右键可恢复默认位置。"}
+              ? t("单击展开，按住左右拖动调整位置；右键可恢复默认位置。", "Click to expand, press and drag left/right to reposition; right-click to reset position.")
+              : t("单击展开，按住上下拖动调整位置；右键可恢复默认位置。", "Click to expand, press and drag up/down to reposition; right-click to reset position.")}
           </span>
           {reminders.length > 0 ? (
             <span
               className="dock-unhandled-dot"
               data-testid="dock-unhandled-dot"
-              aria-label="有未处理提醒"
-              title={`有 ${reminders.length} 条未处理提醒`}
+              aria-label={t("有未处理提醒", "Unhandled reminders")}
+              title={t(`有 ${reminders.length} 条未处理提醒`, `${reminders.length} unhandled reminders`)}
             />
           ) : null}
         </button>
         {shortcutAlert && !shortcutAlertDismissed ? (
           <div className="shortcut-warn-banner" role="status">
             <span>
-              {shortcutAlert.accelerator} 未能启用，可从托盘菜单选择「新建便签」
+              {t(`${shortcutAlert.accelerator} 未能启用，可从托盘菜单选择「新建便签」`, `${shortcutAlert.accelerator} could not be enabled. Use “New note” from the tray menu instead.`)}
             </span>
             <div className="shortcut-warn-actions">
               <button
@@ -4752,15 +4764,15 @@ export function MainDock({
                   void openSettingsSafe();
                 }}
               >
-                去修改
+                {t("去修改", "Fix it")}
               </button>
               <button
                 type="button"
                 className="link-btn"
-                aria-label="关闭热键提示"
+                aria-label={t("关闭热键提示", "Dismiss shortcut notice")}
                 onClick={() => setShortcutAlertDismissed(true)}
               >
-                知道了
+                {t("知道了", "Got it")}
               </button>
             </div>
           </div>
@@ -4787,8 +4799,8 @@ export function MainDock({
         aria-hidden={dockCollapsed ? true : undefined}
       >
       {showDesktopRail ? (
-        <aside className="desktop-nav-rail" aria-label="宽窗侧栏导航">
-          <div className="desktop-rail-group" role="tablist" aria-label="主视图">
+        <aside className="desktop-nav-rail" aria-label={t("宽窗侧栏导航", "Wide-window sidebar navigation")}>
+          <div className="desktop-rail-group" role="tablist" aria-label={t("主视图", "Main views")}>
             <button
               type="button"
               role="tab"
@@ -4803,7 +4815,7 @@ export function MainDock({
               }}
             >
               <Icon name="draft" />
-              <span>便签</span>
+              <span>{t("便签", "Stickies")}</span>
             </button>
             <button
               type="button"
@@ -4819,12 +4831,12 @@ export function MainDock({
               }}
             >
               <BellGlyph filled={reminders.length > 0} />
-              <span>提醒</span>
+              <span>{t("提醒", "Reminders")}</span>
               {reminders.length > 0 ? (
                 <span
                   className="desktop-rail-badge"
                   data-testid="nav-unhandled-badge"
-                  aria-label={`待处理提醒 ${reminders.length} 条`}
+                  aria-label={t(`待处理提醒 ${reminders.length} 条`, `${reminders.length} pending reminders`)}
                 >
                   {reminders.length > 99 ? "99+" : reminders.length}
                 </span>
@@ -4842,7 +4854,7 @@ export function MainDock({
               }}
             >
               <Icon name="note" />
-              <span>笔记</span>
+              <span>{t("笔记", "Notes")}</span>
             </button>
             <button
               type="button"
@@ -4855,20 +4867,20 @@ export function MainDock({
               }}
             >
               <Icon name="lock" />
-              <span>私密</span>
+              <span>{t("私密", "Private")}</span>
             </button>
           </div>
           <span className="desktop-rail-spacer" aria-hidden="true" />
-          <div className="desktop-rail-utils" aria-label="快捷工具">
+          <div className="desktop-rail-utils" aria-label={t("快捷工具", "Quick tools")}>
             <button
               type="button"
               className={`desktop-rail-item ${dockView === "drafts" ? "active" : ""}`}
-              aria-label={draftList.length > 0 ? `草稿 (${draftList.length})` : "草稿"}
+              aria-label={draftList.length > 0 ? t(`草稿 (${draftList.length})`, `Drafts (${draftList.length})`) : t("草稿", "Drafts")}
               aria-pressed={dockView === "drafts"}
               onClick={() => void openDrafts()}
             >
               <Icon name="draft" />
-              <span>草稿</span>
+              <span>{t("草稿", "Drafts")}</span>
               {draftList.length > 0 ? (
                 <span className="desktop-rail-badge is-soft" aria-hidden="true">
                   {draftList.length > 99 ? "99+" : draftList.length}
@@ -4878,29 +4890,29 @@ export function MainDock({
             <button
               type="button"
               className={`desktop-rail-item ${dockView === "trash" ? "active" : ""}`}
-              aria-label="回收站"
+              aria-label={t("回收站", "Trash")}
               aria-pressed={dockView === "trash"}
               onClick={() =>
                 void navigateDockView(dockView === "trash" ? "schedule" : "trash")
               }
             >
               <Icon name="bin" />
-              <span>回收</span>
+              <span>{t("回收", "Trash")}</span>
             </button>
             <button
               type="button"
               className="desktop-rail-item dock-settings-btn"
-              aria-label="设置"
+              aria-label={t("设置", "Settings")}
               onClick={() => void openSettingsSafe()}
             >
               <Icon name="settings" />
-              <span>设置</span>
+              <span>{t("设置", "Settings")}</span>
               {updaterAvailable ? (
                 <span
                   className="dock-update-dot"
                   role="status"
-                  aria-label="发现新版本"
-                  title="发现新版本"
+                  aria-label={t("发现新版本", "Update available")}
+                  title={t("发现新版本", "Update available")}
                 />
               ) : null}
             </button>
@@ -4908,7 +4920,7 @@ export function MainDock({
         </aside>
       ) : null}
       {isMobileShell ? (
-        <aside className="mobile-nav-rail" aria-label="展开屏侧栏导航">
+        <aside className="mobile-nav-rail" aria-label={t("展开屏侧栏导航", "Unfolded-screen sidebar navigation")}>
           <button
             type="button"
             className={`mobile-rail-item ${dockView === "schedule" && scheduleRange === "day" ? "active" : ""}`}
@@ -4919,7 +4931,7 @@ export function MainDock({
             }}
           >
             <Icon name="draft" />
-            <span>便签</span>
+            <span>{t("便签", "Stickies")}</span>
           </button>
           <button
             type="button"
@@ -4931,7 +4943,7 @@ export function MainDock({
             }}
           >
             <BellGlyph filled={reminders.length > 0} />
-            <span>提醒</span>
+            <span>{t("提醒", "Reminders")}</span>
           </button>
           <button
             type="button"
@@ -4943,7 +4955,7 @@ export function MainDock({
             }}
           >
             <Icon name="note" />
-            <span>笔记</span>
+            <span>{t("笔记", "Notes")}</span>
           </button>
           <button
             type="button"
@@ -4954,7 +4966,7 @@ export function MainDock({
             }}
           >
             <Icon name="lock" />
-            <span>私密</span>
+            <span>{t("私密", "Private")}</span>
           </button>
           <span className="mobile-rail-spacer" aria-hidden="true" />
           <button
@@ -4963,7 +4975,7 @@ export function MainDock({
             onClick={() => void openDrafts()}
           >
             <Icon name="draft" />
-            <span>草稿</span>
+            <span>{t("草稿", "Drafts")}</span>
           </button>
           <button
             type="button"
@@ -4971,7 +4983,7 @@ export function MainDock({
             onClick={() => void navigateDockView("trash")}
           >
             <Icon name="bin" />
-            <span>回收</span>
+            <span>{t("回收", "Trash")}</span>
           </button>
           <button
             type="button"
@@ -4979,20 +4991,20 @@ export function MainDock({
             onClick={() => void openSettingsSafe()}
           >
             <Icon name="settings" />
-            <span>设置</span>
+            <span>{t("设置", "Settings")}</span>
           </button>
         </aside>
       ) : null}
       <div className="mobile-stage-shell">
       {collapseNotice ? (
         <div className="dock-draft-notice inline-error" role="alert">
-          <span>草稿未保存</span>
+          <span>{t("草稿未保存", "Draft not saved")}</span>
           <button
             type="button"
             className="link-btn"
             onClick={() => void retryCollapseAfterDraftFailure()}
           >
-            重试
+            {t("重试", "Retry")}
           </button>
         </div>
       ) : null}
@@ -5002,25 +5014,25 @@ export function MainDock({
             <div className="mobile-brand-title-wrap">
               <h1 className="mobile-brand-title">
                 {dockView === "notes"
-                  ? "笔记"
+                  ? t("笔记", "Notes")
                   : dockView === "private"
-                    ? "私密空间"
+                    ? t("私密空间", "Private space")
                     : dockView === "drafts"
-                      ? "草稿箱"
+                      ? t("草稿箱", "Drafts")
                       : dockView === "trash"
-                        ? "回收站"
+                        ? t("回收站", "Trash")
                         : scheduleRange === "week7"
-                          ? "提醒"
-                          : "星便签"}
+                          ? t("提醒", "Reminders")
+                          : t("星便签", "StellaJot")}
               </h1>
-              <span className="mobile-brand-sub">本地离线 · {formatCalendarDay(selectedDay)}</span>
+              <span className="mobile-brand-sub">{t(`本地离线 · ${formatCalendarDay(selectedDay)}`, `Local & offline · ${formatCalendarDay(selectedDay)}`)}</span>
             </div>
-            <div className="mobile-brand-actions" role="toolbar" aria-label="移动端顶部工具">
+            <div className="mobile-brand-actions" role="toolbar" aria-label={t("移动端顶部工具", "Mobile top toolbar")}>
               <button
                 type="button"
                 className={`mobile-top-icon-btn ${viewMode === "search" ? "is-active" : ""}`}
-                title="搜索"
-                aria-label="中文搜索"
+                title={t("搜索", "Search")}
+                aria-label={t("中文搜索", "Search")}
                 aria-pressed={viewMode === "search"}
                 onClick={() => setViewMode((mode) => (mode === "search" ? "main" : "search"))}
               >
@@ -5029,13 +5041,13 @@ export function MainDock({
               <button
                 type="button"
                 className="mobile-top-icon-btn"
-                title="设置 · 草稿 · 回收站"
-                aria-label="设置"
+                title={t("设置 · 草稿 · 回收站", "Settings · Drafts · Trash")}
+                aria-label={t("设置", "Settings")}
                 onClick={() => void openSettingsSafe()}
               >
                 <Icon name="settings" />
                 {draftList.length > 0 ? (
-                  <span className="mobile-draft-dot" aria-label={`有 ${draftList.length} 条草稿`} />
+                  <span className="mobile-draft-dot" aria-label={t(`有 ${draftList.length} 条草稿`, `${draftList.length} drafts`)} />
                 ) : null}
               </button>
             </div>
@@ -5045,20 +5057,20 @@ export function MainDock({
           <div className="desktop-rail-page-head" data-tauri-drag-region>
             <span className="desktop-rail-page-title">
               {dockView === "notes"
-                ? "笔记"
+                ? t("笔记", "Notes")
                 : dockView === "private"
-                  ? "私密空间"
+                  ? t("私密空间", "Private space")
                   : dockView === "drafts"
-                    ? "草稿箱"
+                    ? t("草稿箱", "Drafts")
                     : dockView === "trash"
-                      ? "回收站"
+                      ? t("回收站", "Trash")
                       : scheduleRange === "week7"
-                        ? "提醒"
-                        : "便签"}
+                        ? t("提醒", "Reminders")
+                        : t("便签", "Stickies")}
             </span>
           </div>
         ) : (
-        <div className="home-view-switch bento-pill-nav" role="tablist" aria-label="主视图">
+        <div className="home-view-switch bento-pill-nav" role="tablist" aria-label={t("主视图", "Main views")}>
           <button
             type="button"
             role="tab"
@@ -5072,7 +5084,7 @@ export function MainDock({
               void navigateDockView("schedule");
             }}
           >
-            便签
+            {t("便签", "Sticky")}
           </button>
           <button
             type="button"
@@ -5087,12 +5099,12 @@ export function MainDock({
               void navigateDockView("schedule");
             }}
           >
-            <span>提醒</span>
+            <span>{t("提醒", "Reminders")}</span>
             {reminders.length > 0 ? (
               <span
                 className="nav-alert-badge"
                 data-testid="nav-unhandled-badge"
-                aria-label={`待处理提醒 ${reminders.length} 条`}
+                aria-label={t(`待处理提醒 ${reminders.length} 条`, `${reminders.length} pending reminders`)}
               >
                 {reminders.length > 99 ? "99+" : reminders.length}
               </span>
@@ -5109,7 +5121,7 @@ export function MainDock({
               void navigateDockView("notes");
             }}
           >
-            笔记
+            {t("笔记", "Notes")}
           </button>
           <button
             type="button"
@@ -5121,17 +5133,17 @@ export function MainDock({
               void navigateDockView("private");
             }}
           >
-            私密
+            {t("私密", "Vault")}
           </button>
         </div>
         )}
         {!isMobileShell ? (
-          <div className="dock-toolbar" role="toolbar" aria-label="主面板工具栏">
+          <div className="dock-toolbar" role="toolbar" aria-label={t("主面板工具栏", "Main panel toolbar")}>
             <button
               type="button"
               className={`icon-btn ${viewMode === "search" ? "is-active" : ""}`}
-              title="搜索"
-              aria-label="中文搜索"
+              title={t("搜索", "Search")}
+              aria-label={t("中文搜索", "Search")}
               aria-pressed={viewMode === "search"}
               onClick={() => setViewMode((mode) => (mode === "search" ? "main" : "search"))}
             >
@@ -5141,12 +5153,12 @@ export function MainDock({
               <button
                 type="button"
                 className={`icon-btn ${showDesktopRail ? "is-active" : ""}`}
-                title={showDesktopRail ? "恢复窄侧栏" : "展开宽窗（双栏笔记与侧栏导航）"}
-                aria-label={showDesktopRail ? "恢复窄侧栏" : "展开宽窗"}
+                title={showDesktopRail ? t("恢复窄侧栏", "Restore narrow sidebar") : t("展开宽窗（双栏笔记与侧栏导航）", "Expand wide window (two-pane notes and sidebar navigation)")}
+                aria-label={showDesktopRail ? t("恢复窄侧栏", "Restore narrow sidebar") : t("展开宽窗", "Expand wide window")}
                 aria-pressed={showDesktopRail}
                 onClick={() => {
                   void api.dockToggleWide?.().catch((err) => {
-                    show("切换窗口宽度失败", { tone: "error", detail: errorText(err) });
+                    show(t("切换窗口宽度失败", "Failed to change window width"), { tone: "error", detail: errorText(err) });
                   });
                 }}
               >
@@ -5159,10 +5171,10 @@ export function MainDock({
                 className="icon-btn dock-settings-btn"
                 title={
                   draftList.length > 0
-                    ? `设置 · 草稿 (${draftList.length}) · 回收站`
-                    : "设置 · 草稿 · 回收站"
+                    ? t(`设置 · 草稿 (${draftList.length}) · 回收站`, `Settings · Drafts (${draftList.length}) · Trash`)
+                    : t("设置 · 草稿 · 回收站", "Settings · Drafts · Trash")
                 }
-                aria-label="设置"
+                aria-label={t("设置", "Settings")}
                 onClick={() => void openSettingsSafe()}
               >
                 <Icon name="settings" />
@@ -5170,13 +5182,13 @@ export function MainDock({
                   <span
                     className="dock-update-dot"
                     role="status"
-                    aria-label="发现新版本"
-                    title="发现新版本"
+                    aria-label={t("发现新版本", "Update available")}
+                    title={t("发现新版本", "Update available")}
                   />
                 ) : draftList.length > 0 ? (
                   <span
                     className="dock-draft-dot"
-                    aria-label={`有 ${draftList.length} 条草稿`}
+                    aria-label={t(`有 ${draftList.length} 条草稿`, `${draftList.length} drafts`)}
                   />
                 ) : null}
               </button>
@@ -5185,8 +5197,8 @@ export function MainDock({
               <button
                 type="button"
                 className="icon-btn"
-                title="收起到右侧"
-                aria-label="收起到右侧"
+                title={t("收起到右侧", "Collapse to right")}
+                aria-label={t("收起到右侧", "Collapse to right")}
                 onClick={() => void handleCollapseRight()}
               >
                 <CollapseRightGlyph />
@@ -5199,7 +5211,7 @@ export function MainDock({
       {shortcutAlert && !shortcutAlertDismissed ? (
         <div className="shortcut-warn-banner" role="status">
           <span>
-            {shortcutAlert.accelerator} 未能启用，可从托盘菜单选择「新建便签」
+            {t(`${shortcutAlert.accelerator} 未能启用，可从托盘菜单选择「新建便签」`, `${shortcutAlert.accelerator} could not be enabled. Use “New note” from the tray menu instead.`)}
           </span>
           <div className="shortcut-warn-actions">
             <button
@@ -5210,15 +5222,15 @@ export function MainDock({
                 void openSettingsSafe();
               }}
             >
-              去修改
+              {t("去修改", "Fix it")}
             </button>
             <button
               type="button"
               className="link-btn"
-              aria-label="关闭热键提示"
+              aria-label={t("关闭热键提示", "Dismiss shortcut notice")}
               onClick={() => setShortcutAlertDismissed(true)}
             >
-              知道了
+              {t("知道了", "Got it")}
             </button>
           </div>
         </div>
@@ -5228,17 +5240,17 @@ export function MainDock({
         <div className="inline-error" role="alert">
           {error}
           <button type="button" className="link-btn" onClick={() => void refresh()}>
-            重试
+            {t("重试", "Retry")}
           </button>
         </div>
       ) : null}
 
       {viewMode === "search" ? (
-        <section className="search-view" aria-label="搜索视图">
+        <section className="search-view" aria-label={t("搜索视图", "Search view")}>
           <div className="search-view-head">
-            <strong>搜索</strong>
+            <strong>{t("搜索", "Search")}</strong>
             <button type="button" className="btn tiny" onClick={() => setViewMode("main")}>
-              返回便签
+              {t("返回便签", "Back to stickies")}
             </button>
           </div>
           <SearchPanel
@@ -5268,21 +5280,21 @@ export function MainDock({
                 voiceEnabled={voiceFeatureEnabled}
               />
             ) : dockView === "drafts" ? (
-              <section className="dock-panel-root" aria-label="草稿">
+              <section className="dock-panel-root" aria-label={t("草稿", "Drafts")}>
                 <header className="dock-panel-head">
-                  <strong>草稿 · {draftList.length} 条</strong>
+                  <strong>{t(`草稿 · ${draftList.length} 条`, `Drafts · ${draftList.length} items`)}</strong>
                   <button
                     type="button"
                     className="btn tiny"
                     onClick={() => void navigateDockView("schedule")}
                   >
-                    返回便签
+                    {t("返回便签", "Back to stickies")}
                   </button>
                 </header>
                 {draftList.length === 0 ? (
-                  <p className="empty-hint vault-empty">还没有草稿</p>
+                  <p className="empty-hint vault-empty">{t("还没有草稿", "No drafts yet")}</p>
                 ) : (
-                  <ul className="notes-list vault-card-list" aria-label="草稿列表">
+                  <ul className="notes-list vault-card-list" aria-label={t("草稿列表", "Draft list")}>
                     {draftList.map((draft) => {
                       const stored = (() => {
                         try {
@@ -5299,20 +5311,20 @@ export function MainDock({
                           if (raw) {
                             const chars = Array.from(raw);
                             const snippet = chars.length > 12 ? `${chars.slice(0, 12).join("")}…` : raw;
-                            return `修改「${snippet}」`;
+                            return t(`修改「${snippet}」`, `Edit “${snippet}”`);
                           }
-                          return "修改已有便签";
+                          return t("修改已有便签", "Edit existing note");
                         }
-                        if (draft.ownerKey.startsWith("new:quick:")) return "快捷窗新建";
-                        if (draft.ownerKey.startsWith("new:dock:")) return "主页新建";
-                        if (draft.ownerKey.startsWith("recovered:")) return "意外关闭时找回";
-                        return "旧版本留下的草稿";
+                        if (draft.ownerKey.startsWith("new:quick:")) return t("快捷窗新建", "New from quick window");
+                        if (draft.ownerKey.startsWith("new:dock:")) return t("主页新建", "New from home");
+                        if (draft.ownerKey.startsWith("recovered:")) return t("意外关闭时找回", "Recovered after unexpected close");
+                        return t("旧版本留下的草稿", "Draft from an older version");
                       })();
                       const modifiedDay = msToIsoDate(draft.updatedAt);
                       const modifiedStamp = formatStamp(draft.updatedAt, { context: "list" });
                       const targetDayDiffers = Boolean(stored.day && stored.day !== modifiedDay);
                       const timeDisplay = targetDayDiffers
-                        ? `${formatCalendarDay(stored.day!)}的便签 · ${modifiedStamp} 修改`
+                        ? t(`${formatCalendarDay(stored.day!)}的便签 · ${modifiedStamp} 修改`, `Note for ${formatCalendarDay(stored.day!)} · edited ${modifiedStamp}`)
                         : modifiedStamp;
                       return (
                         <li
@@ -5338,7 +5350,7 @@ export function MainDock({
                             </span>
                           </div>
                           <LongNoteBody
-                            text={draft.body.trim() || "（图片或空白草稿）"}
+                            text={draft.body.trim() || t("（图片或空白草稿）", "(Image or empty draft)")}
                             showOpenWindow={false}
                           />
                           <div className="dock-entry-foot">
@@ -5352,24 +5364,24 @@ export function MainDock({
                                   try {
                                     await api.deleteDraft(opId, draft.id, draft.version);
                                     await refreshDrafts();
-                                    show("已丢弃草稿", {
+                                    show(t("已丢弃草稿", "Draft discarded"), {
                                       tone: "success",
                                       durationMs: 5000,
                                       action: undoAction(opId),
                                     });
                                   } catch (err) {
-                                    show("丢弃草稿失败", { tone: "error", detail: errorText(err) });
+                                    show(t("丢弃草稿失败", "Failed to discard draft"), { tone: "error", detail: errorText(err) });
                                   }
                                 }}
                               >
-                                丢弃
+                                {t("丢弃", "Discard")}
                               </button>
                               <button
                                 type="button"
                                 className="btn tiny trash-restore-btn"
                                 onClick={() => void restoreDraft(draft)}
                               >
-                                继续编辑
+                                {t("继续编辑", "Continue editing")}
                               </button>
                             </div>
                           </div>
@@ -5433,7 +5445,7 @@ export function MainDock({
                 />
               ) : null
             ) : (
-              <section className="compose-slot bento-compose-bottom" aria-label="随手记">
+              <section className="compose-slot bento-compose-bottom" aria-label={t("随手记", "Quick capture")}>
                 <QuickBar
                   key={`${selectedDay}-${composerKey}`}
                   embedded
@@ -5467,7 +5479,7 @@ export function MainDock({
                     if (targetNoteId) {
                       void openNoteById(targetNoteId);
                     } else {
-                      show(`原文：${record.snippet || record.title}`, { tone: "info" });
+                      show(t(`原文：${record.snippet || record.title}`, `Original: ${record.snippet || record.title}`), { tone: "info" });
                     }
                   }}
                   onHidden={() => void handleCollapseRight()}
@@ -5483,22 +5495,22 @@ export function MainDock({
           <section
             className="modal item-focus"
             role="dialog"
-            aria-label="定位提醒"
+            aria-label={t("定位提醒", "Locate reminder")}
             onClick={(event) => event.stopPropagation()}
           >
             <header className="modal-head">
-              <strong>定位提醒</strong>
+              <strong>{t("定位提醒", "Locate reminder")}</strong>
               <button type="button" className="btn tiny" onClick={() => setFocusedItem(null)}>
-                关闭
+                {t("关闭", "Close")}
               </button>
             </header>
             <p className="focus-title">{focusedItem.title}</p>
             <p className="muted">
-              状态：{focusedItem.status === "done" ? "已完成" : "未完成"} · 计划日：{" "}
-              {focusedItem.planDay ?? "未安排"} · 截止：
+              {t("状态：", "Status: ")}{focusedItem.status === "done" ? t("已完成", "Completed") : t("未完成", "Open")}{t(" · 计划日： ", " · Planned day: ")}
+              {focusedItem.planDay ?? t("未安排", "Unscheduled")}{t(" · 截止：", " · Due: ")}
               {focusedItem.dueAt !== null
                 ? formatDateTime(focusedItem.dueAt)
-                : focusedItem.dueDay ?? "无"}
+                : focusedItem.dueDay ?? t("无", "None")}
             </p>
           </section>
         </div>
@@ -5523,7 +5535,7 @@ export function MainDock({
           <section
             className="modal image-preview-modal is-resizable"
             role="dialog"
-            aria-label="原图预览"
+            aria-label={t("原图预览", "Original image preview")}
             onClick={(event) => {
               event.stopPropagation();
               if (
@@ -5537,7 +5549,7 @@ export function MainDock({
           >
             <header className="modal-head">
               <div>
-                <strong>截图原图</strong>
+                <strong>{t("截图原图", "Original screenshot")}</strong>
                 <span className="muted"> · {previewModal.relPath}</span>
               </div>
               <div className="button-row">
@@ -5547,13 +5559,13 @@ export function MainDock({
                   onClick={(event) => {
                     event.stopPropagation();
                     void copyImageDataUrl(previewModal.dataUrl)
-                      .then(() => show("已复制图片到剪贴板", { tone: "success", durationMs: 2200 }))
+                      .then(() => show(t("已复制图片到剪贴板", "Image copied to clipboard"), { tone: "success", durationMs: 2200 }))
                       .catch((err) =>
-                        show("复制图片失败", { tone: "error", detail: errorText(err) }),
+                        show(t("复制图片失败", "Failed to copy image"), { tone: "error", detail: errorText(err) }),
                       );
                   }}
                 >
-                  复制图片
+                  {t("复制图片", "Copy image")}
                 </button>
                 {previewModal.attachmentId ? (
                   <button
@@ -5564,7 +5576,7 @@ export function MainDock({
                       openLargeAttachment(previewModal.attachmentId!);
                     }}
                   >
-                    放大查看
+                    {t("放大查看", "Enlarge")}
                   </button>
                 ) : null}
                 <button
@@ -5575,15 +5587,15 @@ export function MainDock({
                     setPreviewModal(null);
                   }}
                 >
-                  关闭
+                  {t("关闭", "Close")}
                 </button>
               </div>
             </header>
             <img
               className="preview-image"
               src={previewModal.dataUrl}
-              alt="命中截图原图"
-              title="双击在独立大窗口中放大查看"
+              alt={t("命中截图原图", "Matched original screenshot")}
+              title={t("双击在独立大窗口中放大查看", "Double-click to enlarge in a separate large window")}
               onDoubleClick={() => {
                 if (previewModal.attachmentId) openLargeAttachment(previewModal.attachmentId);
               }}
@@ -5601,17 +5613,16 @@ export function MainDock({
             className="modal compact-confirm-modal"
             role="alertdialog"
             aria-modal="true"
-            aria-label="确认删除整个重复系列"
+            aria-label={t("确认删除整个重复系列", "Confirm deleting entire recurring series")}
             onClick={(event) => event.stopPropagation()}
           >
             <header className="modal-head">
-              <strong>删除整个重复系列</strong>
+              <strong>{t("删除整个重复系列", "Delete entire recurring series")}</strong>
             </header>
             <p className="muted">
-              将把「{deleteSeriesConfirm.item.title}」的{" "}
-              <strong>{deleteSeriesConfirm.preview.activeCount}</strong> 条进行中项与{" "}
-              <strong>{deleteSeriesConfirm.preview.historyCount}</strong>{" "}
-              条历史完成记录一并移入回收站，并停止生成后续提醒。
+              {t("将把「", "“")}{deleteSeriesConfirm.item.title}{t("」的 ", "” has ")}
+              <strong>{deleteSeriesConfirm.preview.activeCount}</strong>{t(" 条进行中项与 ", " active items and ")}
+              <strong>{deleteSeriesConfirm.preview.historyCount}</strong>{t(" 条历史完成记录一并移入回收站，并停止生成后续提醒。", " completed history records. All will be moved to Trash, and future reminders will stop.")}
             </p>
             <div className="button-row" style={{ justifyContent: "flex-end", marginTop: 12 }}>
               <button
@@ -5619,14 +5630,14 @@ export function MainDock({
                 className="btn tiny"
                 onClick={() => setDeleteSeriesConfirm(null)}
               >
-                取消
+                {t("取消", "Cancel")}
               </button>
               <button
                 type="button"
                 className="btn tiny danger"
                 onClick={() => void handleConfirmDeleteSeries()}
               >
-                确认删除系列
+                {t("确认删除系列", "Delete series")}
               </button>
             </div>
           </section>
@@ -5638,7 +5649,7 @@ export function MainDock({
           className="ohos-note-sheet-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="便签与笔记详情"
+          aria-label={t("便签与笔记详情", "Note details")}
         >
           <Suspense fallback={null}>
             <NoteCard
@@ -5675,18 +5686,18 @@ export function MainDock({
             className="mobile-sheet-panel mobile-composer-sheet"
             role="dialog"
             aria-modal="true"
-            aria-label="新建便签"
+            aria-label={t("新建便签", "New note")}
             onClick={(event) => event.stopPropagation()}
           >
             <div className="mobile-sheet-handle" aria-hidden="true" />
             <div className="mobile-sheet-head">
-              <h3 className="mobile-sheet-title">记一条 · {formatCalendarDay(selectedDay)}</h3>
+              <h3 className="mobile-sheet-title">{t(`记一条 · ${formatCalendarDay(selectedDay)}`, `Jot a note · ${formatCalendarDay(selectedDay)}`)}</h3>
               <button
                 type="button"
                 className="mobile-sheet-close"
                 onClick={() => setMobileComposerOpen(false)}
               >
-                收起
+                {t("收起", "Collapse")}
               </button>
             </div>
             <QuickBar
@@ -5728,7 +5739,7 @@ export function MainDock({
                 if (targetNoteId) {
                   void openNoteById(targetNoteId);
                 } else {
-                  show(`原文：${record.snippet || record.title}`, { tone: "info" });
+                  show(t(`原文：${record.snippet || record.title}`, `Original: ${record.snippet || record.title}`), { tone: "info" });
                 }
               }}
               onHidden={() => setMobileComposerOpen(false)}
@@ -5747,7 +5758,7 @@ export function MainDock({
             className="mobile-sheet-panel"
             role="dialog"
             aria-modal="true"
-            aria-label="便签操作"
+            aria-label={t("便签操作", "Note actions")}
             onClick={(event) => event.stopPropagation()}
           >
             <div className="mobile-sheet-handle" aria-hidden="true" />
@@ -5755,14 +5766,14 @@ export function MainDock({
               <h3 className="mobile-sheet-title">
                 {mobileActionNote.title.trim() ||
                   mobileActionNote.body.trim().split(/\r?\n/)[0]?.slice(0, 24) ||
-                  "便签操作"}
+                  t("便签操作", "Note actions")}
               </h3>
               <button
                 type="button"
                 className="mobile-sheet-close"
                 onClick={() => setMobileActionNote(null)}
               >
-                关闭
+                {t("关闭", "Close")}
               </button>
             </div>
             <div className="mobile-action-grid">
@@ -5776,7 +5787,7 @@ export function MainDock({
                 }}
               >
                 <span>✏️</span>
-                <span>全屏编辑</span>
+                <span>{t("全屏编辑", "Full-screen edit")}</span>
               </button>
               <button
                 type="button"
@@ -5796,7 +5807,7 @@ export function MainDock({
                 }}
               >
                 <span>#</span>
-                <span>管理标签</span>
+                <span>{t("管理标签", "Manage tags")}</span>
               </button>
               <button
                 type="button"
@@ -5811,18 +5822,18 @@ export function MainDock({
                     });
                     await refresh(true);
                     setNotesRefreshKey((k) => k + 1);
-                    show("已转为笔记（可在「笔记」页查看）", {
+                    show(t("已转为笔记（可在「笔记」页查看）", "Converted to note (view it on the Notes page)"), {
                       tone: "success",
                       durationMs: 4500,
                       action: undoAction(opId),
                     });
                   } catch (err) {
-                    show("转为笔记失败", { tone: "error", detail: errorText(err) });
+                    show(t("转为笔记失败", "Failed to convert to note"), { tone: "error", detail: errorText(err) });
                   }
                 }}
               >
                 <span>📖</span>
-                <span>转为笔记</span>
+                <span>{t("转为笔记", "Convert to note")}</span>
               </button>
               <button
                 type="button"
@@ -5832,25 +5843,25 @@ export function MainDock({
                   setMobileActionNote(null);
                   const { nextText, changed } = convertAllNonEmptyToChecklist(target.body);
                   if (!changed) {
-                    show("当前内容已是清单或为空", { tone: "info" });
+                    show(t("当前内容已是清单或为空", "Content is already a checklist or empty"), { tone: "info" });
                     return;
                   }
                   const opId = newOperationId();
                   try {
                     await api.updateNote(opId, target.id, target.version, { body: nextText });
                     await refresh(true);
-                    show("已转为清单", {
+                    show(t("已转为清单", "Converted to checklist"), {
                       tone: "success",
                       durationMs: 4500,
                       action: undoAction(opId),
                     });
                   } catch (err) {
-                    show("转为清单失败", { tone: "error", detail: errorText(err) });
+                    show(t("转为清单失败", "Failed to convert to checklist"), { tone: "error", detail: errorText(err) });
                   }
                 }}
               >
                 <span>☑</span>
-                <span>转为清单</span>
+                <span>{t("转为清单", "Convert to checklist")}</span>
               </button>
             </div>
             <div className="mobile-action-list">
@@ -5863,7 +5874,7 @@ export function MainDock({
                   void handleDeleteNote(target);
                 }}
               >
-                <span>移入回收站</span>
+                <span>{t("移入回收站", "Move to Trash")}</span>
                 <span aria-hidden="true">🗑</span>
               </button>
             </div>

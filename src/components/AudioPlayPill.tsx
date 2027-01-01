@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { t } from "../lib/i18n";
 
 export interface AudioPlayPillProps {
   /** 音频源 URL（data:audio/... 或本地流 URL）；为空时自动禁用播放并显示状态 */
@@ -40,7 +41,7 @@ export function formatAudioClock(sec: number): string {
 export function AudioPlayPill({
   src,
   durationMs = null,
-  label = "语音附件",
+  label = t("语音附件", "Voice attachment"),
   failed = false,
   compact = false,
 }: AudioPlayPillProps) {
@@ -174,7 +175,7 @@ export function AudioPlayPill({
       ? `${formatAudioClock(currentSec)} / ${formatAudioClock(effectiveTotal)}`
       : effectiveTotal > 0
         ? formatAudioClock(effectiveTotal)
-        : "语音";
+        : t("语音", "Voice");
 
   return (
     <div
@@ -186,9 +187,13 @@ export function AudioPlayPill({
       <button
         type="button"
         className="audio-play-btn"
-        aria-label={playing ? `暂停 ${label}` : `播放 ${label}`}
+        aria-label={
+          playing
+            ? t(`暂停 ${label}`, `Pause ${label}`)
+            : t(`播放 ${label}`, `Play ${label}`)
+        }
         aria-pressed={playing}
-        title={playing ? "暂停播放" : "播放语音"}
+        title={playing ? t("暂停播放", "Pause") : t("播放语音", "Play voice")}
         disabled={!src || failed}
         onClick={(event) => void togglePlay(event)}
       >
@@ -208,7 +213,7 @@ export function AudioPlayPill({
         className="audio-play-track"
         role="slider"
         tabIndex={src && !failed ? 0 : -1}
-        aria-label={`${label} 播放进度`}
+        aria-label={t(`${label} 播放进度`, `${label} playback progress`)}
         aria-valuemin={0}
         aria-valuemax={Math.round(effectiveTotal)}
         aria-valuenow={Math.round(currentSec)}
@@ -231,7 +236,11 @@ export function AudioPlayPill({
       </div>
 
       <span className="audio-play-time">
-        {failed || playError ? "暂不可播" : !src ? "加载中…" : timeText}
+        {failed || playError
+          ? t("暂不可播", "Unavailable")
+          : !src
+            ? t("加载中…", "Loading…")
+            : timeText}
       </span>
 
       <audio

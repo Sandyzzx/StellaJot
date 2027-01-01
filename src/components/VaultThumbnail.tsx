@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../ipc/client";
 import type { PrivateAttachmentInfo } from "../ipc/types";
+import { t } from "../lib/i18n";
 
 // 一次只解密一张，队列仅持有任务，不缓存原图或标注操作栈。
 let pending = Promise.resolve();
@@ -15,7 +16,7 @@ async function thumbnail(url: string): Promise<string> {
     canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
     canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
     const context = canvas.getContext("2d");
-    if (!context) throw new Error("无法生成缩略图");
+    if (!context) throw new Error(t("无法生成缩略图", "Unable to generate thumbnail"));
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL("image/png");
   } finally {
@@ -85,8 +86,12 @@ export function VaultThumbnail({ attachment, draft, onOpen }: {
       ref={button}
       type="button"
       className="vault-att-thumb-btn"
-      aria-label={failed ? `重试加载 ${originalName}` : `查看并标注加密图片 ${originalName}`}
-      title={failed ? "重试加载" : "双击放大查看与标注"}
+      aria-label={
+        failed
+          ? t(`重试加载 ${originalName}`, `Retry loading ${originalName}`)
+          : t(`查看并标注加密图片 ${originalName}`, `View and annotate encrypted image ${originalName}`)
+      }
+      title={failed ? t("重试加载", "Retry loading") : t("双击放大查看与标注", "Double-click to zoom and annotate")}
       onClick={(event) => {
         event.stopPropagation();
         if (failed) {
@@ -109,10 +114,10 @@ export function VaultThumbnail({ attachment, draft, onOpen }: {
       {preview ? (
         <img src={preview.url} alt={originalName} className={draft ? "vault-draft-att-thumb" : "vault-att-thumb"} />
       ) : (
-        <span className={draft ? "vault-draft-att-thumb" : "vault-att-placeholder"}>{failed ? "重试" : "…"}</span>
+        <span className={draft ? "vault-draft-att-thumb" : "vault-att-placeholder"}>{failed ? t("重试", "Retry") : "…"}</span>
       )}
       {(preview?.annotated ?? attachment.hasAnnotation) && (
-        <span className="vault-att-annotated-badge">已标注</span>
+        <span className="vault-att-annotated-badge">{t("已标注", "Annotated")}</span>
       )}
     </button>
   );

@@ -1,6 +1,27 @@
 /** 日期与展示格式化工具（全部本地日历语义，日期串为 YYYY-MM-DD）。 */
 
-const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+import { isEnglish, t } from "./i18n";
+
+const WEEKDAYS_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+const WEEKDAYS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+const EN_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
+function enMonth(index: number): string {
+  return EN_MONTHS[index] ?? "";
+}
 
 export function pad2(value: number): string {
   return String(value).padStart(2, "0");
@@ -29,12 +50,15 @@ export function addDays(day: string, delta: number): string {
 }
 
 export function weekdayLabel(day: string): string {
-  return WEEKDAYS[parseIsoDate(day).getDay()] ?? "";
+  const index = parseIsoDate(day).getDay();
+  return t(WEEKDAYS_ZH[index] ?? "", WEEKDAYS_EN[index] ?? "");
 }
 
 export function monthLabel(day: string): string {
   const date = parseIsoDate(day);
-  return `${date.getFullYear()}年${date.getMonth() + 1}月`;
+  return isEnglish()
+    ? `${enMonth(date.getMonth())} ${date.getFullYear()}`
+    : `${date.getFullYear()}年${date.getMonth() + 1}月`;
 }
 
 /** 以周一为一周起点，返回 day 所在周的周一。 */
@@ -98,15 +122,21 @@ export function localDateTimeMs(day: string, time: string | null | undefined): n
 /** A.1 日期简称：今天 / 明天 / 昨天 / M 月 D 日；跨年补年份。 */
 export function relativeDayLabel(day: string, today: string = todayIso()): string {
   if (!day) return "";
-  if (day === today) return "今天";
-  if (day === addDays(today, 1)) return "明天";
-  if (day === addDays(today, -1)) return "昨天";
+  if (day === today) return t("今天", "Today");
+  if (day === addDays(today, 1)) return t("明天", "Tomorrow");
+  if (day === addDays(today, -1)) return t("昨天", "Yesterday");
   const date = parseIsoDate(day);
   const todayDate = parseIsoDate(today);
   if (date.getFullYear() === todayDate.getFullYear()) {
-    return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+    return t(
+      `${date.getMonth() + 1} 月 ${date.getDate()} 日`,
+      `${enMonth(date.getMonth())} ${date.getDate()}`,
+    );
   }
-  return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  return t(
+    `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`,
+    `${enMonth(date.getMonth())} ${date.getDate()}, ${date.getFullYear()}`,
+  );
 }
 
 export function msToLocalInput(ms: number): string {
@@ -155,15 +185,21 @@ export function formatStamp(
 
   let dayPart: string;
   if (itemDay === today) {
-    dayPart = "今天";
+    dayPart = t("今天", "Today");
   } else if (itemDay === addDays(today, -1)) {
-    dayPart = "昨天";
+    dayPart = t("昨天", "Yesterday");
   } else if (itemDay === addDays(today, 1)) {
-    dayPart = "明天";
+    dayPart = t("明天", "Tomorrow");
   } else if (date.getFullYear() === now.getFullYear()) {
-    dayPart = `${date.getMonth() + 1}月${date.getDate()}日`;
+    dayPart = t(
+      `${date.getMonth() + 1}月${date.getDate()}日`,
+      `${enMonth(date.getMonth())} ${date.getDate()}`,
+    );
   } else {
-    dayPart = `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+    dayPart = t(
+      `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`,
+      `${enMonth(date.getMonth())} ${date.getDate()}, ${date.getFullYear()}`,
+    );
   }
 
   if (!includeTime) return dayPart;
@@ -184,12 +220,23 @@ export function formatDateRange(
   const curYear = now.getFullYear();
   const sameYear = a.getFullYear() === b.getFullYear();
   if (sameYear && a.getMonth() === b.getMonth()) {
+    if (isEnglish()) {
+      const prefix = a.getFullYear() === curYear ? "" : `${a.getFullYear()} `;
+      return `${prefix}${enMonth(a.getMonth())} ${a.getDate()}–${b.getDate()}`;
+    }
     const prefix = a.getFullYear() === curYear ? "" : `${a.getFullYear()}年`;
     return `${prefix}${a.getMonth() + 1}月${a.getDate()}日–${b.getDate()}日`;
   }
   if (sameYear) {
+    if (isEnglish()) {
+      const prefix = a.getFullYear() === curYear ? "" : `${a.getFullYear()} `;
+      return `${prefix}${enMonth(a.getMonth())} ${a.getDate()}–${enMonth(b.getMonth())} ${b.getDate()}`;
+    }
     const prefix = a.getFullYear() === curYear ? "" : `${a.getFullYear()}年`;
     return `${prefix}${a.getMonth() + 1}月${a.getDate()}日–${b.getMonth() + 1}月${b.getDate()}日`;
+  }
+  if (isEnglish()) {
+    return `${enMonth(a.getMonth())} ${a.getDate()}, ${a.getFullYear()}–${enMonth(b.getMonth())} ${b.getDate()}, ${b.getFullYear()}`;
   }
   return `${a.getFullYear()}年${a.getMonth() + 1}月${a.getDate()}日–${b.getFullYear()}年${b.getMonth() + 1}月${b.getDate()}日`;
 }
@@ -198,12 +245,18 @@ export function formatDateRange(
 export function formatCalendarDay(day: string, now: Date = new Date()): string {
   if (!day) return "";
   const today = toIsoDate(now);
-  if (day === today) return "今天";
-  if (day === addDays(today, -1)) return "昨天";
-  if (day === addDays(today, 1)) return "明天";
+  if (day === today) return t("今天", "Today");
+  if (day === addDays(today, -1)) return t("昨天", "Yesterday");
+  if (day === addDays(today, 1)) return t("明天", "Tomorrow");
   const date = parseIsoDate(day);
   if (date.getFullYear() === now.getFullYear()) {
-    return `${date.getMonth() + 1}月${date.getDate()}日`;
+    return t(
+      `${date.getMonth() + 1}月${date.getDate()}日`,
+      `${enMonth(date.getMonth())} ${date.getDate()}`,
+    );
   }
-  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+  return t(
+    `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`,
+    `${enMonth(date.getMonth())} ${date.getDate()}, ${date.getFullYear()}`,
+  );
 }

@@ -5,6 +5,7 @@ import { resolveColorDef, type ColorConfig } from "../lib/colors";
 import { checklistStats, toggleChecklistLine } from "../lib/checklist";
 import { errorText } from "../lib/errors";
 import { msToIsoDate, todayIso } from "../lib/format";
+import { t } from "../lib/i18n";
 import { extractNoteHeading } from "../lib/markdown";
 import { getPlatformCapabilities } from "../platform/bridge";
 import { usePointerReorder } from "../hooks/usePointerReorder";
@@ -250,7 +251,7 @@ export function NotesLibraryView({
         setSelectedIds((prev) => prev.filter((id) => stickyList.some((n) => n.id === id)));
       }
     } catch (err) {
-      onToastRef.current("载入笔记失败", "error", errorText(err));
+      onToastRef.current(t("载入笔记失败", "Failed to load notes"), "error", errorText(err));
     } finally {
       setLoading(false);
     }
@@ -315,12 +316,14 @@ export function NotesLibraryView({
         }
         await loadData();
         onChanged();
-        const msg = switchedToManual ? "已切换为手动排序" : "已更新笔记顺序";
+        const msg = switchedToManual
+          ? t("已切换为手动排序", "Switched to manual order")
+          : t("已更新笔记顺序", "Note order updated");
         if (onUndoableToast) onUndoableToast(msg, opId);
         else onToast(msg, "success");
       } catch (err) {
         await loadData();
-        onToast("保存笔记排序失败", "error", errorText(err));
+        onToast(t("保存笔记排序失败", "Failed to save note order"), "error", errorText(err));
       }
     },
     [librarySort, loadData, onChanged, onLibrarySortChange, onToast, onUndoableToast],
@@ -344,7 +347,7 @@ export function NotesLibraryView({
       });
       setNotesHasMore(more.length === PAGE_SIZE);
     } catch (err) {
-      onToast("加载更多笔记失败", "error", errorText(err));
+      onToast(t("加载更多笔记失败", "Failed to load more notes"), "error", errorText(err));
     } finally {
       setLoadingMoreNotes(false);
     }
@@ -361,7 +364,7 @@ export function NotesLibraryView({
       });
       setTagNotesHasMore(more.length === PAGE_SIZE);
     } catch (err) {
-      onToast("加载更多笔记失败", "error", errorText(err));
+      onToast(t("加载更多笔记失败", "Failed to load more notes"), "error", errorText(err));
     } finally {
       setLoadingMoreTagNotes(false);
     }
@@ -378,7 +381,7 @@ export function NotesLibraryView({
       });
       setTagStickiesHasMore(more.length === PAGE_SIZE);
     } catch (err) {
-      onToast("加载更多便签失败", "error", errorText(err));
+      onToast(t("加载更多便签失败", "Failed to load more stickies"), "error", errorText(err));
     } finally {
       setLoadingMoreTagStickies(false);
     }
@@ -432,9 +435,9 @@ export function NotesLibraryView({
       if (typeof window === "undefined" || window.innerWidth < splitPaneMinWidth()) {
         onOpenNoteWindow(created.id, true);
       }
-      onToast("已新建笔记", "success");
+      onToast(t("已新建笔记", "Note created"), "success");
     } catch (err) {
-      onToast("新建笔记失败", "error", errorText(err));
+      onToast(t("新建笔记失败", "Failed to create note"), "error", errorText(err));
     }
   };
 
@@ -450,7 +453,7 @@ export function NotesLibraryView({
       setTagStickies((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
       onChanged();
     } catch (err) {
-      onToast("更新清单失败", "error", errorText(err));
+      onToast(t("更新清单失败", "Failed to update checklist"), "error", errorText(err));
     }
   };
 
@@ -470,12 +473,12 @@ export function NotesLibraryView({
       await loadData();
       onChanged();
       const msg = nextPinned
-        ? "已转为笔记（可在「笔记」页查看）"
-        : "已转为便签（可在「便签」页查看）";
+        ? t("已转为笔记（可在「笔记」页查看）", "Converted to note (view it on the Notes tab)")
+        : t("已转为便签（可在「便签」页查看）", "Converted to sticky (view it on the Stickies tab)");
       if (onUndoableToast) onUndoableToast(msg, opId);
       else onToast(msg, "success");
     } catch (err) {
-      onToast(nextPinned ? "转为笔记失败" : "转为便签失败", "error", errorText(err));
+      onToast(nextPinned ? t("转为笔记失败", "Failed to convert to note") : t("转为便签失败", "Failed to convert to sticky"), "error", errorText(err));
     }
   };
 
@@ -491,11 +494,11 @@ export function NotesLibraryView({
       }
       await loadData();
       onChanged();
-      const msg = "已移入回收站";
+      const msg = t("已移入回收站", "Moved to trash");
       if (onUndoableToast) onUndoableToast(msg, opId);
       else onToast(msg, "success");
     } catch (err) {
-      onToast("移入回收站失败", "error", errorText(err));
+      onToast(t("移入回收站失败", "Failed to move to trash"), "error", errorText(err));
     }
   };
 
@@ -510,7 +513,7 @@ export function NotesLibraryView({
       await loadData();
       onChanged();
     } catch (err) {
-      onToast("更新标签失败", "error", errorText(err));
+      onToast(t("更新标签失败", "Failed to update tags"), "error", errorText(err));
     }
   };
 
@@ -520,7 +523,7 @@ export function NotesLibraryView({
         return prev.filter((item) => item !== id);
       }
       if (prev.length >= MAX_SELECT_FOR_DRAFT) {
-        onToast(`单次最多选择 ${MAX_SELECT_FOR_DRAFT} 条便签，请分批整理`, "info");
+        onToast(t(`单次最多选择 ${MAX_SELECT_FOR_DRAFT} 条便签，请分批整理`, `You can select up to ${MAX_SELECT_FOR_DRAFT} stickies at a time; organize in batches`), "info");
         return prev;
       }
       return [...prev, id];
@@ -530,14 +533,16 @@ export function NotesLibraryView({
   const handleDraftFromSelection = async () => {
     if (selectedIds.length === 0 || drafting) return;
     if (selectedIds.length > MAX_SELECT_FOR_DRAFT) {
-      onToast(`单次最多整理 ${MAX_SELECT_FOR_DRAFT} 条便签，请分批选择`, "error");
+      onToast(t(`单次最多整理 ${MAX_SELECT_FOR_DRAFT} 条便签，请分批选择`, `You can organize up to ${MAX_SELECT_FOR_DRAFT} stickies at a time; select in batches`), "error");
       return;
     }
     setDrafting(true);
     try {
       const opId = newOperationId();
       const sourceIds = [...selectedIds];
-      const defaultTitle = selectedTag ? `${selectedTag} · 整理笔记` : undefined;
+      const defaultTitle = selectedTag
+        ? t(`${selectedTag} · 整理笔记`, `${selectedTag} · Organized notes`)
+        : undefined;
       const drafted = await api.draftNoteFromSelection(
         opId,
         sourceIds,
@@ -557,14 +562,14 @@ export function NotesLibraryView({
         onDraftCompleted({
           opId,
           draftedNoteId: drafted.id,
-          draftedTitle: drafted.title || "整理笔记",
+          draftedTitle: drafted.title || t("整理笔记", "Organized notes"),
           sourceIds,
         });
       } else {
-        onToast(`已基于 ${sourceIds.length} 条便签整理为笔记`, "success");
+        onToast(t(`已基于 ${sourceIds.length} 条便签整理为笔记`, `Organized ${sourceIds.length} stickies into a note`), "success");
       }
     } catch (err) {
-      onToast("整理为笔记失败", "error", errorText(err));
+      onToast(t("整理为笔记失败", "Failed to organize into a note"), "error", errorText(err));
     } finally {
       setDrafting(false);
     }
@@ -579,7 +584,7 @@ export function NotesLibraryView({
   const handleRenameTagSubmit = async (oldTag: string) => {
     const trimmed = renameDraft.trim().replace(/^#+/, "").trim();
     if (!trimmed) {
-      onToast("新标签名不能为空", "error");
+      onToast(t("新标签名不能为空", "New tag name can't be empty"), "error");
       return;
     }
     if (trimmed === oldTag) {
@@ -601,11 +606,14 @@ export function NotesLibraryView({
       }
       await loadData();
       onChanged();
-      const msg = `已将 #${oldTag} 重命名为 #${trimmed}（更新 ${result.updatedNotes} 条记录）`;
+      const msg = t(
+        `已将 #${oldTag} 重命名为 #${trimmed}（更新 ${result.updatedNotes} 条记录）`,
+        `Renamed #${oldTag} to #${trimmed} (${result.updatedNotes} records updated)`,
+      );
       if (onUndoableToast && result.updatedNotes > 0) onUndoableToast(msg, opId);
       else onToast(msg, "success");
     } catch (err) {
-      onToast("重命名标签失败", "error", errorText(err));
+      onToast(t("重命名标签失败", "Failed to rename tag"), "error", errorText(err));
     } finally {
       setTagMutating(false);
     }
@@ -629,11 +637,14 @@ export function NotesLibraryView({
       }
       await loadData();
       onChanged();
-      const msg = `已从 ${result.updatedNotes} 条记录移除 ${targets.length} 个标签`;
+      const msg = t(
+        `已从 ${result.updatedNotes} 条记录移除 ${targets.length} 个标签`,
+        `Removed ${targets.length} tags from ${result.updatedNotes} records`,
+      );
       if (onUndoableToast && result.updatedNotes > 0) onUndoableToast(msg, opId);
       else onToast(msg, "success");
     } catch (err) {
-      onToast("移除标签失败", "error", errorText(err));
+      onToast(t("移除标签失败", "Failed to remove tags"), "error", errorText(err));
     } finally {
       setTagMutating(false);
     }
@@ -698,7 +709,7 @@ export function NotesLibraryView({
             notesReorder.dropTarget.position === "after";
           const moreOpen = moreMenuId === note.id;
           const cardLabel =
-            extracted.heading || (mode === "notes" ? "无标题笔记" : "便签");
+            extracted.heading || (mode === "notes" ? t("无标题笔记", "Untitled note") : t("便签", "Sticky"));
           return (
             <li
               key={note.id}
@@ -721,7 +732,7 @@ export function NotesLibraryView({
                 {enableDrag ? (
                   <span
                     className="drag-reorder-handle"
-                    {...notesReorder.getHandleProps(note.id, extracted.heading || "无标题笔记")}
+                    {...notesReorder.getHandleProps(note.id, extracted.heading || t("无标题笔记", "Untitled note"))}
                   >
                     ⋮⋮
                   </span>
@@ -731,7 +742,7 @@ export function NotesLibraryView({
                     type="checkbox"
                     className="library-select-check"
                     checked={checked}
-                    aria-label={`选择便签 ${extracted.heading || note.id}`}
+                    aria-label={t(`选择便签 ${extracted.heading || note.id}`, `Select sticky ${extracted.heading || note.id}`)}
                     onClick={(event) => event.stopPropagation()}
                     onChange={() => toggleSelectId(note.id)}
                   />
@@ -740,15 +751,15 @@ export function NotesLibraryView({
                   {extracted.heading ? (
                     <h4 className="library-card-title">{extracted.heading}</h4>
                   ) : mode === "notes" ? (
-                    <h4 className="library-card-title is-untitled">无标题笔记</h4>
+                    <h4 className="library-card-title is-untitled">{t("无标题笔记", "Untitled note")}</h4>
                   ) : null}
                   <span className="library-card-date">{dateDisplay}</span>
                 </div>
                 {mode === "stickies" && note.completedAt != null ? (
-                  <span className="library-done-badge">已完成</span>
+                  <span className="library-done-badge">{t("已完成", "Done")}</span>
                 ) : null}
                 {mode === "stickies" && selecting && derivedList.length > 0 ? (
-                  <span className="library-organized-badge">已整理</span>
+                  <span className="library-organized-badge">{t("已整理", "Organized")}</span>
                 ) : null}
                 {!(mode === "stickies" && selecting) ? (
                   <div
@@ -758,7 +769,7 @@ export function NotesLibraryView({
                     <button
                       type="button"
                       className="icon-btn note-more-btn a3-more-btn"
-                      aria-label={`更多 ${cardLabel}`}
+                      aria-label={t(`更多 ${cardLabel}`, `More actions for ${cardLabel}`)}
                       aria-haspopup="menu"
                       aria-expanded={moreOpen}
                       onClick={(event) => {
@@ -772,7 +783,7 @@ export function NotesLibraryView({
                       <div
                         className="note-more-menu a3-more-menu"
                         role="menu"
-                        aria-label={`${mode === "notes" ? "笔记" : "便签"}操作 ${cardLabel}`}
+                        aria-label={t(`${mode === "notes" ? "笔记" : "便签"}操作 ${cardLabel}`, `${mode === "notes" ? "Note" : "Sticky"} actions for ${cardLabel}`)}
                         onClick={(event) => event.stopPropagation()}
                       >
                         <button
@@ -783,7 +794,7 @@ export function NotesLibraryView({
                             onOpenNoteWindow(note.id, mode === "notes");
                           }}
                         >
-                          在独立窗口打开
+                          {t("在独立窗口打开", "Open in separate window")}
                         </button>
                         <button
                           type="button"
@@ -793,7 +804,7 @@ export function NotesLibraryView({
                             setTagEditingNoteId((cur) => (cur === note.id ? null : note.id));
                           }}
                         >
-                          管理标签
+                          {t("管理标签", "Manage tags")}
                         </button>
                         <button
                           type="button"
@@ -803,7 +814,7 @@ export function NotesLibraryView({
                             void handleTogglePinKind(note);
                           }}
                         >
-                          {mode === "notes" ? "转为便签" : "转为笔记"}
+                          {mode === "notes" ? t("转为便签", "Convert to sticky") : t("转为笔记", "Convert to note")}
                         </button>
                         <button
                           type="button"
@@ -814,7 +825,7 @@ export function NotesLibraryView({
                             void handleDeleteLibraryNote(note);
                           }}
                         >
-                          移入回收站
+                          {t("移入回收站", "Move to trash")}
                         </button>
                       </div>
                     ) : null}
@@ -826,8 +837,8 @@ export function NotesLibraryView({
                 <LongNoteBody
                   text={
                     extracted.fromBodyFirstLine
-                      ? extracted.bodyWithoutHeading || "（空正文）"
-                      : note.body.trim() || "（空白内容）"
+                      ? extracted.bodyWithoutHeading || t("（空正文）", "(Empty body)")
+                      : note.body.trim() || t("（空白内容）", "(No content)")
                   }
                   interactiveChecklist={!(mode === "stickies" && selecting)}
                   onToggleChecklistLine={(idx) => {
@@ -863,7 +874,7 @@ export function NotesLibraryView({
                 ))}
                 {clStats.total > 0 ? (
                   <span className="checklist-progress-tag">
-                    已完成 {clStats.done}/{clStats.total}
+                    {t(`已完成 ${clStats.done}/${clStats.total}`, `Done ${clStats.done}/${clStats.total}`)}
                   </span>
                 ) : null}
               </div>
@@ -885,7 +896,7 @@ export function NotesLibraryView({
                     className="link-btn card-tag-done-btn"
                     onClick={() => setTagEditingNoteId(null)}
                   >
-                    完成
+                    {t("完成", "Done")}
                   </button>
                 </div>
               ) : null}
@@ -900,14 +911,14 @@ export function NotesLibraryView({
                       key={link.noteId}
                       type="button"
                       className="sticky-provenance-link"
-                      title={`打开整理笔记《${link.noteTitle}》`}
+                      title={t(`打开整理笔记《${link.noteTitle}》`, `Open organized note "${link.noteTitle}"`)}
                       onClick={() => handleOpenDerivedNote(link.noteId)}
                     >
-                      ↗ 已整理至《{link.noteTitle}》
+                      {t(`↗ 已整理至《${link.noteTitle}》`, `↗ Organized into "${link.noteTitle}"`)}
                     </button>
                   ))}
                   {derivedList.length > 2 ? (
-                    <span className="sticky-provenance-more">+{derivedList.length - 2} 篇</span>
+                    <span className="sticky-provenance-more">{t(`+${derivedList.length - 2} 篇`, `+${derivedList.length - 2} more`)}</span>
                   ) : null}
                 </div>
               ) : null}
@@ -919,10 +930,10 @@ export function NotesLibraryView({
   };
 
   return (
-    <section className="notes-library-view" aria-label="笔记库与标签">
+    <section className="notes-library-view" aria-label={t("笔记库与标签", "Notes library and tags")}>
       <div className="notes-library-pane-list">
         <header className="notes-library-head">
-          <div className="notes-subtabs" role="tablist" aria-label="笔记子视图">
+          <div className="notes-subtabs" role="tablist" aria-label={t("笔记子视图", "Notes sub-views")}>
             <button
               type="button"
               role="tab"
@@ -935,7 +946,7 @@ export function NotesLibraryView({
                 setManagingTags(false);
               }}
             >
-              全部笔记
+              {t("全部笔记", "All notes")}
             </button>
             <button
               type="button"
@@ -944,7 +955,7 @@ export function NotesLibraryView({
               className={`notes-subtab ${subTab === "tags" ? "active" : ""}`}
               onClick={() => setSubTab("tags")}
             >
-              # 标签
+              {t("# 标签", "# Tags")}
             </button>
             {topicsNode ? (
               <button
@@ -959,7 +970,7 @@ export function NotesLibraryView({
                   setManagingTags(false);
                 }}
               >
-                ✦ 脉络
+                {t("✦ 脉络", "✦ Topics")}
               </button>
             ) : null}
           </div>
@@ -967,10 +978,10 @@ export function NotesLibraryView({
             <button
               type="button"
               className="btn tiny primary"
-              aria-label="新建笔记"
+              aria-label={t("新建笔记", "New note")}
               onClick={() => void handleCreateLongNote()}
             >
-              + 新建笔记
+              {t("+ 新建笔记", "+ New note")}
             </button>
           </div>
         </header>
@@ -980,13 +991,13 @@ export function NotesLibraryView({
             {noteTags.length > 0 || orderedFormalNotes.length > 1 ? (
               <div className="notes-library-toolbar">
                 {noteTags.length > 0 ? (
-                  <div className="notes-tag-strip" role="group" aria-label="按标签筛选笔记">
+                  <div className="notes-tag-strip" role="group" aria-label={t("按标签筛选笔记", "Filter notes by tag")}>
                     <button
                       type="button"
                       className={`notes-tag-chip ${selectedNoteTag === null ? "active" : ""}`}
                       onClick={() => setSelectedNoteTag(null)}
                     >
-                      全部
+                      {t("全部", "All")}
                     </button>
                     {noteTags.map((item) => (
                       <button
@@ -1009,27 +1020,30 @@ export function NotesLibraryView({
                   <button
                     type="button"
                     className={`notes-sort-pill ${librarySort === "manual" ? "active" : ""}`}
-                    aria-label="切换笔记排序方式"
-                    title="拖动左侧手柄可直接手动排序，点击切换排序模式"
+                    aria-label={t("切换笔记排序方式", "Switch note sorting")}
+                    title={t("拖动左侧手柄可直接手动排序，点击切换排序模式", "Drag the handle on the left to reorder manually, or click to switch sorting mode")}
                     onClick={() =>
                       onLibrarySortChange(librarySort === "manual" ? "time" : "manual")
                     }
                   >
-                    {librarySort === "manual" ? "手动排序" : "最近编辑"}
+                    {librarySort === "manual" ? t("手动排序", "Manual order") : t("最近编辑", "Recently edited")}
                   </button>
                 ) : null}
               </div>
             ) : null}
             {loading ? (
-              <p className="empty-hint">正在载入…</p>
+              <p className="empty-hint">{t("正在载入…", "Loading…")}</p>
             ) : (
               <>
                 {renderNoteCardList(
                   orderedFormalNotes,
                   "notes",
                   selectedNoteTag
-                    ? `标签 #${selectedNoteTag} 下暂时没有笔记。`
-                    : "还没有正式笔记。点右上角「+ 新建笔记」，或在「# 标签」里把多条便签一键整理为笔记。",
+                    ? t(`标签 #${selectedNoteTag} 下暂时没有笔记。`, `No notes under tag #${selectedNoteTag} yet.`)
+                    : t(
+                        "还没有正式笔记。点右上角「+ 新建笔记」，或在「# 标签」里把多条便签一键整理为笔记。",
+                        "No notes yet. Click \"+ New note\" at the top right, or organize multiple stickies into a note from \"# Tags\".",
+                      ),
                   canReorderFormalNotes,
                 )}
                 {notesHasMore ? (
@@ -1039,7 +1053,7 @@ export function NotesLibraryView({
                     disabled={loadingMoreNotes}
                     onClick={() => void handleLoadMoreAllNotes()}
                   >
-                    {loadingMoreNotes ? "正在加载…" : "加载更多笔记"}
+                    {loadingMoreNotes ? t("正在加载…", "Loading…") : t("加载更多笔记", "Load more notes")}
                   </button>
                 ) : null}
               </>
@@ -1048,13 +1062,13 @@ export function NotesLibraryView({
         ) : subTab === "tags" ? (
           <div className="notes-tags-panel">
             <div className="notes-tag-bar-row">
-              <div className="notes-tag-strip" role="group" aria-label="按标签查看笔记与便签">
+              <div className="notes-tag-strip" role="group" aria-label={t("按标签查看笔记与便签", "View notes and stickies by tag")}>
                 <button
                   type="button"
                   className={`notes-tag-chip ${selectedTag === null ? "active" : ""}`}
                   onClick={() => setSelectedTag(null)}
                 >
-                  全部
+                  {t("全部", "All")}
                 </button>
                 {tags.map((item) => (
                   <button
@@ -1081,13 +1095,13 @@ export function NotesLibraryView({
                     setRenamingTag(null);
                   }}
                 >
-                  {managingTags ? "完成" : "管理"}
+                  {managingTags ? t("完成", "Done") : t("管理", "Manage")}
                 </button>
               ) : null}
             </div>
 
             {managingTags && tags.length > 0 ? (
-              <section className="tag-manage-panel" aria-label="标签管理">
+              <section className="tag-manage-panel" aria-label={t("标签管理", "Tag management")}>
                 <ul className="tag-manage-list">
                   {tags.map((item) => {
                     const checked = selectedManageTags.includes(item.tag);
@@ -1099,7 +1113,7 @@ export function NotesLibraryView({
                           className="library-select-check"
                           checked={checked}
                           disabled={tagMutating}
-                          aria-label={`选择标签 #${item.tag}`}
+                          aria-label={t(`选择标签 #${item.tag}`, `Select tag #${item.tag}`)}
                           onChange={() => toggleManageTag(item.tag)}
                         />
                         {isRenaming ? (
@@ -1107,7 +1121,7 @@ export function NotesLibraryView({
                             <input
                               type="text"
                               className="tag-rename-input"
-                              aria-label={`重命名标签 #${item.tag}`}
+                              aria-label={t(`重命名标签 #${item.tag}`, `Rename tag #${item.tag}`)}
                               value={renameDraft}
                               maxLength={24}
                               autoFocus
@@ -1128,7 +1142,7 @@ export function NotesLibraryView({
                               disabled={tagMutating}
                               onClick={() => void handleRenameTagSubmit(item.tag)}
                             >
-                              保存
+                              {t("保存", "Save")}
                             </button>
                             <button
                               type="button"
@@ -1136,7 +1150,7 @@ export function NotesLibraryView({
                               disabled={tagMutating}
                               onClick={() => setRenamingTag(null)}
                             >
-                              取消
+                              {t("取消", "Cancel")}
                             </button>
                           </div>
                         ) : (
@@ -1147,13 +1161,13 @@ export function NotesLibraryView({
                               type="button"
                               className="btn tiny tag-rename-btn"
                               disabled={tagMutating}
-                              aria-label={`改名 #${item.tag}`}
+                              aria-label={t(`改名 #${item.tag}`, `Rename #${item.tag}`)}
                               onClick={() => {
                                 setRenamingTag(item.tag);
                                 setRenameDraft(item.tag);
                               }}
                             >
-                              改名
+                              {t("改名", "Rename")}
                             </button>
                           </>
                         )}
@@ -1162,16 +1176,16 @@ export function NotesLibraryView({
                   })}
                 </ul>
                 <div className="tag-manage-foot">
-                  <span className="tag-manage-hint">仅移除标签，不删便签或笔记正文</span>
+                  <span className="tag-manage-hint">{t("仅移除标签，不删便签或笔记正文", "Only removes tags; stickies and note bodies are kept")}</span>
                   <div className="tag-manage-actions">
-                    <span className="tag-manage-selected">已选 {selectedManageTags.length} 个</span>
+                    <span className="tag-manage-selected">{t(`已选 ${selectedManageTags.length} 个`, `${selectedManageTags.length} selected`)}</span>
                     <button
                       type="button"
                       className="btn tiny danger"
                       disabled={selectedManageTags.length === 0 || tagMutating}
                       onClick={() => void handleBatchDeleteTags()}
                     >
-                      {tagMutating ? "处理中…" : "批量移除标签"}
+                      {tagMutating ? t("处理中…", "Processing…") : t("批量移除标签", "Remove tags")}
                     </button>
                   </div>
                 </div>
@@ -1179,11 +1193,11 @@ export function NotesLibraryView({
             ) : null}
 
             {loading ? (
-              <p className="empty-hint">正在载入…</p>
+              <p className="empty-hint">{t("正在载入…", "Loading…")}</p>
             ) : (
               <div className="tag-cross-sections">
                 {/* 分区一：正式笔记（只读浏览，不参与“多选整理”） */}
-                <section className="tag-group-section" aria-label="标签下的正式笔记">
+                <section className="tag-group-section" aria-label={t("标签下的正式笔记", "Notes under this tag")}>
                   <div className="tag-group-head">
                     <button
                       type="button"
@@ -1194,7 +1208,7 @@ export function NotesLibraryView({
                       <span className="tag-group-caret" aria-hidden="true">
                         {notesSectionOpen ? "▾" : "▸"}
                       </span>
-                      <span className="tag-group-title">笔记</span>
+                      <span className="tag-group-title">{t("笔记", "Notes")}</span>
                       <span className="tag-group-count">{tagFormalNotes.length}</span>
                     </button>
                   </div>
@@ -1204,8 +1218,8 @@ export function NotesLibraryView({
                         tagFormalNotes,
                         "notes",
                         selectedTag
-                          ? `标签 #${selectedTag} 下暂无正式笔记。`
-                          : "暂无带标签的正式笔记。",
+                          ? t(`标签 #${selectedTag} 下暂无正式笔记。`, `No notes under tag #${selectedTag} yet.`)
+                          : t("暂无带标签的正式笔记。", "No tagged notes yet."),
                       )}
                       {tagNotesHasMore ? (
                         <button
@@ -1214,7 +1228,7 @@ export function NotesLibraryView({
                           disabled={loadingMoreTagNotes}
                           onClick={() => void handleLoadMoreTagNotes()}
                         >
-                          {loadingMoreTagNotes ? "正在加载…" : "加载更多笔记"}
+                          {loadingMoreTagNotes ? t("正在加载…", "Loading…") : t("加载更多笔记", "Load more notes")}
                         </button>
                       ) : null}
                     </>
@@ -1222,7 +1236,7 @@ export function NotesLibraryView({
                 </section>
 
                 {/* 分区二：便签素材（支持多选整理为笔记，上限 50 条显式提醒） */}
-                <section className="tag-group-section" aria-label="标签下的便签素材">
+                <section className="tag-group-section" aria-label={t("标签下的便签素材", "Stickies under this tag")}>
                   <div className="tag-group-head">
                     <button
                       type="button"
@@ -1233,7 +1247,7 @@ export function NotesLibraryView({
                       <span className="tag-group-caret" aria-hidden="true">
                         {stickiesSectionOpen ? "▾" : "▸"}
                       </span>
-                      <span className="tag-group-title">便签</span>
+                      <span className="tag-group-title">{t("便签", "Stickies")}</span>
                       <span className="tag-group-count">{tagStickies.length}</span>
                     </button>
                     {tagStickies.length > 0 ? (
@@ -1247,15 +1261,15 @@ export function NotesLibraryView({
                           setSelectedIds([]);
                         }}
                       >
-                        {selecting ? "取消多选" : "多选整理"}
+                        {selecting ? t("取消多选", "Cancel selection") : t("多选整理", "Organize selected")}
                       </button>
                     ) : null}
                   </div>
 
                   {selecting ? (
-                    <div className="notes-selection-bar" role="region" aria-label="多选整理操作栏">
+                    <div className="notes-selection-bar" role="region" aria-label={t("多选整理操作栏", "Selection actions")}>
                       <span>
-                        已选 {selectedIds.length} / {MAX_SELECT_FOR_DRAFT} 条便签
+                        {t(`已选 ${selectedIds.length} / ${MAX_SELECT_FOR_DRAFT} 条便签`, `${selectedIds.length} / ${MAX_SELECT_FOR_DRAFT} stickies selected`)}
                       </span>
                       <button
                         type="button"
@@ -1263,7 +1277,7 @@ export function NotesLibraryView({
                         disabled={selectedIds.length === 0 || drafting}
                         onClick={() => void handleDraftFromSelection()}
                       >
-                        {drafting ? "正在整理…" : "整理为笔记"}
+                        {drafting ? t("正在整理…", "Organizing…") : t("整理为笔记", "Organize into note")}
                       </button>
                     </div>
                   ) : null}
@@ -1274,8 +1288,11 @@ export function NotesLibraryView({
                         tagStickies,
                         "stickies",
                         selectedTag
-                          ? `标签 #${selectedTag} 下暂时没有便签。`
-                          : "还没有带标签的便签。随手记录时打下 #标签 + 空格，即可在此按主题查看并整理为笔记。",
+                          ? t(`标签 #${selectedTag} 下暂时没有便签。`, `No stickies under tag #${selectedTag} yet.`)
+                          : t(
+                              "还没有带标签的便签。随手记录时打下 #标签 + 空格，即可在此按主题查看并整理为笔记。",
+                              "No tagged stickies yet. Type #tag + space while jotting something down to view and organize them by topic here.",
+                            ),
                       )}
                       {tagStickiesHasMore ? (
                         <button
@@ -1284,7 +1301,7 @@ export function NotesLibraryView({
                           disabled={loadingMoreTagStickies}
                           onClick={() => void handleLoadMoreTagStickies()}
                         >
-                          {loadingMoreTagStickies ? "正在加载…" : "加载更多便签"}
+                          {loadingMoreTagStickies ? t("正在加载…", "Loading…") : t("加载更多便签", "Load more stickies")}
                         </button>
                       ) : null}
                     </>
@@ -1294,14 +1311,14 @@ export function NotesLibraryView({
             )}
           </div>
         ) : (
-          <div className="notes-auto-topics-pane" aria-label="智能脉络视图">
+          <div className="notes-auto-topics-pane" aria-label={t("智能脉络视图", "Smart topics view")}>
             {topicsNode}
           </div>
         )}
       </div>
 
       {/* 宽屏（≥ 760px）右侧直接承载 640px 居中长文笔记台（embedded=true 绝不销毁宿主主窗） */}
-      <div className="notes-library-pane-studio" aria-label="笔记预览与编辑台">
+      <div className="notes-library-pane-studio" aria-label={t("笔记预览与编辑台", "Note preview and editor")}>
         {activeNoteExists && activeDesktopNoteId ? (
           <NoteCard
             key={activeDesktopNoteId}
@@ -1320,7 +1337,7 @@ export function NotesLibraryView({
           />
         ) : (
           <div className="notes-studio-placeholder">
-            <p>在左侧选择一篇笔记，或点击「+ 新建笔记」开始沉浸式写作</p>
+            <p>{t("在左侧选择一篇笔记，或点击「+ 新建笔记」开始沉浸式写作", "Select a note on the left, or click \"+ New note\" to start immersive writing")}</p>
           </div>
         )}
       </div>

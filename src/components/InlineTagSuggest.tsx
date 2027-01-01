@@ -1,4 +1,5 @@
 import type { TagSummary } from "../ipc/types";
+import { t } from "../lib/i18n";
 
 export interface ActiveTagQuery {
   query: string;
@@ -36,7 +37,7 @@ export function InlineTagSuggest({
 }: InlineTagSuggestProps) {
   if (!query || allTags.length === 0) return null;
   const needle = query.query.toLowerCase();
-  const existingSet = new Set(existingTags.map((t) => t.toLowerCase()));
+  const existingSet = new Set(existingTags.map((tag) => tag.toLowerCase()));
   const matched = allTags
     .filter(
       (item) =>
@@ -50,9 +51,9 @@ export function InlineTagSuggest({
     <div
       className={className ? `quickbar-tag-suggest ${className}` : "quickbar-tag-suggest"}
       role="listbox"
-      aria-label="已有标签补全"
+      aria-label={t("已有标签补全", "Existing tag suggestions")}
     >
-      <span className="quickbar-tag-suggest-label">标签补全</span>
+      <span className="quickbar-tag-suggest-label">{t("标签补全", "Tag suggestions")}</span>
       {matched.map((item) => (
         <button
           key={item.tag}

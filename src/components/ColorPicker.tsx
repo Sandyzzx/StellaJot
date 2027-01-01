@@ -1,4 +1,5 @@
 import { NONE_COLOR, type ColorDef } from "../lib/colors";
+import { t } from "../lib/i18n";
 import { Tip } from "./Tooltip";
 
 export interface ColorPickerProps {
@@ -27,14 +28,14 @@ export function ColorPicker({
     <div
       className={`color-picker ${className}`.trim()}
       role="group"
-      aria-label="便签颜色"
+      aria-label={t("便签颜色", "Note color")}
       data-color-count={colors.length + 1}
     >
-      <Tip text={disabled ? null : "无色"}>
+      <Tip text={disabled ? null : t("无色", "No color")}>
         <button
           type="button"
           className={`color-dot-btn none ${selected === NONE_COLOR ? "selected" : ""}`}
-          aria-label="无色"
+          aria-label={t("无色", "No color")}
           aria-pressed={selected === NONE_COLOR}
           disabled={disabled}
           onClick={() => onChange(NONE_COLOR)}
@@ -50,7 +51,11 @@ export function ColorPicker({
             <button
               type="button"
               className={`color-dot-btn ${selected === def.id ? "selected" : ""}`}
-              aria-label={display === "tag" ? `颜色 ${def.name}（#${def.name}）` : `颜色 ${def.name}`}
+              aria-label={
+                display === "tag"
+                  ? t(`颜色 ${def.name}（#${def.name}）`, `Color ${def.name} (#${def.name})`)
+                  : t(`颜色 ${def.name}`, `Color ${def.name}`)
+              }
               aria-pressed={selected === def.id}
               data-color-id={def.id}
               data-tag={tag.trim() || undefined}

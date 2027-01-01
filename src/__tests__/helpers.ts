@@ -213,4 +213,5 @@ export const defaultSettings: SettingEntry[] = makeSettingsMap({
   "data.trash_retention_days": 30,
   "data.backup_keep": 7,
   "capture.hide_windows": true,
+  "app.language": "zh-CN",
 });

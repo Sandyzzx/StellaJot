@@ -1792,6 +1792,21 @@ body.is-pointer-reordering {
   }
 }
 
+/* English 顶栏标签较长：窄窗下收紧字号/内边距，避免与右侧工具栏重叠 */
+@media (max-width: 460px) {
+  :root[lang="en-US"] .main-dock .home-view-switch.bento-pill-nav .view-tab.dock-nav-tab {
+    padding: 4px 3px !important;
+    font-size: 10px !important;
+    letter-spacing: -0.015em;
+  }
+  :root[lang="en-US"] .main-dock .home-view-switch.bento-pill-nav .nav-alert-badge {
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    font-size: 9px;
+  }
+}
+
 /* 鸿蒙平板 / 2in1 PC 宽屏双栏释放（≥ 760px） */
 @media (min-width: 760px) {
   .notes-library-view {

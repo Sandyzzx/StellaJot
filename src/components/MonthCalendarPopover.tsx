@@ -3,6 +3,7 @@ import { api } from "../ipc/client";
 import type { MarkedDay } from "../ipc/types";
 import { errorText } from "../lib/errors";
 import { addDays, mondayOf, pad2, parseIsoDate, toIsoDate, weekdayLabel } from "../lib/format";
+import { t } from "../lib/i18n";
 
 export interface MonthCalendarPopoverProps {
   open: boolean;
@@ -13,7 +14,30 @@ export interface MonthCalendarPopoverProps {
   onClose: () => void;
 }
 
-const WEEK_HEADS = ["一", "二", "三", "四", "五", "六", "日"] as const;
+const WEEK_HEADS = [
+  ["一", "Mon"],
+  ["二", "Tue"],
+  ["三", "Wed"],
+  ["四", "Thu"],
+  ["五", "Fri"],
+  ["六", "Sat"],
+  ["日", "Sun"],
+] as const;
+
+const MONTHS_EN = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
 
 function firstDayOfMonth(year: number, monthIndex: number): string {
   return `${year}-${pad2(monthIndex + 1)}-01`;
@@ -70,7 +94,7 @@ export function MonthCalendarPopover({
       setMarks(next);
     } catch (err) {
       if (seq !== reqSeqRef.current) return;
-      setError(`读取月历标记失败：${errorText(err)}`);
+      setError(t(`读取月历标记失败：${errorText(err)}`, `Failed to load calendar marks: ${errorText(err)}`));
     } finally {
       if (seq === reqSeqRef.current) {
         setLoading(false);
@@ -145,25 +169,25 @@ export function MonthCalendarPopover({
     <div
       className="month-cal-popover"
       role="dialog"
-      aria-label="月历快速跳转"
+      aria-label={t("月历快速跳转", "Jump to date")}
       onKeyDown={handleKeyDown}
     >
       <header className="month-cal-head">
         <button
           type="button"
           className="icon-btn month-cal-nav"
-          aria-label="上个月"
+          aria-label={t("上个月", "Previous month")}
           onClick={() => shiftMonth(-1)}
         >
           ‹
         </button>
         <strong className="month-cal-title">
-          {viewYear}年{viewMonth + 1}月
+          {t(`${viewYear}年${viewMonth + 1}月`, `${MONTHS_EN[viewMonth]} ${viewYear}`)}
         </strong>
         <button
           type="button"
           className="icon-btn month-cal-nav"
-          aria-label="下个月"
+          aria-label={t("下个月", "Next month")}
           onClick={() => shiftMonth(1)}
         >
           ›
@@ -171,8 +195,8 @@ export function MonthCalendarPopover({
       </header>
 
       <div className="month-cal-weekdays" aria-hidden="true">
-        {WEEK_HEADS.map((label) => (
-          <span key={label}>{label}</span>
+        {WEEK_HEADS.map(([zh, en]) => (
+          <span key={zh}>{t(zh, en)}</span>
         ))}
       </div>
 
@@ -180,7 +204,7 @@ export function MonthCalendarPopover({
         <div className="month-cal-error" role="alert">
           <span>{error}</span>
           <button type="button" className="link-btn" onClick={() => void loadMarks()}>
-            重试
+            {t("重试", "Retry")}
           </button>
         </div>
       ) : null}
@@ -192,9 +216,9 @@ export function MonthCalendarPopover({
           const isToday = day === today;
           const mark = marks.get(day);
           const statusSuffix = mark?.hasOpenTodo
-            ? "，有未完成提醒"
+            ? t("，有未完成提醒", ", has pending reminders")
             : mark?.hasContent
-              ? "，有记录"
+              ? t("，有记录", ", has entries")
               : "";
           return (
             <button
@@ -205,7 +229,7 @@ export function MonthCalendarPopover({
               className={`month-cal-cell ${inMonth ? "" : "is-outside"} ${
                 isSelected ? "is-selected" : ""
               } ${isToday ? "is-today" : ""}`}
-              aria-label={`${day} ${weekdayLabel(day)}${isToday ? " 今天" : ""}${statusSuffix}`}
+              aria-label={`${day} ${weekdayLabel(day)}${isToday ? t(" 今天", " today") : ""}${statusSuffix}`}
               aria-pressed={isSelected}
               onClick={() => {
                 onSelectDay(day);
@@ -229,8 +253,8 @@ export function MonthCalendarPopover({
 
       <footer className="month-cal-foot">
         <span className="month-cal-legend muted small">
-          <i className="cal-mark-dot" aria-hidden="true" /> 有记录
-          <i className="cal-mark-dot is-open-todo" aria-hidden="true" /> 未完成提醒
+          <i className="cal-mark-dot" aria-hidden="true" /> {t("有记录", "Has entries")}
+          <i className="cal-mark-dot is-open-todo" aria-hidden="true" /> {t("未完成提醒", "Pending reminders")}
         </span>
         <button
           type="button"
@@ -240,7 +264,7 @@ export function MonthCalendarPopover({
             onClose();
           }}
         >
-          回今天
+          {t("回今天", "Today")}
         </button>
       </footer>
     </div>

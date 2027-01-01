@@ -47,11 +47,12 @@ import {
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { defaultColorConfig, resolveColorDef, type ColorConfig } from "../lib/colors";
 import { msToIsoDate, todayIso } from "../lib/format";
+import { t } from "../lib/i18n";
 import { ColorPicker } from "../components/ColorPicker";
 import { sortByTimeline, sourceKindLabel } from "../lib/memory";
 import {
-  BODY_KEY_HINT,
-  NOTE_KEY_HINT,
+  bodyKeyHint,
+  noteKeyHint,
   isCtrlEnterSubmitKey,
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
@@ -382,10 +383,10 @@ export function NoteCard({
           (entry) => !(entry.sourceKind === item.sourceKind && entry.sourceId === item.sourceId),
         ),
       );
-      show("已忽略该关联", {
+      show(t("已忽略该关联", "Related item ignored"), {
         tone: "success",
         action: {
-          label: "撤销",
+          label: t("撤销", "Undo"),
           onClick: async () => {
             try {
               await api.restoreRelatedRecord(
@@ -405,20 +406,20 @@ export function NoteCard({
               dismiss();
             } catch (err) {
               dismiss();
-              show("撤销失败", { tone: "error", detail: errorText(err) });
+              show(t("撤销失败", "Undo failed"), { tone: "error", detail: errorText(err) });
             }
           },
         },
       });
     } catch (err) {
-      show("忽略关联失败", { tone: "error", detail: errorText(err) });
+      show(t("忽略关联失败", "Failed to dismiss related item"), { tone: "error", detail: errorText(err) });
     }
   };
 
   const openRelatedRecord = async (item: RelatedRecord) => {
     const targetNoteId = item.sourceKind === "note" ? item.sourceId : item.noteId;
     if (!targetNoteId) {
-      show(`原文：${item.snippet || item.title}`, {
+      show(t(`原文：${item.snippet || item.title}`, `Source: ${item.snippet || item.title}`), {
         tone: "info",
         detail: item.date ?? undefined,
       });
@@ -427,12 +428,12 @@ export function NoteCard({
     try {
       await api.openNoteWindow(targetNoteId, false);
     } catch (err) {
-      show("打开相关记录失败", { tone: "error", detail: errorText(err) });
+      show(t("打开相关记录失败", "Failed to open related record"), { tone: "error", detail: errorText(err) });
     }
   };
 
   const citeRelatedRecord = (item: RelatedRecord) => {
-    const dateLabel = item.date ?? "历史碎片";
+    const dateLabel = item.date ?? t("历史碎片", "Historical fragment");
     const summary = (item.snippet || item.title || "").trim().replace(/\s+/g, " ");
     if (!summary) return;
     const citation = `> [${dateLabel}] ${summary}`;
@@ -443,7 +444,7 @@ export function NoteCard({
     dirtyRef.current = true;
     setSaveState((prev) => (prev === "conflict" ? prev : "dirty"));
     setReading(false);
-    show("已引用到正文", { tone: "success", durationMs: 2200 });
+    show(t("已引用到正文", "Quoted into note body"), { tone: "success", durationMs: 2200 });
     requestAnimationFrame(() => {
       const el = bodyTextareaRef.current;
       if (!el) return;
@@ -470,7 +471,7 @@ export function NoteCard({
         // 让出当前事件循环一拍后再销毁当前独立窗口，避免与刚返回的 delete_note IPC 抢占主线程。
         window.setTimeout(() => {
           void closeCurrentSurface().catch(() => {
-            setLoadError("便签已移入回收站，请关闭此窗口");
+            setLoadError(t("便签已移入回收站，请关闭此窗口", "Note moved to Trash. Please close this window."));
           });
         }, 0);
       } else if (host.onDeleted) {
@@ -566,12 +567,12 @@ export function NoteCard({
                 .catch(() => undefined);
             } else {
               void api
-                .ackNoteHandoff(id, initialHandoffId, null, false, "草稿版本已变化，请核对后重试")
+                .ackNoteHandoff(id, initialHandoffId, null, false, t("草稿版本已变化，请核对后重试", "Draft version changed; please review and try again"))
                 .catch(() => undefined);
             }
           } else {
             void api
-              .ackNoteHandoff(id, initialHandoffId, null, false, "未读取到待交接草稿，原稿已保留")
+              .ackNoteHandoff(id, initialHandoffId, null, false, t("未读取到待交接草稿，原稿已保留", "No handoff draft found; original note preserved"))
               .catch(() => undefined);
           }
         }
@@ -580,7 +581,7 @@ export function NoteCard({
         if (initialHandoffId && initialHandoffDoneRef.current !== initialHandoffId) {
           initialHandoffDoneRef.current = initialHandoffId;
           void api
-            .ackNoteHandoff(id, initialHandoffId, null, false, "独立窗口读取便签失败，原稿已保留")
+            .ackNoteHandoff(id, initialHandoffId, null, false, t("独立窗口读取便签失败，原稿已保留", "Standalone window failed to load note; original note preserved"))
             .catch(() => undefined);
         }
       }
@@ -635,7 +636,7 @@ export function NoteCard({
           if (!alive || payload.noteId !== activeIdRef.current) return;
           const hid = payload.handoffId;
           if (dirtyRef.current || conflictRef.current) {
-            show("侧栏请求移交编辑，但本窗口已有未保存修改；已保留双方内容供核对", {
+            show(t("侧栏请求移交编辑，但本窗口已有未保存修改；已保留双方内容供核对", "Sidebar requested a handoff, but this window has unsaved changes; both versions were kept for review"), {
               tone: "error",
               durationMs: 5000,
             });
@@ -645,7 +646,7 @@ export function NoteCard({
                 hid,
                 null,
                 false,
-                "独立窗口已有未保存修改，已保留双方内容供核对",
+                t("独立窗口已有未保存修改，已保留双方内容供核对", "Standalone window has unsaved changes; both versions were kept for review"),
               )
               .catch(() => undefined);
             return;
@@ -655,7 +656,7 @@ export function NoteCard({
               const incoming = await api.getDraft(`edit:${payload.noteId}`);
               if (!alive || !incoming) {
                 void api
-                  .ackNoteHandoff(payload.noteId, hid, null, false, "未找到待交接草稿，原稿已保留")
+                  .ackNoteHandoff(payload.noteId, hid, null, false, t("未找到待交接草稿，原稿已保留", "Handoff draft not found; original note preserved"))
                   .catch(() => undefined);
                 return;
               }
@@ -672,7 +673,7 @@ export function NoteCard({
               }
               if (ctx.handoffId && ctx.handoffId !== hid) {
                 void api
-                  .ackNoteHandoff(payload.noteId, hid, null, false, "交接编号不匹配，原稿已保留")
+                  .ackNoteHandoff(payload.noteId, hid, null, false, t("交接编号不匹配，原稿已保留", "Handoff ID mismatch; original note preserved"))
                   .catch(() => undefined);
                 return;
               }
@@ -706,7 +707,7 @@ export function NoteCard({
                 .catch(() => undefined);
             } catch {
               void api
-                .ackNoteHandoff(payload.noteId, hid, null, false, "接收交接草稿失败，原稿已保留")
+                .ackNoteHandoff(payload.noteId, hid, null, false, t("接收交接草稿失败，原稿已保留", "Failed to receive handoff draft; original note preserved"))
                 .catch(() => undefined);
             }
           })();
@@ -907,7 +908,10 @@ export function NoteCard({
                 latestTitle: latest?.title ?? "",
                 latestBody: latest?.body ?? "",
                 latestVersion,
-                reason: `检测到其他窗口已保存新版本（当前 v${latestVersion}），已保留你的当前输入。`,
+                reason: t(
+                  `检测到其他窗口已保存新版本（当前 v${latestVersion}），已保留你的当前输入。`,
+                  `A newer version was saved in another window (currently v${latestVersion}); your current input has been kept.`,
+                ),
               },
               latest
                 ? { title: latest.title, body: latest.body, version: latest.version }
@@ -1087,13 +1091,16 @@ export function NoteCard({
               latestTitle: latest?.title ?? "",
               latestBody: latest?.body ?? "",
               latestVersion,
-              reason: `修改属性时检测到新版本（v${latestVersion}），已保留你的当前输入。`,
+              reason: t(
+                `修改属性时检测到新版本（v${latestVersion}），已保留你的当前输入。`,
+                `A newer version was detected while updating properties (v${latestVersion}); your current input has been kept.`,
+              ),
             },
             latest ? { title: latest.title, body: latest.body, version: latest.version } : null,
           );
         } else {
           setSaveError(errorText(err));
-          show("属性保存失败", { tone: "error", detail: errorText(err) });
+          show(t("属性保存失败", "Failed to save properties"), { tone: "error", detail: errorText(err) });
         }
         return false;
       } finally {
@@ -1121,7 +1128,7 @@ export function NoteCard({
     }
     const ok = await applyPatch(patch);
     if (!ok) return;
-    show(nextPinned ? "已转为笔记（可在「笔记」页查看）" : "已转为便签", {
+    show(nextPinned ? t("已转为笔记（可在「笔记」页查看）", "Converted to a note (view it on the Notes page)") : t("已转为便签", "Converted to a sticky note"), {
       tone: "success",
       durationMs: 2400,
     });
@@ -1399,12 +1406,15 @@ export function NoteCard({
             latestTitle: latest?.title ?? conflict.latestTitle,
             latestBody: latest?.body ?? conflict.latestBody,
             latestVersion: nextVersion,
-            reason: `覆盖保存时又遇到更新版本（v${nextVersion}），请再次确认。`,
+            reason: t(
+              `覆盖保存时又遇到更新版本（v${nextVersion}），请再次确认。`,
+              `A newer version appeared again while overwriting (v${nextVersion}); please confirm again.`,
+            ),
           },
           latest ? { title: latest.title, body: latest.body, version: latest.version } : null,
         );
       } else {
-        show("覆盖保存失败", { tone: "error", detail: errorText(err) });
+        show(t("覆盖保存失败", "Failed to overwrite"), { tone: "error", detail: errorText(err) });
       }
     } finally {
       setConflictBusy(false);
@@ -1482,9 +1492,9 @@ export function NoteCard({
       applyLoadedNote(created);
       setReading(false);
       onSwitchedNote?.(created.id);
-      show("已另存为新便签", { tone: "success" });
+      show(t("已另存为新便签", "Saved as a new sticky note"), { tone: "success" });
     } catch (err) {
-      show("另存失败", { tone: "error", detail: errorText(err) });
+      show(t("另存失败", "Save as new failed"), { tone: "error", detail: errorText(err) });
     } finally {
       setConflictBusy(false);
     }
@@ -1508,13 +1518,16 @@ export function NoteCard({
             latestTitle: latest?.title ?? "",
             latestBody: latest?.body ?? "",
             latestVersion,
-            reason: `撤销冲突：内容已被后续修改（当前 v${latestVersion}），已保留你的当前内容供比较。`,
+            reason: t(
+              `撤销冲突：内容已被后续修改（当前 v${latestVersion}），已保留你的当前内容供比较。`,
+              `Undo conflict: content was modified later (currently v${latestVersion}); your current content has been kept for comparison.`,
+            ),
           },
           latest ? { title: latest.title, body: latest.body, version: latest.version } : null,
         );
         return;
       }
-      show("撤销失败", { tone: "error", detail: errorText(err) });
+      show(t("撤销失败", "Undo failed"), { tone: "error", detail: errorText(err) });
     },
     [setConflictState, show],
   );
@@ -1541,10 +1554,10 @@ export function NoteCard({
         deleting.current = false;
       }
       if (closedDeleted.current) return;
-      show("已移入回收站", {
+      show(t("已移入回收站", "Moved to Trash"), {
         tone: "success",
         action: {
-          label: "撤销",
+          label: t("撤销", "Undo"),
           onClick: async () => {
             try {
               await undoOperation(opId);
@@ -1573,12 +1586,15 @@ export function NoteCard({
             latestTitle: latest?.title ?? "",
             latestBody: latest?.body ?? "",
             latestVersion,
-            reason: `删除时检测到新版本（v${latestVersion}），已保留你的当前输入。`,
+            reason: t(
+              `删除时检测到新版本（v${latestVersion}），已保留你的当前输入。`,
+              `A newer version was detected while deleting (v${latestVersion}); your current input has been kept.`,
+            ),
           },
           latest ? { title: latest.title, body: latest.body, version: latest.version } : null,
         );
       } else {
-        show("删除失败", { tone: "error", detail: errorText(err) });
+        show(t("删除失败", "Delete failed"), { tone: "error", detail: errorText(err) });
       }
     } finally {
       setBusyAction(false);
@@ -1601,7 +1617,7 @@ export function NoteCard({
         setReading(true);
       }
     } catch (err) {
-      show("置顶切换失败", { tone: "error", detail: errorText(err) });
+      show(t("置顶切换失败", "Failed to toggle always on top"), { tone: "error", detail: errorText(err) });
     }
   };
 
@@ -1618,9 +1634,9 @@ export function NoteCard({
   const handleOpenStandalone = async () => {
     try {
       const label = await api.openNoteWindow(activeIdRef.current, pinned);
-      show("已打开独立便签窗口", { detail: label, tone: "success", durationMs: 2500 });
+      show(t("已打开独立便签窗口", "Opened standalone note window"), { detail: label, tone: "success", durationMs: 2500 });
     } catch (err) {
-      show("打开独立窗口失败", { tone: "error", detail: errorText(err) });
+      show(t("打开独立窗口失败", "Failed to open standalone window"), { tone: "error", detail: errorText(err) });
     }
   };
 
@@ -1698,28 +1714,28 @@ export function NoteCard({
       const isAudio =
         attachment.mediaKind === "audio" ||
         /\.(wav|m4a|mp3|ogg|aac|webm|flac|wma|amr)$/i.test(attachment.relPath);
-      const noun = isAudio ? "语音" : "图片";
+      const noun = isAudio ? t("语音", "audio") : t("图片", "image");
       const opId = newOperationId();
       try {
         await api.deleteAttachment(opId, attachment.id, attachment.version);
         await refreshAttachments();
-        show(`已删除${noun}`, {
+        show(t(`已删除${noun}`, `Deleted ${noun}`), {
           tone: "success",
           durationMs: 5000,
           action: {
-            label: "撤销",
+            label: t("撤销", "Undo"),
             onClick: async () => {
               try {
                 const ok = await undoOperation(opId);
                 if (ok) await refreshAttachments();
               } catch (err) {
-                show(`撤销删除${noun}失败`, { tone: "error", detail: errorText(err) });
+                show(t(`撤销删除${noun}失败`, `Failed to undo deletion of ${noun}`), { tone: "error", detail: errorText(err) });
               }
             },
           },
         });
       } catch (err) {
-        show(`删除${noun}失败`, { tone: "error", detail: errorText(err) });
+        show(t(`删除${noun}失败`, `Failed to delete ${noun}`), { tone: "error", detail: errorText(err) });
       }
     },
     [refreshAttachments, show],
@@ -1787,7 +1803,7 @@ export function NoteCard({
         try {
           dataUrl = await readFileAsDataUrl(file);
         } catch (err) {
-          show("读取图片失败", { tone: "error", detail: errorText(err) });
+          show(t("读取图片失败", "Failed to read image"), { tone: "error", detail: errorText(err) });
           continue;
         }
         await uploadDataUrlToNote(dataUrl, clipboardImageName(file));
@@ -1821,7 +1837,7 @@ export function NoteCard({
         );
       }
     } catch (err) {
-      show("截图失败", { tone: "error", detail: errorText(err) });
+      show(t("截图失败", "Screenshot failed"), { tone: "error", detail: errorText(err) });
     } finally {
       screenshotDefer.end();
       if (screenshotDeferRef.current === screenshotDefer) screenshotDeferRef.current = null;
@@ -1860,31 +1876,31 @@ export function NoteCard({
 
   const statusText =
     saveState === "saving"
-      ? "正在保存…"
+      ? t("正在保存…", "Saving…")
       : saveState === "saved"
-        ? "已保存"
+        ? t("已保存", "Saved")
         : saveState === "error"
-          ? "保存失败（保留原文+重试）"
+          ? t("保存失败（保留原文+重试）", "Save failed (content kept + retry)")
           : saveState === "conflict"
-            ? "版本冲突 · 已保留你的输入"
+            ? t("版本冲突 · 已保留你的输入", "Version conflict · Your input was kept")
             : saveState === "dirty"
-              ? "未保存"
-              : "正在载入…";
+              ? t("未保存", "Unsaved")
+              : t("正在载入…", "Loading…");
 
   if (loadError && !note) {
     return (
       <article className="note-card paper-ivory" data-paper="ivory">
         <div className="note-error" role="alert">
           <button type="button" className="btn tiny" onClick={() => void closeCard()}>
-            关闭便签
+            {t("关闭便签", "Close note")}
           </button>
-          <p>便签载入失败：{loadError}</p>
+          <p>{t(`便签载入失败：${loadError}`, `Failed to load note: ${loadError}`)}</p>
           <button
             type="button"
             className="btn tiny primary"
             onClick={() => void loadNote(activeIdRef.current)}
           >
-            重试
+            {t("重试", "Retry")}
           </button>
         </div>
       </article>
@@ -1894,7 +1910,7 @@ export function NoteCard({
   if (!note) {
     return (
       <article className="note-card paper-ivory is-loading" data-paper="ivory" aria-busy="true">
-        <p className="muted">正在载入便签…</p>
+        <p className="muted">{t("正在载入便签…", "Loading note…")}</p>
       </article>
     );
   }
@@ -1939,7 +1955,7 @@ export function NoteCard({
           <span
             className="legacy-color-mark"
             title={colorDef.name}
-            aria-label={`旧色 ${colorDef.name}`}
+            aria-label={t(`旧色 ${colorDef.name}`, `Legacy color ${colorDef.name}`)}
           >
             <span
               className="color-dot"
@@ -1961,18 +1977,18 @@ export function NoteCard({
           <span
             className="local-only-flag"
             role="note"
-            title="历史记录：仅本地保存与导出，不参与云端同步"
+            title={t("历史记录：仅本地保存与导出，不参与云端同步", "Legacy record: saved and exported locally only; not synced to the cloud")}
           >
-            仅本地
+            {t("仅本地", "Local only")}
           </span>
         ) : null}
         {!note.searchable ? (
           <span
             className="searchable-off-flag"
             role="note"
-            title="历史记录已关闭搜索，不参与本地搜索与推荐"
+            title={t("历史记录已关闭搜索，不参与本地搜索与推荐", "Legacy record: search disabled; excluded from local search and recommendations")}
           >
-            不参与搜索
+            {t("不参与搜索", "Not searchable")}
           </span>
         ) : null}
       </div>
@@ -1982,23 +1998,23 @@ export function NoteCard({
           <button
             type="button"
             className="tool shot-main"
-            aria-label={getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照" : "截图"}
-            title={getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照" : "截图"}
+            aria-label={getPlatformCapabilities().platform === "harmonyos-mobile" ? t("拍照", "Take photo") : t("截图", "Screenshot")}
+            title={getPlatformCapabilities().platform === "harmonyos-mobile" ? t("拍照", "Take photo") : t("截图", "Screenshot")}
             onClick={() => void startNoteScreenshot()}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
               <path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3M8 9h8m-4 0v7m-2 0h4" />
             </svg>
             <span className="tool-label">
-              {getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照" : "截图"}
+              {getPlatformCapabilities().platform === "harmonyos-mobile" ? t("拍照", "Take photo") : t("截图", "Screenshot")}
             </span>
           </button>
           {getPlatformCapabilities().platform !== "harmonyos-mobile" ? (
             <button
               type="button"
               className="tool shot-caret"
-              aria-label="选择本地图片"
-              title="选择本地图片"
+              aria-label={t("选择本地图片", "Choose local image")}
+              title={t("选择本地图片", "Choose local image")}
               onClick={() => {
                 const previousRelease = fileDialogReleaseRef.current;
                 fileDialogReleaseRef.current = null;
@@ -2029,8 +2045,8 @@ export function NoteCard({
         <button
           type="button"
           className="tool checklist-btn"
-          aria-label="切换清单"
-          title="切换当前行或选中行为清单（行首输入 [] + 空格也可）"
+          aria-label={t("切换清单", "Toggle checklist")}
+          title={t("切换当前行或选中行为清单（行首输入 [] + 空格也可）", "Toggle checklist for the current line or selection (or type [] + Space at line start)")}
           disabled={reading}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
@@ -2058,7 +2074,7 @@ export function NoteCard({
           }}
         >
           <Icon name="checklist" />
-          <span className="tool-label">清单</span>
+          <span className="tool-label">{t("清单", "Checklist")}</span>
         </button>
 
         {isStudioMode ? (
@@ -2066,33 +2082,33 @@ export function NoteCard({
             <button
               type="button"
               className={`tool md-format-btn ${formatMenuOpen ? "active" : ""}`}
-              aria-label="Markdown 格式工具"
+              aria-label={t("Markdown 格式工具", "Markdown formatting tools")}
               aria-expanded={formatMenuOpen}
-              title="插入 Markdown 格式"
+              title={t("插入 Markdown 格式", "Insert Markdown formatting")}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setFormatMenuOpen((open) => !open)}
             >
               Aa
             </button>
             {formatMenuOpen ? (
-              <div className="md-format-menu" role="menu" aria-label="Markdown 格式选项">
+              <div className="md-format-menu" role="menu" aria-label={t("Markdown 格式选项", "Markdown format options")}>
                 <button type="button" role="menuitem" onClick={() => applyFormat("heading")}>
-                  ## 小节标题
+                  {t("## 小节标题", "## Section heading")}
                 </button>
                 <button type="button" role="menuitem" onClick={() => applyFormat("bold")}>
-                  **加粗**
+                  {t("**加粗**", "**Bold**")}
                 </button>
                 <button type="button" role="menuitem" onClick={() => applyFormat("italic")}>
-                  *斜体*
+                  {t("*斜体*", "*Italic*")}
                 </button>
                 <button type="button" role="menuitem" onClick={() => applyFormat("quote")}>
-                  &gt; 引用
+                  {t("> 引用", "> Quote")}
                 </button>
                 <button type="button" role="menuitem" onClick={() => applyFormat("code")}>
-                  `行内代码`
+                  {t("`行内代码`", "`Inline code`")}
                 </button>
                 <button type="button" role="menuitem" onClick={() => applyFormat("codeblock")}>
-                  ``` 代码块
+                  {t("``` 代码块", "``` Code block")}
                 </button>
               </div>
             ) : null}
@@ -2105,7 +2121,7 @@ export function NoteCard({
           accept="image/*"
           multiple
           className="visually-hidden"
-          aria-label="上传本地图片"
+          aria-label={t("上传本地图片", "Upload local image")}
           onChange={(event) => {
             const releaseFile = fileDialogReleaseRef.current;
             fileDialogReleaseRef.current = null;
@@ -2117,8 +2133,8 @@ export function NoteCard({
         />
       </div>
       {isStudioMode ? (
-        <span className="note-studio-wordcount" aria-label="字数统计">
-          {charCount} 字 · Markdown
+        <span className="note-studio-wordcount" aria-label={t("字数统计", "Word count")}>
+          {t(`${charCount} 字 · Markdown`, `${charCount} chars · Markdown`)}
         </span>
       ) : null}
     </div>
@@ -2138,13 +2154,13 @@ export function NoteCard({
 
       {saveState === "error" ? (
         <div className="save-error-banner" role="alert">
-          <span>保存失败，原文已保留：{saveError ?? "磁盘或数据库暂时不可用"}</span>
+          <span>{t("保存失败，原文已保留：", "Save failed; content preserved: ")}{saveError ?? t("磁盘或数据库暂时不可用", "Disk or database temporarily unavailable")}</span>
           <button
             type="button"
             className="btn tiny"
             onClick={() => void saveNowRef.current(true)}
           >
-            重试保存
+            {t("重试保存", "Retry save")}
           </button>
         </div>
       ) : null}
@@ -2154,8 +2170,8 @@ export function NoteCard({
           <input
             type="text"
             className="note-studio-title-input"
-            aria-label={note.pinnedToLibrary ? "笔记标题" : "便签标题"}
-            placeholder={note.pinnedToLibrary ? "无标题笔记（可选）" : "无标题便签（可选）"}
+            aria-label={note.pinnedToLibrary ? t("笔记标题", "Note title") : t("便签标题", "Sticky note title")}
+            placeholder={note.pinnedToLibrary ? t("无标题笔记（可选）", "Untitled note (optional)") : t("无标题便签（可选）", "Untitled sticky note (optional)")}
             value={title || (extractedHeading.fromBodyFirstLine ? extractedHeading.heading ?? "" : "")}
             onChange={handleTitleChange}
             onBlur={flushOnBlur}
@@ -2191,8 +2207,8 @@ export function NoteCard({
           }`}
           role="button"
           tabIndex={0}
-          aria-label="继续编辑便签"
-          title="点击继续编辑"
+          aria-label={t("继续编辑便签", "Continue editing note")}
+          title={t("点击继续编辑", "Click to continue editing")}
           onClick={resumeEditing}
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " ") {
@@ -2214,7 +2230,7 @@ export function NoteCard({
             />
           ) : (
             <p className="note-reading-body muted">
-              {note.coverId ? "图片便签" : note.pinnedToLibrary ? "（空白笔记）" : "（空白便签）"}
+              {note.coverId ? t("图片便签", "Image note") : note.pinnedToLibrary ? t("（空白笔记）", "(Empty note)") : t("（空白便签）", "(Empty sticky note)")}
             </p>
           )}
         </div>
@@ -2223,8 +2239,8 @@ export function NoteCard({
           <textarea
             ref={bodyTextareaRef}
             className={`note-body-input ${isStudioMode ? "is-studio-textarea" : ""}`}
-            aria-label="便签正文"
-            placeholder="记下想法、支持 Markdown 与 #标签，或直接粘贴截图…"
+            aria-label={t("便签正文", "Note body")}
+            placeholder={t("记下想法、支持 Markdown 与 #标签，或直接粘贴截图…", "Jot down ideas; supports Markdown and #tags, or paste a screenshot directly…")}
             value={body}
             rows={isStudioMode ? Math.max(12, body.split("\n").length + 2) : Math.min(14, Math.max(3, body.split("\n").length + 1))}
             onChange={handleBodyChange}
@@ -2260,12 +2276,12 @@ export function NoteCard({
       )}
 
       {pendingUploads.length > 0 ? (
-        <div className="pending-uploads" aria-label="正在保存的截图">
+        <div className="pending-uploads" aria-label={t("正在保存的截图", "Screenshots being saved")}>
           {pendingUploads.map((item) => (
             <div key={item.key} className={`pending-thumb status-${item.status}`}>
               <img src={item.dataUrl} alt={item.name} />
               <span>
-                {item.status === "saving" ? "正在保存…" : `保存失败：${item.error ?? ""}`}
+                {item.status === "saving" ? t("正在保存…", "Saving…") : t(`保存失败：${item.error ?? ""}`, `Save failed: ${item.error ?? ""}`)}
               </span>
               {item.status === "error" ? (
                 <button
@@ -2277,7 +2293,7 @@ export function NoteCard({
                     )
                   }
                 >
-                  移除
+                  {t("移除", "Remove")}
                 </button>
               ) : null}
             </div>
@@ -2289,9 +2305,9 @@ export function NoteCard({
 
       {insertUndo ? (
         <div className="insert-feedback" role="status">
-          <span>已插入识别文字</span>
+          <span>{t("已插入识别文字", "Recognized text inserted")}</span>
           <button type="button" className="link-btn" onClick={handleUndoInsert}>
-            撤销插入
+            {t("撤销插入", "Undo insert")}
           </button>
         </div>
       ) : null}
@@ -2307,14 +2323,14 @@ export function NoteCard({
       />
 
       {!conflict && !isMinimalPinned && note.pinnedToLibrary && noteSources.length > 0 ? (
-        <section className="note-sources-footer" aria-label="整理来源便签">
+        <section className="note-sources-footer" aria-label={t("整理来源便签", "Source sticky notes")}>
           <button
             type="button"
             className="note-sources-toggle"
             aria-expanded={sourcesOpen}
             onClick={() => setSourcesOpen((open) => !open)}
           >
-            <span>来自 {noteSources.length} 条便签</span>
+            <span>{t(`来自 ${noteSources.length} 条便签`, `From ${noteSources.length} sticky notes`)}</span>
             <span className="note-sources-caret" aria-hidden="true">
               {sourcesOpen ? "▾" : "▸"}
             </span>
@@ -2333,7 +2349,7 @@ export function NoteCard({
                       className="note-source-btn"
                       onClick={() => {
                         void api.openNoteWindow(src.id, false).catch((err) => {
-                          show("打开来源便签失败", { tone: "error", detail: errorText(err) });
+                          show(t("打开来源便签失败", "Failed to open source sticky note"), { tone: "error", detail: errorText(err) });
                         });
                       }}
                     >
@@ -2349,7 +2365,7 @@ export function NoteCard({
       ) : null}
 
       {!conflict && !isMinimalPinned && !note.pinnedToLibrary && derivedNotes.length > 0 ? (
-        <section className="note-derived-footer" aria-label="已整理至笔记">
+        <section className="note-derived-footer" aria-label={t("已整理至笔记", "Organized into notes")}>
           {derivedNotes.map((link) => (
             <button
               key={link.noteId}
@@ -2357,18 +2373,18 @@ export function NoteCard({
               className="sticky-provenance-link"
               onClick={() => {
                 void api.openNoteWindow(link.noteId, false, true).catch((err) => {
-                  show("打开笔记失败", { tone: "error", detail: errorText(err) });
+                  show(t("打开笔记失败", "Failed to open note"), { tone: "error", detail: errorText(err) });
                 });
               }}
             >
-              ↗ 已整理至《{link.noteTitle}》
+              {t(`↗ 已整理至《${link.noteTitle}》`, `↗ Organized into "${link.noteTitle}"`)}
             </button>
           ))}
         </section>
       ) : null}
 
       {!conflict && !isMinimalPinned && relatedRecords.length > 0 ? (
-        <section className="related-records" aria-label="相关记录">
+        <section className="related-records" aria-label={t("相关记录", "Related records")}>
           <button
             type="button"
             className="related-toggle"
@@ -2378,7 +2394,7 @@ export function NoteCard({
             <span className="related-glyph" aria-hidden="true">
               ◇
             </span>
-            <span>相关记录 {relatedRecords.length} 条</span>
+            <span>{t(`相关记录 ${relatedRecords.length} 条`, `${relatedRecords.length} related records`)}</span>
             <span className="related-caret" aria-hidden="true">
               {relatedOpen ? "⌄" : "›"}
             </span>
@@ -2402,7 +2418,7 @@ export function NoteCard({
                       <span className={`related-kind kind-${item.sourceKind}`}>
                         {sourceKindLabel(item.sourceKind)}
                       </span>
-                      <span className="related-date">{item.date ?? "未定日期"}</span>
+                      <span className="related-date">{item.date ?? t("未定日期", "Undated")}</span>
                       <span className="related-reason">{item.reason}</span>
                     </span>
                   </button>
@@ -2410,19 +2426,19 @@ export function NoteCard({
                     <button
                       type="button"
                       className="related-cite-btn"
-                      title="以引用块插入到当前笔记正文"
+                      title={t("以引用块插入到当前笔记正文", "Insert as a quote block into the current note")}
                       onClick={() => citeRelatedRecord(item)}
                     >
-                      + 引用
+                      {t("+ 引用", "+ Quote")}
                     </button>
                   ) : null}
                   <button
                     type="button"
                     className="related-dismiss"
-                    title="不再显示这条关联"
+                    title={t("不再显示这条关联", "Don't show this related item again")}
                     onClick={() => void dismissRelatedRecord(item)}
                   >
-                    不相关
+                    {t("不相关", "Not related")}
                   </button>
                 </li>
               ))}
@@ -2445,7 +2461,7 @@ export function NoteCard({
       data-minimal-pinned={isMinimalPinned ? "true" : "false"}
       data-studio-mode={isStudioMode ? "true" : "false"}
       style={cardStyle}
-      aria-label="便签编辑"
+      aria-label={t("便签编辑", "Note editor")}
       onPaste={handlePaste}
       onDrop={handleDrop}
       onDragOver={handleDragOver}
@@ -2485,30 +2501,30 @@ export function NoteCard({
           ) : (
             <>
               {isStudioMode && note.pinnedToLibrary ? (
-                <span className="note-kind-badge" title="正式笔记（脱离单日便签流）">
-                  笔记
+                <span className="note-kind-badge" title={t("正式笔记（脱离单日便签流）", "Formal note (separate from the daily sticky note stream)")}>
+                  {t("笔记", "Note")}
                 </span>
               ) : null}
               <span
                 className={`note-day-tag ${note.day ? "" : "is-resident"}`}
                 title={
                   note.day
-                    ? `归属 ${note.day}`
-                    : `创建于 ${msToIsoDate(note.createdAt)}`
+                    ? t(`归属 ${note.day}`, `Assigned to ${note.day}`)
+                    : t(`创建于 ${msToIsoDate(note.createdAt)}`, `Created on ${msToIsoDate(note.createdAt)}`)
                 }
               >
                 {note.day
                   ? isStudioMode && /^\d{4}-\d{2}-\d{2}$/.test(note.day)
                     ? note.day.slice(5)
-                    : `归属 ${note.day}`
+                    : t(`归属 ${note.day}`, `Assigned to ${note.day}`)
                   : isStudioMode
                     ? msToIsoDate(note.createdAt).slice(5)
-                    : "未定日期"}
+                    : t("未定日期", "Undated")}
               </span>
               <span className={`save-indicator save-${saveState}`} role="status" aria-live="polite">
                 {statusText}
               </span>
-              {hasDraft ? <span className="draft-tag">草稿</span> : null}
+              {hasDraft ? <span className="draft-tag">{t("草稿", "Draft")}</span> : null}
               {isStudioMode && extractedHeading.heading ? (
                 <span
                   className={`note-sticky-scroll-title ${scrolledPastTitle ? "is-visible" : ""}`}
@@ -2529,11 +2545,11 @@ export function NoteCard({
                       setLastSavedOpId(null);
                       await loadNote(activeIdRef.current);
                     } catch (err) {
-                      show("撤销失败", { tone: "error", detail: errorText(err) });
+                      show(t("撤销失败", "Undo failed"), { tone: "error", detail: errorText(err) });
                     }
                   }}
                 >
-                  撤销
+                  {t("撤销", "Undo")}
                 </button>
               ) : null}
             </>
@@ -2547,20 +2563,20 @@ export function NoteCard({
                 <button
                   type="button"
                   className="btn tiny note-star-btn"
-                  aria-label="转为笔记"
-                  title="转为正式笔记（从每日便签流移入「笔记」库）"
+                  aria-label={t("转为笔记", "Convert to note")}
+                  title={t("转为正式笔记（从每日便签流移入「笔记」库）", "Convert to a formal note (moves from the daily sticky note stream into Notes)")}
                   disabled={busyAction || saveState === "conflict"}
                   onClick={() => void handleTogglePinToLibrary()}
                 >
                   <span aria-hidden="true">↗</span>
-                  <span className="studio-btn-label">转为笔记</span>
+                  <span className="studio-btn-label">{t("转为笔记", "Convert to note")}</span>
                 </button>
               ) : null}
               <button
                 type="button"
                 className={`btn tiny note-mode-toggle ${reading ? "active" : ""}`}
-                aria-label={reading ? "切换到编辑模式" : "切换到阅读预览"}
-                title="切换阅读预览 / Markdown 编辑（Ctrl+E）"
+                aria-label={reading ? t("切换到编辑模式", "Switch to edit mode") : t("切换到阅读预览", "Switch to reading preview")}
+                title={t("切换阅读预览 / Markdown 编辑（Ctrl+E）", "Toggle reading preview / Markdown editing (Ctrl+E)")}
                 disabled={saveState === "conflict"}
                 onClick={() => {
                   if (reading) {
@@ -2571,7 +2587,7 @@ export function NoteCard({
                 }}
               >
                 <span aria-hidden="true">{reading ? "✎" : "👁"}</span>
-                <span className="studio-btn-label">{reading ? "编辑" : "预览"}</span>
+                <span className="studio-btn-label">{reading ? t("编辑", "Edit") : t("预览", "Preview")}</span>
               </button>
             </>
           ) : null}
@@ -2580,12 +2596,12 @@ export function NoteCard({
             <button
               type="button"
               className="btn tiny primary"
-              aria-label="保存便签"
-              title={note.pinnedToLibrary ? NOTE_KEY_HINT : BODY_KEY_HINT}
+              aria-label={t("保存便签", "Save note")}
+              title={note.pinnedToLibrary ? noteKeyHint() : bodyKeyHint()}
               disabled={saveState === "saving" || saveState === "conflict"}
               onClick={() => void saveNowRef.current(false)}
             >
-              保存
+              {t("保存", "Save")}
             </button>
           ) : null}
 
@@ -2594,8 +2610,8 @@ export function NoteCard({
               <button
                 type="button"
                 className={`btn tiny ${pinned ? "active" : ""}`}
-                aria-label="置顶"
-                title={pinned ? "取消置顶" : "贴到桌面（置顶贴纸态）"}
+                aria-label={t("置顶", "Pin")}
+                title={pinned ? t("取消置顶", "Unpin") : t("贴到桌面（置顶贴纸态）", "Stick to desktop (always-on-top sticker)")}
                 aria-pressed={pinned}
                 onClick={() => void handleTogglePin()}
               >
@@ -2605,8 +2621,8 @@ export function NoteCard({
               <button
                 type="button"
                 className="btn tiny"
-                aria-label="弹为独立窗口"
-                title="弹为独立窗口"
+                aria-label={t("弹为独立窗口", "Pop out as standalone window")}
+                title={t("弹为独立窗口", "Pop out as standalone window")}
                 onClick={() => void handleOpenStandalone()}
               >
                 <Icon name="pop" />
@@ -2619,10 +2635,10 @@ export function NoteCard({
               <button
                 type="button"
                 className="btn tiny"
-                aria-label="更多操作"
+                aria-label={t("更多操作", "More actions")}
                 aria-haspopup="menu"
                 aria-expanded={moreMenuOpen}
-                title="更多操作（透明度、删除）"
+                title={t("更多操作（透明度、删除）", "More actions (opacity, delete)")}
                 onClick={() => setMoreMenuOpen((open) => !open)}
               >
                 ⋯
@@ -2631,7 +2647,7 @@ export function NoteCard({
                 <div
                   className="studio-more-menu"
                   role="menu"
-                  aria-label={note.pinnedToLibrary ? "笔记更多操作" : "便签更多操作"}
+                  aria-label={note.pinnedToLibrary ? t("笔记更多操作", "Note actions") : t("便签更多操作", "Sticky note actions")}
                 >
                   {standalone ? (
                     <div
@@ -2639,7 +2655,7 @@ export function NoteCard({
                       onClick={(event) => event.stopPropagation()}
                     >
                       <div className="studio-opacity-head">
-                        <span>窗口透明度</span>
+                        <span>{t("窗口透明度", "Window opacity")}</span>
                         <span className="studio-opacity-val">
                           {Math.round(stickerOpacity * 100)}%
                         </span>
@@ -2647,7 +2663,7 @@ export function NoteCard({
                       <input
                         type="range"
                         className="studio-opacity-slider"
-                        aria-label="窗口透明度"
+                        aria-label={t("窗口透明度", "Window opacity")}
                         min={20}
                         max={100}
                         step={5}
@@ -2666,7 +2682,7 @@ export function NoteCard({
                         void handleTogglePinToLibrary();
                       }}
                     >
-                      转为便签
+                      {t("转为便签", "Convert to sticky note")}
                     </button>
                   ) : null}
                   <button
@@ -2674,13 +2690,13 @@ export function NoteCard({
                     role="menuitem"
                     className="danger"
                     disabled={busyAction}
-                    aria-label="删除到回收站"
+                    aria-label={t("删除到回收站", "Move to Trash")}
                     onClick={() => {
                       setMoreMenuOpen(false);
                       void handleDelete();
                     }}
                   >
-                    移入回收站
+                    {t("移入回收站", "Move to Trash")}
                   </button>
                 </div>
               ) : null}
@@ -2691,8 +2707,8 @@ export function NoteCard({
             <button
               type="button"
               className="btn tiny"
-              aria-label="关闭便签"
-              title="保存并关闭"
+              aria-label={t("关闭便签", "Close note")}
+              title={t("保存并关闭", "Save and close")}
               onClick={() => void closeCard()}
             >
               <Icon name="close" />
@@ -2704,8 +2720,8 @@ export function NoteCard({
               type="button"
               className="btn tiny danger"
               disabled={busyAction}
-              aria-label="删除到回收站"
-              title="删除到回收站"
+              aria-label={t("删除到回收站", "Move to Trash")}
+              title={t("删除到回收站", "Move to Trash")}
               onClick={() => void handleDelete()}
             >
               <Icon name="bin" />

@@ -15,10 +15,11 @@ import {
 } from "../lib/colors";
 import { errorText, extractImageFiles, isIpcCode, parseJsonSafe, readFileAsDataUrl } from "../lib/errors";
 import { clipboardImageName } from "../lib/errors";
+import { t } from "../lib/i18n";
 import { beginDockDefer, type DockDeferHandle } from "../lib/dock";
 import { clearEmergencyDraft, loadEmergencyDraft, saveEmergencyDraft } from "../lib/emergencyDraft";
 import {
-  BODY_KEY_HINT,
+  bodyKeyHint,
   isCtrlEnterSubmitKey,
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
@@ -310,7 +311,7 @@ export function InlineNoteEditor({
             dayRef.current = ctx.day;
             setDay(ctx.day);
           }
-          setError("上次编辑草稿未能落盘，已从本机暂存恢复当前输入，请检查后重试保存草稿");
+          setError(t("上次编辑草稿未能落盘，已从本机暂存恢复当前输入，请检查后重试保存草稿", "The last draft couldn't be saved, so your input was restored from the local backup. Please review and try saving again."));
         }
         await loadAttachments(null);
       }
@@ -418,7 +419,7 @@ export function InlineNoteEditor({
             context,
             baseNoteRef.current.localOnly,
           );
-          setError(`草稿保存失败，当前输入已暂存本机并保留：${errorText(err)}`);
+          setError(t(`草稿保存失败，当前输入已暂存本机并保留：${errorText(err)}`, `Failed to save draft. Your input was backed up locally and kept: ${errorText(err)}`));
           onDraftStatusChangeRef.current?.(false);
           // 失败时绝不返回旧草稿，避免交接流程误判写入成功（v0.2 §1.2）。
           return null;
@@ -436,13 +437,13 @@ export function InlineNoteEditor({
       uploadingRef.current > 0 ||
       pendingRef.current.some((item) => item.status === "saving" || item.status === "error")
     ) {
-      setError("暂时无法在大窗继续，请等待图片上传完成或处理失败附件，原稿已保留");
+      setError(t("暂时无法在大窗继续，请等待图片上传完成或处理失败附件，原稿已保留", "Can't continue in the large window yet. Wait for uploads to finish or resolve failed attachments; your draft is kept."));
       return;
     }
     if (composerRef.current) {
       const ocrOk = await composerRef.current.flushPendingOcrEdits();
       if (!ocrOk) {
-        setError("OCR 校对文字保存失败，已保留本地修改，暂时无法在大窗继续");
+        setError(t("OCR 校对文字保存失败，已保留本地修改，暂时无法在大窗继续", "Failed to save OCR proofread text. Local edits are kept, but you can't continue in the large window yet."));
         return;
       }
     }
@@ -465,7 +466,7 @@ export function InlineNoteEditor({
         scrollTop,
       });
       if (!savedDraft || flushFailedRef.current || editRevisionRef.current !== revAtStart) {
-        setError("暂时无法在大窗继续，原稿已保留");
+        setError(t("暂时无法在大窗继续，原稿已保留", "Can't continue in the large window yet; your draft is kept."));
         return;
       }
 
@@ -526,12 +527,12 @@ export function InlineNoteEditor({
         onClose();
       } else if (editRevisionRef.current !== revAtStart) {
         // 交接过程中用户又在侧栏输入，旧回执作废，保留侧栏继续编辑。
-        setError("交接期间有新输入，已在当前窗口保留最新草稿");
+        setError(t("交接期间有新输入，已在当前窗口保留最新草稿", "New input arrived during handoff; the latest draft stays in this window."));
       } else {
-        setError(ack?.reason || "暂时无法在大窗继续，原稿已保留");
+        setError(ack?.reason || t("暂时无法在大窗继续，原稿已保留", "Can't continue in the large window yet; your draft is kept."));
       }
     } catch {
-      setError("暂时无法在大窗继续，原稿已保留");
+      setError(t("暂时无法在大窗继续，原稿已保留", "Can't continue in the large window yet; your draft is kept."));
     } finally {
       for (const off of unlisteners) off();
       if (activeHandoffIdRef.current === handoffId) {
@@ -697,7 +698,7 @@ export function InlineNoteEditor({
               : item,
           ),
         );
-        setError(`图片保存失败，已保留本地预览与原文：${errorText(err)}`);
+        setError(t(`图片保存失败，已保留本地预览与原文：${errorText(err)}`, `Failed to save image. Local preview and original text are kept: ${errorText(err)}`));
       } finally {
         uploadingRef.current--;
       }
@@ -757,7 +758,7 @@ export function InlineNoteEditor({
         );
       }
     } catch (err) {
-      setError(`截图失败：${errorText(err)}`);
+      setError(t(`截图失败：${errorText(err)}`, `Screenshot failed: ${errorText(err)}`));
     } finally {
       screenshotActiveRef.current = false;
       setBusyImage(false);
@@ -799,7 +800,7 @@ export function InlineNoteEditor({
   const undoInsert = () => {
     if (!insertUndo) return;
     if (bodyRef.current !== insertUndo.after) {
-      setError("正文已变化，无法撤销本次插入");
+      setError(t("正文已变化，无法撤销本次插入", "The body has changed; this insertion can no longer be undone."));
       return;
     }
     bodyRef.current = insertUndo.before;
@@ -868,13 +869,13 @@ export function InlineNoteEditor({
   const commit = async () => {
     if (saving || savingRef.current) return;
     if (uploadingRef.current > 0) {
-      setError("请等待图片保存完成，或重试未保存的图片");
+      setError(t("请等待图片保存完成，或重试未保存的图片", "Wait for images to finish saving, or retry unsaved images."));
       return;
     }
     if (composerRef.current) {
       const ocrOk = await composerRef.current.flushPendingOcrEdits();
       if (!ocrOk) {
-        setError("OCR 校对文字保存失败，已保留本地修改，请重试");
+        setError(t("OCR 校对文字保存失败，已保留本地修改，请重试", "Failed to save OCR proofread text. Local edits are kept; please try again."));
         return;
       }
     }
@@ -954,7 +955,7 @@ export function InlineNoteEditor({
           const latest = await api.getNote(baseNoteRef.current.id);
           setConflict({ latest, kind: "conflict" });
         } catch (fetchErr) {
-          setError(`保存冲突，且读取最新版本失败：${errorText(fetchErr)}`);
+          setError(t(`保存冲突，且读取最新版本失败：${errorText(fetchErr)}`, `Save conflict, and loading the latest version failed: ${errorText(fetchErr)}`));
         }
       } else if (isIpcCode(err, "NOT_FOUND")) {
         setConflict({
@@ -962,7 +963,7 @@ export function InlineNoteEditor({
           kind: "missing",
         });
       } else {
-        setError(`保存失败，原文与图片已保留：${errorText(err)}`);
+        setError(t(`保存失败，原文与图片已保留：${errorText(err)}`, `Save failed. Original text and images are kept: ${errorText(err)}`));
       }
     } finally {
       setSaving(false);
@@ -997,7 +998,7 @@ export function InlineNoteEditor({
       setConflict(null);
       onSaved(updated, opId, { overwrite: true });
     } catch (err) {
-      setError(`保留我的修改失败：${errorText(err)}`);
+      setError(t(`保留我的修改失败：${errorText(err)}`, `Failed to keep my changes: ${errorText(err)}`));
     } finally {
       setSaving(false);
     }
@@ -1030,7 +1031,7 @@ export function InlineNoteEditor({
       savedRef.current = true;
       onClose();
     } catch (err) {
-      setError(`读取最新版本失败：${errorText(err)}`);
+      setError(t(`读取最新版本失败：${errorText(err)}`, `Failed to load the latest version: ${errorText(err)}`));
     }
   };
 
@@ -1039,7 +1040,7 @@ export function InlineNoteEditor({
     if (composerRef.current) {
       const ocrOk = await composerRef.current.flushPendingOcrEdits();
       if (!ocrOk) {
-        setError("OCR 校对文字保存失败，已保留本地修改，请重试");
+        setError(t("OCR 校对文字保存失败，已保留本地修改，请重试", "Failed to save OCR proofread text. Local edits are kept; please try again."));
         return;
       }
     }
@@ -1077,7 +1078,7 @@ export function InlineNoteEditor({
       setConflict(null);
       onSaved(created, opId, { overwrite: false });
     } catch (err) {
-      setError(`另存为新便签失败，原文与图片已保留：${errorText(err)}`);
+      setError(t(`另存为新便签失败，原文与图片已保留：${errorText(err)}`, `Failed to save as new sticky. Original text and images are kept: ${errorText(err)}`));
     } finally {
       setSaving(false);
     }
@@ -1096,7 +1097,7 @@ export function InlineNoteEditor({
         await api.deleteDraft(newOperationId(), current.id, current.version);
       }
     } catch (err) {
-      setError(`放弃修改失败：${errorText(err)}`);
+      setError(t(`放弃修改失败：${errorText(err)}`, `Failed to discard changes: ${errorText(err)}`));
       return;
     }
     draftRef.current = null;
@@ -1115,7 +1116,7 @@ export function InlineNoteEditor({
     if (composerRef.current) {
       const ocrOk = await composerRef.current.flushPendingOcrEdits();
       if (!ocrOk) {
-        setError("OCR 校对文字保存失败，已保留本地修改，暂不收起");
+        setError(t("OCR 校对文字保存失败，已保留本地修改，暂不收起", "Failed to save OCR proofread text. Local edits are kept; staying open."));
         return;
       }
     }
@@ -1162,7 +1163,7 @@ export function InlineNoteEditor({
           });
         }
       } else {
-        setError(`删除失败：${errorText(err)}`);
+        setError(t(`删除失败：${errorText(err)}`, `Delete failed: ${errorText(err)}`));
       }
     }
   };
@@ -1376,33 +1377,38 @@ export function InlineNoteEditor({
         <div className="conflict-banner" role="alert">
           {conflict.kind === "missing" ? (
             <>
-              <strong>便签已在其他窗口删除</strong>
-              <p>当前编辑内容仍保留在草稿中，可另存为新便签或保留草稿。</p>
+              <strong>{t("便签已在其他窗口删除", "This sticky was deleted in another window")}</strong>
+              <p>{t("当前编辑内容仍保留在草稿中，可另存为新便签或保留草稿。", "Your edits are still kept in a draft. Save them as a new sticky or keep the draft.")}</p>
               <div className="conflict-actions">
                 <button type="button" className="btn tiny primary" disabled={saving} onClick={() => void saveAsNew()}>
-                  另存为新便签
+                  {t("另存为新便签", "Save as new sticky")}
                 </button>
                 <button type="button" className="btn tiny" onClick={() => void collapseKeepingDraft()}>
-                  保留草稿
+                  {t("保留草稿", "Keep draft")}
                 </button>
                 <button type="button" className="btn tiny danger" onClick={() => void discardAndClose()}>
-                  丢弃修改
+                  {t("丢弃修改", "Discard changes")}
                 </button>
               </div>
             </>
           ) : (
             <>
-              <strong>版本冲突：这条便签已在其他窗口更新（最新 v{conflict.latest.version}）</strong>
-              <p>你的修改仍保留在编辑草稿中，两份内容都在，请选择处理方式。</p>
+              <strong>
+                {t(
+                  `版本冲突：这条便签已在其他窗口更新（最新 v${conflict.latest.version}）`,
+                  `Version conflict: this sticky was updated in another window (latest v${conflict.latest.version})`,
+                )}
+              </strong>
+              <p>{t("你的修改仍保留在编辑草稿中，两份内容都在，请选择处理方式。", "Your edits are still kept in the draft, so both versions are safe. Choose how to proceed.")}</p>
               <div className="conflict-actions">
                 <button type="button" className="btn tiny primary" disabled={saving} onClick={() => void keepMineOverwrite()}>
-                  保留我的修改
+                  {t("保留我的修改", "Keep my changes")}
                 </button>
                 <button type="button" className="btn tiny" onClick={() => void adoptLatest()}>
-                  采用最新版本
+                  {t("采用最新版本", "Use latest version")}
                 </button>
                 <button type="button" className="btn tiny" disabled={saving} onClick={() => void saveAsNew()}>
-                  另存为新便签
+                  {t("另存为新便签", "Save as new sticky")}
                 </button>
               </div>
             </>
@@ -1413,11 +1419,11 @@ export function InlineNoteEditor({
       <textarea
         ref={textareaRef}
         className="inline-editor-body"
-        aria-label="编辑便签正文"
+        aria-label={t("编辑便签正文", "Edit sticky text")}
         rows={Math.min(12, Math.max(1, body.split("\n").length))}
         value={body}
         disabled={saving || !hydrated}
-        placeholder="写点什么…"
+        placeholder={t("写点什么…", "Write something…")}
         onChange={(event) => {
           const rawValue = event.target.value;
           const rawCaret = event.target.selectionStart ?? rawValue.length;
@@ -1501,18 +1507,18 @@ export function InlineNoteEditor({
         ref={toolsRef}
         className={`inline-editor-tools density-${density}`}
         role="toolbar"
-        aria-label="编辑工具"
+        aria-label={t("编辑工具", "Editing tools")}
       >
         <button
           type="button"
           className="tool danger delete-btn"
-          aria-label="删除便签"
-          title="删除便签（移入回收站）"
+          aria-label={t("删除便签", "Delete sticky")}
+          title={t("删除便签（移入回收站）", "Delete sticky (move to trash)")}
           disabled={saving}
           onClick={() => void handleDeleteNote()}
         >
           <Icon name="bin" />
-          {density === "wide" ? <span>删除</span> : null}
+          {density === "wide" ? <span>{t("删除", "Delete")}</span> : null}
         </button>
         <span className="inline-tools-sep" aria-hidden="true" />
         <ColorPicker
@@ -1529,15 +1535,15 @@ export function InlineNoteEditor({
           <button
             type="button"
             className="tool shot-main"
-            aria-label={getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照" : "截图"}
-            title={getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照（相机内可选本地图片）" : "截图"}
+            aria-label={getPlatformCapabilities().platform === "harmonyos-mobile" ? t("拍照", "Take photo") : t("截图", "Screenshot")}
+            title={getPlatformCapabilities().platform === "harmonyos-mobile" ? t("拍照（相机内可选本地图片）", "Take photo (choose a local image in camera)") : t("截图", "Screenshot")}
             disabled={saving || busyImage || !hydrated}
             onClick={() => void startScreenshot()}
           >
             <IconScan />
             {density === "wide" ? (
               <span className="tool-label">
-                {getPlatformCapabilities().platform === "harmonyos-mobile" ? "拍照" : "截图"}
+                {getPlatformCapabilities().platform === "harmonyos-mobile" ? t("拍照", "Take photo") : t("截图", "Screenshot")}
               </span>
             ) : null}
           </button>
@@ -1545,8 +1551,8 @@ export function InlineNoteEditor({
             <button
               type="button"
               className="tool shot-caret"
-              aria-label="选择本地图片"
-              title="选择本地图片"
+              aria-label={t("选择本地图片", "Choose local image")}
+              title={t("选择本地图片", "Choose local image")}
               disabled={saving || busyImage || !hydrated}
               onClick={() => {
                 setDateOpen(false);
@@ -1579,8 +1585,8 @@ export function InlineNoteEditor({
         <button
           type="button"
           className="tool checklist-btn"
-          aria-label="切换清单"
-          title="切换当前行或选中行为清单（也可行首输入 [] + 空格）"
+          aria-label={t("切换清单", "Toggle checklist")}
+          title={t("切换当前行或选中行为清单（也可行首输入 [] + 空格）", "Toggle current line or selection as checklist (or type [] + space at line start)")}
           disabled={saving || !hydrated}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
@@ -1609,20 +1615,20 @@ export function InlineNoteEditor({
           }}
         >
           <Icon name="checklist" />
-          {density === "wide" ? <span className="tool-label">清单</span> : null}
+          {density === "wide" ? <span className="tool-label">{t("清单", "Checklist")}</span> : null}
         </button>
         <div className="inline-pop-wrap">
           <button
             type="button"
             className="tool day-btn"
-            aria-label="归属日期"
-            title={`归属日期 ${day || "未定"}`}
+            aria-label={t("归属日期", "Assigned date")}
+            title={t(`归属日期 ${day || "未定"}`, `Assigned date ${day || "Unset"}`)}
             aria-expanded={dateOpen}
             disabled={saving}
             onClick={() => setDateOpen((open) => !open)}
           >
             {density === "wide" ? (
-              <span className="day-label">{day ? relativeDayLabel(day, todayIso()) : "未定日期"}</span>
+              <span className="day-label">{day ? relativeDayLabel(day, todayIso()) : t("未定日期", "No date")}</span>
             ) : (
               <IconCalendar />
             )}
@@ -1632,18 +1638,18 @@ export function InlineNoteEditor({
         <button
           type="button"
           className="tool handoff-btn"
-          aria-label="在大窗继续编辑"
-          title="在独立大窗继续编辑"
+          aria-label={t("在大窗继续编辑", "Continue editing in large window")}
+          title={t("在独立大窗继续编辑", "Continue editing in a separate large window")}
           disabled={saving || handingOff || !hydrated || uploadingRef.current > 0}
           onClick={() => void handoffToWindow()}
         >
-          {density === "wide" ? <span>大窗</span> : <span aria-hidden="true">↗</span>}
+          {density === "wide" ? <span>{t("大窗", "Large")}</span> : <span aria-hidden="true">↗</span>}
         </button>
         <button
           type="button"
           className="tool primary save-btn"
-          aria-label="保存"
-          title={BODY_KEY_HINT}
+          aria-label={t("保存", "Save")}
+          title={bodyKeyHint()}
           disabled={saving || !hydrated || uploadingRef.current > 0}
           onClick={() => void commit()}
         >
@@ -1653,7 +1659,7 @@ export function InlineNoteEditor({
           ref={fileInputRef}
           type="file"
           className="visually-hidden"
-          aria-label="上传本地图片"
+          aria-label={t("上传本地图片", "Upload local image")}
           accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
           onChange={(event) => {
             releaseFileDialogDefer();
@@ -1662,14 +1668,14 @@ export function InlineNoteEditor({
             if (files.length > 0) void uploadFiles(files);
           }}
         />
-        {baseNoteRef.current.localOnly ? <span className="local-only-flag">仅本地 · 未加密</span> : null}
+        {baseNoteRef.current.localOnly ? <span className="local-only-flag">{t("仅本地 · 未加密", "Local only · Unencrypted")}</span> : null}
       </div>
 
       {dateOpen ? (
-        <div className="popover-row date-panel" role="dialog" aria-label="选择归属日期">
+        <div className="popover-row date-panel" role="dialog" aria-label={t("选择归属日期", "Choose assigned date")}>
           <input
             type="date"
-            aria-label="归属日期选择"
+            aria-label={t("归属日期选择", "Assigned date picker")}
             value={day}
             onChange={(event) => {
               setDay(event.target.value);
@@ -1688,7 +1694,7 @@ export function InlineNoteEditor({
         ocrMaxHeight={320}
         ocrEnabled={ocrEnabled}
         voiceEnabled={voiceEnabled}
-        label="便签图片附件"
+        label={t("便签图片附件", "Sticky image attachments")}
         onChanged={refreshAfterAttachmentChange}
         onInsertText={insertTextAtCursor}
         onRetrySave={retryPending}
@@ -1705,9 +1711,9 @@ export function InlineNoteEditor({
 
       {insertUndo ? (
         <div className="insert-feedback" role="status">
-          <span>已插入识别文字</span>
+          <span>{t("已插入识别文字", "Recognized text inserted")}</span>
           <button type="button" className="link-btn" onClick={undoInsert}>
-            撤销插入
+            {t("撤销插入", "Undo insert")}
           </button>
         </div>
       ) : null}
@@ -1723,13 +1729,13 @@ export function InlineNoteEditor({
               void commit();
             }}
           >
-            重试保存
+            {t("重试保存", "Retry save")}
           </button>
         </div>
       ) : null}
 
       {hasAttachments ? (
-        <span className="visually-hidden">图片仅在本机识别，结果可校对后插入</span>
+        <span className="visually-hidden">{t("图片仅在本机识别，结果可校对后插入", "Images are recognized only on this device; results can be proofread before inserting")}</span>
       ) : null}
     </div>
   );

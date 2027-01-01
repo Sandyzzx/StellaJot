@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { events } from "../ipc/client";
+import { t } from "../lib/i18n";
 import { nativeMobile, type OhosVoiceStopResult } from "../platform/bridge";
 
 function formatTimer(ms: number): string {
@@ -121,7 +122,7 @@ export function MobileCaptureDock({
         setLiveText("");
         setElapsedMs(0);
         await nativeMobile.voiceCancel().catch(() => undefined);
-        onToast?.("已取消语音录入", "info");
+        onToast?.(t("已取消语音录入", "Voice input canceled"), "info");
         return;
       }
 
@@ -135,7 +136,7 @@ export function MobileCaptureDock({
         setLiveText("");
         setElapsedMs(0);
         if (!transcript && !res?.audioFilePath) {
-          onToast?.("未检测到有效语音", "info");
+          onToast?.(t("未检测到有效语音", "No speech detected"), "info");
           return;
         }
         await onVoiceCommitted({
@@ -145,7 +146,7 @@ export function MobileCaptureDock({
         });
       } catch (err) {
         onToast?.(
-          err instanceof Error ? err.message : "语音识别结束失败",
+          err instanceof Error ? err.message : t("语音识别结束失败", "Voice recognition failed to finish"),
           "error",
         );
       } finally {
@@ -187,7 +188,7 @@ export function MobileCaptureDock({
         pointerIdRef.current = null;
         setHolding(false);
         onToast?.(
-          err instanceof Error ? err.message : "启动离线语音失败",
+          err instanceof Error ? err.message : t("启动离线语音失败", "Failed to start offline voice input"),
           "error",
         );
       }
@@ -224,7 +225,7 @@ export function MobileCaptureDock({
   );
 
   return (
-    <div className="mobile-float-dock" role="region" aria-label="移动端快捷录入">
+    <div className="mobile-float-dock" role="region" aria-label={t("移动端快捷录入", "Quick capture")}>
       {holding ? (
         <div
           className={`mobile-voice-hud ${cancelArmed ? "is-cancel" : ""}`}
@@ -234,12 +235,14 @@ export function MobileCaptureDock({
           <div className="mobile-voice-hud-head">
             <span className="mobile-voice-dot" aria-hidden="true" />
             <span className="mobile-voice-status">
-              {cancelArmed ? "松开手指 · 取消录音" : "正在流式识别 · 松开记下 · 上滑取消"}
+              {cancelArmed
+                ? t("松开手指 · 取消录音", "Release to cancel recording")
+                : t("正在流式识别 · 松开记下 · 上滑取消", "Transcribing · Release to save · Swipe up to cancel")}
             </span>
             <span className="mobile-voice-timer">{formatTimer(elapsedMs)}</span>
           </div>
           <p className="mobile-voice-live-text">
-            {liveText || "请直接说话，端侧离线实时转文字…"}
+            {liveText || t("请直接说话，端侧离线实时转文字…", "Speak now; on-device offline transcription…")}
           </p>
         </div>
       ) : null}
@@ -258,7 +261,7 @@ export function MobileCaptureDock({
               ))}
             </span>
             <span className="mobile-capsule-holding-label">
-              {cancelArmed ? "松开取消" : "松开直接记下"}
+              {cancelArmed ? t("松开取消", "Release to cancel") : t("松开直接记下", "Release to save")}
             </span>
           </div>
         ) : (
@@ -267,7 +270,7 @@ export function MobileCaptureDock({
             className="mobile-capsule-placeholder"
             onClick={onOpenComposer}
           >
-            {committing ? "正在保存语音便签…" : "随手记..."}
+            {committing ? t("正在保存语音便签…", "Saving voice note…") : t("随手记...", "Quick note...")}
           </button>
         )}
 
@@ -275,8 +278,8 @@ export function MobileCaptureDock({
           <button
             type="button"
             className="mobile-capsule-btn"
-            aria-label="拍照或选择图片"
-            title="打开相机（相机内可选本地图片）"
+            aria-label={t("拍照或选择图片", "Take photo or choose image")}
+            title={t("打开相机（相机内可选本地图片）", "Open camera (choose a local image inside)")}
             disabled={committing}
             onClick={() => void onQuickCamera()}
           >
@@ -301,8 +304,8 @@ export function MobileCaptureDock({
           <button
             type="button"
             className={`mobile-capsule-btn is-primary ${holding ? "is-active" : ""}`}
-            aria-label="按住说话流式识别"
-            title="按住说话，松开记下，上滑取消"
+            aria-label={t("按住说话流式识别", "Hold to speak")}
+            title={t("按住说话，松开记下，上滑取消", "Hold to speak, release to save, swipe up to cancel")}
             disabled={committing}
             onPointerDown={(e) => void handleVoicePointerDown(e)}
             onPointerMove={handleVoicePointerMove}

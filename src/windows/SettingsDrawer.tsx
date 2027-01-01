@@ -32,6 +32,7 @@ import {
   type ColorDef,
 } from "../lib/colors";
 import { formatBytes, formatDateTime } from "../lib/format";
+import { resolveLanguage, setLanguage, t } from "../lib/i18n";
 import {
   UPDATER_RELEASE_URL,
   formatUpdaterBytes,
@@ -71,29 +72,41 @@ const THEME_OPTIONS = [
   {
     value: "porcelain",
     shortLabel: "白瓷",
+    shortLabelEn: "Porcelain",
     modeLabel: "默认",
+    modeLabelEn: "Default",
     ariaLabel: "白瓷（默认）",
+    ariaLabelEn: "Porcelain (Default)",
     swatch: ["#FFFFFF", "#18181B"],
   },
   {
     value: "starry",
     shortLabel: "星夜",
+    shortLabelEn: "Starry",
     modeLabel: "浅色",
+    modeLabelEn: "Light",
     ariaLabel: "星夜奶黄",
+    ariaLabelEn: "Starry Night",
     swatch: ["#FFFFFF", "#4F46E5"],
   },
   {
     value: "pine",
     shortLabel: "松绿",
+    shortLabelEn: "Pine",
     modeLabel: "浅色",
+    modeLabelEn: "Light",
     ariaLabel: "松绿",
+    ariaLabelEn: "Pine",
     swatch: ["#FFFFFF", "#0F766E"],
   },
   {
     value: "dusk",
     shortLabel: "暮紫",
+    shortLabelEn: "Dusk",
     modeLabel: "深色",
+    modeLabelEn: "Dark",
     ariaLabel: "暮紫（深色）",
+    ariaLabelEn: "Dusk (Dark)",
     swatch: ["#1E212E", "#6366F1"],
   },
 ] as const;
@@ -114,17 +127,17 @@ function toEntries(map: SettingMap): SettingEntry[] {
 }
 
 function mcpScopeLabel(scope: string): string {
-  return scope === "read_write" ? "只读 + 写入" : "仅只读";
+  return scope === "read_write" ? t("只读 + 写入", "Read + write") : t("仅只读", "Read-only");
 }
 
 function packStateLabel(pack: OfflinePackStatus): { text: string; tone: "ok" | "warn" | "muted" } {
   if (!pack.installed) {
-    return { text: "未安装", tone: "muted" };
+    return { text: t("未安装", "Not installed"), tone: "muted" };
   }
   if (!pack.enabled) {
-    return { text: "未启用", tone: "warn" };
+    return { text: t("未启用", "Disabled"), tone: "warn" };
   }
-  return { text: "已启用", tone: "ok" };
+  return { text: t("已启用", "Enabled"), tone: "ok" };
 }
 
 export function SettingsDrawer({
@@ -291,7 +304,7 @@ export function SettingsDrawer({
     } catch (err) {
       setMicTesting(false);
       setMicTestLevel(0);
-      setMicTestError(`结束测试失败：${errorText(err)}`);
+      setMicTestError(t(`结束测试失败：${errorText(err)}`, `Failed to end test: ${errorText(err)}`));
     } finally {
       micStopInFlightRef.current = false;
       setMicTestBusy(false);
@@ -301,7 +314,7 @@ export function SettingsDrawer({
   const handleStartMicTest = useCallback(async () => {
     if (micTestBusy || micTestingRef.current) return;
     if (typeof api.voiceStartTest !== "function") {
-      setMicTestError("当前环境不支持麦克风测试");
+      setMicTestError(t("当前环境不支持麦克风测试", "Microphone testing is not supported in this environment"));
       return;
     }
     setMicTestBusy(true);
@@ -319,7 +332,7 @@ export function SettingsDrawer({
       setMicTesting(true);
     } catch (err) {
       setMicTesting(false);
-      setMicTestError(`启动测试失败：${errorText(err)}`);
+      setMicTestError(t(`启动测试失败：${errorText(err)}`, `Failed to start test: ${errorText(err)}`));
     } finally {
       setMicTestBusy(false);
     }
@@ -398,7 +411,7 @@ export function SettingsDrawer({
         setBackupDir(list[0]?.backupDir ?? "");
       }
     } catch (err) {
-      setBackupNote(`读取备份列表失败：${errorText(err)}`);
+      setBackupNote(t(`读取备份列表失败：${errorText(err)}`, `Failed to load backup list: ${errorText(err)}`));
     }
   }, [backupDir]);
 
@@ -459,7 +472,7 @@ export function SettingsDrawer({
         downloadedBytes: 0,
         totalBytes: null,
         percent: null,
-        message: "正在连接下载源…",
+        message: t("正在连接下载源…", "Connecting to download source…"),
       },
     }));
     try {
@@ -467,17 +480,17 @@ export function SettingsDrawer({
       await applyPacksResult(next);
       const sourceText =
         source === "update_site"
-          ? "更新站点"
+          ? t("更新站点", "Update site")
           : source === "mirror_site"
-            ? "镜像站点"
-            : "源分发站点";
-      setPacksNote(`已从${sourceText}下载并校验就绪`);
+            ? t("镜像站点", "Mirror site")
+            : t("源分发站点", "Origin site");
+      setPacksNote(t(`已从${sourceText}下载并校验就绪`, `Downloaded from ${sourceText} and verified`));
     } catch (err) {
       const msg = errorText(err);
       if (msg.includes("已取消")) {
-        setPacksNote("已取消下载");
+        setPacksNote(t("已取消下载", "Download cancelled"));
       } else {
-        setPacksNote(`下载失败：${msg}`);
+        setPacksNote(t(`下载失败：${msg}`, `Download failed: ${msg}`));
       }
     } finally {
       setPackAction(null);
@@ -494,9 +507,9 @@ export function SettingsDrawer({
     if (typeof api.packsCancelDownload !== "function") return;
     try {
       await api.packsCancelDownload();
-      setPacksNote("正在取消下载…");
+      setPacksNote(t("正在取消下载…", "Cancelling download…"));
     } catch (err) {
-      setPacksNote(`取消下载失败：${errorText(err)}`);
+      setPacksNote(t(`取消下载失败：${errorText(err)}`, `Failed to cancel download: ${errorText(err)}`));
     }
   };
 
@@ -517,12 +530,12 @@ export function SettingsDrawer({
         before.installed !== after.installed ||
         before.installedBytes !== after.installedBytes;
       if (changed) {
-        setPacksNote("已更新本地引擎目录");
+        setPacksNote(t("已更新本地引擎目录", "Local engine directory updated"));
       }
     } catch (err) {
       const msg = errorText(err);
       if (!msg.includes("已取消")) {
-        setPacksNote(`设置目录失败：${msg}`);
+        setPacksNote(t(`设置目录失败：${msg}`, `Failed to set directory: ${msg}`));
       }
     } finally {
       setPackAction(null);
@@ -538,7 +551,7 @@ export function SettingsDrawer({
       const next = await api.packsSetEnabled(packId, enabled);
       await applyPacksResult(next);
     } catch (err) {
-      setPacksNote(`切换引擎状态失败：${errorText(err)}`);
+      setPacksNote(t(`切换引擎状态失败：${errorText(err)}`, `Failed to switch engine state: ${errorText(err)}`));
     } finally {
       setPackAction(null);
     }
@@ -552,9 +565,9 @@ export function SettingsDrawer({
     try {
       const next = await api.packsRemove(packId);
       await applyPacksResult(next);
-      setPacksNote("已移除本地引擎包");
+      setPacksNote(t("已移除本地引擎包", "Local engine pack removed"));
     } catch (err) {
-      setPacksNote(`移除失败：${errorText(err)}`);
+      setPacksNote(t(`移除失败：${errorText(err)}`, `Removal failed: ${errorText(err)}`));
     } finally {
       setPackAction(null);
     }
@@ -583,7 +596,7 @@ export function SettingsDrawer({
         onShortcutChanged?.(next);
         if (next.registered && !next.error) {
           setRecordingShortcut(false);
-          setStatus(`已将快捷浮窗热键切换为 ${next.accelerator}`);
+          setStatus(t(`已将快捷浮窗热键切换为 ${next.accelerator}`, `Quick Bar shortcut changed to ${next.accelerator}`));
         } else if (next.error) {
           setShortcutFormError(next.error);
         }
@@ -625,14 +638,14 @@ export function SettingsDrawer({
         return;
       }
       if (event.metaKey || event.key === "Meta" || event.key === "OS") {
-        setShortcutFormError("不支持使用 Win / Meta 系统组合键");
+        setShortcutFormError(t("不支持使用 Win / Meta 系统组合键", "Win / Meta system shortcuts are not supported"));
         return;
       }
       if (["Control", "Alt", "Shift"].includes(event.key)) {
         return;
       }
       if (!event.ctrlKey && !event.altKey) {
-        setShortcutFormError("热键组合必须至少包含 Ctrl 或 Alt 之一");
+        setShortcutFormError(t("热键组合必须至少包含 Ctrl 或 Alt 之一", "Shortcut must include Ctrl or Alt"));
         return;
       }
       const key = event.key === " " ? "Space" : event.key.length === 1 ? event.key.toUpperCase() : event.key;
@@ -699,7 +712,7 @@ export function SettingsDrawer({
           setColorDisplay(cfg.display);
         }
       } catch (err) {
-        if (alive) setError(`读取设置失败：${errorText(err)}`);
+        if (alive) setError(t(`读取设置失败：${errorText(err)}`, `Failed to load settings: ${errorText(err)}`));
       } finally {
         if (alive) setLoading(false);
       }
@@ -762,7 +775,7 @@ export function SettingsDrawer({
       onSettingsChanged?.(toEntries(next));
       return true;
     } catch (err) {
-      setError(`保存设置失败：${errorText(err)}`);
+      setError(t(`保存设置失败：${errorText(err)}`, `Failed to save setting: ${errorText(err)}`));
       return false;
     }
   };
@@ -774,7 +787,7 @@ export function SettingsDrawer({
       const next = await api.updaterCheck();
       if (next) setUpdaterStatus(next);
     } catch (err) {
-      setUpdaterError(`检查更新失败：${errorText(err)}`);
+      setUpdaterError(t(`检查更新失败：${errorText(err)}`, `Failed to check for updates: ${errorText(err)}`));
     } finally {
       setUpdaterBusy(false);
     }
@@ -787,7 +800,7 @@ export function SettingsDrawer({
       const next = await api.updaterDownload();
       if (next) setUpdaterStatus(next);
     } catch (err) {
-      setUpdaterError(`下载更新失败：${errorText(err)}`);
+      setUpdaterError(t(`下载更新失败：${errorText(err)}`, `Failed to download update: ${errorText(err)}`));
     } finally {
       setUpdaterBusy(false);
     }
@@ -799,7 +812,7 @@ export function SettingsDrawer({
       const next = await api.updaterCancelDownload();
       if (next) setUpdaterStatus(next);
     } catch (err) {
-      setUpdaterError(`取消下载失败：${errorText(err)}`);
+      setUpdaterError(t(`取消下载失败：${errorText(err)}`, `Failed to cancel download: ${errorText(err)}`));
     }
   };
 
@@ -810,7 +823,7 @@ export function SettingsDrawer({
       const next = await api.updaterApplyAndRestart();
       if (next) setUpdaterStatus(next);
     } catch (err) {
-      setUpdaterError(`重启更新失败：${errorText(err)}`);
+      setUpdaterError(t(`重启更新失败：${errorText(err)}`, `Failed to restart for update: ${errorText(err)}`));
     } finally {
       setUpdaterBusy(false);
     }
@@ -821,7 +834,7 @@ export function SettingsDrawer({
     const safeUrl = /^https:\/\//i.test(raw) ? raw : UPDATER_RELEASE_URL;
     if (typeof api.openExternalUrl === "function") {
       void api.openExternalUrl(safeUrl).catch(() => {
-        setUpdaterError("无法调用系统浏览器打开下载页");
+        setUpdaterError(t("无法调用系统浏览器打开下载页", "Could not open the download page in your browser"));
       });
       return;
     }
@@ -843,19 +856,19 @@ export function SettingsDrawer({
   const renderUpdaterStatus = () => {
     const current = updaterStatus;
     if (!current || current.phase === "idle") {
-      return <p className="field-hint updater-inline">尚未检查更新。</p>;
+      return <p className="field-hint updater-inline">{t("尚未检查更新。", "Updates not checked yet.")}</p>;
     }
     if (current.phase === "checking") {
       return (
         <p className="field-hint updater-inline" role="status">
-          正在检查更新…
+          {t("正在检查更新…", "Checking for updates…")}
         </p>
       );
     }
     if (current.phase === "up_to_date") {
       return (
         <p className="sj-note updater-status" role="status">
-          当前已是最新版本（v{current.currentVersion}）。
+          {t(`当前已是最新版本（v${current.currentVersion}）。`, `You are on the latest version (v${current.currentVersion}).`)}
         </p>
       );
     }
@@ -863,11 +876,11 @@ export function SettingsDrawer({
       return (
         <div className="updater-status is-error" role="status">
           <div className="updater-status-head">
-            <strong>更新未完成</strong>
-            <span className="sj-pill warn">出错</span>
+            <strong>{t("更新未完成", "Update incomplete")}</strong>
+            <span className="sj-pill warn">{t("出错", "Error")}</span>
           </div>
           <p className="sj-note warn updater-guard">
-            {current.message || "检查或下载更新失败，请稍后重试。"}
+            {current.message || t("检查或下载更新失败，请稍后重试。", "Failed to check for or download the update. Please try again later.")}
           </p>
         </div>
       );
@@ -881,15 +894,21 @@ export function SettingsDrawer({
     const isApplying = current.phase === "applying";
     const total = current.totalBytes ?? current.packageBytes ?? 0;
     return (
-      <div className="updater-status" role="region" aria-label="更新状态">
+      <div className="updater-status" role="region" aria-label={t("更新状态", "Update status")}>
         <div className="updater-status-head">
           <strong>
             {isReady
-              ? `更新已就绪 v${current.version ?? ""}`
-              : `发现新版本 v${current.version ?? ""}`}
+              ? t(`更新已就绪 v${current.version ?? ""}`, `Update ready v${current.version ?? ""}`)
+              : t(`发现新版本 v${current.version ?? ""}`, `New version available v${current.version ?? ""}`)}
           </strong>
           <span className={`sj-pill ${isReady ? "ok" : isDownloading ? "warn" : "muted"}`}>
-            {isApplying ? "正在应用" : isReady ? "已就绪" : isDownloading ? "下载中" : "可更新"}
+            {isApplying
+              ? t("正在应用", "Applying")
+              : isReady
+                ? t("已就绪", "Ready")
+                : isDownloading
+                  ? t("下载中", "Downloading")
+                  : t("可更新", "Update available")}
           </span>
         </div>
         {notesSummary ? <p className="updater-notes">{notesSummary}</p> : null}
@@ -899,7 +918,7 @@ export function SettingsDrawer({
             <div
               className="updater-progress-track"
               role="progressbar"
-              aria-label="下载更新进度"
+              aria-label={t("下载更新进度", "Update download progress")}
               aria-valuemin={0}
               aria-valuemax={total > 0 ? total : 100}
               aria-valuenow={Math.min(current.downloadedBytes ?? 0, total > 0 ? total : 100)}
@@ -920,7 +939,7 @@ export function SettingsDrawer({
             <p className="sj-note warn updater-guard">{updaterGuardMessage(current)}</p>
             <div className="updater-actions">
               <button type="button" className="btn tiny" onClick={openUpdaterReleasePage}>
-                打开发布页
+                {t("打开发布页", "Open release page")}
               </button>
             </div>
           </>
@@ -932,7 +951,7 @@ export function SettingsDrawer({
               className="btn tiny"
               onClick={() => void handleUpdaterCancel()}
             >
-              取消
+              {t("取消", "Cancel")}
             </button>
           ) : null}
           {!isDownloading && !isReady && !isApplying ? (
@@ -942,7 +961,7 @@ export function SettingsDrawer({
               disabled={updaterBusy}
               onClick={() => void handleUpdaterDownload()}
             >
-              下载更新
+              {t("下载更新", "Download update")}
             </button>
           ) : null}
           {isReady && !guardBlocked ? (
@@ -952,11 +971,11 @@ export function SettingsDrawer({
               disabled={updaterBusy}
               onClick={() => void handleUpdaterApply()}
             >
-              立即重启并更新
+              {t("立即重启并更新", "Restart and update now")}
             </button>
           ) : null}
           {isApplying ? (
-            <span className="field-hint updater-inline">正在退出并应用更新，请稍候…</span>
+            <span className="field-hint updater-inline">{t("正在退出并应用更新，请稍候…", "Exiting and applying update, please wait…")}</span>
           ) : null}
         </div>
       </div>
@@ -983,11 +1002,11 @@ export function SettingsDrawer({
         nextStatus.pathMismatch
           ? nextStatus.message
           : nextStatus.enabled
-            ? "已开启登录启动：静默显示右侧拉手，不抢焦点"
-            : "已关闭登录启动",
+            ? t("已开启登录启动：静默显示右侧拉手，不抢焦点", "Launch at login enabled: shows the edge handle silently without stealing focus")
+            : t("已关闭登录启动", "Launch at login disabled"),
       );
     } catch (err) {
-      setAutostartNote(`设置登录启动失败：${errorText(err)}`);
+      setAutostartNote(t(`设置登录启动失败：${errorText(err)}`, `Failed to set launch at login: ${errorText(err)}`));
     } finally {
       setAutostartBusy(false);
     }
@@ -1007,7 +1026,7 @@ export function SettingsDrawer({
         return merged;
       });
     } catch (err) {
-      setError(`保存颜色设置失败：${errorText(err)}`);
+      setError(t(`保存颜色设置失败：${errorText(err)}`, `Failed to save color settings: ${errorText(err)}`));
     }
   };
 
@@ -1021,7 +1040,7 @@ export function SettingsDrawer({
         return merged;
       });
     } catch (err) {
-      setError(`保存颜色显示方式失败：${errorText(err)}`);
+      setError(t(`保存颜色显示方式失败：${errorText(err)}`, `Failed to save color display mode: ${errorText(err)}`));
     }
   };
 
@@ -1034,7 +1053,7 @@ export function SettingsDrawer({
   const commitRenameColor = (id: string) => {
     const next = colorPalette.map((item) => ({ ...item }));
     if (next.some((item) => item.id === id && !item.name.trim())) {
-      const fallback = defaultColorConfig().colors.find((item) => item.id === id)?.name ?? "颜色";
+      const fallback = defaultColorConfig().colors.find((item) => item.id === id)?.name ?? t("颜色", "Color");
       const repaired = next.map((item) =>
         item.id === id && !item.name.trim() ? { ...item, name: fallback } : item,
       );
@@ -1060,18 +1079,21 @@ export function SettingsDrawer({
     setError(null);
     setBackupNote(null);
     try {
-      const picked = await api.pickDirectory("选择备份保存目录");
+      const picked = await api.pickDirectory(t("选择备份保存目录", "Choose backup folder"));
       if (!picked || !picked.trim()) return;
       const backupRoot = picked.trim();
       const report = await api.createBackup(backupRoot);
       setLastBackupPath(report.backupDir);
       const label = report.fileName || report.backupDir;
       setBackupNote(
-        `已创建一致性备份：${label}（${formatBytes(report.totalBytes)}，${report.attachmentCount} 个附件，保留 ${report.retained} 份）`,
+        t(
+          `已创建一致性备份：${label}（${formatBytes(report.totalBytes)}，${report.attachmentCount} 个附件，保留 ${report.retained} 份）`,
+          `Consistent backup created: ${label} (${formatBytes(report.totalBytes)}, ${report.attachmentCount} attachments, ${report.retained} kept)`,
+        ),
       );
       await refreshBackups(backupRoot);
     } catch (err) {
-      setBackupNote(`创建备份失败：${errorText(err)}`);
+      setBackupNote(t(`创建备份失败：${errorText(err)}`, `Failed to create backup: ${errorText(err)}`));
     } finally {
       setBusy(false);
     }
@@ -1081,7 +1103,7 @@ export function SettingsDrawer({
     try {
       await api.openInExplorer(path);
     } catch (err) {
-      setBackupNote(`打开文件夹失败：${errorText(err)}`);
+      setBackupNote(t(`打开文件夹失败：${errorText(err)}`, `Failed to open folder: ${errorText(err)}`));
     }
   };
 
@@ -1097,11 +1119,14 @@ export function SettingsDrawer({
       const info = await api.inspectBackup(trimmed);
       setBackupInspection(info);
       setBackupNote(
-        `已校验备份 ZIP · ${formatDateTime(info.createdAt)} · v${info.appVersion}（Schema v${info.schemaVersion}）`,
+        t(
+          `已校验备份 ZIP · ${formatDateTime(info.createdAt)} · v${info.appVersion}（Schema v${info.schemaVersion}）`,
+          `Backup ZIP verified · ${formatDateTime(info.createdAt)} · v${info.appVersion} (Schema v${info.schemaVersion})`,
+        ),
       );
     } catch (err) {
       setBackupInspection(null);
-      setBackupNote(`校验备份失败：${errorText(err)}`);
+      setBackupNote(t(`校验备份失败：${errorText(err)}`, `Failed to verify backup: ${errorText(err)}`));
     } finally {
       setBusy(false);
     }
@@ -1116,7 +1141,7 @@ export function SettingsDrawer({
         await inspectSelectedBackup(picked.trim());
       }
     } catch (err) {
-      setBackupNote(`选择备份失败：${errorText(err)}`);
+      setBackupNote(t(`选择备份失败：${errorText(err)}`, `Failed to select backup: ${errorText(err)}`));
     }
   };
 
@@ -1130,11 +1155,14 @@ export function SettingsDrawer({
       setInPlaceRestoreReport(report);
       setInPlaceConfirmOpen(false);
       setBackupNote(
-        `备份校验通过（${report.attachmentCount} 个附件），即将重启完成本机数据切换；切换前将自动保留本机原数据快照。`,
+        t(
+          `备份校验通过（${report.attachmentCount} 个附件），即将重启完成本机数据切换；切换前将自动保留本机原数据快照。`,
+          `Backup verified (${report.attachmentCount} attachments). The app will restart to switch local data; a snapshot of current local data will be kept automatically.`,
+        ),
       );
     } catch (err) {
       setInPlaceConfirmOpen(false);
-      setBackupNote(`准备原地恢复失败：${errorText(err)}`);
+      setBackupNote(t(`准备原地恢复失败：${errorText(err)}`, `Failed to prepare in-place restore: ${errorText(err)}`));
     } finally {
       setBusy(false);
     }
@@ -1145,16 +1173,19 @@ export function SettingsDrawer({
     setExportNote(null);
     setBusy(true);
     try {
-      const picked = await api.pickDirectory("选择 Markdown 导出目录");
+      const picked = await api.pickDirectory(t("选择 Markdown 导出目录", "Choose Markdown export folder"));
       if (!picked || !picked.trim()) return;
       const targetDir = picked.trim();
       setExportDir(targetDir);
       const report = await api.exportMarkdown(targetDir, false);
       setExportNote(
-        `已导出 ${report.notes} 条便签、${report.attachments} 个附件到 ${report.exportDir}`,
+        t(
+          `已导出 ${report.notes} 条便签、${report.attachments} 个附件到 ${report.exportDir}`,
+          `Exported ${report.notes} notes and ${report.attachments} attachments to ${report.exportDir}`,
+        ),
       );
     } catch (err) {
-      setExportNote(`导出失败：${errorText(err)}`);
+      setExportNote(t(`导出失败：${errorText(err)}`, `Export failed: ${errorText(err)}`));
     } finally {
       setBusy(false);
     }
@@ -1165,9 +1196,13 @@ export function SettingsDrawer({
     setSoundNote(null);
     try {
       const played = await api.playReminderSound();
-      setSoundNote(played ? "已播放提醒提示音（约 0.4 秒）" : "未播放：当前无可用音频设备");
+      setSoundNote(
+        played
+          ? t("已播放提醒提示音（约 0.4 秒）", "Played reminder sound (about 0.4 s)")
+          : t("未播放：当前无可用音频设备", "Not played: no audio device available"),
+      );
     } catch (err) {
-      setSoundNote(`试听失败：${errorText(err)}`);
+      setSoundNote(t(`试听失败：${errorText(err)}`, `Preview failed: ${errorText(err)}`));
     }
   };
 
@@ -1177,10 +1212,12 @@ export function SettingsDrawer({
     try {
       const played = await api.playCompletionSound();
       setCompletionSoundNote(
-        played ? "已播放完成音效" : "未播放：当前无可用音频设备",
+        played
+          ? t("已播放完成音效", "Played completion sound")
+          : t("未播放：当前无可用音频设备", "Not played: no audio device available"),
       );
     } catch (err) {
-      setCompletionSoundNote(`试听失败：${errorText(err)}`);
+      setCompletionSoundNote(t(`试听失败：${errorText(err)}`, `Preview failed: ${errorText(err)}`));
     }
   };
 
@@ -1220,11 +1257,11 @@ export function SettingsDrawer({
       applyMcpStatus(nextStatus);
       setMcpNote(
         next
-          ? "已开启允许读取：外部 Agent 可在客户端授权范围内查询公开记录。"
-          : "已关闭 MCP 外部接入：外部读写调用立即停止。",
+          ? t("已开启允许读取：外部 Agent 可在客户端授权范围内查询公开记录。", "Read access enabled: external agents can query public records within the client's authorized scope.")
+          : t("已关闭 MCP 外部接入：外部读写调用立即停止。", "MCP external access disabled: external read/write calls stop immediately."),
       );
     } catch (err) {
-      const message = `设置 MCP 策略失败：${errorText(err)}`;
+      const message = t(`设置 MCP 策略失败：${errorText(err)}`, `Failed to set MCP policy: ${errorText(err)}`);
       setMcpNote(message);
       setError(message);
     } finally {
@@ -1234,7 +1271,7 @@ export function SettingsDrawer({
 
   const handleToggleMcpWrite = async (next: boolean) => {
     if (next && !(mcpStatus?.enabled && mcpStatus?.readEnabled)) {
-      setMcpNote("请先开启「允许读取」，再开启「允许写入」。");
+      setMcpNote(t("请先开启「允许读取」，再开启「允许写入」。", "Enable \"Allow reading\" before \"Allow writing\"."));
       return;
     }
     setError(null);
@@ -1245,11 +1282,11 @@ export function SettingsDrawer({
       applyMcpStatus(nextStatus);
       setMcpNote(
         next
-          ? "已开启允许写入：获写权限的客户端可直接新增、修改、完成、重开和删除普通记录。"
-          : "已关闭允许写入：外部 Agent 仅可只读查询。",
+          ? t("已开启允许写入：获写权限的客户端可直接新增、修改、完成、重开和删除普通记录。", "Write access enabled: authorized clients can create, edit, complete, reopen, and delete regular notes directly.")
+          : t("已关闭允许写入：外部 Agent 仅可只读查询。", "Write access disabled: external agents can only query read-only."),
       );
     } catch (err) {
-      const message = `设置 MCP 写入策略失败：${errorText(err)}`;
+      const message = t(`设置 MCP 写入策略失败：${errorText(err)}`, `Failed to set MCP write policy: ${errorText(err)}`);
       setMcpNote(message);
       setError(message);
     } finally {
@@ -1260,7 +1297,7 @@ export function SettingsDrawer({
   const handleCreateMcpClient = async () => {
     const name = mcpClientName.trim();
     if (!name) {
-      setMcpNote("请先填写客户端名称。");
+      setMcpNote(t("请先填写客户端名称。", "Please enter a client name."));
       return;
     }
     setError(null);
@@ -1281,9 +1318,9 @@ export function SettingsDrawer({
             }
           : current,
       );
-      setMcpNote("已创建授权客户端：明文令牌仅显示这一次，请立即复制保存。");
+      setMcpNote(t("已创建授权客户端：明文令牌仅显示这一次，请立即复制保存。", "Authorized client created: the plaintext token is shown only once. Copy and save it now."));
     } catch (err) {
-      const message = `创建 MCP 客户端失败：${errorText(err)}`;
+      const message = t(`创建 MCP 客户端失败：${errorText(err)}`, `Failed to create MCP client: ${errorText(err)}`);
       setMcpNote(message);
       setError(message);
     } finally {
@@ -1294,7 +1331,9 @@ export function SettingsDrawer({
   const handleCopyMcp = async (text: string, label: string) => {
     const copied = await copyText(text);
     setMcpNote(
-      copied ? `已复制${label}到剪贴板。` : `剪贴板不可用，请手动选中${label}复制。`,
+      copied
+        ? t(`已复制${label}到剪贴板。`, `Copied ${label} to clipboard.`)
+        : t(`剪贴板不可用，请手动选中${label}复制。`, `Clipboard unavailable. Please select and copy the ${label} manually.`),
     );
   };
 
@@ -1306,10 +1345,10 @@ export function SettingsDrawer({
       const nextStatus = await api.revokeMcpClient(newOperationId(), clientId);
       applyMcpStatus(nextStatus);
       setClientMenuId(null);
-      setMcpNote(`已取消「${name}」授权：后续 MCP 调用将立即被拒绝，可随时恢复。`);
+      setMcpNote(t(`已取消「${name}」授权：后续 MCP 调用将立即被拒绝，可随时恢复。`, `Revoked authorization for "${name}": subsequent MCP calls will be rejected immediately; you can restore it anytime.`));
       await refreshMcpData();
     } catch (err) {
-      const message = `取消授权失败：${errorText(err)}`;
+      const message = t(`取消授权失败：${errorText(err)}`, `Failed to revoke authorization: ${errorText(err)}`);
       setMcpNote(message);
       setError(message);
     } finally {
@@ -1325,10 +1364,10 @@ export function SettingsDrawer({
       const nextStatus = await api.restoreMcpClient(newOperationId(), clientId);
       applyMcpStatus(nextStatus);
       setClientMenuId(null);
-      setMcpNote(`已恢复「${name}」授权：将按当前全局开关生效（不会自动开启全局开关）。`);
+      setMcpNote(t(`已恢复「${name}」授权：将按当前全局开关生效（不会自动开启全局开关）。`, `Restored authorization for "${name}": it will follow the current global switches (global switches are not enabled automatically).`));
       await refreshMcpData();
     } catch (err) {
-      const message = `恢复授权失败：${errorText(err)}`;
+      const message = t(`恢复授权失败：${errorText(err)}`, `Failed to restore authorization: ${errorText(err)}`);
       setMcpNote(message);
       setError(message);
     } finally {
@@ -1349,7 +1388,7 @@ export function SettingsDrawer({
   const handleSaveEditMcpClient = async (clientId: string) => {
     const trimmed = editClientName.trim();
     if (!trimmed) {
-      setMcpNote("客户端名称不能为空。");
+      setMcpNote(t("客户端名称不能为空。", "Client name cannot be empty."));
       return;
     }
     setError(null);
@@ -1375,13 +1414,13 @@ export function SettingsDrawer({
           token: result.token,
           configJson: result.configJson,
         });
-        setMcpNote(`已更新「${result.client.name}」并更换令牌：旧令牌已失效，新明文令牌仅显示这一次。`);
+        setMcpNote(t(`已更新「${result.client.name}」并更换令牌：旧令牌已失效，新明文令牌仅显示这一次。`, `Updated "${result.client.name}" and rotated the token: the old token is now invalid; the new plaintext token is shown only once.`));
       } else {
-        setMcpNote(`已保存「${result.client.name}」的修改。`);
+        setMcpNote(t(`已保存「${result.client.name}」的修改。`, `Saved changes to "${result.client.name}".`));
       }
       await refreshMcpData();
     } catch (err) {
-      const message = `修改客户端失败：${errorText(err)}`;
+      const message = t(`修改客户端失败：${errorText(err)}`, `Failed to update client: ${errorText(err)}`);
       setMcpNote(message);
       setError(message);
     } finally {
@@ -1400,10 +1439,10 @@ export function SettingsDrawer({
       if (editingClientId === clientId) setEditingClientId(null);
       setConfirmDeleteClientId(null);
       setClientMenuId(null);
-      setMcpNote(`已删除「${name}」授权：历史审计仍保留，便签不受影响。`);
+      setMcpNote(t(`已删除「${name}」授权：历史审计仍保留，便签不受影响。`, `Deleted authorization for "${name}": audit history is retained and notes are unaffected.`));
       await refreshMcpData();
     } catch (err) {
-      const message = `删除授权失败：${errorText(err)}`;
+      const message = t(`删除授权失败：${errorText(err)}`, `Failed to delete authorization: ${errorText(err)}`);
       setMcpNote(message);
       setError(message);
     } finally {
@@ -1420,10 +1459,13 @@ export function SettingsDrawer({
         : String(Number(idleSetting));
   const idleDescription =
     idleValue === "instant"
-      ? "点到其他应用或桌面就收起，未写完的内容会留在草稿中。"
+      ? t("点到其他应用或桌面就收起，未写完的内容会留在草稿中。", "Collapses when you switch to another app or the desktop; unfinished content stays in drafts.")
       : idleValue === "manual"
-        ? "点击右上角收起按钮，或按 Esc 逐层退出。"
-        : `离开星便签 ${idleValue === "60" ? "1 分钟" : `${idleValue} 秒`}后收起，期间回来会取消计时。`;
+        ? t("点击右上角收起按钮，或按 Esc 逐层退出。", "Click the collapse button at the top right, or press Esc to step back.")
+        : t(
+            `离开星便签 ${idleValue === "60" ? "1 分钟" : `${idleValue} 秒`}后收起，期间回来会取消计时。`,
+            `Collapses after leaving StellaJot for ${idleValue === "60" ? "1 minute" : `${idleValue} seconds`}; returning in time cancels the timer.`,
+          );
 
   const storedTheme = String(map["window.theme"] ?? "");
   const currentTheme =
@@ -1468,7 +1510,7 @@ export function SettingsDrawer({
         className="settings-drawer settings-v2"
         role="dialog"
         aria-modal="true"
-        aria-label="设置"
+        aria-label={t("设置", "Settings")}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
@@ -1480,10 +1522,10 @@ export function SettingsDrawer({
       >
         <header className="drawer-head">
           <div className="drawer-title-wrap">
-            <strong className="drawer-title">设置</strong>
+            <strong className="drawer-title">{t("设置", "Settings")}</strong>
             <span
               className="settings-version"
-              title={versionInfo ? versionInfo.display : "星便签 StellaJot"}
+              title={versionInfo ? versionInfo.display : t("星便签 StellaJot", "StellaJot")}
             >
               {versionInfo
                 ? versionInfo.dirty
@@ -1495,8 +1537,8 @@ export function SettingsDrawer({
           <button
             type="button"
             className="settings-close"
-            aria-label="关闭设置"
-            title="关闭设置（Esc）"
+            aria-label={t("关闭设置", "Close settings")}
+            title={t("关闭设置（Esc）", "Close settings (Esc)")}
             onClick={onClose}
           >
             ×
@@ -1504,7 +1546,7 @@ export function SettingsDrawer({
         </header>
 
         {onOpenDrafts || onOpenTrash ? (
-          <div className="settings-quick-row mobile-settings-quick-row" role="group" aria-label="快捷入口">
+          <div className="settings-quick-row mobile-settings-quick-row" role="group" aria-label={t("快捷入口", "Quick access")}>
             {onOpenDrafts ? (
               <button
                 type="button"
@@ -1512,9 +1554,11 @@ export function SettingsDrawer({
                 onClick={() => onOpenDrafts()}
               >
                 <span className="settings-quick-copy">
-                  <span className="settings-quick-title mobile-settings-quick-title">草稿箱</span>
+                  <span className="settings-quick-title mobile-settings-quick-title">{t("草稿箱", "Drafts")}</span>
                   <span className="settings-quick-sub mobile-settings-quick-sub">
-                    {draftCount > 0 ? `${draftCount} 条未发送` : "暂无未保存草稿"}
+                    {draftCount > 0
+                      ? t(`${draftCount} 条未发送`, `${draftCount} unsent`)
+                      : t("暂无未保存草稿", "No unsaved drafts")}
                   </span>
                 </span>
                 {draftCount > 0 ? (
@@ -1531,8 +1575,8 @@ export function SettingsDrawer({
                 onClick={() => onOpenTrash()}
               >
                 <span className="settings-quick-copy">
-                  <span className="settings-quick-title mobile-settings-quick-title">回收站</span>
-                  <span className="settings-quick-sub mobile-settings-quick-sub">30 天内可恢复</span>
+                  <span className="settings-quick-title mobile-settings-quick-title">{t("回收站", "Trash")}</span>
+                  <span className="settings-quick-sub mobile-settings-quick-sub">{t("30 天内可恢复", "Recoverable for 30 days")}</span>
                 </span>
                 <span className="settings-quick-arrow" aria-hidden="true">›</span>
               </button>
@@ -1540,12 +1584,12 @@ export function SettingsDrawer({
           </div>
         ) : null}
 
-        <nav className="settings-tabs" role="tablist" aria-label="设置分类">
+        <nav className="settings-tabs" role="tablist" aria-label={t("设置分类", "Settings categories")}>
           {(
             [
-              { id: "general", label: "常规" },
-              { id: "data", label: "数据" },
-              { id: "advanced", label: "高级" },
+              { id: "general", label: t("常规", "General") },
+              { id: "data", label: t("数据", "Data") },
+              { id: "advanced", label: t("高级", "Advanced") },
             ] as const
           ).map((tab) => (
             <button
@@ -1571,27 +1615,58 @@ export function SettingsDrawer({
             {status}
           </p>
         ) : null}
-        {loading ? <p className="muted settings-banner">正在读取设置…</p> : null}
+        {loading ? <p className="muted settings-banner">{t("正在读取设置…", "Loading settings…")}</p> : null}
 
         <div className="settings-body">
           {/* ======================== Tab 1: 常规 ======================== */}
           {activeTab === "general" ? (
-            <div role="tabpanel" aria-label="常规" className="settings-panel">
-              <section className="settings-group sj-card" aria-label="外观与主题">
-                <h3>主题</h3>
-                <div className="sj-themes" role="radiogroup" aria-label="主题">
+            <div role="tabpanel" aria-label={t("常规", "General")} className="settings-panel">
+              <section
+                className="settings-group sj-card"
+                aria-label={t("界面语言", "Interface language")}
+              >
+                <h3>{t("界面语言", "Interface language")}</h3>
+                <label className="sj-row">
+                  <span className="sj-row-left">
+                    <span className="sj-row-title">{t("界面语言", "Display language")}</span>
+                    <span className="sj-row-sub">
+                      {t(
+                        "切换后所有窗口即时生效",
+                        "Applies to all windows immediately",
+                      )}
+                    </span>
+                  </span>
+                  <select
+                    className="sj-select"
+                    aria-label={t("界面语言", "Display language")}
+                    value={resolveLanguage(map["app.language"])}
+                    onChange={(event) => {
+                      const next = resolveLanguage(event.target.value);
+                      setLanguage(next);
+                      void updateSetting("app.language", next);
+                    }}
+                  >
+                    <option value="zh-CN">{t("简体中文", "Simplified Chinese")}</option>
+                    <option value="en-US">English</option>
+                  </select>
+                </label>
+              </section>
+
+              <section className="settings-group sj-card" aria-label={t("外观与主题", "Appearance & theme")}>
+                <h3>{t("主题", "Theme")}</h3>
+                <div className="sj-themes" role="radiogroup" aria-label={t("主题", "Theme")}>
                   {THEME_OPTIONS.map((item) => (
                     <label
                       key={item.value}
                       className={`sj-theme-btn ${currentTheme === item.value ? "active" : ""}`}
                       data-theme-preview={item.value}
-                      title={item.ariaLabel}
+                      title={t(item.ariaLabel, item.ariaLabelEn)}
                     >
                       <input
                         type="radio"
                         name="theme"
                         value={item.value}
-                        aria-label={item.ariaLabel}
+                        aria-label={t(item.ariaLabel, item.ariaLabelEn)}
                         checked={currentTheme === item.value}
                         onChange={() => void updateSetting("window.theme", item.value)}
                       />
@@ -1600,24 +1675,24 @@ export function SettingsDrawer({
                           <i key={hex} style={{ background: hex }} />
                         ))}
                       </span>
-                      <span className="sj-theme-name">{item.shortLabel}</span>
+                      <span className="sj-theme-name">{t(item.shortLabel, item.shortLabelEn)}</span>
                       <span className="sj-theme-mode" aria-hidden="true">
-                        {item.modeLabel}
+                        {t(item.modeLabel, item.modeLabelEn)}
                       </span>
                     </label>
                   ))}
                 </div>
               </section>
 
-              <section className="settings-group sj-card" aria-label="窗口与行为">
-                <h3>{isOhos ? "系统与体验" : "窗口与行为"}</h3>
+              <section className="settings-group sj-card" aria-label={t("窗口与行为", "Window & behavior")}>
+                <h3>{isOhos ? t("系统与体验", "System & experience") : t("窗口与行为", "Window & behavior")}</h3>
                 {caps.supportsEdgeDock ? (
                   <>
                     <label className="sj-row">
-                      <span className="sj-row-title">离开星便签后收起</span>
+                      <span className="sj-row-title">{t("离开星便签后收起", "Collapse after leaving StellaJot")}</span>
                       <select
                         className="sj-select"
-                        aria-label="离开星便签后收起"
+                        aria-label={t("离开星便签后收起", "Collapse after leaving StellaJot")}
                         value={idleValue}
                         onChange={(event) =>
                           void updateSetting(
@@ -1630,11 +1705,11 @@ export function SettingsDrawer({
                           )
                         }
                       >
-                        <option value="instant">立即（0 秒）</option>
-                        <option value="10">10 秒</option>
-                        <option value="30">30 秒</option>
-                        <option value="60">1 分钟</option>
-                        <option value="manual">仅手动</option>
+                        <option value="instant">{t("立即（0 秒）", "Immediately (0 s)")}</option>
+                        <option value="10">{t("10 秒", "10 seconds")}</option>
+                        <option value="30">{t("30 秒", "30 seconds")}</option>
+                        <option value="60">{t("1 分钟", "1 minute")}</option>
+                        <option value="manual">{t("仅手动", "Manual only")}</option>
                       </select>
                     </label>
                     <p className="field-hint sj-sub-hint" role="status">
@@ -1647,13 +1722,13 @@ export function SettingsDrawer({
                   <>
                     <label className="sj-row">
                       <span className="sj-row-left">
-                        <span className="sj-row-title">登录 Windows 时启动</span>
-                        <span className="sj-row-sub">静默显示右侧拉手，不抢焦点</span>
+                        <span className="sj-row-title">{t("登录 Windows 时启动", "Launch at Windows sign-in")}</span>
+                        <span className="sj-row-sub">{t("静默显示右侧拉手，不抢焦点", "Show the right-edge handle silently without stealing focus")}</span>
                       </span>
                       <input
                         type="checkbox"
                         className="sj-switch"
-                        aria-label="登录 Windows 时启动"
+                        aria-label={t("登录 Windows 时启动", "Launch at Windows sign-in")}
                         checked={autostart ? autostart.enabled : Boolean(map["app.autostart"])}
                         disabled={autostartBusy || autostart?.supported === false}
                         onChange={(event) => void handleAutostart(event.target.checked)}
@@ -1668,7 +1743,7 @@ export function SettingsDrawer({
                           disabled={autostartBusy}
                           onClick={() => void handleAutostart(true)}
                         >
-                          重新绑定当前程序路径
+                          {t("重新绑定当前程序路径", "Rebind current app path")}
                         </button>
                       </div>
                     ) : null}
@@ -1682,17 +1757,17 @@ export function SettingsDrawer({
 
                 {caps.supportsGlobalHotkey ? (
                   <div className="sj-row">
-                    <span className="sj-row-title">快捷浮窗热键</span>
+                    <span className="sj-row-title">{t("快捷浮窗热键", "Quick Bar shortcut")}</span>
                     <span className="sj-row-right">
                       {shortcut ? (
                         <>
                           <kbd className="sj-kbd">{shortcut.accelerator}</kbd>
                           <span className={`sj-pill ${shortcut.registered ? "ok" : "warn"}`}>
-                            {shortcut.registered ? "已就绪" : "未注册"}
+                            {shortcut.registered ? t("已就绪", "Ready") : t("未注册", "Not registered")}
                           </span>
                         </>
                       ) : (
-                        <span className="sj-row-sub">托盘菜单「新建便签」可用</span>
+                        <span className="sj-row-sub">{t("托盘菜单「新建便签」可用", "Available from tray menu \"New note\"")}</span>
                       )}
                       <button
                         ref={hotkeyBtnRef}
@@ -1704,19 +1779,19 @@ export function SettingsDrawer({
                           recordingShortcut ? stopShortcutRecording() : startShortcutRecording()
                         }
                       >
-                        {recordingShortcut ? "取消" : "修改"}
+                        {recordingShortcut ? t("取消", "Cancel") : t("修改", "Change")}
                       </button>
                     </span>
                   </div>
                 ) : null}
                 {recordingShortcut ? (
-                  <div className="shortcut-recorder" role="region" aria-label="录制新热键">
+                  <div className="shortcut-recorder" role="region" aria-label={t("录制新热键", "Record new shortcut")}>
                     <p className="shortcut-recorder-prompt">
                       {shortcutBusy
-                        ? "正在切换热键…"
-                        : "请按下新的组合键（需含 Ctrl 或 Alt，按 Esc 取消）"}
+                        ? t("正在切换热键…", "Switching shortcut…")
+                        : t("请按下新的组合键（需含 Ctrl 或 Alt，按 Esc 取消）", "Press a new key combination (must include Ctrl or Alt; press Esc to cancel)")}
                     </p>
-                    <div className="shortcut-presets" role="group" aria-label="推荐热键">
+                    <div className="shortcut-presets" role="group" aria-label={t("推荐热键", "Suggested shortcuts")}>
                       {(["Ctrl+Alt+N", "Ctrl+Shift+Space", "Alt+Space"] as const).map((preset) => (
                         <button
                           key={preset}
@@ -1745,13 +1820,13 @@ export function SettingsDrawer({
 
                 <label className="sj-row">
                   <span className="sj-row-left">
-                    <span className="sj-row-title">截图时隐藏星便签窗口</span>
-                    <span className="sj-row-sub">截图时自动隐藏主面板、快捷栏、独立便签与原图预览，完成后恢复</span>
+                    <span className="sj-row-title">{t("截图时隐藏星便签窗口", "Hide StellaJot windows while capturing")}</span>
+                    <span className="sj-row-sub">{t("截图时自动隐藏主面板、快捷栏、独立便签与原图预览，完成后恢复", "Automatically hides the main panel, Quick Bar, standalone notes, and image preview during capture, then restores them")}</span>
                   </span>
                   <input
                     type="checkbox"
                     className="sj-switch"
-                    aria-label="截图时隐藏星便签窗口"
+                    aria-label={t("截图时隐藏星便签窗口", "Hide StellaJot windows while capturing")}
                     checked={map["capture.hide_windows"] !== false}
                     onChange={(event) =>
                       void updateSetting("capture.hide_windows", event.target.checked)
@@ -1761,13 +1836,13 @@ export function SettingsDrawer({
 
                 <label className="sj-row">
                   <span className="sj-row-left">
-                    <span className="sj-row-title">放大窗口保持便签淡彩底色</span>
-                    <span className="sj-row-sub">关闭时采用护眼纯白/深曜石纸面 + 顶部色带</span>
+                    <span className="sj-row-title">{t("放大窗口保持便签淡彩底色", "Keep tinted note background in expanded window")}</span>
+                    <span className="sj-row-sub">{t("关闭时采用护眼纯白/深曜石纸面 + 顶部色带", "When off, uses eye-friendly pure white / deep obsidian paper with a top color band")}</span>
                   </span>
                   <input
                     type="checkbox"
                     className="sj-switch"
-                    aria-label="放大窗口保持便签淡彩底色"
+                    aria-label={t("放大窗口保持便签淡彩底色", "Keep tinted note background in expanded window")}
                     checked={
                       map["notes.expanded_keep_tint"] === true ||
                       map["notes.expanded_keep_tint"] === "true"
@@ -1780,28 +1855,28 @@ export function SettingsDrawer({
 
                 <label className="sj-row">
                   <span className="sj-row-left">
-                    <span className="sj-row-title">关闭纸屑礼花与界面过渡动画</span>
+                    <span className="sj-row-title">{t("关闭纸屑礼花与界面过渡动画", "Disable confetti and UI transition animations")}</span>
                   </span>
                   <select
                     className="sj-select"
-                    aria-label="关闭纸屑礼花与界面过渡动画"
+                    aria-label={t("关闭纸屑礼花与界面过渡动画", "Disable confetti and UI transition animations")}
                     value={String(map["window.reduce_motion"] ?? "system")}
                     onChange={(event) => void updateSetting("window.reduce_motion", event.target.value)}
                   >
-                    <option value="system">跟随系统</option>
-                    <option value="true">开启</option>
-                    <option value="false">关闭</option>
+                    <option value="system">{t("跟随系统", "Follow system")}</option>
+                    <option value="true">{t("开启", "On")}</option>
+                    <option value="false">{t("关闭", "Off")}</option>
                   </select>
                 </label>
               </section>
 
               {isOhos ? (
-                <section className="settings-group sj-card" aria-label="鸿蒙系统能力">
-                  <h3>鸿蒙原生能力</h3>
+                <section className="settings-group sj-card" aria-label={t("鸿蒙系统能力", "HarmonyOS capabilities")}>
+                  <h3>{t("鸿蒙原生能力", "HarmonyOS native features")}</h3>
                   <div className="sj-row">
                     <span className="sj-row-left">
-                      <span className="sj-row-title">桌面万能卡片</span>
-                      <span className="sj-row-sub">1×1 / 2×2 / 2×4 / 4×4 · 桌面勾选与私密盲写</span>
+                      <span className="sj-row-title">{t("桌面万能卡片", "Home screen widgets")}</span>
+                      <span className="sj-row-sub">{t("1×1 / 2×2 / 2×4 / 4×4 · 桌面勾选与私密盲写", "1×1 / 2×2 / 2×4 / 4×4 · home screen check-off and private blind input")}</span>
                     </span>
                     <button
                       type="button"
@@ -1809,26 +1884,26 @@ export function SettingsDrawer({
                       onClick={() => {
                         void nativeMobile
                           .widgetSyncAll()
-                          .then(() => setWidgetSyncNote("已同步刷新全部桌面万能卡片"))
-                          .catch(() => setWidgetSyncNote("当前环境暂无已添加桌面卡片"));
+                          .then(() => setWidgetSyncNote(t("已同步刷新全部桌面万能卡片", "All home screen widgets refreshed")))
+                          .catch(() => setWidgetSyncNote(t("当前环境暂无已添加桌面卡片", "No home screen widgets added in this environment")));
                       }}
                     >
-                      立即刷新
+                      {t("立即刷新", "Refresh now")}
                     </button>
                   </div>
                   <div className="sj-row">
                     <span className="sj-row-left">
-                      <span className="sj-row-title">实况窗与小艺意图</span>
-                      <span className="sj-row-sub">录音中/临近提醒实况胶囊 · 小艺免解锁私密盲写</span>
+                      <span className="sj-row-title">{t("实况窗与小艺意图", "Live View and Celia intents")}</span>
+                      <span className="sj-row-sub">{t("录音中/临近提醒实况胶囊 · 小艺免解锁私密盲写", "Recording / upcoming reminder Live capsules · Celia adds private notes without unlocking")}</span>
                     </span>
-                    <span className="sj-pill ok">已就绪</span>
+                    <span className="sj-pill ok">{t("已就绪", "Ready")}</span>
                   </div>
                   <div className="sj-row">
                     <span className="sj-row-left">
-                      <span className="sj-row-title">离线 OCR 与私密防截屏</span>
-                      <span className="sj-row-sub">Core Vision / Core Speech 端侧离线 · 进入私密自动防截屏</span>
+                      <span className="sj-row-title">{t("离线 OCR 与私密防截屏", "Offline OCR and private screenshot protection")}</span>
+                      <span className="sj-row-sub">{t("Core Vision / Core Speech 端侧离线 · 进入私密自动防截屏", "Core Vision / Core Speech on-device offline · automatically blocks screenshots in Private Space")}</span>
                     </span>
-                    <span className="sj-pill ok">本地离线</span>
+                    <span className="sj-pill ok">{t("本地离线", "Local offline")}</span>
                   </div>
                   {widgetSyncNote ? (
                     <p className="inline-status" role="status">
@@ -1838,13 +1913,13 @@ export function SettingsDrawer({
                 </section>
               ) : null}
 
-              <section className="settings-group sj-card" aria-label="日程与声音">
-                <h3>日程与声音</h3>
+              <section className="settings-group sj-card" aria-label={t("日程与声音", "Schedule & sound")}>
+                <h3>{t("日程与声音", "Schedule & sound")}</h3>
                 <label className="sj-row">
-                  <span className="sj-row-title">跨日整理时间</span>
+                  <span className="sj-row-title">{t("跨日整理时间", "Day rollover time")}</span>
                   <select
                     className="sj-select"
-                    aria-label="跨日整理时间"
+                    aria-label={t("跨日整理时间", "Day rollover time")}
                     value={String(map["schedule.rollover_hour"] ?? 4)}
                     onChange={(event) =>
                       void updateSetting("schedule.rollover_hour", Number(event.target.value))
@@ -1860,13 +1935,13 @@ export function SettingsDrawer({
 
                 <label className="sj-row">
                   <span className="sj-row-left">
-                    <span className="sj-row-title">未完成提醒带到今天</span>
-                    <span className="sj-row-sub">默认开启，保留原计划日</span>
+                    <span className="sj-row-title">{t("未完成提醒带到今天", "Carry unfinished reminders to today")}</span>
+                    <span className="sj-row-sub">{t("默认开启，保留原计划日", "On by default; keeps the original scheduled date")}</span>
                   </span>
                   <input
                     type="checkbox"
                     className="sj-switch"
-                    aria-label="未完成提醒带到今天"
+                    aria-label={t("未完成提醒带到今天", "Carry unfinished reminders to today")}
                     checked={carryOverTodos}
                     onChange={(event) =>
                       void updateSetting("schedule.carry_over_enabled", event.target.checked)
@@ -1876,13 +1951,13 @@ export function SettingsDrawer({
 
                 <label className="sj-row">
                   <span className="sj-row-left">
-                    <span className="sj-row-title">未完成便签带到今天</span>
-                    <span className="sj-row-sub">默认关闭，保留原记录日期</span>
+                    <span className="sj-row-title">{t("未完成便签带到今天", "Carry unfinished notes to today")}</span>
+                    <span className="sj-row-sub">{t("默认关闭，保留原记录日期", "Off by default; keeps the original recorded date")}</span>
                   </span>
                   <input
                     type="checkbox"
                     className="sj-switch"
-                    aria-label="未完成便签带到今天"
+                    aria-label={t("未完成便签带到今天", "Carry unfinished notes to today")}
                     checked={carryOverNotes}
                     onChange={(event) =>
                       void updateSetting("schedule.carry_over_notes_enabled", event.target.checked)
@@ -1891,11 +1966,11 @@ export function SettingsDrawer({
                 </label>
 
                 <label className="sj-row">
-                  <span className="sj-row-title">截止前一天提前提醒</span>
+                  <span className="sj-row-title">{t("截止前一天提前提醒", "Remind one day before due date")}</span>
                   <input
                     type="checkbox"
                     className="sj-switch"
-                    aria-label="开启提前准备视图"
+                    aria-label={t("开启提前准备视图", "Enable advance preparation view")}
                     checked={Boolean(map["schedule.prep_enabled"] ?? false)}
                     onChange={(event) =>
                       void updateSetting("schedule.prep_enabled", event.target.checked)
@@ -1906,20 +1981,20 @@ export function SettingsDrawer({
                 <div className="sj-divider" />
 
                 <div className="sj-row">
-                  <span className="sj-row-title">提醒音效</span>
+                  <span className="sj-row-title">{t("提醒音效", "Reminder sound")}</span>
                   <span className="sj-row-right">
                     <button
                       type="button"
                       className="btn tiny sj-ghost-btn"
-                      aria-label="试听提醒音"
+                      aria-label={t("试听提醒音", "Preview reminder sound")}
                       onClick={() => void previewReminderSound()}
                     >
-                      试听
+                      {t("试听", "Preview")}
                     </button>
                     <input
                       type="checkbox"
                       className="sj-switch"
-                      aria-label="提醒音效"
+                      aria-label={t("提醒音效", "Reminder sound")}
                       checked={map["reminders.sound_enabled"] !== false}
                       onChange={(event) =>
                         void updateSetting("reminders.sound_enabled", event.target.checked)
@@ -1934,20 +2009,20 @@ export function SettingsDrawer({
                 ) : null}
 
                 <div className="sj-row">
-                  <span className="sj-row-title">完成音效</span>
+                  <span className="sj-row-title">{t("完成音效", "Completion sound")}</span>
                   <span className="sj-row-right">
                     <button
                       type="button"
                       className="btn tiny sj-ghost-btn"
-                      aria-label="试听完成音"
+                      aria-label={t("试听完成音", "Preview completion sound")}
                       onClick={() => void previewCompletionSound()}
                     >
-                      试听
+                      {t("试听", "Preview")}
                     </button>
                     <input
                       type="checkbox"
                       className="sj-switch"
-                      aria-label="完成音效"
+                      aria-label={t("完成音效", "Completion sound")}
                       checked={
                         map["reminders.complete_sound_enabled"] !== false &&
                         map["reminders.complete_sound_enabled"] !== "false"
@@ -1966,15 +2041,15 @@ export function SettingsDrawer({
 
                 <label className="sj-row">
                   <span className="sj-row-left">
-                    <span className="sj-row-title">重要提醒每隔 3 分钟轻提示</span>
+                    <span className="sj-row-title">{t("重要提醒每隔 3 分钟轻提示", "Repeat gentle alert every 3 minutes for important reminders")}</span>
                     <span className="sj-row-sub">
-                      重要提醒弹窗常驻未处理时，每隔 3 分钟再轻响一次
+                      {t("重要提醒弹窗常驻未处理时，每隔 3 分钟再轻响一次", "When an important reminder stays unhandled, plays another gentle sound every 3 minutes")}
                     </span>
                   </span>
                   <input
                     type="checkbox"
                     className="sj-switch"
-                    aria-label="重要提醒二次轻提示"
+                    aria-label={t("重要提醒二次轻提示", "Gentle repeat alert for important reminders")}
                     checked={
                       map["reminders.urgent_nag_enabled"] !== false &&
                       map["reminders.urgent_nag_enabled"] !== "false"
@@ -1986,9 +2061,9 @@ export function SettingsDrawer({
                 </label>
               </section>
 
-              <details className="sj-fold" aria-label="便签颜色">
+              <details className="sj-fold" aria-label={t("便签颜色", "Note colors")}>
                 <summary>
-                  <span>便签颜色</span>
+                  <span>{t("便签颜色", "Note colors")}</span>
                   <span
                     className="sj-color-dots"
                     title={colorPalette.map((item) => item.name).join(" · ")}
@@ -2005,20 +2080,20 @@ export function SettingsDrawer({
                 </summary>
                 <div className="sj-fold-body">
                   <label className="sj-row">
-                    <span className="sj-row-title">显示方式</span>
+                    <span className="sj-row-title">{t("显示方式", "Display mode")}</span>
                     <select
                       className="sj-select"
-                      aria-label="颜色标签显示方式"
+                      aria-label={t("颜色标签显示方式", "Color label display mode")}
                       value={colorDisplay}
                       onChange={(event) =>
                         void persistColorDisplay(event.target.value as "dot" | "tag")
                       }
                     >
-                      <option value="dot">仅颜色</option>
-                      <option value="tag">颜色 + #标签</option>
+                      <option value="dot">{t("仅颜色", "Color only")}</option>
+                      <option value="tag">{t("颜色 + #标签", "Color + #tag")}</option>
                     </select>
                   </label>
-                  <ul className="color-settings-list" aria-label="颜色列表">
+                  <ul className="color-settings-list" aria-label={t("颜色列表", "Color list")}>
                     {colorPalette.map((item, index) => (
                       <li
                         key={item.id}
@@ -2033,7 +2108,7 @@ export function SettingsDrawer({
                         <span
                           className="color-drag-handle"
                           aria-hidden="true"
-                          title="拖动排序"
+                          title={t("拖动排序", "Drag to reorder")}
                           draggable
                           onDragStart={(event) => {
                             dragColorIndex.current = index;
@@ -2059,7 +2134,7 @@ export function SettingsDrawer({
                           aria-hidden="true"
                         />
                         <input
-                          aria-label={`颜色名称 ${item.id}`}
+                          aria-label={t(`颜色名称 ${item.id}`, `Color name ${item.id}`)}
                           value={item.name}
                           onChange={(event) => renameColor(item.id, event.target.value)}
                           onBlur={() => commitRenameColor(item.id)}
@@ -2071,7 +2146,7 @@ export function SettingsDrawer({
                           <button
                             type="button"
                             className="btn tiny"
-                            aria-label={`上移颜色 ${item.name}`}
+                            aria-label={t(`上移颜色 ${item.name}`, `Move ${item.name} up`)}
                             disabled={index === 0}
                             onClick={() => {
                               const next = [...colorPalette];
@@ -2087,7 +2162,7 @@ export function SettingsDrawer({
                           <button
                             type="button"
                             className="btn tiny"
-                            aria-label={`下移颜色 ${item.name}`}
+                            aria-label={t(`下移颜色 ${item.name}`, `Move ${item.name} down`)}
                             disabled={index === colorPalette.length - 1}
                             onClick={() => {
                               const next = [...colorPalette];
@@ -2105,7 +2180,7 @@ export function SettingsDrawer({
                     ))}
                   </ul>
                   <p className="field-hint">
-                    改名全局生效，不把标签写入正文；拖动左侧柄或点箭头排序。
+                    {t("改名全局生效，不把标签写入正文；拖动左侧柄或点箭头排序。", "Renames apply globally and are not written into note text; drag the left handle or use the arrows to reorder.")}
                   </p>
                 </div>
               </details>
@@ -2114,19 +2189,19 @@ export function SettingsDrawer({
 
           {/* ======================== Tab 3: 高级（统一离线引擎 + 连接 AI 助手） ======================== */}
           {activeTab === "advanced" ? (
-            <div role="tabpanel" aria-label="高级" className="settings-panel">
+            <div role="tabpanel" aria-label={t("高级", "Advanced")} className="settings-panel">
               {!isOhos ? (
-                <section className="settings-group sj-card" aria-label="离线引擎管理">
+                <section className="settings-group sj-card" aria-label={t("离线引擎管理", "Offline engine management")}>
                   <div className="sj-card-head">
                     <div className="advanced-fold-title">
-                      <h3>离线引擎</h3>
+                      <h3>{t("离线引擎", "Offline engines")}</h3>
                       <span className="sj-row-sub">
-                        纯本地运行；关闭或未安装时自动隐藏对应功能入口
+                        {t("纯本地运行；关闭或未安装时自动隐藏对应功能入口", "Runs fully locally; feature entry points are hidden when disabled or not installed")}
                       </span>
                     </div>
                   </div>
                   <div className="offline-pack-body">
-                    <ul className="offline-pack-list" aria-label="离线引擎列表">
+                    <ul className="offline-pack-list" aria-label={t("离线引擎列表", "Offline engine list")}>
                       {offlinePacks.map((pack) => {
                         const pid = pack.id as OfflinePackId;
                         const anyPackBusy = packAction !== null;
@@ -2172,13 +2247,13 @@ export function SettingsDrawer({
                                 <input
                                   type="checkbox"
                                   className="sj-switch"
-                                  aria-label={`启用 ${pack.name}`}
+                                  aria-label={t(`启用 ${pack.name}`, `Enable ${pack.name}`)}
                                   title={
                                     pack.installed
                                       ? pack.enabled
-                                        ? "点击停用此引擎并隐藏对应功能"
-                                        : "点击启用此引擎"
-                                      : "请先下载或选择引擎目录"
+                                        ? t("点击停用此引擎并隐藏对应功能", "Click to disable this engine and hide its features")
+                                        : t("点击启用此引擎", "Click to enable this engine")
+                                      : t("请先下载或选择引擎目录", "Download the engine or choose its directory first")
                                   }
                                   checked={pack.installed && pack.enabled}
                                   disabled={!pack.installed || anyPackBusy}
@@ -2191,7 +2266,7 @@ export function SettingsDrawer({
                             <div className="offline-pack-controls">
                               <select
                                 className="sj-select offline-pack-source"
-                                aria-label={`${pack.name} 下载源`}
+                                aria-label={t(`${pack.name} 下载源`, `${pack.name} download source`)}
                                 value={selectedSource}
                                 disabled={anyPackBusy}
                                 onChange={(event) =>
@@ -2201,35 +2276,39 @@ export function SettingsDrawer({
                                   }))
                                 }
                               >
-                                <option value="update_site">更新站点</option>
-                                <option value="mirror_site">镜像站点</option>
-                                <option value="origin_site">源分发站点</option>
+                                <option value="update_site">{t("更新站点", "Update site")}</option>
+                                <option value="mirror_site">{t("镜像站点", "Mirror site")}</option>
+                                <option value="origin_site">{t("源分发站点", "Origin site")}</option>
                               </select>
                               <button
                                 type="button"
                                 className={pack.installed ? "btn tiny" : "btn tiny primary"}
-                                aria-label={`下载 ${pack.name}`}
+                                aria-label={t(`下载 ${pack.name}`, `Download ${pack.name}`)}
                                 disabled={anyPackBusy}
                                 onClick={() => void handleDownloadOfflinePack(pid)}
                               >
-                                {isDownloadingThis ? "下载中…" : pack.installed ? "重新下载" : "下载"}
+                                {isDownloadingThis
+                                  ? t("下载中…", "Downloading…")
+                                  : pack.installed
+                                    ? t("重新下载", "Redownload")
+                                    : t("下载", "Download")}
                               </button>
                               <button
                                 type="button"
                                 className="btn tiny"
-                                aria-label={`为 ${pack.name} 选择本地目录`}
-                                title="手动设置本机引擎目录"
+                                aria-label={t(`为 ${pack.name} 选择本地目录`, `Choose local directory for ${pack.name}`)}
+                                title={t("手动设置本机引擎目录", "Manually set the local engine directory")}
                                 disabled={anyPackBusy}
                                 onClick={() => void handleSelectOfflinePackDir(pid)}
                               >
-                                {isSelectingThis ? "选择中…" : "选目录"}
+                                {isSelectingThis ? t("选择中…", "Selecting…") : t("选目录", "Choose folder")}
                               </button>
                             </div>
                             {showProgress ? (
                               <div
                                 className="pack-progress"
                                 role="progressbar"
-                                aria-label={`${pack.name} 下载进度`}
+                                aria-label={t(`${pack.name} 下载进度`, `${pack.name} download progress`)}
                                 aria-valuemin={0}
                                 aria-valuemax={100}
                                 aria-valuenow={pct ?? undefined}
@@ -2246,15 +2325,15 @@ export function SettingsDrawer({
                                   <span className="pack-progress-msg">
                                     {pct !== null ? `${pct}% · ` : ""}
                                     {byteText ? `${byteText} · ` : ""}
-                                    {prog?.message || "正在准备下载…"}
+                                    {prog?.message || t("正在准备下载…", "Preparing download…")}
                                   </span>
                                   <button
                                     type="button"
                                     className="btn tiny pack-cancel-btn"
-                                    aria-label={`取消下载 ${pack.name}`}
+                                    aria-label={t(`取消下载 ${pack.name}`, `Cancel download ${pack.name}`)}
                                     onClick={() => void handleCancelOfflinePack()}
                                   >
-                                    取消
+                                    {t("取消", "Cancel")}
                                   </button>
                                 </div>
                               </div>
@@ -2262,11 +2341,11 @@ export function SettingsDrawer({
                             {pack.id === "memory" && pack.installed && pack.enabled ? (
                               <div className="pack-sub-options">
                                 <label className="sj-row">
-                                  <span className="sj-row-title">查看便签时显示相关记录与脉络</span>
+                                  <span className="sj-row-title">{t("查看便签时显示相关记录与脉络", "Show related notes and connections when viewing a note")}</span>
                                   <input
                                     type="checkbox"
                                     className="sj-switch"
-                                    aria-label="查看便签时显示相关记录与脉络"
+                                    aria-label={t("查看便签时显示相关记录与脉络", "Show related notes and connections when viewing a note")}
                                     checked={recommendEnabled}
                                     onChange={(event) =>
                                       void updateMemoryToggle(
@@ -2278,11 +2357,11 @@ export function SettingsDrawer({
                                   />
                                 </label>
                                 <label className="sj-row">
-                                  <span className="sj-row-title">停笔轻提示（试用）</span>
+                                  <span className="sj-row-title">{t("停笔轻提示（试用）", "Gentle hint when you pause typing (trial)")}</span>
                                   <input
                                     type="checkbox"
                                     className="sj-switch"
-                                    aria-label="停笔时在输入框下方轻提示相关记录（试用）"
+                                    aria-label={t("停笔时在输入框下方轻提示相关记录（试用）", "Show a gentle hint of related notes below the input when you pause typing (trial)")}
                                     checked={inputHintEnabled}
                                     disabled={!recommendEnabled}
                                     onChange={(event) =>
@@ -2299,10 +2378,10 @@ export function SettingsDrawer({
                             {pack.id === "voice" && pack.installed && pack.enabled ? (
                               <div className="pack-sub-options">
                                 <label className="sj-row">
-                                  <span className="sj-row-title">录音来源</span>
+                                  <span className="sj-row-title">{t("录音来源", "Recording source")}</span>
                                   <select
                                     className="sj-select voice-source-select"
-                                    aria-label="录音来源"
+                                    aria-label={t("录音来源", "Recording source")}
                                     disabled={micTesting || micTestBusy}
                                     value={
                                       map["voice.input_source"] === "mic_and_system" ||
@@ -2316,48 +2395,48 @@ export function SettingsDrawer({
                                       void updateSetting("voice.input_source", event.target.value);
                                     }}
                                   >
-                                    <option value="mic">仅麦克风</option>
-                                    <option value="mic_and_system">麦克风 + 系统声音</option>
-                                    <option value="system">仅系统声音</option>
+                                    <option value="mic">{t("仅麦克风", "Microphone only")}</option>
+                                    <option value="mic_and_system">{t("麦克风 + 系统声音", "Microphone + system audio")}</option>
+                                    <option value="system">{t("仅系统声音", "System audio only")}</option>
                                   </select>
                                 </label>
                                 <span className="sj-row-sub">
-                                  戴耳机开会可选“麦克风 + 系统声音”，纯内录选“仅系统声音”
+                                  {t("戴耳机开会可选“麦克风 + 系统声音”，纯内录选“仅系统声音”", "Use \"Microphone + system audio\" with headphones in meetings; use \"System audio only\" for internal recording")}
                                 </span>
 
                                 <div className="sj-row voice-test-row">
-                                  <span className="sj-row-title">麦克风与录音测试</span>
+                                  <span className="sj-row-title">{t("麦克风与录音测试", "Microphone and recording test")}</span>
                                   <span className="sj-row-right">
                                     {micTesting ? (
                                       <>
                                         <button
                                           type="button"
                                           className="btn tiny primary"
-                                          aria-label="停止并试听测试录音"
+                                          aria-label={t("停止并试听测试录音", "Stop and preview test recording")}
                                           disabled={micTestBusy}
                                           onClick={() => void handleStopMicTest()}
                                         >
-                                          停止试听
+                                          {t("停止试听", "Stop & preview")}
                                         </button>
                                         <button
                                           type="button"
                                           className="btn tiny"
-                                          aria-label="取消麦克风测试"
+                                          aria-label={t("取消麦克风测试", "Cancel microphone test")}
                                           disabled={micTestBusy}
                                           onClick={() => void handleCancelMicTest()}
                                         >
-                                          取消
+                                          {t("取消", "Cancel")}
                                         </button>
                                       </>
                                     ) : (
                                       <button
                                         type="button"
                                         className="btn tiny"
-                                        aria-label="测试麦克风"
+                                        aria-label={t("测试麦克风", "Test microphone")}
                                         disabled={micTestBusy || anyPackBusy}
                                         onClick={() => void handleStartMicTest()}
                                       >
-                                        {micTestBusy ? "准备中…" : "测试麦克风"}
+                                        {micTestBusy ? t("准备中…", "Preparing…") : t("测试麦克风", "Test microphone")}
                                       </button>
                                     )}
                                   </span>
@@ -2367,7 +2446,7 @@ export function SettingsDrawer({
                                   <div
                                     className="voice-test-box"
                                     role="status"
-                                    aria-label="麦克风实时音量测试"
+                                    aria-label={t("麦克风实时音量测试", "Live microphone level test")}
                                   >
                                     <div className="voice-test-meter" aria-hidden="true">
                                       <div
@@ -2389,10 +2468,10 @@ export function SettingsDrawer({
                                         }`}
                                       >
                                         {micTestPeak >= 0.04
-                                          ? "已检测到声音输入"
+                                          ? t("已检测到声音输入", "Sound input detected")
                                           : map["voice.input_source"] === "system"
-                                            ? "请播放系统声音…"
-                                            : "请对着麦克风说话…"}
+                                            ? t("请播放系统声音…", "Play some system audio…")
+                                            : t("请对着麦克风说话…", "Speak into the microphone…")}
                                       </span>
                                       <span className="voice-test-clock">
                                         {Math.min(
@@ -2409,7 +2488,7 @@ export function SettingsDrawer({
                                   <div
                                     className="voice-test-result"
                                     role="status"
-                                    aria-label="麦克风测试结果"
+                                    aria-label={t("麦克风测试结果", "Microphone test result")}
                                   >
                                     <span
                                       className={`voice-test-status ${
@@ -2423,7 +2502,7 @@ export function SettingsDrawer({
                                         compact
                                         src={micTestResult.dataUrl}
                                         durationMs={micTestResult.durationMs}
-                                        label="麦克风测试回放"
+                                        label={t("麦克风测试回放", "Microphone test playback")}
                                       />
                                     ) : null}
                                   </div>
@@ -2440,7 +2519,7 @@ export function SettingsDrawer({
                               <div className="pack-foot-row">
                                 {pack.installDir ? (
                                   <details className="pack-path-fold">
-                                    <summary>引擎目录</summary>
+                                    <summary>{t("引擎目录", "Engine directory")}</summary>
                                     <div className="pack-path-body">
                                       <code className="pack-path-code">{pack.installDir}</code>
                                     </div>
@@ -2452,11 +2531,11 @@ export function SettingsDrawer({
                                   <button
                                     type="button"
                                     className="btn tiny trash-delete-ghost pack-remove-btn"
-                                    aria-label={`移除 ${pack.name}`}
+                                    aria-label={t(`移除 ${pack.name}`, `Remove ${pack.name}`)}
                                     disabled={anyPackBusy}
                                     onClick={() => void handleRemoveOfflinePack(pid)}
                                   >
-                                    移除
+                                    {t("移除", "Remove")}
                                   </button>
                                 ) : null}
                               </div>
@@ -2474,36 +2553,41 @@ export function SettingsDrawer({
                 </section>
               ) : null}
 
-              <section className="settings-group sj-card mcp-group" aria-label="连接 AI 助手（MCP）">
+              <section className="settings-group sj-card mcp-group" aria-label={t("连接 AI 助手（MCP）", "Connect AI assistants (MCP)")}>
                 <div className="sj-card-head advanced-fold-head">
                   <div className="advanced-fold-title">
-                    <h3>连接 AI 助手（MCP）</h3>
+                    <h3>{t("连接 AI 助手（MCP）", "Connect AI assistants (MCP)")}</h3>
                     <span className="sj-row-sub">
                       {!mcpStatus
-                        ? "读取中…"
-                        : `${
-                            !mcpReadOn ? "未开启" : mcpWriteOn ? "可写" : "只读"
-                          } · 已授权 ${mcpStatus.clients.filter((c) => !c.revokedAt).length} 个客户端`}
+                        ? t("读取中…", "Loading…")
+                        : t(
+                            `${
+                              !mcpReadOn ? "未开启" : mcpWriteOn ? "可写" : "只读"
+                            } · 已授权 ${mcpStatus.clients.filter((c) => !c.revokedAt).length} 个客户端`,
+                            `${
+                              !mcpReadOn ? "Not enabled" : mcpWriteOn ? "Read/write" : "Read-only"
+                            } · ${mcpStatus.clients.filter((c) => !c.revokedAt).length} authorized clients`,
+                          )}
                     </span>
                   </div>
                   <div className="advanced-fold-right">
                     <span className={`sj-pill ${mcpReadOn ? "ok" : "muted"}`}>
                       {!mcpStatus
-                        ? "读取中"
+                        ? t("读取中", "Loading")
                         : !mcpReadOn
-                          ? "未开启"
+                          ? t("未开启", "Not enabled")
                           : mcpWriteOn
-                            ? "可写"
-                            : "只读"}
+                            ? t("可写", "Read/write")
+                            : t("只读", "Read-only")}
                     </span>
                     <button
                       type="button"
                       className="btn tiny"
                       aria-expanded={advancedMcpOpen}
-                      aria-label={advancedMcpOpen ? "收起连接 AI 助手" : "管理连接 AI 助手"}
+                      aria-label={advancedMcpOpen ? t("收起连接 AI 助手", "Collapse AI assistant connection") : t("管理连接 AI 助手", "Manage AI assistant connection")}
                       onClick={() => setAdvancedMcpOpen((open) => !open)}
                     >
-                      {advancedMcpOpen ? "收起" : "管理"}
+                      {advancedMcpOpen ? t("收起", "Collapse") : t("管理", "Manage")}
                     </button>
                   </div>
                 </div>
@@ -2512,15 +2596,15 @@ export function SettingsDrawer({
                   <>
                 <label className="sj-row">
                   <span className="sj-row-left">
-                    <span className="sj-row-title">允许读取</span>
+                    <span className="sj-row-title">{t("允许读取", "Allow reading")}</span>
                     <span className="sj-row-sub">
-                      获授权的助手可查看普通便签、笔记、提醒及相关资料；私密空间、草稿、回收站及其派生内容始终不可见，被遮挡保护的图片不提供原始识别文字。
+                      {t("获授权的助手可查看普通便签、笔记、提醒及相关资料；私密空间、草稿、回收站及其派生内容始终不可见，被遮挡保护的图片不提供原始识别文字。", "Authorized assistants can view regular notes, long notes, reminders, and related materials; Private Space, drafts, trash, and content derived from them are always hidden, and redacted images do not expose original recognized text.")}
                     </span>
                   </span>
                   <input
                     type="checkbox"
                     className="sj-switch"
-                    aria-label="允许读取"
+                    aria-label={t("允许读取", "Allow reading")}
                     checked={mcpReadOn}
                     disabled={mcpBusy}
                     onChange={(event) => void handleToggleMcpRead(event.target.checked)}
@@ -2529,15 +2613,15 @@ export function SettingsDrawer({
 
                 <label className="sj-row">
                   <span className="sj-row-left">
-                    <span className="sj-row-title">允许写入</span>
+                    <span className="sj-row-title">{t("允许写入", "Allow writing")}</span>
                     <span className="sj-row-sub">
-                      获写权限的助手可直接新建、修改、删除可见便签和提醒，完成或重开提醒，删除附件或修改允许编辑的识别文字，无需逐次确认。需先允许读取。
+                      {t("获写权限的助手可直接新建、修改、删除可见便签和提醒，完成或重开提醒，删除附件或修改允许编辑的识别文字，无需逐次确认。需先允许读取。", "Assistants with write access can directly create, edit, and delete visible notes and reminders, complete or reopen reminders, delete attachments, or edit allowed recognized text without per-action confirmation. Reading must be allowed first.")}
                     </span>
                   </span>
                   <input
                     type="checkbox"
                     className="sj-switch"
-                    aria-label="允许写入"
+                    aria-label={t("允许写入", "Allow writing")}
                     checked={mcpWriteOn}
                     disabled={mcpBusy || !mcpReadOn}
                     onChange={(event) => void handleToggleMcpWrite(event.target.checked)}
@@ -2559,31 +2643,33 @@ export function SettingsDrawer({
                     )}
                   >
                     <summary>
-                      已授权客户端（{mcpStatus?.clients.filter((c) => !c.revokedAt).length ?? 0}）
+                      {t("已授权客户端（", "Authorized clients (")}
+                      {mcpStatus?.clients.filter((c) => !c.revokedAt).length ?? 0}
+                      {t("）", ")")}
                     </summary>
                     <div className="sj-fold-body">
                       <label className="field-row">
-                        <span>客户端名称</span>
+                        <span>{t("客户端名称", "Client name")}</span>
                         <input
-                          aria-label="MCP 客户端名称"
-                          placeholder="例如 Claude Desktop / Cursor"
+                          aria-label={t("MCP 客户端名称", "MCP client name")}
+                          placeholder={t("例如 Claude Desktop / Cursor", "e.g. Claude Desktop / Cursor")}
                           value={mcpClientName}
                           disabled={mcpBusy}
                           onChange={(event) => setMcpClientName(event.target.value)}
                         />
                       </label>
                       <label className="field-row">
-                        <span>权限范围</span>
+                        <span>{t("权限范围", "Permission scope")}</span>
                         <select
-                          aria-label="MCP 客户端权限范围"
+                          aria-label={t("MCP 客户端权限范围", "MCP client permission scope")}
                           value={mcpClientScope}
                           disabled={mcpBusy}
                           onChange={(event) =>
                             setMcpClientScope(event.target.value as McpScope)
                           }
                         >
-                          <option value="read">仅只读</option>
-                          <option value="read_write">只读 + 写入</option>
+                          <option value="read">{t("仅只读", "Read-only")}</option>
+                          <option value="read_write">{t("只读 + 写入", "Read + write")}</option>
                         </select>
                       </label>
                       <div className="button-row">
@@ -2593,26 +2679,26 @@ export function SettingsDrawer({
                           disabled={mcpBusy || !mcpClientName.trim()}
                           onClick={() => void handleCreateMcpClient()}
                         >
-                          创建授权客户端
+                          {t("创建授权客户端", "Create authorized client")}
                         </button>
                       </div>
 
                       {createdMcpClient ? (
-                        <div className="mcp-created" role="status" aria-label="一次性客户端令牌">
+                        <div className="mcp-created" role="status" aria-label={t("一次性客户端令牌", "One-time client token")}>
                           <p className="inline-warn">
-                            明文令牌仅显示这一次，请立即复制保存。
+                            {t("明文令牌仅显示这一次，请立即复制保存。", "The plaintext token is shown only once. Copy and save it now.")}
                           </p>
                           <p className="field-hint">
-                            <strong>{createdMcpClient.client.name}</strong>（
-                            {mcpScopeLabel(createdMcpClient.client.scope)}）· 前缀{" "}
+                            <strong>{createdMcpClient.client.name}</strong>{t("（", " (")}
+                            {mcpScopeLabel(createdMcpClient.client.scope)}{t("）· 前缀 ", ") · Prefix ")}
                             <code>{createdMcpClient.client.tokenPrefix}</code>
                           </p>
-                          <span className="mcp-diff-label">明文令牌（仅显示一次）</span>
-                          <code className="mcp-token" aria-label="MCP 明文令牌">
+                          <span className="mcp-diff-label">{t("明文令牌（仅显示一次）", "Plaintext token (shown once)")}</span>
+                          <code className="mcp-token" aria-label={t("MCP 明文令牌", "MCP plaintext token")}>
                             {createdMcpClient.token}
                           </code>
-                          <span className="mcp-diff-label">MCP 配置片段</span>
-                          <pre className="mcp-config" aria-label="MCP 配置片段">
+                          <span className="mcp-diff-label">{t("MCP 配置片段", "MCP config snippet")}</span>
+                          <pre className="mcp-config" aria-label={t("MCP 配置片段", "MCP config snippet")}>
                             {createdMcpClient.configJson}
                           </pre>
                           <div className="button-row">
@@ -2620,42 +2706,42 @@ export function SettingsDrawer({
                               type="button"
                               className="btn tiny"
                               onClick={() =>
-                                void handleCopyMcp(createdMcpClient.configJson, "配置片段")
+                                void handleCopyMcp(createdMcpClient.configJson, t("配置片段", "config snippet"))
                               }
                             >
-                              复制配置片段
+                              {t("复制配置片段", "Copy config snippet")}
                             </button>
                             <button
                               type="button"
                               className="btn tiny"
                               onClick={() =>
-                                void handleCopyMcp(createdMcpClient.token, "明文令牌")
+                                void handleCopyMcp(createdMcpClient.token, t("明文令牌", "plaintext token"))
                               }
                             >
-                              复制令牌
+                              {t("复制令牌", "Copy token")}
                             </button>
                             <button
                               type="button"
                               className="btn tiny"
                               onClick={() => setCreatedMcpClient(null)}
                             >
-                              我已保存，关闭显示
+                              {t("我已保存，关闭显示", "I've saved it, hide token")}
                             </button>
                           </div>
                         </div>
                       ) : null}
 
-                      <ul className="mcp-client-list" aria-label="已授权 MCP 客户端">
+                      <ul className="mcp-client-list" aria-label={t("已授权 MCP 客户端", "Authorized MCP clients")}>
                         {mcpStatus && mcpStatus.clients.length > 0 ? (
                           mcpStatus.clients.map((client) => {
                             const isRevoked = Boolean(client.revokedAt);
                             const effective = isRevoked
-                              ? { label: "已取消授权", cls: "revoked" }
+                              ? { label: t("已取消授权", "Revoked"), cls: "revoked" }
                               : !mcpReadOn
-                                ? { label: "全局已关闭", cls: "disabled" }
+                                ? { label: t("全局已关闭", "Globally disabled"), cls: "disabled" }
                                 : !mcpWriteOn || client.scope !== "read_write"
-                                  ? { label: "当前只读", cls: "readonly" }
-                                  : { label: "当前可读写", cls: "readwrite" };
+                                  ? { label: t("当前只读", "Read-only"), cls: "readonly" }
+                                  : { label: t("当前可读写", "Read/write"), cls: "readwrite" };
                             const isEditing = editingClientId === client.id;
                             const isConfirmingDelete = confirmDeleteClientId === client.id;
                             const isMenuOpen = clientMenuId === client.id;
@@ -2674,18 +2760,18 @@ export function SettingsDrawer({
                                   </span>
                                 </div>
                                 <div className="mcp-client-meta muted small">
-                                  <span>配置：{mcpScopeLabel(client.scope)}</span>
+                                  <span>{t("配置：", "Scope: ")}{mcpScopeLabel(client.scope)}</span>
                                   <span>·</span>
                                   <span>
                                     {client.lastUsedAt
                                       ? formatDateTime(client.lastUsedAt)
-                                      : "尚未使用"}
+                                      : t("尚未使用", "Never used")}
                                   </span>
                                 </div>
                                 <details className="mcp-tech-details">
-                                  <summary>技术详情</summary>
+                                  <summary>{t("技术详情", "Technical details")}</summary>
                                   <div className="mcp-tech-body muted small">
-                                    <span>令牌前缀：</span>
+                                    <span>{t("令牌前缀：", "Token prefix: ")}</span>
                                     <code>{client.tokenPrefix}</code>
                                   </div>
                                 </details>
@@ -2700,7 +2786,7 @@ export function SettingsDrawer({
                                         : handleStartEditMcpClient(client)
                                     }
                                   >
-                                    {isEditing ? "收起修改" : "修改"}
+                                    {isEditing ? t("收起修改", "Collapse edit") : t("修改", "Edit")}
                                   </button>
                                   {isRevoked ? (
                                     <button
@@ -2711,7 +2797,7 @@ export function SettingsDrawer({
                                         void handleRestoreMcpClient(client.id, client.name)
                                       }
                                     >
-                                      恢复授权
+                                      {t("恢复授权", "Restore authorization")}
                                     </button>
                                   ) : (
                                     <button
@@ -2722,14 +2808,14 @@ export function SettingsDrawer({
                                         void handleRevokeMcpClient(client.id, client.name)
                                       }
                                     >
-                                      取消授权
+                                      {t("取消授权", "Revoke authorization")}
                                     </button>
                                   )}
                                   <div className="mcp-more-wrap">
                                     <button
                                       type="button"
                                       className="btn tiny mcp-more-btn"
-                                      aria-label={`更多操作：${client.name}`}
+                                      aria-label={t(`更多操作：${client.name}`, `More actions: ${client.name}`)}
                                       aria-expanded={isMenuOpen}
                                       disabled={mcpBusy}
                                       onClick={() =>
@@ -2751,7 +2837,7 @@ export function SettingsDrawer({
                                             setConfirmDeleteClientId(client.id);
                                           }}
                                         >
-                                          删除授权
+                                          {t("删除授权", "Delete authorization")}
                                         </button>
                                       </div>
                                     ) : null}
@@ -2762,29 +2848,29 @@ export function SettingsDrawer({
                                   <div
                                     className="mcp-edit-panel"
                                     role="group"
-                                    aria-label={`修改客户端 ${client.name}`}
+                                    aria-label={t(`修改客户端 ${client.name}`, `Edit client ${client.name}`)}
                                   >
                                     <label className="field-row">
-                                      <span>名称</span>
+                                      <span>{t("名称", "Name")}</span>
                                       <input
-                                        aria-label="修改客户端名称"
+                                        aria-label={t("修改客户端名称", "Edit client name")}
                                         value={editClientName}
                                         disabled={mcpBusy}
                                         onChange={(event) => setEditClientName(event.target.value)}
                                       />
                                     </label>
                                     <label className="field-row">
-                                      <span>配置范围</span>
+                                      <span>{t("配置范围", "Scope")}</span>
                                       <select
-                                        aria-label="修改客户端权限范围"
+                                        aria-label={t("修改客户端权限范围", "Edit client permission scope")}
                                         value={editClientScope}
                                         disabled={mcpBusy}
                                         onChange={(event) =>
                                           setEditClientScope(event.target.value as McpScope)
                                         }
                                       >
-                                        <option value="read">仅只读</option>
-                                        <option value="read_write">只读 + 写入</option>
+                                        <option value="read">{t("仅只读", "Read-only")}</option>
+                                        <option value="read_write">{t("只读 + 写入", "Read + write")}</option>
                                       </select>
                                     </label>
                                     <label className="check-row mcp-check-row">
@@ -2796,11 +2882,11 @@ export function SettingsDrawer({
                                           setEditRotateToken(event.target.checked)
                                         }
                                       />
-                                      <span>同时更换令牌（原配置将失效）</span>
+                                      <span>{t("同时更换令牌（原配置将失效）", "Also rotate token (existing config will stop working)")}</span>
                                     </label>
                                     {isRevoked ? (
                                       <p className="field-hint">
-                                        当前为已取消状态，修改不会自动恢复授权。
+                                        {t("当前为已取消状态，修改不会自动恢复授权。", "This client is revoked; editing it will not automatically restore authorization.")}
                                       </p>
                                     ) : null}
                                     <div className="button-row">
@@ -2810,7 +2896,7 @@ export function SettingsDrawer({
                                         disabled={mcpBusy || !editClientName.trim()}
                                         onClick={() => void handleSaveEditMcpClient(client.id)}
                                       >
-                                        保存修改
+                                        {t("保存修改", "Save changes")}
                                       </button>
                                       <button
                                         type="button"
@@ -2821,7 +2907,7 @@ export function SettingsDrawer({
                                           setEditRotateToken(false);
                                         }}
                                       >
-                                        取消
+                                        {t("取消", "Cancel")}
                                       </button>
                                     </div>
                                   </div>
@@ -2831,10 +2917,12 @@ export function SettingsDrawer({
                                   <div
                                     className="mcp-delete-confirm"
                                     role="alertdialog"
-                                    aria-label={`确认删除 ${client.name}`}
+                                    aria-label={t(`确认删除 ${client.name}`, `Confirm deletion of ${client.name}`)}
                                   >
                                     <p className="small">
-                                      删除「<strong>{client.name}</strong>」授权后需重新接入；历史审计仍保留，不删除便签。
+                                      {t("删除「", "Deleting authorization for \"")}
+                                      <strong>{client.name}</strong>
+                                      {t("」授权后需重新接入；历史审计仍保留，不删除便签。", "\" requires re-authorization; audit history is retained and notes are not deleted.")}
                                     </p>
                                     <div className="button-row">
                                       <button
@@ -2843,7 +2931,7 @@ export function SettingsDrawer({
                                         disabled={mcpBusy}
                                         onClick={() => setConfirmDeleteClientId(null)}
                                       >
-                                        取消
+                                        {t("取消", "Cancel")}
                                       </button>
                                       <button
                                         type="button"
@@ -2853,7 +2941,7 @@ export function SettingsDrawer({
                                           void handleDeleteMcpClient(client.id, client.name)
                                         }
                                       >
-                                        确认删除
+                                        {t("确认删除", "Delete")}
                                       </button>
                                     </div>
                                   </div>
@@ -2862,13 +2950,13 @@ export function SettingsDrawer({
                             );
                           })
                         ) : (
-                          <li className="muted small">尚未授权任何外部 Agent 客户端。</li>
+                          <li className="muted small">{t("尚未授权任何外部 Agent 客户端。", "No external agent clients are authorized yet.")}</li>
                         )}
                       </ul>
                     </div>
                   </details>
                 ) : (
-                  <p className="field-hint">开启「允许读取」后，可在此管理授权客户端。</p>
+                  <p className="field-hint">{t("开启「允许读取」后，可在此管理授权客户端。", "After enabling \"Allow reading\", you can manage authorized clients here.")}</p>
                 )}
                   </>
                 ) : null}
@@ -2878,11 +2966,11 @@ export function SettingsDrawer({
 
           {/* ======================== Tab 4: 数据 ======================== */}
           {activeTab === "data" ? (
-            <div role="tabpanel" aria-label="数据" className="settings-panel">
-              <section className="settings-group sj-card" aria-label="数据与备份">
-                <h3>备份与回收站</h3>
+            <div role="tabpanel" aria-label={t("数据", "Data")} className="settings-panel">
+              <section className="settings-group sj-card" aria-label={t("数据与备份", "Data & backup")}>
+                <h3>{t("备份与回收站", "Backup & trash")}</h3>
                 <p className="field-hint">
-                  普通资料随包保存，私密内容保持加密。请将恢复密钥与备份分开保管。
+                  {t("普通资料随包保存，私密内容保持加密。请将恢复密钥与备份分开保管。", "Regular data is included in backups; private content stays encrypted. Keep your recovery key separate from backups.")}
                 </p>
                 <div className="button-row">
                   <button
@@ -2891,7 +2979,7 @@ export function SettingsDrawer({
                     disabled={busy}
                     onClick={() => void createBackup()}
                   >
-                    立即创建备份
+                    {t("立即创建备份", "Create backup now")}
                   </button>
                   {lastBackupPath || latestBackup ? (
                     <button
@@ -2902,21 +2990,21 @@ export function SettingsDrawer({
                         void openBackupFolder(lastBackupPath ?? latestBackup!.backupDir)
                       }
                     >
-                      打开所在文件夹
+                      {t("打开所在文件夹", "Open containing folder")}
                     </button>
                   ) : null}
                   <button type="button" className="btn tiny" onClick={() => onOpenTrash?.()}>
-                    打开回收站
+                    {t("打开回收站", "Open trash")}
                   </button>
                 </div>
                 <label className="sj-row">
-                  <span className="sj-row-title">保留最近备份数（1–30 份）</span>
+                  <span className="sj-row-title">{t("保留最近备份数（1–30 份）", "Keep recent backups (1–30)")}</span>
                   <input
                     className="sj-num-input"
                     type="number"
                     min={1}
                     max={30}
-                    aria-label="保留最近备份数"
+                    aria-label={t("保留最近备份数", "Number of recent backups to keep")}
                     value={String(map["data.backup_keep"] ?? 7)}
                     onChange={(event) => {
                       const parsed = Number(event.target.value);
@@ -2928,8 +3016,14 @@ export function SettingsDrawer({
                 </label>
                 <p className="field-hint">
                   {latestBackup
-                    ? `最近备份：${latestBackup.fileName || formatDateTime(latestBackup.createdAt)} · ${formatDateTime(latestBackup.createdAt)} · ${formatBytes(latestBackup.totalBytes)}（共 ${backups.length} 份）`
-                    : `回收站保留 ${String(map["data.trash_retention_days"] ?? 30)} 天；尚未创建备份。`}
+                    ? t(
+                        `最近备份：${latestBackup.fileName || formatDateTime(latestBackup.createdAt)} · ${formatDateTime(latestBackup.createdAt)} · ${formatBytes(latestBackup.totalBytes)}（共 ${backups.length} 份）`,
+                        `Latest backup: ${latestBackup.fileName || formatDateTime(latestBackup.createdAt)} · ${formatDateTime(latestBackup.createdAt)} · ${formatBytes(latestBackup.totalBytes)} (${backups.length} total)`,
+                      )
+                    : t(
+                        `回收站保留 ${String(map["data.trash_retention_days"] ?? 30)} 天；尚未创建备份。`,
+                        `Trash is kept for ${String(map["data.trash_retention_days"] ?? 30)} days; no backups created yet.`,
+                      )}
                 </p>
                 {backupNote ? (
                   <p className="inline-status" role="status">
@@ -2939,16 +3033,20 @@ export function SettingsDrawer({
               </section>
 
               <details className="sj-fold" open={Boolean(exportNote)}>
-                <summary>导出纯 Markdown（单文件）</summary>
+                <summary>{t("导出纯 Markdown（单文件）", "Export plain Markdown (single file)")}</summary>
                 <div className="sj-fold-body">
                   <p className="field-hint">
-                    全部便签、笔记与提醒合并导出为单个 <code>星便签.md</code>，附件图片保存在同级 <code>attachments/</code>。
+                    {t("全部便签、笔记与提醒合并导出为单个 ", "All notes, long notes, and reminders are merged into a single ")}
+                    <code>星便签.md</code>
+                    {t("，附件图片保存在同级 ", ", with attachment images saved in a sibling ")}
+                    <code>attachments/</code>
+                    {t("。", ".")}
                   </p>
                   <label className="field-row field-row-stack">
-                    <span>导出目录</span>
+                    <span>{t("导出目录", "Export folder")}</span>
                     <input
-                      aria-label="导出目录"
-                      placeholder="例如 D:\\StellaJot-export"
+                      aria-label={t("导出目录", "Export folder")}
+                      placeholder={t("例如 D:\\StellaJot-export", "e.g. D:\\StellaJot-export")}
                       value={exportDir}
                       onChange={(event) => setExportDir(event.target.value)}
                     />
@@ -2960,7 +3058,7 @@ export function SettingsDrawer({
                       disabled={busy}
                       onClick={() => void runExport()}
                     >
-                      导出 Markdown
+                      {t("导出 Markdown", "Export Markdown")}
                     </button>
                   </div>
                   {exportNote ? (
@@ -2975,30 +3073,36 @@ export function SettingsDrawer({
                 className="sj-fold"
                 open={Boolean(backupInspection || inPlaceRestoreReport)}
               >
-                <summary>备份列表与恢复向导</summary>
+                <summary>{t("备份列表与恢复向导", "Backup list & restore wizard")}</summary>
                 <div className="sj-fold-body">
                   <div className="sj-card-head">
-                    <span className="sj-row-sub">已有备份（{backups.length}）</span>
+                    <span className="sj-row-sub">
+                      {t("已有备份（", "Existing backups (")}
+                      {backups.length}
+                      {t("）", ")")}
+                    </span>
                     <button
                       type="button"
                       className="btn tiny"
                       onClick={() => void refreshBackups(backupListRoot)}
                     >
-                      刷新备份列表
+                      {t("刷新备份列表", "Refresh backup list")}
                     </button>
                   </div>
                   {backups.length === 0 ? (
-                    <p className="muted small">还没有备份。</p>
+                    <p className="muted small">{t("还没有备份。", "No backups yet.")}</p>
                   ) : (
-                    <ul className="backup-list" aria-label="已有备份列表">
+                    <ul className="backup-list" aria-label={t("已有备份列表", "Existing backup list")}>
                       {backups.map((backup) => (
                         <li key={backup.backupDir}>
                           <div>
                             <strong>{formatDateTime(backup.createdAt)}</strong>
                             <span className="muted small">
                               {" "}
-                              · ZIP · {formatBytes(backup.totalBytes)} · {backup.attachmentCount}{" "}
-                              个附件 · {backup.noteCount} 条便签
+                              · ZIP · {formatBytes(backup.totalBytes)} · {backup.attachmentCount}
+                              {t(" 个附件 · ", " attachments · ")}
+                              {backup.noteCount}
+                              {t(" 条便签", " notes")}
                             </span>
                           </div>
                           <div className="button-row">
@@ -3011,14 +3115,14 @@ export function SettingsDrawer({
                                 void inspectSelectedBackup(backup.backupDir);
                               }}
                             >
-                              选用
+                              {t("选用", "Use")}
                             </button>
                             <button
                               type="button"
                               className="btn tiny"
                               onClick={() => void openBackupFolder(backup.backupDir)}
                             >
-                              打开所在文件夹
+                              {t("打开所在文件夹", "Open containing folder")}
                             </button>
                           </div>
                         </li>
@@ -3033,14 +3137,14 @@ export function SettingsDrawer({
                       disabled={busy}
                       onClick={() => void pickBackupFile()}
                     >
-                      选择备份 ZIP
+                      {t("选择备份 ZIP", "Choose backup ZIP")}
                     </button>
                   </div>
                   <label className="field-row field-row-stack">
-                    <span>备份文件</span>
+                    <span>{t("备份文件", "Backup file")}</span>
                     <input
-                      aria-label="备份文件"
-                      placeholder="选择星便签备份 ZIP 文件路径"
+                      aria-label={t("备份文件", "Backup file")}
+                      placeholder={t("选择星便签备份 ZIP 文件路径", "Choose a StellaJot backup ZIP file path")}
                       value={backupDir}
                       onChange={(event) => {
                         setBackupDir(event.target.value);
@@ -3050,10 +3154,14 @@ export function SettingsDrawer({
                   </label>
                   {backupInspection ? (
                     <p className="field-hint" role="status">
-                      备份时间：{formatDateTime(backupInspection.createdAt)} · 应用版本 v
-                      {backupInspection.appVersion}（Schema v{backupInspection.schemaVersion}）·{" "}
-                      {formatBytes(backupInspection.totalBytes)} · {backupInspection.attachmentCount}{" "}
-                      个附件
+                      {t("备份时间：", "Backup time: ")}
+                      {formatDateTime(backupInspection.createdAt)} · {t("应用版本", "App version")} v
+                      {backupInspection.appVersion}
+                      {t("（Schema v", " (Schema v")}
+                      {backupInspection.schemaVersion}
+                      {t("）· ", ") · ")}
+                      {formatBytes(backupInspection.totalBytes)} · {backupInspection.attachmentCount}
+                      {t(" 个附件", " attachments")}
                     </p>
                   ) : null}
                   <div className="button-row">
@@ -3063,88 +3171,88 @@ export function SettingsDrawer({
                       disabled={busy || !backupDir.trim()}
                       onClick={() => setInPlaceConfirmOpen(true)}
                     >
-                      恢复到本机并重启
+                      {t("恢复到本机并重启", "Restore to this device & restart")}
                     </button>
                   </div>
                 </div>
               </details>
 
               <details className="sj-fold" open>
-                <summary>关于与数据目录</summary>
+                <summary>{t("关于与数据目录", "About & data directory")}</summary>
                 <div className="sj-fold-body">
-                  <div className="sj-row" aria-label="程序版本">
-                    <span className="sj-row-title">当前版本</span>
+                  <div className="sj-row" aria-label={t("程序版本", "App version")}>
+                    <span className="sj-row-title">{t("当前版本", "Current version")}</span>
                     <span className="sj-row-sub version-line" title={versionInfo?.display ?? ""}>
-                      {versionInfo ? versionInfo.display : "正在读取…"}
+                      {versionInfo ? versionInfo.display : t("正在读取…", "Loading…")}
                     </span>
                   </div>
-                  <div className="sj-row" aria-label="作者">
-                    <span className="sj-row-title">作者</span>
+                  <div className="sj-row" aria-label={t("作者", "Author")}>
+                    <span className="sj-row-title">{t("作者", "Author")}</span>
                     <button
                       type="button"
                       className="link-btn sj-author-link"
-                      title="在浏览器中打开 https://github.com/Sandyzzx"
+                      title={t("在浏览器中打开 https://github.com/Sandyzzx", "Open https://github.com/Sandyzzx in browser")}
                       onClick={() => void api.openExternalUrl("https://github.com/Sandyzzx").catch(() => undefined)}
                     >
                       Sandyzzx
                     </button>
                   </div>
                   {versionInfo?.isPackagedStore ? (
-                    <div className="sj-row" aria-label="应用更新">
-                      <span className="sj-row-title">应用更新</span>
-                      <span className="sj-row-sub">由 Microsoft Store 自动管理</span>
+                    <div className="sj-row" aria-label={t("应用更新", "App updates")}>
+                      <span className="sj-row-title">{t("应用更新", "App updates")}</span>
+                      <span className="sj-row-sub">{t("由 Microsoft Store 自动管理", "Managed automatically by Microsoft Store")}</span>
                     </div>
                   ) : caps.supportsInAppUpdater ? (
-                    <div className="updater-block" aria-label="应用更新">
+                    <div className="updater-block" aria-label={t("应用更新", "App updates")}>
                     <div className="sj-row">
                       <span className="sj-row-left">
-                        <span className="sj-row-title">应用更新</span>
+                        <span className="sj-row-title">{t("应用更新", "App updates")}</span>
                         <span className="sj-row-sub">
-                          支持 AtomGit 国内镜像与 GitHub 官方源（Ed25519 验签）
+                          {t("支持 AtomGit 国内镜像与 GitHub 官方源（Ed25519 验签）", "Supports AtomGit mirror and official GitHub source (Ed25519 signature verification)")}
                         </span>
                       </span>
                       <button
                         type="button"
                         className="btn tiny primary"
-                        aria-label="检查更新"
+                        aria-label={t("检查更新", "Check for updates")}
                         aria-busy={updaterChecking}
                         disabled={updaterActiveBusy}
                         onClick={() => void handleUpdaterCheck()}
                       >
-                        {updaterChecking ? "检查中…" : "检查更新"}
+                        {updaterChecking ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}
                       </button>
                     </div>
                     <label className="sj-row">
                       <span className="sj-row-left">
-                        <span className="sj-row-title">更新源</span>
+                        <span className="sj-row-title">{t("更新源", "Update source")}</span>
                         <span className="sj-row-sub">
                           {updaterStatus?.activeSource
-                            ? `最近命中：${updaterSourceLabel(updaterStatus.activeSource)}`
-                            : "优先连接 AtomGit 国内镜像，失败自动回退 GitHub"}
+                            ? t(`最近命中：${updaterSourceLabel(updaterStatus.activeSource)}`, `Last used: ${updaterSourceLabel(updaterStatus.activeSource)}`)
+                            : t("优先连接 AtomGit 国内镜像，失败自动回退 GitHub", "Prefers AtomGit mirror, falls back to GitHub on failure")}
                         </span>
                       </span>
                       <select
                         className="sj-select"
-                        aria-label="更新源"
+                        aria-label={t("更新源", "Update source")}
                         value={updaterSourceValue}
                         onChange={(event) =>
                           void updateSetting("updater.source", event.target.value)
                         }
                       >
-                        <option value="auto">自动优选</option>
+                        <option value="auto">{t("自动优选", "Auto select")}</option>
                         <option value="atomgit">AtomGit</option>
                         <option value="github">GitHub</option>
                       </select>
                     </label>
                     <label className="sj-row">
                       <span className="sj-row-left">
-                        <span className="sj-row-title">启动时安静检查更新</span>
-                        <span className="sj-row-sub">仅拉取版本号，不上传任何数据</span>
+                        <span className="sj-row-title">{t("启动时安静检查更新", "Check for updates quietly at startup")}</span>
+                        <span className="sj-row-sub">{t("仅拉取版本号，不上传任何数据", "Only fetches version info; uploads no data")}</span>
                       </span>
                       <input
                         type="checkbox"
                         className="sj-switch"
-                        aria-label="启动时安静检查更新"
+                        aria-label={t("启动时安静检查更新", "Check for updates quietly at startup")}
                         checked={autoCheckEnabled}
                         onChange={(event) =>
                           void updateSetting("updater.auto_check", event.target.checked)
@@ -3161,9 +3269,9 @@ export function SettingsDrawer({
                   ) : null}
                   {dataPath ? <code className="sj-path">{dataPath}</code> : null}
                   <p className="field-hint">
-                    全部数据仅保存在本机，敏感内容请存放于独立加密的「私密空间」。
+                    {t("全部数据仅保存在本机，敏感内容请存放于独立加密的「私密空间」。", "All data is stored only on this device. Keep sensitive content in the separately encrypted Private Space.")}
                   </p>
-                  <p className="sj-dedication" aria-label="献词">
+                  <p className="sj-dedication" aria-label={t("献词", "Dedication")}>
                     For my Stella
                   </p>
                 </div>
@@ -3182,15 +3290,15 @@ export function SettingsDrawer({
             className="modal"
             role="alertdialog"
             aria-modal="true"
-            aria-label="确认从备份恢复本机数据"
+            aria-label={t("确认从备份恢复本机数据", "Confirm restoring local data from backup")}
             onClick={(event) => event.stopPropagation()}
           >
-            <h3>确认从备份恢复</h3>
+            <h3>{t("确认从备份恢复", "Confirm restore from backup")}</h3>
             <p>
-              恢复将替换本机普通和私密空间的全部数据，不会合并。继续前将保留本机当前备份。
+              {t("恢复将替换本机普通和私密空间的全部数据，不会合并。继续前将保留本机当前备份。", "Restoring will replace all local regular and Private Space data without merging. A backup of current local data will be kept first.")}
             </p>
             <p className="field-hint">
-              备份来源：<code>{backupDir}</code>
+              {t("备份来源：", "Backup source: ")}<code>{backupDir}</code>
             </p>
             <div className="button-row">
               <button
@@ -3199,7 +3307,7 @@ export function SettingsDrawer({
                 disabled={busy}
                 onClick={() => void confirmInPlaceRestore()}
               >
-                确认替换并重启
+                {t("确认替换并重启", "Replace and restart")}
               </button>
               <button
                 type="button"
@@ -3207,7 +3315,7 @@ export function SettingsDrawer({
                 disabled={busy}
                 onClick={() => setInPlaceConfirmOpen(false)}
               >
-                取消
+                {t("取消", "Cancel")}
               </button>
             </div>
           </div>

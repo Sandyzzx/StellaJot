@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { hasRichContent, parseNoteLines, type LineSegment } from "../lib/checklist";
+import { t } from "../lib/i18n";
 import { hasMarkdownFormatting, parseInlineMarkdown, type InlineToken } from "../lib/markdown";
 import { getPlatformCapabilities } from "../platform/bridge";
 
@@ -219,8 +220,11 @@ export function LongNoteBody({
                 className="note-inline-url"
                 data-raw-start={rawStart}
                 data-url={tok.url}
-                title={`Ctrl + 单击或右键打开链接：${tok.url}`}
-                aria-label={`打开链接 ${tok.url}`}
+                title={t(
+                  `Ctrl + 单击或右键打开链接：${tok.url}`,
+                  `Ctrl + click or right-click to open link: ${tok.url}`,
+                )}
+                aria-label={t(`打开链接 ${tok.url}`, `Open link ${tok.url}`)}
                 onClick={(event) => {
                   if (event.ctrlKey || event.metaKey) {
                     event.preventDefault();
@@ -267,8 +271,11 @@ export function LongNoteBody({
             className="note-inline-url"
             data-raw-start={seg.rawStart}
             data-url={seg.url}
-            title={`Ctrl + 单击或右键打开链接：${seg.url}`}
-            aria-label={`打开链接 ${seg.url}`}
+            title={t(
+              `Ctrl + 单击或右键打开链接：${seg.url}`,
+              `Ctrl + click or right-click to open link: ${seg.url}`,
+            )}
+            aria-label={t(`打开链接 ${seg.url}`, `Open link ${seg.url}`)}
             onClick={(event) => {
               if (event.ctrlKey || event.metaKey) {
                 event.preventDefault();
@@ -357,10 +364,13 @@ export function LongNoteBody({
                       }}
                     >
                       <span className="md-compact-chip-tag">
-                        {lang ? lang.toUpperCase() : "代码"}
+                        {lang ? lang.toUpperCase() : t("代码", "Code")}
                       </span>
                       <span className="md-compact-chip-text">
-                        代码片段（{Math.max(1, codeLines)} 行）· 展开查看
+                        {t(
+                          `代码片段（${Math.max(1, codeLines)} 行）· 展开查看`,
+                          `Code snippet (${Math.max(1, codeLines)} lines) · Expand to view`,
+                        )}
                       </span>
                     </span>
                   </div>,
@@ -382,7 +392,17 @@ export function LongNoteBody({
                       className="checklist-box"
                       checked={line.checked}
                       disabled={!canToggle}
-                      aria-label={`${line.checked ? "取消勾选" : "勾选"}清单项 ${line.content || "空项"}`}
+                      aria-label={
+                        line.checked
+                          ? t(
+                              `取消勾选清单项 ${line.content || "空项"}`,
+                              `Uncheck checklist item ${line.content || "empty item"}`,
+                            )
+                          : t(
+                              `勾选清单项 ${line.content || "空项"}`,
+                              `Check checklist item ${line.content || "empty item"}`,
+                            )
+                      }
                       onClick={(event) => event.stopPropagation()}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
@@ -500,11 +520,13 @@ export function LongNoteBody({
             }}
           >
             {expanded ? (
-              "收起"
+              t("收起", "Collapse")
             ) : (
               <>
-                <span>展开全文</span>
-                <span className="long-note-count">（共 {charTotal} 字）</span>
+                <span>{t("展开全文", "Expand full text")}</span>
+                <span className="long-note-count">
+                  {t(`（共 ${charTotal} 字）`, ` (${charTotal} characters)`)}
+                </span>
               </>
             )}
           </button>
@@ -521,7 +543,9 @@ export function LongNoteBody({
                   onOpenWindow(true);
                 }}
               >
-                {getPlatformCapabilities().supportsMultiWindow ? "独立窗打开" : "全屏查看"}
+                {getPlatformCapabilities().supportsMultiWindow
+                  ? t("独立窗打开", "Open in window")
+                  : t("全屏查看", "Full screen")}
               </button>
             </>
           ) : null}
@@ -532,7 +556,7 @@ export function LongNoteBody({
           ref={linkMenuRef}
           className="note-url-context-menu"
           role="menu"
-          aria-label="链接操作"
+          aria-label={t("链接操作", "Link actions")}
           style={{ left: `${linkMenu.x}px`, top: `${linkMenu.y}px` }}
           onClick={(event) => event.stopPropagation()}
           onContextMenu={(event) => {
@@ -549,14 +573,14 @@ export function LongNoteBody({
               onOpenUrl?.(target);
             }}
           >
-            在浏览器中打开
+            {t("在浏览器中打开", "Open in browser")}
           </button>
           <button
             type="button"
             role="menuitem"
             onClick={() => void copyLinkUrl(linkMenu.url)}
           >
-            {copiedUrl ? "已复制链接" : "复制链接"}
+            {copiedUrl ? t("已复制链接", "Link copied") : t("复制链接", "Copy link")}
           </button>
         </div>
       ) : null}

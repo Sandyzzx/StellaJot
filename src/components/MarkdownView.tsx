@@ -5,6 +5,7 @@ import {
   type InlineToken,
   type MarkdownBlock,
 } from "../lib/markdown";
+import { t } from "../lib/i18n";
 
 export interface MarkdownViewProps {
   text: string;
@@ -66,8 +67,8 @@ function renderInlineTokens(
             tabIndex={0}
             className="note-inline-url"
             data-url={tok.url}
-            title={`Ctrl + 单击打开链接：${tok.url}`}
-            aria-label={`打开链接 ${tok.url}`}
+            title={t(`Ctrl + 单击打开链接：${tok.url}`, `Ctrl + click to open link: ${tok.url}`)}
+            aria-label={t(`打开链接 ${tok.url}`, `Open link ${tok.url}`)}
             onClick={(event) => {
               if (event.ctrlKey || event.metaKey) {
                 event.preventDefault();
@@ -125,9 +126,14 @@ function CodeBlockView({
           }
         }}
       >
-        <span className="md-compact-chip-tag">{lang ? lang.toUpperCase() : "代码"}</span>
+        <span className="md-compact-chip-tag">
+          {lang ? lang.toUpperCase() : t("代码", "Code")}
+        </span>
         <span className="md-compact-chip-text">
-          代码片段（{Math.max(1, lineCount)} 行）· 展开查看
+          {t(
+            `代码片段（${Math.max(1, lineCount)} 行）· 展开查看`,
+            `Code snippet (${Math.max(1, lineCount)} lines) · Expand to view`,
+          )}
         </span>
       </div>
     );
@@ -152,10 +158,10 @@ function CodeBlockView({
         <button
           type="button"
           className="md-codeblock-copy"
-          aria-label="复制代码"
+          aria-label={t("复制代码", "Copy code")}
           onClick={() => void handleCopy()}
         >
-          {copied ? "已复制" : "复制"}
+          {copied ? t("已复制", "Copied") : t("复制", "Copy")}
         </button>
       </div>
       <pre className="md-codeblock-pre">
@@ -242,7 +248,17 @@ export function MarkdownView({
                   className="checklist-box"
                   checked={block.checked}
                   disabled={!canToggle}
-                  aria-label={`${block.checked ? "取消勾选" : "勾选"}清单项 ${block.text || "空项"}`}
+                  aria-label={
+                    block.checked
+                      ? t(
+                          `取消勾选清单项 ${block.text || "空项"}`,
+                          `Uncheck checklist item ${block.text || "empty item"}`,
+                        )
+                      : t(
+                          `勾选清单项 ${block.text || "空项"}`,
+                          `Check checklist item ${block.text || "empty item"}`,
+                        )
+                  }
                   onClick={(event) => event.stopPropagation()}
                   onChange={(event) => {
                     event.stopPropagation();
@@ -353,9 +369,12 @@ export function MarkdownView({
                     onExpandCodeBlock();
                   }}
                 >
-                  <span className="md-compact-chip-tag">表格</span>
+                  <span className="md-compact-chip-tag">{t("表格", "Table")}</span>
                   <span className="md-compact-chip-text">
-                    {block.headers.length} 列 × {block.rows.length} 行 · 展开查看
+                    {t(
+                      `${block.headers.length} 列 × ${block.rows.length} 行 · 展开查看`,
+                      `${block.headers.length} cols × ${block.rows.length} rows · Expand to view`,
+                    )}
                   </span>
                 </div>
               );

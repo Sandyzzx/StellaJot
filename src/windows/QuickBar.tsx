@@ -45,6 +45,7 @@ import {
   undoOperation,
 } from "../lib/errors";
 import { formatTime, localDateTimeMs, msToIsoDate, relativeDayLabel, todayIso, weekdayLabel } from "../lib/format";
+import { t } from "../lib/i18n";
 import { parseChineseNlpReminder } from "../lib/nlpReminder";
 import { formatRepeatSummary, syncRepeatRuleTime } from "../lib/repeat";
 import {
@@ -57,7 +58,7 @@ import {
   type QuickReminderKind,
 } from "../lib/reminders";
 import {
-  BODY_KEY_HINT,
+  bodyKeyHint,
   isCtrlEnterSubmitKey,
   isPlainEnterSubmitKey,
   isShiftNewlineKey,
@@ -131,11 +132,16 @@ interface DraftAttachmentView {
 }
 
 function candidateSummary(candidate: ParsedCandidate): string {
-  const kind = candidate.kind === "event" ? "固定事件" : candidate.kind === "todo" ? "提醒" : "时间候选";
-  const date = candidate.day ?? "日期待核对";
+  const kind =
+    candidate.kind === "event"
+      ? t("固定事件", "Fixed event")
+      : candidate.kind === "todo"
+        ? t("提醒", "Reminder")
+        : t("时间候选", "Time candidate");
+  const date = candidate.day ?? t("日期待核对", "Date to verify");
   const time = candidate.time ?? "";
-  const due = candidate.dueAt ? `截止 ${formatTime(candidate.dueAt)}` : "";
-  const remind = candidate.remindAt ? `提醒 ${formatTime(candidate.remindAt)}` : "";
+  const due = candidate.dueAt ? t(`截止 ${formatTime(candidate.dueAt)}`, `Due ${formatTime(candidate.dueAt)}`) : "";
+  const remind = candidate.remindAt ? t(`提醒 ${formatTime(candidate.remindAt)}`, `Remind ${formatTime(candidate.remindAt)}`) : "";
   return [kind, date, time, due, remind].filter(Boolean).join(" · ");
 }
 
@@ -726,7 +732,7 @@ export function QuickBar({
           // 落草稿失败时保住当前输入：本机应急暂存 + 停留原位提示重试。
           saveEmergencyDraft(ownerKey, body, contextJson, localOnlyRef.current || Boolean(draftRef.current?.localOnly));
           setSaveState("error");
-          setError(`草稿保存失败，原文已保留在本机暂存：${errorText(err)}`);
+          setError(t(`草稿保存失败，原文已保留在本机暂存：${errorText(err)}`, `Draft save failed. Your text is kept in local backup: ${errorText(err)}`));
           onDraftStatusChangeRef.current?.(false);
         }
       });
@@ -761,7 +767,7 @@ export function QuickBar({
       }
     }
     if (!ocrOk) {
-      setError("OCR 校对文字保存失败，已保留本地修改，请重试");
+      setError(t("OCR 校对文字保存失败，已保留本地修改，请重试", "Failed to save OCR corrections. Local edits kept. Please retry."));
     }
     return draftOk && ocrOk;
   }, [clearTimers, persistDraft]);
@@ -979,7 +985,7 @@ export function QuickBar({
     todoQuickRef.current = restoredQuick;
     lastSavedRef.current = { body: "", contextJson: "" };
     setSaveState("error");
-    setError("上次草稿未能落盘，已从本机暂存恢复当前输入，请检查后重试保存草稿");
+    setError(t("上次草稿未能落盘，已从本机暂存恢复当前输入，请检查后重试保存草稿", "The last draft was not saved. Input restored from local backup; please review and save again."));
     return true;
   }, []);
 
@@ -1093,7 +1099,7 @@ export function QuickBar({
       if (composerRef.current) {
         const ocrOk = await composerRef.current.flushPendingOcrEdits();
         if (!ocrOk) {
-          setError("OCR 校对文字保存失败，已保留本地修改，请稍后重试");
+          setError(t("OCR 校对文字保存失败，已保留本地修改，请稍后重试", "Failed to save OCR corrections. Local edits kept. Please try again shortly."));
           return;
         }
       }
@@ -1327,7 +1333,12 @@ export function QuickBar({
     register(
       events.onQuickBarScreenshotError((payload) => {
         if (!alive) return;
-        setError(`截图失败：${payload?.message || "未知错误"}`);
+        setError(
+          t(
+            `截图失败：${payload?.message || t("未知错误", "Unknown error")}`,
+            `Screenshot failed: ${payload?.message || t("未知错误", "Unknown error")}`,
+          ),
+        );
       }),
     );
     register(
@@ -1548,7 +1559,7 @@ export function QuickBar({
       }
       const targetNoteId = item.sourceKind === "note" ? item.sourceId : item.noteId;
       if (!targetNoteId) {
-        show(`原文：${item.snippet || item.title}`, {
+        show(t(`原文：${item.snippet || item.title}`, `Source: ${item.snippet || item.title}`), {
           tone: "info",
           detail: item.date ?? undefined,
         });
@@ -1557,7 +1568,7 @@ export function QuickBar({
       try {
         await api.openNoteWindow(targetNoteId, false);
       } catch (err) {
-        show("打开相关记录失败", { tone: "error", detail: errorText(err) });
+        show(t("打开相关记录失败", "Failed to open related record"), { tone: "error", detail: errorText(err) });
       }
     },
     [show],
@@ -1602,7 +1613,7 @@ export function QuickBar({
     const state = insertUndo;
     if (!state) return;
     if (textRef.current !== state.after) {
-      setError("正文已变化，无法撤销本次插入");
+      setError(t("正文已变化，无法撤销本次插入", "The text has changed; cannot undo this insertion"));
       return;
     }
     textRef.current = state.before;
@@ -1629,7 +1640,7 @@ export function QuickBar({
       dismissTransientFeedback();
       if (privateModeRef.current) {
         if (privateAttachmentsRef.current.length >= 12) {
-          setError("单次最多附带 12 张私密图片");
+          setError(t("单次最多附带 12 张私密图片", "Up to 12 private images can be attached at a time"));
           return;
         }
         const comma = dataUrl.indexOf(",");
@@ -1691,7 +1702,7 @@ export function QuickBar({
               : item,
           ),
         );
-        setError(`图片保存失败，已保留本地预览与原文：${errorText(err)}`);
+        setError(t(`图片保存失败，已保留本地预览与原文：${errorText(err)}`, `Failed to save image. Local preview and text kept: ${errorText(err)}`));
       } finally {
         uploading.current--;
       }
@@ -1754,7 +1765,7 @@ export function QuickBar({
         );
       }
     } catch (err) {
-      setError(`截图失败：${errorText(err)}`);
+      setError(t(`截图失败：${errorText(err)}`, `Screenshot failed: ${errorText(err)}`));
     } finally {
       screenshotBusyRef.current = false;
       screenshotDefer.end();
@@ -1867,20 +1878,20 @@ export function QuickBar({
       const status = await api.vaultStatus();
       if (!status.initialized) {
         setPrivateNotice({
-          message: "尚未开启私密空间，请先设置独立口令",
-          actionLabel: "去开启",
+          message: t("尚未开启私密空间，请先设置独立口令", "Private Space is not set up yet. Set a separate passcode first."),
+          actionLabel: t("去开启", "Set up"),
         });
         return;
       }
       if (!status.unlocked && !status.canBlindWrite) {
         setPrivateNotice({
-          message: "请先解锁一次私密空间以启用免解锁写入",
-          actionLabel: "去解锁",
+          message: t("请先解锁一次私密空间以启用免解锁写入", "Unlock Private Space once to enable writing without unlocking"),
+          actionLabel: t("去解锁", "Unlock"),
         });
         return;
       }
     } catch (err) {
-      setError(`读取私密空间状态失败：${errorText(err)}`);
+      setError(t(`读取私密空间状态失败：${errorText(err)}`, `Failed to read Private Space status: ${errorText(err)}`));
       return;
     }
 
@@ -1918,7 +1929,7 @@ export function QuickBar({
     setHintsExpanded(false);
     privateAttachmentsRef.current = [];
     setPrivateAttachments([]);
-    setPrivateStashHint(hasOrdinary ? "已保留原普通草稿，当前内容将加密存入私密空间" : null);
+    setPrivateStashHint(hasOrdinary ? t("已保留原普通草稿，当前内容将加密存入私密空间", "Your regular draft is preserved; this content will be encrypted and saved to Private Space") : null);
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
@@ -2256,11 +2267,11 @@ export function QuickBar({
       if (current) {
         const stillExists = await api.getDraft(draftOwnerRef.current).catch(() => current);
         if (stillExists) {
-          setError(`丢弃草稿失败：${errorText(err)}`);
+          setError(t(`丢弃草稿失败：${errorText(err)}`, `Failed to discard draft: ${errorText(err)}`));
           return;
         }
       } else {
-        setError(`丢弃草稿失败：${errorText(err)}`);
+        setError(t(`丢弃草稿失败：${errorText(err)}`, `Failed to discard draft: ${errorText(err)}`));
         return;
       }
     }
@@ -2357,14 +2368,14 @@ export function QuickBar({
         }
       } else {
         onDraftChangedRef.current?.();
-        show("原稿已退回草稿箱", { tone: "info", durationMs: 3000 });
+        show(t("原稿已退回草稿箱", "Original draft returned to Drafts"), { tone: "info", durationMs: 3000 });
       }
       textareaRef.current?.focus();
     } catch (err) {
       if (isIpcCode(err, "UNDO_CONFLICT")) {
-        show("撤销冲突：内容已有新版本，未覆盖", { tone: "error", detail: errorText(err) });
+        show(t("撤销冲突：内容已有新版本，未覆盖", "Undo conflict: a newer version exists, so nothing was overwritten"), { tone: "error", detail: errorText(err) });
       } else {
-        show("撤销失败", { tone: "error", detail: errorText(err) });
+        show(t("撤销失败", "Undo failed"), { tone: "error", detail: errorText(err) });
       }
     }
   };
@@ -2400,7 +2411,7 @@ export function QuickBar({
           pvAtts.map((item) => ({ fileName: item.name, base64Data: item.base64Data })),
         );
         exitPrivateMode(true);
-        show("已加密存入私密空间", { tone: "success", durationMs: 2200 });
+        show(t("已加密存入私密空间", "Encrypted and saved to Private Space"), { tone: "success", durationMs: 2200 });
         if (!embeddedRef.current) {
           privateAutoHideTimerRef.current = window.setTimeout(() => {
             privateAutoHideTimerRef.current = null;
@@ -2409,7 +2420,7 @@ export function QuickBar({
           }, 900);
         }
       } catch (err) {
-        setError(`私密存入失败：${errorText(err)}`);
+        setError(t(`私密存入失败：${errorText(err)}`, `Failed to save privately: ${errorText(err)}`));
       } finally {
         busyRef.current = false;
         setBusy(false);
@@ -2418,7 +2429,7 @@ export function QuickBar({
     }
     const raw = textRef.current;
     if (uploading.current || attachmentsRef.current.some(a => a.status !== "saved")) {
-      setError("请等待图片保存完成，或重试未保存的图片");
+      setError(t("请等待图片保存完成，或重试未保存的图片", "Wait for images to finish saving, or retry unsaved images"));
       return;
     }
     if (!raw.trim() && attachmentsRef.current.length === 0 && !candidate) return;
@@ -2455,7 +2466,7 @@ export function QuickBar({
       if (composerRef.current) {
         const ocrOk = await composerRef.current.flushPendingOcrEdits();
         if (!ocrOk) {
-          setError("OCR 校对文字保存失败，已保留本地修改，请重试");
+          setError(t("OCR 校对文字保存失败，已保留本地修改，请重试", "Failed to save OCR corrections. Local edits kept. Please retry."));
           return;
         }
       }
@@ -2591,7 +2602,7 @@ export function QuickBar({
           await api.createItem(itemOperationId, itemInput);
         } catch (err) {
           itemOperationId = null;
-          setError(`已保存便签，但附带创建日程失败：${errorText(err)}`);
+          setError(t(`已保存便签，但附带创建日程失败：${errorText(err)}`, `Note saved, but failed to create the attached schedule item: ${errorText(err)}`));
         }
       } else if (candidate && todo) {
         const planDay = candidate.day ?? day;
@@ -2622,7 +2633,7 @@ export function QuickBar({
           });
         } catch (err) {
           itemOperationId = null;
-          setError(`已保存便签，但创建提醒失败：${errorText(err)}`);
+          setError(t(`已保存便签，但创建提醒失败：${errorText(err)}`, `Note saved, but failed to create the reminder: ${errorText(err)}`));
         }
       }
 
@@ -2640,7 +2651,7 @@ export function QuickBar({
       void api.runOcrJobs(4).catch(() => undefined);
     } catch (err) {
       setSaveState("error");
-      setError(`保存失败，原文已保留：${errorText(err)}`);
+      setError(t(`保存失败，原文已保留：${errorText(err)}`, `Save failed. Your text is preserved: ${errorText(err)}`));
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -2763,7 +2774,7 @@ export function QuickBar({
         if (payload.maxDurationMs > 0) {
           setVoiceMaxDurationMs(payload.maxDurationMs);
           if (payload.durationMs >= payload.maxDurationMs) {
-            show("已达 120 分钟录音上限，点击完成可保存", { tone: "info" });
+            show(t("已达 120 分钟录音上限，点击完成可保存", "Reached the 120-minute recording limit. Click Done to save."), { tone: "info" });
           }
         }
       })
@@ -2802,7 +2813,7 @@ export function QuickBar({
           longMode: true,
         });
         if (!res?.started) {
-          show("请检查系统麦克风权限", { tone: "error" });
+          show(t("请检查系统麦克风权限", "Check microphone permission"), { tone: "error" });
           return;
         }
         setVoiceElapsedMs(0);
@@ -2812,7 +2823,7 @@ export function QuickBar({
         return;
       }
       if (typeof api.voiceStartRecording !== "function") {
-        show("当前环境不支持语音录音", { tone: "error" });
+        show(t("当前环境不支持语音录音", "Voice recording is not supported in this environment"), { tone: "error" });
         return;
       }
       const status = await api.voiceStartRecording("long", privateModeRef.current);
@@ -2823,7 +2834,7 @@ export function QuickBar({
       setVoicePaused(false);
       setVoiceRecording(true);
     } catch (err) {
-      setError(`启动录音失败：${errorText(err)}`);
+      setError(t(`启动录音失败：${errorText(err)}`, `Failed to start recording: ${errorText(err)}`));
     } finally {
       setVoiceBusy(false);
     }
@@ -2845,7 +2856,7 @@ export function QuickBar({
         setVoicePaused(next.paused);
       }
     } catch (err) {
-      setError(`切换录音状态失败：${errorText(err)}`);
+      setError(t(`切换录音状态失败：${errorText(err)}`, `Failed to change recording state: ${errorText(err)}`));
     } finally {
       setVoiceBusy(false);
     }
@@ -2915,9 +2926,9 @@ export function QuickBar({
         }
         if (transcript) {
           insertTextAtCursor(transcript);
-          show(savedAudio ? "语音已转写并保留原声附件" : "语音已转写并插入", { tone: "info" });
+          show(savedAudio ? t("语音已转写并保留原声附件", "Transcribed with original audio attached") : t("语音已转写并插入", "Transcribed and inserted"), { tone: "info" });
         } else if (savedAudio) {
-          show("已保存录音附件", { tone: "info" });
+          show(t("已保存录音附件", "Recording attachment saved"), { tone: "info" });
         }
         return;
       }
@@ -2947,14 +2958,14 @@ export function QuickBar({
       if (!transcript && result.message) {
         show(result.message, { tone: "info" });
       } else if (result.attachment && transcript) {
-        show("语音已转写并保留原声附件", { tone: "info" });
+        show(t("语音已转写并保留原声附件", "Transcribed with original audio attached"), { tone: "info" });
       } else if (result.attachment) {
-        show("已保存录音附件", { tone: "info" });
+        show(t("已保存录音附件", "Recording attachment saved"), { tone: "info" });
       }
     } catch (err) {
       setVoiceRecording(false);
       setVoicePaused(false);
-      setError(`结束录音失败：${errorText(err)}`);
+      setError(t(`结束录音失败：${errorText(err)}`, `Failed to finish recording: ${errorText(err)}`));
     } finally {
       setVoiceBusy(false);
       requestAnimationFrame(() => textareaRef.current?.focus());
@@ -2963,11 +2974,11 @@ export function QuickBar({
 
   const importLocalAudio = useCallback(async () => {
     if (privateModeRef.current) {
-      show("私密输入暂不支持直接导入本地音频", { tone: "info" });
+      show(t("私密输入暂不支持直接导入本地音频", "Importing local audio is not available in private mode"), { tone: "info" });
       return;
     }
     if (typeof api.voiceImportAudioFile !== "function") {
-      show("当前环境不支持导入本地音频", { tone: "error" });
+      show(t("当前环境不支持导入本地音频", "Importing local audio is not supported in this environment"), { tone: "error" });
       return;
     }
     setDateOpen(false);
@@ -2982,10 +2993,10 @@ export function QuickBar({
       if (attachment) {
         await refreshAttachments(targetDraft.id);
         onDraftChangedRef.current?.();
-        show("已导入本地音频", { tone: "info" });
+        show(t("已导入本地音频", "Local audio imported"), { tone: "info" });
       }
     } catch (err) {
-      setError(`导入音频失败：${errorText(err)}`);
+      setError(t(`导入音频失败：${errorText(err)}`, `Failed to import audio: ${errorText(err)}`));
     } finally {
       fileDefer.end();
       requestAnimationFrame(() => textareaRef.current?.focus());
@@ -3004,13 +3015,17 @@ export function QuickBar({
         : null
       : todoRemindAt;
   const todoReminderSummary = todoEffectiveRemindAt !== null
-    ? `${relativeDayLabel(msToIsoDate(todoEffectiveRemindAt), todayRef)} ${formatReminderLabel(todoEffectiveRemindAt, todayRef)} 提醒${
-        todoRepeatRule ? ` · ↻ ${formatRepeatSummary(todoRepeatRule)}` : ""
-      }${
-        todoDueAt !== null
-          ? ` · ${relativeDayLabel(msToIsoDate(todoDueAt), todayRef)} ${formatTime(todoDueAt)} 截止`
-          : ""
-      }`
+    ? t(
+        `${relativeDayLabel(msToIsoDate(todoEffectiveRemindAt), todayRef)} ${formatReminderLabel(todoEffectiveRemindAt, todayRef)} 提醒`,
+        `${relativeDayLabel(msToIsoDate(todoEffectiveRemindAt), todayRef)} ${formatReminderLabel(todoEffectiveRemindAt, todayRef)} reminder`,
+      ) +
+      (todoRepeatRule ? ` · ↻ ${formatRepeatSummary(todoRepeatRule)}` : "") +
+      (todoDueAt !== null
+        ? t(
+            ` · ${relativeDayLabel(msToIsoDate(todoDueAt), todayRef)} ${formatTime(todoDueAt)} 截止`,
+            ` · due ${relativeDayLabel(msToIsoDate(todoDueAt), todayRef)} ${formatTime(todoDueAt)}`,
+          )
+        : "")
     : "";
 
   const clearTodoReminder = () => {
@@ -3061,7 +3076,7 @@ export function QuickBar({
         todoRemindAtRef.current = nextAt;
       } else {
         clearTodoReminder();
-        setReminderNotice("所选快捷提醒在新日期已过，请重新选择或不提醒");
+        setReminderNotice(t("所选快捷提醒在新日期已过，请重新选择或不提醒", "The selected quick reminder is in the past on the new date. Choose another or no reminder."));
       }
     }
   };
@@ -3163,7 +3178,7 @@ export function QuickBar({
 
   const todoPanel = todoToolActive ? (
     <>
-      <div className="todo-row reminder-quick-row" role="group" aria-label="快捷提醒">
+      <div className="todo-row reminder-quick-row" role="group" aria-label={t("快捷提醒", "Quick reminders")}>
         {smartQuickForTodo.map((preset) => {
           const selected =
             todoRemind &&
@@ -3178,7 +3193,7 @@ export function QuickBar({
               className={`todo-chip reminder-quick-chip ${selected ? "is-set active" : ""}`}
               aria-label={`${preset.label} ${preset.subLabel}`}
               aria-pressed={selected}
-              title={`设为 ${preset.label} ${preset.subLabel} 提醒`}
+              title={t(`设为 ${preset.label} ${preset.subLabel} 提醒`, `Set reminder for ${preset.label} ${preset.subLabel}`)}
               onClick={() => {
                 setReminderNotice(null);
                 setTimeBoundary(null);
@@ -3219,7 +3234,7 @@ export function QuickBar({
             todoRemind ? "is-set" : ""
           }`}
           aria-expanded={todoCustomOpen}
-          title={todoReminderSummary || "自定义提醒日期与时刻"}
+          title={todoReminderSummary || t("自定义提醒日期与时刻", "Custom reminder date and time")}
           onClick={() => {
             setDateOpen(false);
             setQuickLateConfirm(null);
@@ -3227,15 +3242,15 @@ export function QuickBar({
             setTodoCustomOpen((open) => !open);
           }}
         >
-          自定义
+          {t("自定义", "Custom")}
         </button>
       </div>
       {todoNlp ? (
-        <div className="rc-nlp-row" role="status" aria-label="自然语言时间识别">
+        <div className="rc-nlp-row" role="status" aria-label={t("自然语言时间识别", "Natural-language time detection")}>
           <button
             type="button"
             className="rc-nlp-chip"
-            title="点击取消自动识别，按纯文字保存"
+            title={t("点击取消自动识别，按纯文字保存", "Click to cancel auto-detection and save as plain text")}
             onClick={() => setTodoNlpIgnoredFor(text.trim())}
           >
             <span>🔔 {todoNlp.label}</span>
@@ -3247,7 +3262,7 @@ export function QuickBar({
             aria-pressed={todoUrgent || todoNlp.urgent}
             onClick={() => setTodoUrgent((v) => !v)}
           >
-            {todoUrgent || todoNlp.urgent ? "✓ 重要" : "+ 重要"}
+            {todoUrgent || todoNlp.urgent ? t("✓ 重要", "✓ Important") : t("+ 重要", "+ Important")}
           </button>
         </div>
       ) : null}
@@ -3258,16 +3273,16 @@ export function QuickBar({
     <Tip
       text={
         privateMode
-          ? `加密存入私密空间 · ${BODY_KEY_HINT}`
+          ? t(`加密存入私密空间 · ${bodyKeyHint()}`, `Save encrypted to Private Space · ${bodyKeyHint()}`)
           : todo
-            ? `添加提醒 · ${BODY_KEY_HINT}`
-            : `保存便签 · ${BODY_KEY_HINT}`
+            ? t(`添加提醒 · ${bodyKeyHint()}`, `Add reminder · ${bodyKeyHint()}`)
+            : t(`保存便签 · ${bodyKeyHint()}`, `Save note · ${bodyKeyHint()}`)
       }
     >
       <button
         type="button"
         className={`tool save-btn quickbar-submit ${privateMode ? "is-private" : ""}`}
-        aria-label={privateMode ? "加密存入私密空间" : todo ? "添加提醒" : "保存便签"}
+        aria-label={privateMode ? t("加密存入私密空间", "Save encrypted to Private Space") : todo ? t("添加提醒", "Add reminder") : t("保存便签", "Save note")}
         disabled={entryBusy}
         onClick={() => submitEntryRef.current?.()}
       >
@@ -3318,8 +3333,8 @@ export function QuickBar({
         <>
           <div
             className="quickbar-dragbar"
-            aria-label="拖动快捷浮窗"
-            title="拖动移动窗口 · 双击恢复自适应高度"
+            aria-label={t("拖动快捷浮窗", "Drag quick bar")}
+            title={t("拖动移动窗口 · 双击恢复自适应高度", "Drag to move window · Double-click to restore auto height")}
             onPointerDown={(event) => {
               if (event.button !== 0 || !event.isPrimary) return;
               event.preventDefault();
@@ -3365,17 +3380,17 @@ export function QuickBar({
           <textarea
             ref={textareaRef}
             className="quickbar-input"
-            aria-label={privateMode ? "私密便签输入" : todo ? "新建提醒内容" : "快捷输入"}
+            aria-label={privateMode ? t("私密便签输入", "Private note input") : todo ? t("新建提醒内容", "New reminder text") : t("快捷输入", "Quick input")}
             rows={1}
             spellCheck={false}
             value={text}
             readOnly={entryBusy || !hydrated}
             placeholder={
               privateMode
-                ? "写下私密内容，加密存入私密空间（查看需解锁）…"
+                ? t("写下私密内容，加密存入私密空间（查看需解锁）…", "Write private content; saved encrypted to Private Space (unlock to view)…")
                 : todo
-                  ? "写下提醒事项…"
-                  : "随手记..."
+                  ? t("写下提醒事项…", "Write a reminder…")
+                  : t("随手记...", "Jot something down...")
             }
             onChange={handleChange}
             onKeyDown={handleKeyDown}
@@ -3400,14 +3415,14 @@ export function QuickBar({
             />
           ) : null}
           {!privateMode && pendingTags.length > 0 ? (
-            <div className="tag-bar is-compact quickbar-tag-bar" aria-label="已吸收标签">
+            <div className="tag-bar is-compact quickbar-tag-bar" aria-label={t("已吸收标签", "Attached tags")}>
               {pendingTags.map((tag) => (
                 <span key={tag} className="tag-pill">
                   <span className="tag-pill-text">#{tag}</span>
                   <button
                     type="button"
                     className="tag-pill-remove"
-                    aria-label={`移除标签 ${tag}`}
+                    aria-label={t(`移除标签 ${tag}`, `Remove tag ${tag}`)}
                     onClick={() => {
                       const next = pendingTags.filter((item) => item !== tag);
                       pendingTagsRef.current = next;
@@ -3422,23 +3437,23 @@ export function QuickBar({
           ) : null}
           {insertUndo ? (
             <div className="saved-feedback in-place insert-feedback-inline" role="status">
-              <span>已插入识别文字</span>
+              <span>{t("已插入识别文字", "Recognized text inserted")}</span>
               <button type="button" className="link-btn" onClick={undoInsert}>
-                撤销插入
+                {t("撤销插入", "Undo insert")}
               </button>
             </div>
           ) : text === "" && attachments.length === 0 && cardFeedback ? (
             <div className="saved-feedback in-place" role="status">
               <span>{cardFeedback.message}</span>
               <button type="button" className="link-btn" onClick={() => void cardFeedback.undo()}>
-                撤销
+                {t("撤销", "Undo")}
               </button>
             </div>
           ) : text === "" && attachments.length === 0 && savedFeedback ? (
             <div className="saved-feedback in-place" role="status">
-              <span>已保存</span>
+              <span>{t("已保存", "Saved")}</span>
               <button type="button" className="link-btn" onClick={() => void undoNewSave()}>
-                撤销
+                {t("撤销", "Undo")}
               </button>
             </div>
           ) : null}
@@ -3448,7 +3463,7 @@ export function QuickBar({
           <div
             className={`voice-rec-bar voice-hud-card ${voicePaused ? "is-paused" : ""}`}
             role="region"
-            aria-label="语音录音控制条"
+            aria-label={t("语音录音控制条", "Voice recording controls")}
           >
             <div className="voice-rec-head">
               <div className="voice-rec-left">
@@ -3475,17 +3490,17 @@ export function QuickBar({
                   className="voice-rec-source-pill"
                   title={
                     voiceActiveSource === "mic_and_system"
-                      ? "正在同时录制麦克风与系统声音"
+                      ? t("正在同时录制麦克风与系统声音", "Recording microphone and system audio")
                       : voiceActiveSource === "system"
-                        ? "正在内录系统声音"
-                        : "正在通过麦克风录音"
+                        ? t("正在内录系统声音", "Recording system audio")
+                        : t("正在通过麦克风录音", "Recording via microphone")
                   }
                 >
                   {voiceActiveSource === "mic_and_system"
-                    ? "双录 · 麦+系统声"
+                    ? t("双录 · 麦+系统声", "Both · Mic + System")
                     : voiceActiveSource === "system"
-                      ? "系统声"
-                      : "麦克风"}
+                      ? t("系统声", "System audio")
+                      : t("麦克风", "Microphone")}
                 </span>
               </div>
               <span className="voice-rec-timer" aria-live="off">
@@ -3494,23 +3509,23 @@ export function QuickBar({
             </div>
             <p className="voice-rec-hint" aria-live="polite">
               {voiceBusy
-                ? "正在本地离线转写音频，请稍候…"
+                ? t("正在本地离线转写音频，请稍候…", "Transcribing audio offline on this device, please wait…")
                 : voicePaused
-                  ? "已暂停录音，点击「继续」或「完成」"
+                  ? t("已暂停录音，点击「继续」或「完成」", "Recording paused. Click Resume or Done.")
                   : privateMode
-                    ? "本地离线加密录制中（不保留原声）…"
-                    : "本地离线录制中，完成后自动转写…"}
+                    ? t("本地离线加密录制中（不保留原声）…", "Recording offline and encrypting on this device (audio not kept)…")
+                    : t("本地离线录制中，完成后自动转写…", "Recording offline on this device; will transcribe when done…")}
             </p>
             <div className="voice-rec-foot">
               {!privateMode && !isOhos ? (
-                <label className="voice-keep-toggle" title="停止后同步保留原始音频文件">
+                <label className="voice-keep-toggle" title={t("停止后同步保留原始音频文件", "Also keep the original audio file after stopping")}>
                   <input
                     type="checkbox"
                     checked={voiceKeepAudio}
                     disabled={voiceBusy}
                     onChange={(event) => setVoiceKeepAudio(event.target.checked)}
                   />
-                  <span>保留原声</span>
+                  <span>{t("保留原声", "Keep audio")}</span>
                 </label>
               ) : (
                 <span />
@@ -3523,7 +3538,7 @@ export function QuickBar({
                     disabled={voiceBusy}
                     onClick={() => void toggleVoicePause()}
                   >
-                    {voicePaused ? "继续" : "暂停"}
+                    {voicePaused ? t("继续", "Resume") : t("暂停", "Pause")}
                   </button>
                 ) : null}
                 <button
@@ -3532,7 +3547,7 @@ export function QuickBar({
                   disabled={voiceBusy}
                   onClick={() => void cancelVoiceRecording()}
                 >
-                  取消
+                  {t("取消", "Cancel")}
                 </button>
                 <button
                   type="button"
@@ -3540,7 +3555,7 @@ export function QuickBar({
                   disabled={voiceBusy}
                   onClick={() => void finishVoiceRecording()}
                 >
-                  {voiceBusy ? "处理中…" : "完成"}
+                  {voiceBusy ? t("处理中…", "Processing…") : t("完成", "Done")}
                 </button>
               </div>
             </div>
@@ -3551,14 +3566,14 @@ export function QuickBar({
           ref={toolsRef}
           className={`composer-tools density-${density}`}
           role="toolbar"
-          aria-label="输入工具"
+          aria-label={t("输入工具", "Input tools")}
         >
           {!privateMode ? (
-            <Tip text={density === "wide" ? null : todo ? "切回便签" : "加提醒"}>
+            <Tip text={density === "wide" ? null : todo ? t("切回便签", "Back to note") : t("加提醒", "Add reminder")}>
               <button
                 type="button"
                 className="tool todo-toggle"
-                aria-label={todo ? "记便签" : "加提醒"}
+                aria-label={todo ? t("记便签", "New note") : t("加提醒", "Add reminder")}
                 aria-pressed={todo}
                 onClick={() => {
                   const nextTodo = !todo;
@@ -3582,16 +3597,16 @@ export function QuickBar({
                 }}
               >
                 <Icon name="check" />
-                {density === "wide" ? <span className="tool-label">{todo ? "提醒 ✓" : "提醒"}</span> : null}
+                {density === "wide" ? <span className="tool-label">{todo ? t("提醒 ✓", "Reminder ✓") : t("提醒", "Reminder")}</span> : null}
               </button>
             </Tip>
           ) : null}
           <div className="shot-split" ref={shotSplitRef}>
-            <Tip text={density === "wide" ? null : "截图"}>
+            <Tip text={density === "wide" ? null : t("截图", "Screenshot")}>
               <button
                 type="button"
                 className="tool shot-main"
-                aria-label={isOhos ? "拍照" : "截图"}
+                aria-label={isOhos ? t("拍照", "Take photo") : t("截图", "Screenshot")}
                 disabled={entryBusy || !hydrated}
                 onClick={() => {
                   setShotMenuOpen(false);
@@ -3599,16 +3614,16 @@ export function QuickBar({
                 }}
               >
                 <Icon name="scan" />
-                {density === "wide" ? <span className="tool-label">{isOhos ? "拍照" : "截图"}</span> : null}
+                {density === "wide" ? <span className="tool-label">{isOhos ? t("拍照", "Take photo") : t("截图", "Screenshot")}</span> : null}
               </button>
             </Tip>
             {!isOhos ? (
-              <Tip text="更多截图方式">
+              <Tip text={t("更多截图方式", "More screenshot options")}>
                 <button
                   ref={shotCaretRef}
                   type="button"
                   className="tool shot-caret"
-                  aria-label="更多截图方式"
+                  aria-label={t("更多截图方式", "More screenshot options")}
                   aria-haspopup="menu"
                   aria-expanded={shotMenuOpen}
                   disabled={entryBusy || !hydrated}
@@ -3624,7 +3639,7 @@ export function QuickBar({
               </Tip>
             ) : null}
             {!isOhos && shotMenuOpen ? (
-              <div className="shot-menu" role="menu" aria-label="截图与图片选项">
+              <div className="shot-menu" role="menu" aria-label={t("截图与图片选项", "Screenshot and image options")}>
                 <button
                   type="button"
                   role="menuitem"
@@ -3633,7 +3648,7 @@ export function QuickBar({
                     void startScreenshot();
                   }}
                 >
-                  区域截图
+                  {t("区域截图", "Region screenshot")}
                 </button>
                 <button
                   type="button"
@@ -3643,18 +3658,18 @@ export function QuickBar({
                     openLocalImagePicker();
                   }}
                 >
-                  选择本地图片
+                  {t("选择本地图片", "Choose local image")}
                 </button>
               </div>
             ) : null}
           </div>
           {caps.supportsVoiceInput && effectiveVoiceEnabled ? (
             isOhos ? (
-              <Tip text="按住说话流式识别（松开插入，上滑取消）">
+              <Tip text={t("按住说话流式识别（松开插入，上滑取消）", "Hold to talk (release to insert, slide up to cancel)")}>
                 <button
                   type="button"
                   className={`tool voice-btn ${voiceRecording ? "is-recording" : ""}`}
-                  aria-label={voiceRecording ? "松开完成语音识别" : "按住说话流式识别"}
+                  aria-label={voiceRecording ? t("松开完成语音识别", "Release to finish dictation") : t("按住说话流式识别", "Hold to talk")}
                   aria-pressed={voiceRecording}
                   disabled={entryBusy || voiceBusy || !hydrated}
                   onPointerDown={(event) => {
@@ -3697,16 +3712,16 @@ export function QuickBar({
                 >
                   <MicGlyph />
                   {density === "wide" && measuredToolsWidth >= 520 ? (
-                    <span className="tool-label">{voiceRecording ? "松开插入" : "按住说话"}</span>
+                    <span className="tool-label">{voiceRecording ? t("松开插入", "Release to insert") : t("按住说话", "Hold to talk")}</span>
                   ) : null}
                 </button>
               </Tip>
             ) : privateMode ? (
-              <Tip text={voiceRecording ? "结束并转写录音" : "私密语音输入（离线转写不落音频文件）"}>
+              <Tip text={voiceRecording ? t("结束并转写录音", "Stop and transcribe") : t("私密语音输入（离线转写不落音频文件）", "Private voice input (transcribed offline; no audio file saved)")}>
                 <button
                   type="button"
                   className={`tool voice-btn ${voiceRecording ? "is-recording" : ""}`}
-                  aria-label={voiceRecording ? "结束录音" : "语音输入"}
+                  aria-label={voiceRecording ? t("结束录音", "Stop recording") : t("语音输入", "Voice input")}
                   aria-pressed={voiceRecording}
                   disabled={entryBusy || voiceBusy || !hydrated}
                   onClick={() => {
@@ -3719,17 +3734,17 @@ export function QuickBar({
                 >
                   <MicGlyph />
                   {density === "wide" && measuredToolsWidth >= 520 ? (
-                    <span className="tool-label">{voiceRecording ? "录音中" : "语音"}</span>
+                    <span className="tool-label">{voiceRecording ? t("录音中", "Recording") : t("语音", "Voice")}</span>
                   ) : null}
                 </button>
               </Tip>
             ) : (
               <div className="voice-split" ref={voiceSplitRef}>
-                <Tip text={voiceRecording ? "结束并转写录音" : "语音输入（最长 120 分钟）"}>
+                <Tip text={voiceRecording ? t("结束并转写录音", "Stop and transcribe") : t("语音输入（最长 120 分钟）", "Voice input (up to 120 min)")}>
                   <button
                     type="button"
                     className={`tool voice-btn voice-main ${voiceRecording ? "is-recording" : ""}`}
-                    aria-label={voiceRecording ? "结束录音" : "语音输入"}
+                    aria-label={voiceRecording ? t("结束录音", "Stop recording") : t("语音输入", "Voice input")}
                     aria-pressed={voiceRecording}
                     disabled={entryBusy || voiceBusy || !hydrated}
                     onClick={() => {
@@ -3743,16 +3758,16 @@ export function QuickBar({
                   >
                     <MicGlyph />
                     {density === "wide" && measuredToolsWidth >= 520 ? (
-                      <span className="tool-label">{voiceRecording ? "录音中" : "语音"}</span>
+                      <span className="tool-label">{voiceRecording ? t("录音中", "Recording") : t("语音", "Voice")}</span>
                     ) : null}
                   </button>
                 </Tip>
-                <Tip text="更多语音方式">
+                <Tip text={t("更多语音方式", "More voice options")}>
                   <button
                     ref={voiceCaretRef}
                     type="button"
                     className="tool voice-caret"
-                    aria-label="更多语音方式"
+                    aria-label={t("更多语音方式", "More voice options")}
                     aria-haspopup="menu"
                     aria-expanded={voiceMenuOpen}
                     disabled={entryBusy || voiceBusy || voiceRecording || !hydrated}
@@ -3767,7 +3782,7 @@ export function QuickBar({
                   </button>
                 </Tip>
                 {voiceMenuOpen ? (
-                  <div className="shot-menu voice-menu" role="menu" aria-label="语音与音频选项">
+                  <div className="shot-menu voice-menu" role="menu" aria-label={t("语音与音频选项", "Voice and audio options")}>
                     <button
                       type="button"
                       role="menuitem"
@@ -3776,7 +3791,7 @@ export function QuickBar({
                         void startVoiceRecording();
                       }}
                     >
-                      开始录音（最长 120 分钟）
+                      {t("开始录音（最长 120 分钟）", "Start recording (up to 120 min)")}
                     </button>
                     <button
                       type="button"
@@ -3786,7 +3801,7 @@ export function QuickBar({
                         void importLocalAudio();
                       }}
                     >
-                      导入本地音频
+                      {t("导入本地音频", "Import local audio")}
                     </button>
                   </div>
                 ) : null}
@@ -3794,11 +3809,11 @@ export function QuickBar({
             )
           ) : null}
           {!todo ? (
-            <Tip text={showChecklistLabel ? null : "切换清单（行首 [] + 空格也可）"}>
+            <Tip text={showChecklistLabel ? null : t("切换清单（行首 [] + 空格也可）", "Toggle checklist (or type [] + space at line start)")}>
               <button
                 type="button"
                 className="tool checklist-btn"
-                aria-label="切换清单"
+                aria-label={t("切换清单", "Toggle checklist")}
                 disabled={entryBusy || !hydrated}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
@@ -3831,7 +3846,7 @@ export function QuickBar({
               >
                 <Icon name="checklist" />
                 {showChecklistLabel ? (
-                  <span className="tool-label">清单</span>
+                  <span className="tool-label">{t("清单", "Checklist")}</span>
                 ) : null}
               </button>
             </Tip>
@@ -3840,16 +3855,16 @@ export function QuickBar({
             <Tip
               text={
                 privateMode
-                  ? "当前为私密写入（再次点击返回普通输入）"
+                  ? t("当前为私密写入（再次点击返回普通输入）", "Private writing is on (click again to return to normal input)")
                   : density === "wide" && measuredToolsWidth >= 480
                     ? null
-                    : "新建私密便签"
+                    : t("新建私密便签", "New private note")
               }
             >
               <button
                 type="button"
                 className={`tool vault-lock-btn ${privateMode ? "is-active" : ""}`}
-                aria-label="新建私密便签"
+                aria-label={t("新建私密便签", "New private note")}
                 aria-pressed={privateMode}
                 onClick={() => {
                   const hasOrdinary = Boolean(text.trim() || attachments.length > 0);
@@ -3862,17 +3877,17 @@ export function QuickBar({
               >
                 <LockGlyph />
                 {privateMode || (density === "wide" && measuredToolsWidth >= 480) ? (
-                  <span className="tool-label">{privateMode ? "私密 ✓" : "私密"}</span>
+                  <span className="tool-label">{privateMode ? t("私密 ✓", "Private ✓") : t("私密", "Private")}</span>
                 ) : null}
               </button>
             </Tip>
           ) : null}
           {!privateMode && !todo ? (
-            <Tip text="添加标签（也可直接输入 #标签 + 空格）">
+            <Tip text={t("添加标签（也可直接输入 #标签 + 空格）", "Add tags (or type #tag + space directly)")}>
               <button
                 type="button"
                 className={`tool quick-tag-btn ${tagPickerOpen || pendingTags.length > 0 ? "is-active" : ""}`}
-                aria-label="添加标签"
+                aria-label={t("添加标签", "Add tag")}
                 aria-expanded={tagPickerOpen}
                 disabled={entryBusy || !hydrated}
                 onClick={() => {
@@ -3901,14 +3916,14 @@ export function QuickBar({
                 <Tip
                   text={
                     todo
-                      ? `计划日 ${todoPlanDay}（${weekdayLabel(todoPlanDay)}）`
-                      : `保存到 ${entryDay}（${weekdayLabel(entryDay)}）`
+                      ? t(`计划日 ${todoPlanDay}（${weekdayLabel(todoPlanDay)}）`, `Plan day ${todoPlanDay} (${weekdayLabel(todoPlanDay)})`)
+                      : t(`保存到 ${entryDay}（${weekdayLabel(entryDay)}）`, `Save to ${entryDay} (${weekdayLabel(entryDay)})`)
                   }
                 >
                   <button
                     type="button"
                     className="tool day-btn"
-                    aria-label={todo ? "计划日期" : "保存日期"}
+                    aria-label={todo ? t("计划日期", "Plan date") : t("保存日期", "Save date")}
                     aria-expanded={dateOpen}
                     onClick={() => {
                       setDateOpen((open) => !open);
@@ -3931,7 +3946,7 @@ export function QuickBar({
           </div>
         </div>
         {inputHintEnabled && inputHints.length > 0 && text.trim().length >= 4 ? (
-          <div className="input-hints" aria-label="相关记录轻提示">
+          <div className="input-hints" aria-label={t("相关记录轻提示", "Related record hints")}>
             <div className="input-hint-bar">
               <button
                 type="button"
@@ -3940,13 +3955,16 @@ export function QuickBar({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setHintsExpanded((open) => !open)}
               >
-                ◇ 找到 {inputHints.length} 条相关记录 {hintsExpanded ? "收起" : "展开"}
+                {t(
+                  `◇ 找到 ${inputHints.length} 条相关记录 ${hintsExpanded ? "收起" : "展开"}`,
+                  `◇ Found ${inputHints.length} related ${inputHints.length === 1 ? "record" : "records"} ${hintsExpanded ? "Collapse" : "Expand"}`,
+                )}
               </button>
               <button
                 type="button"
                 className="input-hint-close"
-                aria-label="关闭相关记录提示"
-                title="关闭提示"
+                aria-label={t("关闭相关记录提示", "Close related record hints")}
+                title={t("关闭提示", "Close hint")}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
                   setInputHints([]);
@@ -3977,7 +3995,7 @@ export function QuickBar({
                         <span className={`related-kind kind-${item.sourceKind}`}>
                           {sourceKindLabel(item.sourceKind)}
                         </span>
-                        <span className="related-date">{item.date ?? "未定日期"}</span>
+                        <span className="related-date">{item.date ?? t("未定日期", "No date")}</span>
                         <span className="related-reason">{item.reason}</span>
                       </span>
                     </button>
@@ -4000,8 +4018,10 @@ export function QuickBar({
         {todoToolActive && quickLateConfirm ? (
           <div className="reminder-late-confirm" role="alert">
             <p>
-              所选提醒 {formatTime(quickLateConfirm.at)} 晚于已有截止时间
-              {todoDueAt !== null ? ` ${formatTime(todoDueAt)}` : ""}，仍要设置并替换原提醒吗？
+              {t(
+                `所选提醒 ${formatTime(quickLateConfirm.at)} 晚于已有截止时间${todoDueAt !== null ? ` ${formatTime(todoDueAt)}` : ""}，仍要设置并替换原提醒吗？`,
+                `The reminder at ${formatTime(quickLateConfirm.at)} is later than the due time${todoDueAt !== null ? ` ${formatTime(todoDueAt)}` : ""}. Still set it and replace the current reminder?`,
+              )}
             </p>
             <div className="reminder-past-actions">
               <button
@@ -4009,14 +4029,14 @@ export function QuickBar({
                 className="btn tiny primary"
                 onClick={() => applyQuickReminder(quickLateConfirm.kind, quickLateConfirm.at)}
               >
-                仍要设置
+                {t("仍要设置", "Set anyway")}
               </button>
               <button
                 type="button"
                 className="btn tiny"
                 onClick={() => setQuickLateConfirm(null)}
               >
-                取消
+                {t("取消", "Cancel")}
               </button>
             </div>
           </div>
@@ -4029,17 +4049,20 @@ export function QuickBar({
         {todoToolActive && timeBoundary ? (
           <div className="reminder-boundary" role="alert">
             <p>
-              所选提醒 {formatTime(timeBoundary.remindAt)} 已过去。原文已保留，请选择处理方式：
+              {t(
+                `所选提醒 ${formatTime(timeBoundary.remindAt)} 已过去。原文已保留，请选择处理方式：`,
+                `The reminder at ${formatTime(timeBoundary.remindAt)} has passed. Your text is preserved; choose how to proceed:`,
+              )}
             </p>
             <div className="reminder-past-actions">
               <button type="button" className="btn tiny primary" onClick={resolveBoundaryNow}>
-                现在提醒
+                {t("现在提醒", "Remind now")}
               </button>
               <button type="button" className="btn tiny" onClick={resolveBoundaryRechoose}>
-                重新选择
+                {t("重新选择", "Choose again")}
               </button>
               <button type="button" className="btn tiny" onClick={resolveBoundaryNone}>
-                不提醒
+                {t("不提醒", "No reminder")}
               </button>
             </div>
           </div>
@@ -4064,13 +4087,13 @@ export function QuickBar({
           </div>
         ) : null}
         {!privateMode && !todo && tagPickerOpen ? (
-          <div className="popover-row quick-tag-popover" role="dialog" aria-label="选择或新建标签">
+          <div className="popover-row quick-tag-popover" role="dialog" aria-label={t("选择或新建标签", "Choose or create tag")}>
             <div className="quick-tag-input-row">
               <input
                 type="text"
                 className="quick-tag-input"
-                aria-label="新建标签名"
-                placeholder="输入标签名，回车添加…"
+                aria-label={t("新建标签名", "New tag name")}
+                placeholder={t("输入标签名，回车添加…", "Enter tag name and press Enter…")}
                 value={tagInput}
                 maxLength={24}
                 onChange={(event) => setTagInput(event.target.value)}
@@ -4102,7 +4125,7 @@ export function QuickBar({
                   setTagInput("");
                 }}
               >
-                添加
+                {t("添加", "Add")}
               </button>
             </div>
             {allTags.length > 0 ? (
@@ -4126,7 +4149,7 @@ export function QuickBar({
                 })}
               </div>
             ) : (
-              <p className="muted small">输入新标签名回车，或正文输入 #标签 + 空格自动生成。</p>
+              <p className="muted small">{t("输入新标签名回车，或正文输入 #标签 + 空格自动生成。", "Type a new tag and press Enter, or type #tag + space in the note to auto-create.")}</p>
             )}
           </div>
         ) : null}
@@ -4134,11 +4157,11 @@ export function QuickBar({
           <div
             className="popover-row date-panel"
             role="dialog"
-            aria-label={todo ? "计划日期面板" : "保存日期面板"}
+            aria-label={todo ? t("计划日期面板", "Plan date panel") : t("保存日期面板", "Save date panel")}
           >
             <input
               type="date"
-              aria-label={todo ? "选择计划日期" : "选择保存日期"}
+              aria-label={todo ? t("选择计划日期", "Choose plan date") : t("选择保存日期", "Choose save date")}
               value={todo ? todoPlanDay : entryDay}
               onChange={(event) => {
                 if (todo) {
@@ -4160,7 +4183,7 @@ export function QuickBar({
                 }
               }}
             >
-              今天
+              {t("今天", "Today")}
             </button>
           </div>
         ) : null}
@@ -4173,14 +4196,14 @@ export function QuickBar({
               </div>
             ) : null}
             {privateAttachments.length > 0 ? (
-              <div className="quickbar-private-atts" aria-label="待加密私密图片">
+              <div className="quickbar-private-atts" aria-label={t("待加密私密图片", "Private images to encrypt")}>
                 {privateAttachments.map((item) => (
                   <div key={item.key} className="quickbar-private-att-chip">
                     <img src={item.dataUrl} alt={item.name} />
                     <button
                       type="button"
                       className="quickbar-private-att-remove"
-                      aria-label={`移除图片 ${item.name}`}
+                      aria-label={t(`移除图片 ${item.name}`, `Remove image ${item.name}`)}
                       onClick={() =>
                         setPrivateAttachments((previous) =>
                           previous.filter((entry) => entry.key !== item.key),
@@ -4216,15 +4239,15 @@ export function QuickBar({
         )}
 
         {latestParse && latestParse.candidates.length > 0 ? (
-          <div className="candidate-strip" aria-label="本地时间候选">
+          <div className="candidate-strip" aria-label={t("本地时间候选", "Local time candidates")}>
             {latestParse.candidates.map((candidate, index) => (
               <div className="candidate-row" key={`${candidate.matchedText}-${index}`}>
                 <span className="candidate-badge">
-                  {candidate.kind === "event" ? "固定事件" : candidate.kind === "todo" ? "提醒" : "候选"}
+                  {candidate.kind === "event" ? t("固定事件", "Fixed event") : candidate.kind === "todo" ? t("提醒", "Reminder") : t("候选", "Candidate")}
                 </span>
                 <span className="candidate-summary">{candidateSummary(candidate)}</span>
                 {candidate.isAmbiguous ? (
-                  <span className="candidate-ambiguous">需核对</span>
+                  <span className="candidate-ambiguous">{t("需核对", "Needs review")}</span>
                 ) : null}
                 <span className="candidate-reason">{candidate.reason}</span>
                 <button
@@ -4233,7 +4256,7 @@ export function QuickBar({
                   disabled={busy}
                   onClick={() => void submitPlainRef.current(candidate)}
                 >
-                  附带创建
+                  {t("附带创建", "Create too")}
                 </button>
               </div>
             ))}
@@ -4244,7 +4267,7 @@ export function QuickBar({
           ref={fileInputRef}
           type="file"
           className="visually-hidden"
-          aria-label="上传本地图片"
+          aria-label={t("上传本地图片", "Upload local image")}
           accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
           onChange={(event) => {
             releaseFileDialogDefer();
@@ -4255,12 +4278,12 @@ export function QuickBar({
         />
         <div className="quickbar-footer" hidden={!hasDraftSurface}>
           <span className="quickbar-status" role="status" aria-live="polite">
-            {recovered ? "已恢复草稿" : ""}
+            {recovered ? t("已恢复草稿", "Draft restored") : ""}
           </span>
           <div className="quickbar-footer-actions">
             {hasDraftSurface ? (
               <button type="button" className="link-btn danger" onClick={() => void discardDraft()}>
-                丢弃草稿
+                {t("丢弃草稿", "Discard draft")}
               </button>
             ) : null}
           </div>
@@ -4288,10 +4311,10 @@ export function QuickBar({
               <button
                 type="button"
                 className="link-btn"
-                aria-label="关闭提示"
+                aria-label={t("关闭提示", "Close hint")}
                 onClick={() => setPrivateNotice(null)}
               >
-                关闭
+                {t("关闭", "Close")}
               </button>
             </div>
           </div>
@@ -4304,7 +4327,12 @@ export function QuickBar({
               type="button"
               className="link-btn"
               onClick={() => {
-                if (error.startsWith("保存失败") || error.startsWith("私密存入失败")) {
+                if (
+                  error.startsWith("保存失败") ||
+                  error.startsWith("Save failed") ||
+                  error.startsWith("私密存入失败") ||
+                  error.startsWith("Failed to save privately")
+                ) {
                   setError(null);
                   void submitPlainRef.current();
                 } else {
@@ -4313,7 +4341,7 @@ export function QuickBar({
                 }
               }}
             >
-              重试
+              {t("重试", "Retry")}
             </button>
           </div>
         ) : null}

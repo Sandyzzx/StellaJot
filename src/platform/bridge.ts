@@ -14,6 +14,7 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { DomainEventName } from "../ipc/types";
+import { t } from "../lib/i18n";
 
 export type PlatformKind = "windows" | "harmonyos-pc" | "harmonyos-mobile" | "web";
 
@@ -249,7 +250,7 @@ export class OhosArkWebTransport {
     if (!host) {
       throw {
         code: "INTERNAL_ERROR",
-        message: "未检测到鸿蒙 ArkWeb 宿主桥接对象",
+        message: t("未检测到鸿蒙 ArkWeb 宿主桥接对象", "HarmonyOS ArkWeb host bridge not detected"),
         currentVersion: null,
         details: null,
       };
@@ -281,7 +282,7 @@ export class OhosArkWebTransport {
         this.pending.delete(requestId);
         reject({
           code: "INTERNAL_ERROR",
-          message: `鸿蒙桥接调用超时（${cmd}）`,
+          message: t(`鸿蒙桥接调用超时（${cmd}）`, `HarmonyOS bridge call timed out (${cmd})`),
           currentVersion: null,
           details: { requestId, cmd },
         });
@@ -354,7 +355,7 @@ export class OhosArkWebTransport {
         entry.reject(
           msg.error ?? {
             code: "INTERNAL_ERROR",
-            message: "鸿蒙桥接返回失败",
+            message: t("鸿蒙桥接返回失败", "HarmonyOS bridge returned a failure"),
             currentVersion: null,
             details: null,
           },

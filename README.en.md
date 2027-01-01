@@ -104,7 +104,7 @@ During a busy day you often just want to jot down a sentence, grab a screenshot 
     </td>
     <td valign="top" width="50%">
       <h4>Restrained desktop interaction</h4>
-      Edge docking, a global hotkey quick-capture window and passphrase-free sealed writes to the private vault. Drafts save on leave; no account, no telemetry, no cloud dependency.
+      Edge docking, a global hotkey quick-capture window and passphrase-free sealed writes to the private vault. Drafts save on leave; the UI switches instantly between Simplified Chinese and English, with no account, no telemetry and no cloud dependency.
     </td>
   </tr>
 </table>

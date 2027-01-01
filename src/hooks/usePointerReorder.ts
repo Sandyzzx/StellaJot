@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { t } from "../lib/i18n";
 
 export interface DropTarget {
   id: string;
@@ -204,8 +205,11 @@ export function usePointerReorder<T>({
     (id: string, label: string) => ({
       role: "button" as const,
       tabIndex: disabled ? -1 : 0,
-      "aria-label": `拖动排序 ${label}`,
-      title: "拖动排序（或聚焦后按 ↑ / ↓ 调整顺序）",
+      "aria-label": t(`拖动排序 ${label}`, `Drag to reorder ${label}`),
+      title: t(
+        "拖动排序（或聚焦后按 ↑ / ↓ 调整顺序）",
+        "Drag to reorder (or focus and press ↑ / ↓ to move)",
+      ),
       onClick: (event: React.MouseEvent) => {
         event.stopPropagation();
       },

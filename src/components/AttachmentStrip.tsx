@@ -3,6 +3,7 @@ import { api } from "../ipc/client";
 import { newOperationId, type Attachment, type OcrLine } from "../ipc/types";
 import { copyImageDataUrl } from "../lib/clipboard";
 import { errorText, parseJsonSafe } from "../lib/errors";
+import { t } from "../lib/i18n";
 import { resolveOhosMediaUrl } from "../platform/bridge";
 import { AudioPlayPill } from "./AudioPlayPill";
 
@@ -28,15 +29,16 @@ interface PreviewState {
   relPath: string;
 }
 
-const STATUS_LABEL: Record<string, string> = {
-  queued: "OCR 排队中",
-  running: "OCR 识别中…",
-  done: "已识别",
-  empty: "无文字",
-  failed: "识别失败",
-  cancelled: "已取消",
-  skipped: "未识别",
-};
+function statusLabel(status: string): string {
+  if (status === "queued") return t("OCR 排队中", "OCR queued");
+  if (status === "running") return t("OCR 识别中…", "OCR running…");
+  if (status === "done") return t("已识别", "Recognized");
+  if (status === "empty") return t("无文字", "No text");
+  if (status === "failed") return t("识别失败", "Recognition failed");
+  if (status === "cancelled") return t("已取消", "Cancelled");
+  if (status === "skipped") return t("未识别", "Not recognized");
+  return status;
+}
 
 function isAudioAttachment(attachment: Attachment): boolean {
   if (attachment.mediaKind === "audio") return true;
@@ -189,7 +191,7 @@ export function AttachmentStrip({
       setViewerCopyState("copied");
     } catch (err) {
       setViewerCopyState("error");
-      setViewerCopyError(`复制图片失败：${errorText(err)}`);
+      setViewerCopyError(t(`复制图片失败：${errorText(err)}`, `Failed to copy image: ${errorText(err)}`));
     }
   }, [viewerPreview]);
 
@@ -210,17 +212,17 @@ export function AttachmentStrip({
         if (isAudioAttachment(attachment)) {
           await api.voiceTranscribeAttachment(attachment.id);
           await onRefresh();
-          setStatusNote("语音已完成离线转写");
+          setStatusNote(t("语音已完成离线转写", "Audio transcribed offline"));
         } else {
           await api.triggerOcr(newOperationId(), attachment.id);
           await api.runOcrJobs(4).catch(() => undefined);
           await onRefresh();
-          setStatusNote("已重新提交 OCR");
+          setStatusNote(t("已重新提交 OCR", "OCR resubmitted"));
         }
       } catch (err) {
         const message = isAudioAttachment(attachment)
-          ? `语音转文字失败：${errorText(err)}`
-          : `重新识别失败：${errorText(err)}`;
+          ? t(`语音转文字失败：${errorText(err)}`, `Audio transcription failed: ${errorText(err)}`)
+          : t(`重新识别失败：${errorText(err)}`, `Recognition failed: ${errorText(err)}`);
         setStatusNote(message);
         onError?.(message);
       } finally {
@@ -237,9 +239,9 @@ export function AttachmentStrip({
       try {
         await api.updateOcrText(newOperationId(), attachment.id, attachment.version, text);
         await onRefresh();
-        setStatusNote("OCR 文字修订已保存");
+        setStatusNote(t("OCR 文字修订已保存", "OCR text edits saved"));
       } catch (err) {
-        const message = `保存修订失败：${errorText(err)}`;
+        const message = t(`保存修订失败：${errorText(err)}`, `Failed to save edits: ${errorText(err)}`);
         setStatusNote(message);
         onError?.(message);
       } finally {
@@ -255,12 +257,12 @@ export function AttachmentStrip({
       try {
         if (navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(text);
-          setStatusNote("已复制识别文字");
+          setStatusNote(t("已复制识别文字", "Recognized text copied"));
         } else {
-          setStatusNote("剪贴板不可用，请手动选择文字复制");
+          setStatusNote(t("剪贴板不可用，请手动选择文字复制", "Clipboard unavailable. Select the text and copy manually."));
         }
       } catch {
-        setStatusNote("复制失败，请手动选择文字复制");
+        setStatusNote(t("复制失败，请手动选择文字复制", "Copy failed. Select the text and copy manually."));
       }
     },
     [],
@@ -281,11 +283,14 @@ export function AttachmentStrip({
         await onRefresh();
         setStatusNote(
           blocked
-            ? "已限制此附件的识别文字向外部助手提供"
-            : "已允许授权的外部助手读取此附件的识别文字（仍受便签与客户端权限约束）",
+            ? t("已限制此附件的识别文字向外部助手提供", "This attachment's recognized text is now hidden from external assistants")
+            : t(
+                "已允许授权的外部助手读取此附件的识别文字（仍受便签与客户端权限约束）",
+                "Authorized external assistants can now read this attachment's recognized text (still subject to sticky and client permissions)",
+              ),
         );
       } catch (err) {
-        const message = `更新外发限制失败：${errorText(err)}`;
+        const message = t(`更新外发限制失败：${errorText(err)}`, `Failed to update external sharing restriction: ${errorText(err)}`);
         setStatusNote(message);
         onError?.(message);
       } finally {
@@ -299,7 +304,7 @@ export function AttachmentStrip({
 
   if (minimal) {
     return (
-      <section className="attachment-strip is-minimal" aria-label="截图附件">
+      <section className="attachment-strip is-minimal" aria-label={t("截图附件", "Screenshot attachments")}>
         {attachments.map((attachment) => {
           const preview = previews[`${attachment.id}:${attachment.version}`];
           const audio = isAudioAttachment(attachment);
@@ -315,15 +320,15 @@ export function AttachmentStrip({
                   compact
                   src={mediaSrc}
                   durationMs={attachment.durationMs}
-                  label={`语音附件 ${attachment.relPath}`}
+                  label={t(`语音附件 ${attachment.relPath}`, `Audio attachment ${attachment.relPath}`)}
                   failed={preview === "error"}
                 />
               ) : (
                 <button
                   type="button"
                   className="attachment-thumb is-minimal-thumb"
-                  aria-label={`查看原图 ${attachment.relPath}`}
-                  title="双击放大查看与标注"
+                  aria-label={t(`查看原图 ${attachment.relPath}`, `View original image ${attachment.relPath}`)}
+                  title={t("双击放大查看与标注", "Double-click to enlarge and annotate")}
                   onClick={(event) => event.stopPropagation()}
                   onDoubleClick={(event) => {
                     event.stopPropagation();
@@ -331,14 +336,14 @@ export function AttachmentStrip({
                   }}
                 >
                   {mediaSrc ? (
-                    <img src={mediaSrc} alt={`截图 ${attachment.relPath}`} />
+                    <img src={mediaSrc} alt={t(`截图 ${attachment.relPath}`, `Screenshot ${attachment.relPath}`)} />
                   ) : (
                     <span className="thumb-fallback">
-                      {preview === "error" ? "原图不可用" : "加载中…"}
+                      {preview === "error" ? t("原图不可用", "Original image unavailable") : t("加载中…", "Loading…")}
                     </span>
                   )}
                   {attachment.annotatedRelPath ? (
-                    <span className="sticky-annotated-badge">已标注</span>
+                    <span className="sticky-annotated-badge">{t("已标注", "Annotated")}</span>
                   ) : null}
                 </button>
               )}
@@ -350,7 +355,7 @@ export function AttachmentStrip({
   }
 
   return (
-    <section className="attachment-strip" aria-label="截图附件">
+    <section className="attachment-strip" aria-label={t("截图附件", "Screenshot attachments")}>
       {attachments.map((attachment) => {
         const preview = previews[`${attachment.id}:${attachment.version}`];
         const text = ocrTextOf(attachment);
@@ -371,15 +376,15 @@ export function AttachmentStrip({
                 <AudioPlayPill
                   src={mediaSrc}
                   durationMs={attachment.durationMs}
-                  label={`语音附件 ${attachment.relPath}`}
+                  label={t(`语音附件 ${attachment.relPath}`, `Audio attachment ${attachment.relPath}`)}
                   failed={preview === "error"}
                 />
               ) : (
                 <button
                   type="button"
                   className="attachment-thumb"
-                  aria-label={`查看原图 ${attachment.relPath}`}
-                  title="单击查看行框，双击放大到独立窗口"
+                  aria-label={t(`查看原图 ${attachment.relPath}`, `View original image ${attachment.relPath}`)}
+                  title={t("单击查看行框，双击放大到独立窗口", "Click to view text boxes, double-click to enlarge in a separate window")}
                   onClick={() => openViewer(attachment)}
                   onDoubleClick={(event) => {
                     event.stopPropagation();
@@ -387,9 +392,9 @@ export function AttachmentStrip({
                   }}
                 >
                   {mediaSrc ? (
-                    <img src={mediaSrc} alt={`截图 ${attachment.relPath}`} />
+                    <img src={mediaSrc} alt={t(`截图 ${attachment.relPath}`, `Screenshot ${attachment.relPath}`)} />
                   ) : (
-                    <span className="thumb-fallback">{preview === "error" ? "原图不可用" : "加载中…"}</span>
+                    <span className="thumb-fallback">{preview === "error" ? t("原图不可用", "Original image unavailable") : t("加载中…", "Loading…")}</span>
                   )}
                 </button>
               )}
@@ -397,25 +402,25 @@ export function AttachmentStrip({
                 {(audio ? voiceEnabled : ocrEnabled) ? (
                   <>
                     <span className={`ocr-badge ocr-${status}`}>
-                      {audio && status === "done" ? "已转写" : (STATUS_LABEL[status] ?? status)}
+                      {audio && status === "done" ? t("已转写", "Transcribed") : statusLabel(status)}
                     </span>
                     {attachment.modelVersion ? (
                       <span className="attachment-model">{attachment.modelVersion}</span>
                     ) : null}
-                    {attachment.ocrEdited ? <span className="edited-badge">人工修订</span> : null}
+                    {attachment.ocrEdited ? <span className="edited-badge">{t("人工修订", "Manually edited")}</span> : null}
                   </>
                 ) : null}
-                {attachment.annotatedRelPath ? <span className="edited-badge">已标注</span> : null}
+                {attachment.annotatedRelPath ? <span className="edited-badge">{t("已标注", "Annotated")}</span> : null}
                 {(audio ? voiceEnabled : ocrEnabled) && attachment.ocrExternalBlocked ? (
                   <>
-                    <span className="edited-badge">已限制外发 OCR</span>
+                    <span className="edited-badge">{t("已限制外发 OCR", "OCR sharing restricted")}</span>
                     <button
                       type="button"
                       className="link-btn"
                       disabled={busy}
                       onClick={() => setUnblockConfirmAttachment(attachment)}
                     >
-                      允许外部读取 OCR
+                      {t("允许外部读取 OCR", "Allow external OCR access")}
                     </button>
                   </>
                 ) : null}
@@ -425,8 +430,8 @@ export function AttachmentStrip({
                   type="button"
                   className="composer-att-delete-btn attachment-delete-btn"
                   disabled={busy}
-                  aria-label={`删除${audio ? "语音" : "图片"} ${attachment.relPath}`}
-                  title={`删除${audio ? "语音" : "图片"}`}
+                  aria-label={t(`删除${audio ? "语音" : "图片"} ${attachment.relPath}`, `Delete ${audio ? "audio" : "image"} ${attachment.relPath}`)}
+                  title={t(`删除${audio ? "语音" : "图片"}`, `Delete ${audio ? "audio" : "image"}`)}
                   onClick={() => void onDeleteAttachment(attachment)}
                 >
                   ✕
@@ -440,11 +445,11 @@ export function AttachmentStrip({
                   <span className="ocr-bar-label">
                     {audio
                       ? hasText
-                        ? "已转写文字"
-                        : "无转写文字"
+                        ? t("已转写文字", "Transcribed text")
+                        : t("无转写文字", "No transcribed text")
                       : hasText
-                        ? "已提取文字"
-                        : "无文字"}
+                        ? t("已提取文字", "Extracted text")
+                        : t("无文字", "No text")}
                   </span>
                   {onInsertText && hasText ? (
                     <button
@@ -453,10 +458,10 @@ export function AttachmentStrip({
                       disabled={busy}
                       onClick={() => {
                         onInsertText(editText[attachment.id] ?? text);
-                        setStatusNote("已插入正文");
+                        setStatusNote(t("已插入正文", "Inserted into body"));
                       }}
                     >
-                      插入正文
+                      {t("插入正文", "Insert into body")}
                     </button>
                   ) : null}
                   <button
@@ -468,10 +473,10 @@ export function AttachmentStrip({
                       setEditText((previous) => ({ ...previous, [attachment.id]: previous[attachment.id] ?? text }));
                     }}
                   >
-                    {expanded ? "收起" : "展开"}
+                    {expanded ? t("收起", "Collapse") : t("展开", "Expand")}
                   </button>
                   <button type="button" className="link-btn" onClick={() => void copyText(attachment)}>
-                    复制
+                    {t("复制", "Copy")}
                   </button>
                   <button
                     type="button"
@@ -479,7 +484,7 @@ export function AttachmentStrip({
                     disabled={busy}
                     onClick={() => void triggerRerun(attachment)}
                   >
-                    {audio ? "重新转写" : "重新识别"}
+                    {audio ? t("重新转写", "Re-transcribe") : t("重新识别", "Re-recognize")}
                   </button>
                 </div>
                 {expanded ? (
@@ -488,7 +493,7 @@ export function AttachmentStrip({
                       ref={(element) => {
                         textareaRefs.current[attachment.id] = element;
                       }}
-                      aria-label="OCR 文字修订"
+                      aria-label={t("OCR 文字修订", "OCR text edit")}
                       rows={8}
                       value={editText[attachment.id] ?? text}
                       onChange={(event) =>
@@ -507,10 +512,10 @@ export function AttachmentStrip({
                           onClick={() => {
                             onInsertText(editText[attachment.id] ?? text);
                             setExpandedId(null);
-                            setStatusNote("已插入正文");
+                            setStatusNote(t("已插入正文", "Inserted into body"));
                           }}
                         >
-                          插入正文
+                          {t("插入正文", "Insert into body")}
                         </button>
                       ) : null}
                       <button
@@ -519,10 +524,10 @@ export function AttachmentStrip({
                         disabled={busy}
                         onClick={() => void saveEdit(attachment)}
                       >
-                        保存修订
+                        {t("保存修订", "Save edits")}
                       </button>
                       <button type="button" className="btn tiny" onClick={() => void copyText(attachment)}>
-                        复制文字
+                        {t("复制文字", "Copy text")}
                       </button>
                     </div>
                   </div>
@@ -532,7 +537,7 @@ export function AttachmentStrip({
 
             {(audio ? voiceEnabled : ocrEnabled) && status === "failed" ? (
               <div className="ocr-failure" role="alert">
-                <span>识别失败，原图已保留</span>
+                <span>{t("识别失败，原图已保留", "Recognition failed; original image kept")}</span>
                 <div className="ocr-failure-actions">
                   <button
                     type="button"
@@ -540,7 +545,7 @@ export function AttachmentStrip({
                     disabled={busy}
                     onClick={() => void triggerRerun(attachment)}
                   >
-                    重试
+                    {t("重试", "Retry")}
                   </button>
                   <button
                     type="button"
@@ -550,7 +555,7 @@ export function AttachmentStrip({
                       setEditText((previous) => ({ ...previous, [attachment.id]: previous[attachment.id] ?? text }));
                     }}
                   >
-                    手动录入
+                    {t("手动录入", "Enter manually")}
                   </button>
                 </div>
                 {expanded ? (
@@ -559,7 +564,7 @@ export function AttachmentStrip({
                       ref={(element) => {
                         textareaRefs.current[attachment.id] = element;
                       }}
-                      aria-label="OCR 文字修订"
+                      aria-label={t("OCR 文字修订", "OCR text edit")}
                       rows={8}
                       value={editText[attachment.id] ?? text}
                       onChange={(event) =>
@@ -576,7 +581,7 @@ export function AttachmentStrip({
                         disabled={busy}
                         onClick={() => void saveEdit(attachment)}
                       >
-                        保存修订
+                        {t("保存修订", "Save edits")}
                       </button>
                     </div>
                   </div>
@@ -588,12 +593,12 @@ export function AttachmentStrip({
               <div className="ocr-bar">
                 <span className="ocr-bar-label">
                   {audio
-                    ? "尚未离线转写"
+                    ? t("尚未离线转写", "Not yet transcribed offline")
                     : status === "empty"
-                      ? "未识别到文字"
+                      ? t("未识别到文字", "No text recognized")
                       : status === "skipped"
-                        ? "自动 OCR 已关闭"
-                        : "识别已取消"}
+                        ? t("自动 OCR 已关闭", "Automatic OCR is off")
+                        : t("识别已取消", "Recognition cancelled")}
                 </span>
                 <button
                   type="button"
@@ -603,7 +608,7 @@ export function AttachmentStrip({
                     setEditText((previous) => ({ ...previous, [attachment.id]: previous[attachment.id] ?? text }));
                   }}
                 >
-                  手动录入
+                  {t("手动录入", "Enter manually")}
                 </button>
                 <button
                   type="button"
@@ -611,7 +616,7 @@ export function AttachmentStrip({
                   disabled={busy}
                   onClick={() => void triggerRerun(attachment)}
                 >
-                  {audio ? "离线转文字" : "重新识别"}
+                  {audio ? t("离线转文字", "Transcribe offline") : t("重新识别", "Re-recognize")}
                 </button>
               </div>
             ) : null}
@@ -641,7 +646,7 @@ export function AttachmentStrip({
             className="modal image-viewer is-resizable"
             role="dialog"
             aria-modal="true"
-            aria-label="原图查看器"
+            aria-label={t("原图查看器", "Original image viewer")}
             onClick={(event) => {
               event.stopPropagation();
               if (Date.now() - viewerOpenedAtRef.current < 400) {
@@ -651,7 +656,7 @@ export function AttachmentStrip({
           >
             <header className="modal-head">
               <div>
-                <strong>原图查看</strong>
+                <strong>{t("原图查看", "Original image")}</strong>
                 <span className="muted"> · {viewerAttachment.relPath}</span>
               </div>
               <div className="button-row">
@@ -665,10 +670,10 @@ export function AttachmentStrip({
                   }}
                 >
                   {viewerCopyState === "busy"
-                    ? "复制中…"
+                    ? t("复制中…", "Copying…")
                     : viewerCopyState === "copied"
-                      ? "已复制"
-                      : "复制图片"}
+                      ? t("已复制", "Copied")
+                      : t("复制图片", "Copy image")}
                 </button>
                 <button
                   type="button"
@@ -678,7 +683,7 @@ export function AttachmentStrip({
                     openLargePreview(viewerAttachment.id);
                   }}
                 >
-                  放大查看
+                  {t("放大查看", "Enlarge")}
                 </button>
                 <button
                   type="button"
@@ -688,7 +693,7 @@ export function AttachmentStrip({
                     setViewerId(null);
                   }}
                 >
-                  关闭
+                  {t("关闭", "Close")}
                 </button>
               </div>
             </header>
@@ -700,7 +705,7 @@ export function AttachmentStrip({
             {(() => {
               const preview = viewerPreview;
               if (!preview || preview === "error") {
-                return <p className="muted">原图暂不可用。</p>;
+                return <p className="muted">{t("原图暂不可用。", "Original image is temporarily unavailable.")}</p>;
               }
               const boxWidth = natural?.width || viewerBounds.width;
               const boxHeight = natural?.height || viewerBounds.height;
@@ -709,8 +714,8 @@ export function AttachmentStrip({
                   <figure className="viewer-figure">
                     <img
                       src={preview.dataUrl}
-                      alt="原图"
-                      title="双击在独立大窗口中放大查看"
+                      alt={t("原图", "Original image")}
+                      title={t("双击在独立大窗口中放大查看", "Double-click to enlarge in a separate window")}
                       onDoubleClick={() => openLargePreview(viewerAttachment.id)}
                       onLoad={(event) => {
                         const image = event.currentTarget;
@@ -740,7 +745,7 @@ export function AttachmentStrip({
                     ) : null}
                   </figure>
                   {viewerLines.length > 0 ? (
-                    <ol className="viewer-lines" aria-label="识别文字行">
+                    <ol className="viewer-lines" aria-label={t("识别文字行", "Recognized text lines")}>
                       {viewerLines.map((line, index) => (
                         <li key={index}>
                           <button
@@ -756,7 +761,7 @@ export function AttachmentStrip({
                       ))}
                     </ol>
                   ) : (
-                    <p className="muted">这张截图还没有可叠加的识别行框。</p>
+                    <p className="muted">{t("这张截图还没有可叠加的识别行框。", "No recognized text boxes to overlay on this screenshot yet.")}</p>
                   )}
                 </div>
               );
@@ -775,12 +780,15 @@ export function AttachmentStrip({
             className="modal"
             role="alertdialog"
             aria-modal="true"
-            aria-label="确认重新开放附件 OCR 外发"
+            aria-label={t("确认重新开放附件 OCR 外发", "Confirm allowing external OCR access for this attachment")}
             onClick={(event) => event.stopPropagation()}
           >
-            <h3>重新开放外部读取 OCR</h3>
+            <h3>{t("重新开放外部读取 OCR", "Allow external OCR access again")}</h3>
             <p>
-              此附件此前保存过遮挡，原始识别文字可能包含已遮挡内容。确认允许已授权的外部助手读取该附件的识别文字吗？（仍受便签「仅本地」与客户端权限共同约束）
+              {t(
+                "此附件此前保存过遮挡，原始识别文字可能包含已遮挡内容。确认允许已授权的外部助手读取该附件的识别文字吗？（仍受便签「仅本地」与客户端权限共同约束）",
+                "Redactions were previously saved for this attachment, so the raw recognized text may still include redacted content. Allow authorized external assistants to read this attachment's recognized text? (Still subject to the sticky's \"Local only\" setting and client permissions.)",
+              )}
             </p>
             <div className="button-row">
               <button
@@ -789,14 +797,14 @@ export function AttachmentStrip({
                 disabled={busyId === unblockConfirmAttachment.id}
                 onClick={() => void setExternalOcrBlocked(unblockConfirmAttachment, false)}
               >
-                确认允许
+                {t("确认允许", "Allow")}
               </button>
               <button
                 type="button"
                 className="btn tiny"
                 onClick={() => setUnblockConfirmAttachment(null)}
               >
-                取消
+                {t("取消", "Cancel")}
               </button>
             </div>
           </div>

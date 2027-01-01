@@ -6,6 +6,8 @@
  * 橡皮擦仅在标注层做 destination-out 局部擦除，绝不擦伤底图原图。
  */
 
+import { t } from "./i18n";
+
 export type AnnotationTool =
   | "pan"
   | "brush"
@@ -81,12 +83,42 @@ export type StrictAnnotationParseResult =
   | { ok: false; reason: string };
 
 export const ANNOTATION_COLORS = [
-  { id: "#e11d48", label: "绯红" },
-  { id: "#f59e0b", label: "琥珀" },
-  { id: "#16a34a", label: "松绿" },
-  { id: "#2563eb", label: "钴蓝" },
-  { id: "#111827", label: "墨黑" },
-  { id: "#ffffff", label: "纯白" },
+  {
+    id: "#e11d48",
+    get label() {
+      return t("绯红", "Crimson");
+    },
+  },
+  {
+    id: "#f59e0b",
+    get label() {
+      return t("琥珀", "Amber");
+    },
+  },
+  {
+    id: "#16a34a",
+    get label() {
+      return t("松绿", "Pine green");
+    },
+  },
+  {
+    id: "#2563eb",
+    get label() {
+      return t("钴蓝", "Cobalt blue");
+    },
+  },
+  {
+    id: "#111827",
+    get label() {
+      return t("墨黑", "Ink black");
+    },
+  },
+  {
+    id: "#ffffff",
+    get label() {
+      return t("纯白", "Pure white");
+    },
+  },
 ] as const;
 
 function isFiniteNumber(value: unknown): value is number {
@@ -234,13 +266,13 @@ export function parseAnnotationDocStrict(
   raw: string | null | undefined,
 ): StrictAnnotationParseResult {
   if (typeof raw !== "string" || !raw.trim()) {
-    return { ok: false, reason: "缺少标注数据" };
+    return { ok: false, reason: t("缺少标注数据", "Missing annotation data") };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
   } catch {
-    return { ok: false, reason: "标注数据 JSON 无法解析" };
+    return { ok: false, reason: t("标注数据 JSON 无法解析", "Annotation JSON could not be parsed") };
   }
   let rawOps: unknown;
   if (Array.isArray(parsed)) {
@@ -248,20 +280,32 @@ export function parseAnnotationDocStrict(
   } else if (typeof parsed === "object" && parsed !== null) {
     const doc = parsed as { version?: unknown; ops?: unknown };
     if (doc.version !== undefined && doc.version !== 1) {
-      return { ok: false, reason: `不支持的标注版本：${String(doc.version)}` };
+      return {
+        ok: false,
+        reason: t(
+          `不支持的标注版本：${String(doc.version)}`,
+          `Unsupported annotation version: ${String(doc.version)}`,
+        ),
+      };
     }
     rawOps = doc.ops;
   } else {
-    return { ok: false, reason: "标注数据结构无法识别" };
+    return { ok: false, reason: t("标注数据结构无法识别", "Unrecognized annotation data structure") };
   }
   if (!Array.isArray(rawOps)) {
-    return { ok: false, reason: "标注操作列表缺失" };
+    return { ok: false, reason: t("标注操作列表缺失", "Annotation operation list is missing") };
   }
   const ops: AnnotationOp[] = [];
   for (let i = 0; i < rawOps.length; i += 1) {
     const op = parseOpStrict(rawOps[i]);
     if (!op) {
-      return { ok: false, reason: `第 ${i + 1} 条标注操作无法识别` };
+      return {
+        ok: false,
+        reason: t(
+          `第 ${i + 1} 条标注操作无法识别`,
+          `Unrecognized annotation operation #${i + 1}`,
+        ),
+      };
     }
     ops.push(op);
   }
@@ -552,19 +596,21 @@ export function exportFlattenedPng(
   height: number,
 ): string {
   if (width <= 0 || height <= 0) {
-    throw new Error("图片尺寸尚未就绪，无法合成");
+    throw new Error(t("图片尺寸尚未就绪，无法合成", "Image dimensions are not ready; cannot compose"));
   }
   const offscreen = document.createElement("canvas");
   offscreen.width = width;
   offscreen.height = height;
   const ctx = offscreen.getContext("2d");
   if (!ctx) {
-    throw new Error("画布上下文不可用，无法合成图片");
+    throw new Error(
+      t("画布上下文不可用，无法合成图片", "Canvas context unavailable; cannot compose image"),
+    );
   }
   renderAnnotationsToCanvas(ctx, baseImage, ops, width, height);
   const dataUrl = offscreen.toDataURL("image/png");
   if (!dataUrl || !dataUrl.startsWith("data:image/png;base64,")) {
-    throw new Error("导出 PNG 失败");
+    throw new Error(t("导出 PNG 失败", "Failed to export PNG"));
   }
   return dataUrl;
 }

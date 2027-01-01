@@ -8,6 +8,7 @@ import {
 } from "../ipc/types";
 import { beginDockDefer } from "../lib/dock";
 import { errorText } from "../lib/errors";
+import { t } from "../lib/i18n";
 import { getPlatformCapabilities, nativeMobile } from "../platform/bridge";
 
 export interface UseVoiceRecorderOptions {
@@ -108,7 +109,13 @@ export function useVoiceRecorder({
           if (payload.maxDurationMs > 0) {
             setMaxDurationMs(payload.maxDurationMs);
             if (payload.durationMs >= payload.maxDurationMs) {
-              onInfoRef.current?.("已达 120 分钟录音上限，点击完成可保存", "info");
+              onInfoRef.current?.(
+                t(
+                  "已达 120 分钟录音上限，点击完成可保存",
+                  "Reached the 120-minute recording limit. Tap Done to save.",
+                ),
+                "info",
+              );
             }
           }
         })
@@ -149,7 +156,7 @@ export function useVoiceRecorder({
           longMode: true,
         });
         if (!res?.started) {
-          onErrorRef.current?.("请检查系统麦克风权限");
+          onErrorRef.current?.(t("请检查系统麦克风权限", "Please check microphone permission"));
           return;
         }
         setElapsedMs(0);
@@ -160,7 +167,9 @@ export function useVoiceRecorder({
         return;
       }
       if (typeof api.voiceStartRecording !== "function") {
-        onErrorRef.current?.("当前环境不支持语音录音");
+        onErrorRef.current?.(
+          t("当前环境不支持语音录音", "Voice recording is not supported in this environment"),
+        );
         return;
       }
       const status = await api.voiceStartRecording("long", isPrivate);
@@ -171,7 +180,9 @@ export function useVoiceRecorder({
       setPaused(false);
       setRecording(true);
     } catch (err) {
-      onErrorRef.current?.(`启动录音失败：${errorText(err)}`);
+      onErrorRef.current?.(
+        t(`启动录音失败：${errorText(err)}`, `Failed to start recording: ${errorText(err)}`),
+      );
     } finally {
       setBusy(false);
     }
@@ -193,7 +204,9 @@ export function useVoiceRecorder({
         setPaused(next.paused);
       }
     } catch (err) {
-      onErrorRef.current?.(`切换录音状态失败：${errorText(err)}`);
+      onErrorRef.current?.(
+        t(`切换录音状态失败：${errorText(err)}`, `Failed to change recording state: ${errorText(err)}`),
+      );
     } finally {
       setBusy(false);
     }
@@ -248,13 +261,15 @@ export function useVoiceRecorder({
         if (transcript) {
           onTranscriptRef.current?.(transcript);
           onInfoRef.current?.(
-            savedAudio ? "语音已转写并保留原声附件" : "语音已转写并插入",
+            savedAudio
+              ? t("语音已转写并保留原声附件", "Transcribed; original audio saved as attachment")
+              : t("语音已转写并插入", "Transcribed and inserted"),
             "success",
           );
         } else if (savedAudio) {
-          onInfoRef.current?.("录音已保存为语音附件", "success");
+          onInfoRef.current?.(t("录音已保存为语音附件", "Recording saved as audio attachment"), "success");
         } else {
-          onInfoRef.current?.("未检测到有效语音", "info");
+          onInfoRef.current?.(t("未检测到有效语音", "No speech detected"), "info");
         }
         return;
       }
@@ -274,18 +289,22 @@ export function useVoiceRecorder({
       if (transcript) {
         onTranscriptRef.current?.(transcript);
         onInfoRef.current?.(
-          result.savedAudio ? "语音已转写并保留原声附件" : "语音已离线转写并插入",
+          result.savedAudio
+            ? t("语音已转写并保留原声附件", "Transcribed; original audio saved as attachment")
+            : t("语音已离线转写并插入", "Transcribed offline and inserted"),
           "success",
         );
       } else if (result.message) {
         onInfoRef.current?.(result.message, "info");
       } else if (result.savedAudio) {
-        onInfoRef.current?.("录音已保存为语音附件", "success");
+        onInfoRef.current?.(t("录音已保存为语音附件", "Recording saved as audio attachment"), "success");
       }
     } catch (err) {
       setRecording(false);
       setPaused(false);
-      onErrorRef.current?.(`结束录音失败：${errorText(err)}`);
+      onErrorRef.current?.(
+        t(`结束录音失败：${errorText(err)}`, `Failed to stop recording: ${errorText(err)}`),
+      );
     } finally {
       setBusy(false);
     }
@@ -294,7 +313,12 @@ export function useVoiceRecorder({
   const importAudioFile = useCallback(async () => {
     if (!voiceEnabled || disabled || busy || isPrivate || isOhos) return;
     if (typeof api.voiceImportAudioFile !== "function") {
-      onErrorRef.current?.("当前环境不支持导入本地音频文件");
+      onErrorRef.current?.(
+        t(
+          "当前环境不支持导入本地音频文件",
+          "Importing local audio files is not supported in this environment",
+        ),
+      );
       return;
     }
     const defer = beginDockDefer("file_dialog");
@@ -302,15 +326,23 @@ export function useVoiceRecorder({
     try {
       const owner = await resolveOwnerRef.current();
       if (!owner) {
-        onErrorRef.current?.("请先保存后再导入本地音频");
+        onErrorRef.current?.(t("请先保存后再导入本地音频", "Save first, then import local audio"));
         return;
       }
       const att = await api.voiceImportAudioFile(newOperationId(), owner, null);
       if (!att) return;
       await onAttachmentSavedRef.current?.(att);
-      onInfoRef.current?.("已导入本地音频，点击「离线转文字」即可转写", "success");
+      onInfoRef.current?.(
+        t(
+          "已导入本地音频，点击「离线转文字」即可转写",
+          'Local audio imported. Click "Transcribe offline" to transcribe.',
+        ),
+        "success",
+      );
     } catch (err) {
-      onErrorRef.current?.(`导入音频失败：${errorText(err)}`);
+      onErrorRef.current?.(
+        t(`导入音频失败：${errorText(err)}`, `Failed to import audio: ${errorText(err)}`),
+      );
     } finally {
       defer.end();
       setBusy(false);

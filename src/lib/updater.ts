@@ -2,6 +2,7 @@
 
 import type { SettingEntry, UpdaterStatus } from "../ipc/types";
 import { parseJsonSafe } from "./errors";
+import { t } from "./i18n";
 
 export const UPDATER_RELEASE_URL = "https://github.com/Sandyzzx/StellaJot/releases/latest";
 export const UPDATER_AUTO_CHECK_DELAY_MS = 8000;
@@ -27,11 +28,11 @@ export function normalizeUpdaterSource(raw: unknown): UpdaterSource {
 export function updaterSourceLabel(source: string | null | undefined): string {
   switch (source) {
     case "atomgit":
-      return "AtomGit 国内镜像";
+      return t("AtomGit 国内镜像", "AtomGit China mirror");
     case "github":
-      return "GitHub 官方源";
+      return t("GitHub 官方源", "GitHub official source");
     default:
-      return "自动优选（国内优先）";
+      return t("自动优选（国内优先）", "Auto (China preferred)");
   }
 }
 
@@ -50,7 +51,7 @@ export function formatUpdaterBytes(bytes: number): string {
 }
 
 export function updaterPackageKindLabel(kind: string | null | undefined): string {
-  return kind === "core" ? "仅更新主程序" : "完整更新";
+  return kind === "core" ? t("仅更新主程序", "App only") : t("完整更新", "Full update");
 }
 
 export function formatUpdaterPackage(
@@ -91,7 +92,13 @@ export function updaterGuardBlocked(status: UpdaterStatus): boolean {
 
 export function updaterGuardMessage(status: UpdaterStatus): string {
   if (status.devBuild) {
-    return "当前为开发态或工作区不干净，无法自动替换；请前往 GitHub Releases 页面手动下载覆盖。";
+    return t(
+      "当前为开发态或工作区不干净，无法自动替换；请前往 GitHub Releases 页面手动下载覆盖。",
+      "Development build or dirty workspace detected; automatic replacement is unavailable. Please download and install manually from the GitHub Releases page.",
+    );
   }
-  return "当前程序目录不可写，无法自动替换；请前往 GitHub Releases 页面手动下载覆盖。";
+  return t(
+    "当前程序目录不可写，无法自动替换；请前往 GitHub Releases 页面手动下载覆盖。",
+    "The app directory is not writable, so automatic replacement is unavailable. Please download and install manually from the GitHub Releases page.",
+  );
 }

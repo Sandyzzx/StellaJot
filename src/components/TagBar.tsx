@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import type { TagSummary } from "../ipc/types";
+import { t } from "../lib/i18n";
 import { cleanTagToken, isValidTagName, normalizeTags } from "../lib/markdown";
 
 export interface TagBarProps {
@@ -66,7 +67,7 @@ export function TagBar({
   return (
     <div
       className={`tag-bar ${compact ? "is-compact" : ""}`}
-      aria-label="标签"
+      aria-label={t("标签", "Tags")}
       onClick={(event) => event.stopPropagation()}
     >
       {normalizedCurrent.map((tag) => (
@@ -89,8 +90,8 @@ export function TagBar({
             <button
               type="button"
               className="tag-pill-remove"
-              aria-label={`移除标签 ${tag}`}
-              title={`移除标签 #${tag}`}
+              aria-label={t(`移除标签 ${tag}`, `Remove tag ${tag}`)}
+              title={t(`移除标签 #${tag}`, `Remove tag #${tag}`)}
               onClick={(event) => {
                 event.stopPropagation();
                 removeTag(tag);
@@ -109,8 +110,8 @@ export function TagBar({
               ref={inputRef}
               type="text"
               className="tag-add-input"
-              aria-label="输入标签名"
-              placeholder="标签名…"
+              aria-label={t("输入标签名", "Enter tag name")}
+              placeholder={t("标签名…", "Tag name…")}
               value={draft}
               maxLength={26}
               autoFocus
@@ -136,7 +137,11 @@ export function TagBar({
               }}
             />
             {filteredSuggestions.length > 0 ? (
-              <div className="tag-suggest-menu" role="listbox" aria-label="已有标签建议">
+              <div
+                className="tag-suggest-menu"
+                role="listbox"
+                aria-label={t("已有标签建议", "Existing tag suggestions")}
+              >
                 {filteredSuggestions.map((item) => (
                   <button
                     key={item.tag}
@@ -158,14 +163,14 @@ export function TagBar({
           <button
             type="button"
             className="tag-add-btn"
-            aria-label="添加标签"
+            aria-label={t("添加标签", "Add tag")}
             onClick={(event) => {
               event.stopPropagation();
               setAdding(true);
               requestAnimationFrame(() => inputRef.current?.focus());
             }}
           >
-            + 标签
+            {t("+ 标签", "+ Tag")}
           </button>
         )
       ) : null}
