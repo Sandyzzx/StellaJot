@@ -2951,6 +2951,34 @@ async function main() {
     })()`;
     await captureScenario(cdp, url, "32-v051-reminders-center-320.png", 320, 780, { theme: "porcelain", v030Samples: true, v051RemindersDemo: true }, openV051RemindersCenter);
     await captureScenario(cdp, url, "32b-v051-reminders-center-440.png", 440, 780, { theme: "dusk", v030Samples: true, v051RemindersDemo: true }, openV051RemindersCenter);
+    const openRemindersShowcase = `(async () => {
+      for (let i = 0; i < 40; i++) {
+        const btn = Array.from(document.querySelectorAll('.dock-nav-tab')).find(b => b.textContent && b.textContent.includes("提醒"));
+        if (btn) { btn.click(); break; }
+        await new Promise(r => setTimeout(r, 80));
+      }
+      for (let i = 0; i < 40; i++) {
+        const input = document.querySelector('.rc-quick-input');
+        if (input) {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(input, "明早9点 交报销单");
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          await new Promise(r => setTimeout(r, 220));
+          return "showcase-reminders:nlp=" + Boolean(document.querySelector('.rc-nlp-chip'));
+        }
+        await new Promise(r => setTimeout(r, 80));
+      }
+      return "showcase-reminders:missing";
+    })()`;
+    await captureScenario(
+      cdp,
+      url,
+      "32g-v052-reminders-showcase-440.png",
+      440,
+      780,
+      { theme: "dusk", v030Samples: true, v051RemindersDemo: true },
+      openRemindersShowcase,
+    );
     await captureScenario(
       cdp,
       url,

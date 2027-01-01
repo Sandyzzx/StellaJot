@@ -54,6 +54,6 @@
 
 `docs/screenshots/` 仅保留被 `README.md`、`docs/MCP.md` 或历史设计稿实际引用的脱敏截图，禁止存放未引用过期大图或包含真实私密信息的图片：
 
-- **README 展示**：`showcase-home-light.png`、`showcase-dark-upcoming.png`、`showcase-private-vault.png`、`private-vault.png`
+- **README 展示**：`showcase-home-porcelain.png`、`showcase-reminders-dusk.png`、`showcase-private-vault.png`、`private-vault.png`
 - **MCP 指南**：`settings-mcp.png`、`settings-mcp-off.png`
 - **历史设计稿引用**：`drafts-view.png`、`trash-view.png`

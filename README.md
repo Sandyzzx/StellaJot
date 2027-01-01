@@ -32,15 +32,15 @@
 <table>
   <tr>
     <td align="center" valign="top" width="33%">
-      <img src="./docs/screenshots/showcase-home-light.png" width="230" alt="星夜浅色日程主页" /><br />
-      <sub><b>日程主页 · 星夜浅色</b><br />周历打点、清单进度与 5 行优雅折叠</sub>
+      <img src="./docs/screenshots/showcase-home-porcelain.png" width="230" alt="星便签日程主页 · 白瓷默认主题" /><br />
+      <sub><b>日程主页 · 白瓷</b><br />周历打点、提醒进度与 5 行优雅折叠</sub>
     </td>
     <td align="center" valign="top" width="33%">
-      <img src="./docs/screenshots/showcase-dark-upcoming.png" width="230" alt="暮紫暗色近 7 天与重复提醒" /><br />
-      <sub><b>近 7 天 · 暮紫暗色</b><br />重复提醒与未来安排集中一览</sub>
+      <img src="./docs/screenshots/showcase-reminders-dusk.png" width="230" alt="星便签提醒中心 · 暮紫主题" /><br />
+      <sub><b>提醒中心 · 暮紫</b><br />自然语言建提醒、重复规则与多档推迟</sub>
     </td>
     <td align="center" valign="top" width="33%">
-      <img src="./docs/screenshots/showcase-private-vault.png" width="230" alt="独立加密私密空间" /><br />
+      <img src="./docs/screenshots/showcase-private-vault.png" width="230" alt="独立加密私密空间 · 白瓷主题" /><br />
       <sub><b>独立加密私密空间</b><br />加密缩略图、双击标注与离区清屏</sub>
     </td>
   </tr>
@@ -82,7 +82,27 @@
     </td>
     <td valign="top" width="50%">
       <h4>轻量常驻，一键便携更新</h4>
-      窗口按需创建、OCR 与语义模型空闲 90 秒彻底释放内存；单文件 ZIP 定时备份与整库 Markdown 导出，支持 GitHub Releases 应用内 Ed25519 验签更新，永不触碰个人数据。
+      窗口按需创建、OCR 与语义模型空闲 90 秒彻底释放内存；单文件 ZIP 备份与整库 Markdown 导出可自选保存目录，支持 GitHub Releases 应用内 Ed25519 验签更新，永不触碰个人数据。
+    </td>
+  </tr>
+  <tr>
+    <td valign="top" width="50%">
+      <h4>离线语音输入与录音转文字</h4>
+      内置 SenseVoice-Small INT8 + sherpa-onnx，支持最长 120 分钟流式录音与 128 MiB 本地音频导入，可同时录制麦克风与系统声音，全程本机转写不上传。
+    </td>
+    <td valign="top" width="50%">
+      <h4>提醒中心与宽窗工作台</h4>
+      统一提醒中心支持自然语言建提醒、重复规则、10 分钟后快捷推迟与强提醒常驻；主面板可一键展开 1280 px 宽窗（左侧 62 px 导航轨 + 双栏工作台），默认白瓷主题。
+    </td>
+  </tr>
+  <tr>
+    <td valign="top" width="50%">
+      <h4>截图与查看细节</h4>
+      截图默认隐藏星便签自身窗口（可在设置关闭），完成后自动恢复；原图查看支持复制图片与拖拽调整大小，OCR 识别文字随弹窗高度自适应滚动。
+    </td>
+    <td valign="top" width="50%">
+      <h4>克制的桌面交互</h4>
+      贴边收成窄条、全局热键呼出快捷浮窗、锁定态免解锁加密写入私密空间；离开自动保存草稿，全程无账号、无遥测、无云端依赖。
     </td>
   </tr>
 </table>
@@ -100,6 +120,9 @@
 > [!TIP]
 > **无损升级**：打开「设置 → 数据 → 检查更新」即可完成带 Ed25519 数字签名校验的应用内更新；也可先从托盘完全退出旧版，覆盖新包程序文件并**保留原有 `data/` 目录**。
 
+> [!NOTE]
+> **国内镜像**：如果访问 GitHub 较慢，可从 **[AtomGit 国内镜像](https://atomgit.com/Sandyzzx/StellaJot/releases)** 下载同一版本安装包与签名更新清单。
+
 ### 2. 常用顺手操作
 
 | 想做什么 | 操作方式 |
@@ -112,7 +135,8 @@
 | 标签与整理笔记 | 输入 `#标签 + 空格` 自动转为结构化标签；在「笔记 → # 标签」中可管理重命名/批量删标签或勾选多条便签一键整理为正式笔记 |
 | 手动拖拽排序 | 悬停未完成便签或正式笔记左侧即可拖拽调整顺序（支持单步撤销） |
 | 置顶极简便利贴 | 便签 `⋯` 菜单弹出独立窗口，可切换置顶极简贴纸或 640 px 居中长文笔记态 |
-| 导出与备份 | 首页导出当日 Markdown；「设置 → 数据」支持整库导出与单文件 ZIP 备份恢复 |
+| 截图与查看 | 截图默认隐藏星便签窗口（可在设置中关闭）；原图查看支持复制图片、拖拽调整大小与 OCR 文字滚动阅读 |
+| 导出与备份 | 首页「导出今日」导出当日 Markdown；「设置 → 数据」支持整库导出与单文件 ZIP 备份，点击后弹出文件夹选择框 |
 
 ---
 
@@ -199,8 +223,8 @@ StellaJot/
 
 ## 相关文档与开源协议
 
-- [文档总览](./docs/README.md) · [本地 MCP 接入指南](./docs/MCP.md) · [产品设计指南](./docs/StellaJot-product-design.md) · [更新日志](./CHANGELOG.md)
-- 本项目基于 [MIT License](./LICENSE) 开源，欢迎提交 Issue 或 Pull Request。
+- [文档总览](./docs/README.md) · [本地 MCP 接入指南](./docs/MCP.md) · [产品设计指南](./docs/StellaJot-product-design.md) · [隐私说明](./PRIVACY.md) · [更新日志](./CHANGELOG.md)
+- 本项目基于 [MIT License](./LICENSE) 开源，欢迎提交 Issue 或 Pull Request；如果星便签对你有帮助，也欢迎点一个 Star ⭐。
 
 <div align="center">
 
