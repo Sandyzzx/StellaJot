@@ -490,7 +490,7 @@ describe("第一阶段验收：记录量与完成感分离", () => {
     });
     expect(doneProgress).toHaveClass("is-all-done");
     expect(doneProgress).toHaveAttribute("data-all-done", "true");
-    expect(await screen.findByTestId("completion-confetti")).toBeInTheDocument();
+    expect(await screen.findByTestId("completion-confetti", {}, { timeout: 2500 })).toBeInTheDocument();
     expect(playCompletionSound).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByTestId("completion-confetti")).toBeNull(), {
       timeout: 3800,

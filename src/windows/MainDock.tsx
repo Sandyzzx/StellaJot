@@ -442,12 +442,13 @@ interface TodayGroupProps {
   title: string;
   items: TodayItem[];
   renderItem: (entry: TodayItem, variant: string, index: number) => ReactNode;
+  className?: string;
 }
 
-function TodayGroup({ title, items, renderItem }: TodayGroupProps) {
+function TodayGroup({ title, items, renderItem, className }: TodayGroupProps) {
   if (items.length === 0) return null;
   return (
-    <section className="today-group" aria-label={title}>
+    <section className={`today-group ${className ?? ""}`.trim()} aria-label={title}>
       <header className="group-head">
         <h3>
           {title} <span className="count">{items.length}</span>
@@ -800,7 +801,7 @@ export function MainDock({
   }, []);
 
   const scheduleDeparture = useCallback(
-    (card: DepartingCard) => {
+    (card: DepartingCard, onDeparted?: () => void) => {
       const timers = [
         window.setTimeout(() => {
           setDepartingCards((previous) =>
@@ -819,6 +820,7 @@ export function MainDock({
         window.setTimeout(() => {
           seenCompletionOpsRef.current.delete(card.key);
           removeDeparting(card.key);
+          onDeparted?.();
         }, COMPLETION_STRIKE_MS + COMPLETION_WIPE_RIGHT_MS + COMPLETION_COLLAPSE_MS + 30),
       ];
       departingTimersRef.current.set(card.key, timers);
@@ -868,7 +870,17 @@ export function MainDock({
       if (!element.style.getPropertyValue("--depart-height")) {
         const height = element.getBoundingClientRect().height;
         if (Number.isFinite(height) && height > 0) {
-          element.style.setProperty("--depart-height", `${Math.ceil(height)}px`);
+          element.style.setProperty("--depart-height", `${height}px`);
+        }
+      }
+    }
+    for (const group of document.querySelectorAll<HTMLElement>(
+      ".today-group.is-departing",
+    )) {
+      if (!group.style.getPropertyValue("--group-depart-height")) {
+        const height = group.getBoundingClientRect().height;
+        if (Number.isFinite(height) && height > 0) {
+          group.style.setProperty("--group-depart-height", `${height}px`);
         }
       }
     }
@@ -2092,6 +2104,20 @@ export function MainDock({
     try {
       await api.completeItem(opId, item.id, item.version);
       const after = await refresh(true);
+      const shouldCelebrate = Boolean(
+        after &&
+          after.selectedDay === selectedDay &&
+          selectedDayRef.current === selectedDay &&
+          !before.allDone &&
+          after.allDone &&
+          after.taskTotal > 0,
+      );
+      const runCelebration = () => {
+        if (!after || !shouldCelebrate || selectedDayRef.current !== selectedDay) return;
+        celebrateAllDone(opId, after, after.selectedDay);
+        maybePlayCompletionSound();
+      };
+      let celebrationScheduled = false;
       if (!reduceMotion && selectedDayRef.current === selectedDay) {
         cancelDepartingForItem("item", item.id);
         const seenKey = `item:${item.id}:${opId}`;
@@ -2114,20 +2140,14 @@ export function MainDock({
             ),
             card,
           ]);
-          scheduleDeparture(card);
+          scheduleDeparture(card, shouldCelebrate ? runCelebration : undefined);
+          if (shouldCelebrate) celebrationScheduled = true;
         }
       }
       // 仅在用户主动完成当日最后一件未完成待办/任务时庆祝一次（礼花 + 可选轻音）。
-      if (
-        after &&
-        after.selectedDay === selectedDay &&
-        selectedDayRef.current === selectedDay &&
-        !before.allDone &&
-        after.allDone &&
-        after.taskTotal > 0
-      ) {
-        celebrateAllDone(opId, after, after.selectedDay);
-        maybePlayCompletionSound();
+      // 单条离场动画（划线→擦除→收拢）播完后再触发纸屑与音效，避免同时播放造成阻塞与混乱。
+      if (shouldCelebrate && !celebrationScheduled) {
+        runCelebration();
       }
       show(t("已完成", "Completed"), { tone: "success", durationMs: 5000, action: undoAction(opId) });
     } catch (err) {
@@ -2317,6 +2337,20 @@ export function MainDock({
       await api.completeItem(opId, item.id, item.version);
       await api.reminderResolve(reminder.key, "completed").catch(() => undefined);
       const after = await refresh(true);
+      const shouldCelebrate = Boolean(
+        after &&
+          after.selectedDay === selectedDay &&
+          selectedDayRef.current === selectedDay &&
+          !before.allDone &&
+          after.allDone &&
+          after.taskTotal > 0,
+      );
+      const runCelebration = () => {
+        if (!after || !shouldCelebrate || selectedDayRef.current !== selectedDay) return;
+        celebrateAllDone(opId, after, after.selectedDay);
+        maybePlayCompletionSound();
+      };
+      let celebrationScheduled = false;
       if (!reduceMotion && selectedDayRef.current === selectedDay) {
         cancelDepartingForItem("item", item.id);
         const seenKey = `item:${item.id}:${opId}`;
@@ -2343,19 +2377,12 @@ export function MainDock({
             ),
             card,
           ]);
-          scheduleDeparture(card);
+          scheduleDeparture(card, shouldCelebrate ? runCelebration : undefined);
+          if (shouldCelebrate) celebrationScheduled = true;
         }
       }
-      if (
-        after &&
-        after.selectedDay === selectedDay &&
-        selectedDayRef.current === selectedDay &&
-        !before.allDone &&
-        after.allDone &&
-        after.taskTotal > 0
-      ) {
-        celebrateAllDone(opId, after, after.selectedDay);
-        maybePlayCompletionSound();
+      if (shouldCelebrate && !celebrationScheduled) {
+        runCelebration();
       }
       await refreshUnhandled();
       show(t("已完成提醒事项", "Reminder completed"), { tone: "success", action: undoAction(opId) });
@@ -3770,22 +3797,40 @@ export function MainDock({
     return list;
   };
 
-  const renderTaskGroup = (group: string, title: string, items: TodayItem[]) => (
-    <TodayGroup
-      title={title}
-      items={withDepartingItems(group, items)}
-      renderItem={(entry, _title, index) => {
-        const card = departingCards.find(
-          (candidate) =>
-            candidate.kind === "item" &&
-            candidate.itemId === entry.item.id &&
-            candidate.group === group,
-        );
-        const ghost = card?.kind === "item" ? card : undefined;
-        return renderTaskCard(entry, group, index, ghost);
-      }}
-    />
-  );
+  const renderTaskGroup = (group: string, title: string, items: TodayItem[]) => {
+    const renderedItems = withDepartingItems(group, items);
+    const groupGhosts = renderedItems.map((entry) =>
+      departingCards.find(
+        (candidate) =>
+          candidate.kind === "item" &&
+          candidate.itemId === entry.item.id &&
+          candidate.group === group,
+      ),
+    );
+    const allDeparting = renderedItems.length > 0 && groupGhosts.every(Boolean);
+    const allCollapsing =
+      allDeparting && groupGhosts.every((card) => card?.kind === "item" && card.phase === "collapse");
+    const groupClass = allDeparting
+      ? `is-departing${allCollapsing ? " is-collapsing" : ""}`
+      : "";
+    return (
+      <TodayGroup
+        title={title}
+        className={groupClass}
+        items={renderedItems}
+        renderItem={(entry, _title, index) => {
+          const card = departingCards.find(
+            (candidate) =>
+              candidate.kind === "item" &&
+              candidate.itemId === entry.item.id &&
+              candidate.group === group,
+          );
+          const ghost = card?.kind === "item" ? card : undefined;
+          return renderTaskCard(entry, group, index, ghost);
+        }}
+      />
+    );
+  };
 
   // ---------------------------------------------------------------- 第三阶段：主题脉络（仅在启用被动推荐且已安装增强包时可见）
 

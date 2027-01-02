@@ -21,7 +21,16 @@ describe("A.2 样式回归（a1.css 为最后加载的覆盖层）", () => {
       /\.main-dock \.a3-card\.is-completing\.phase-wipe,\s*\n\.reminder-card\.is-completing\.phase-wipe,\s*\n\.reminder-batch-row\.is-completing\.phase-wipe\s*\{[^}]*animation:\s*a3-wipe-right 340ms/,
     );
     expect(a1css).toMatch(
-      /\.main-dock \.a3-card\.is-completing\.phase-collapse\s*\{[^}]*max-height:\s*0/,
+      /\.main-dock \.a3-card\.is-completing\.phase-collapse\s*\{[^}]*max-height:\s*0\s*!important/,
+    );
+    expect(a1css).toMatch(
+      /\.main-dock \.a3-card\.is-completing\.phase-collapse\s*\{[^}]*padding-top:\s*0\s*!important/,
+    );
+    expect(a1css).toMatch(
+      /\.main-dock \.today-group\.is-departing\s*\{[^}]*max-height:\s*var\(--group-depart-height/,
+    );
+    expect(a1css).toMatch(
+      /\.main-dock \.today-group\.is-departing\.is-collapsing\s*\{[^}]*max-height:\s*0/,
     );
     expect(a1css).not.toMatch(
       /\.main-dock \.a3-card\.is-completing\.phase-wipe\s*\{[^}]*opacity:\s*0/,

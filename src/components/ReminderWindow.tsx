@@ -359,7 +359,7 @@ export function ReminderWindow({
     }
   }, []);
 
-  const startDeparture = useCallback((completed: ReminderView[]) => {
+  const startDeparture = useCallback((completed: ReminderView[], onDeparted?: () => void) => {
     if (completed.length === 0) return;
     const keys = new Set(completed.map((entry) => entry.key));
     const begin = [
@@ -393,10 +393,21 @@ export function ReminderWindow({
         departingRef.current = next;
         setDeparting(next);
         departureTimersRef.current = [];
+        onDeparted?.();
       }, REMINDER_DEPARTURE_TOTAL_MS),
     ];
     departureTimersRef.current = timers;
   }, []);
+
+  const playCompletionSoundIfEnabled = useCallback(() => {
+    if (!completionSoundEnabled) return;
+    const now = Date.now();
+    if (now - lastCompletionSoundAtRef.current < COMPLETION_SOUND_COALESCE_MS) return;
+    lastCompletionSoundAtRef.current = now;
+    if (typeof api.playCompletionSound === "function") {
+      void Promise.resolve(api.playCompletionSound()).catch(() => undefined);
+    }
+  }, [completionSoundEnabled]);
 
   const dismissAll = async () => {
     quittingRef.current = true;
@@ -435,15 +446,7 @@ export function ReminderWindow({
           // 版本冲突：刷新校验
         }
       }
-      if (completedAny && completionSoundEnabled) {
-        const now = Date.now();
-        if (now - lastCompletionSoundAtRef.current >= COMPLETION_SOUND_COALESCE_MS) {
-          lastCompletionSoundAtRef.current = now;
-          if (typeof api.playCompletionSound === "function") {
-            void Promise.resolve(api.playCompletionSound()).catch(() => undefined);
-          }
-        }
-      }
+      if (completedAny) playCompletionSoundIfEnabled();
       completingRef.current = false;
       setCompleting(false);
       await refreshActive(true);
@@ -475,16 +478,7 @@ export function ReminderWindow({
       await refreshActive(true);
       return;
     }
-    if (completedAny && completionSoundEnabled) {
-      const now = Date.now();
-      if (now - lastCompletionSoundAtRef.current >= COMPLETION_SOUND_COALESCE_MS) {
-        lastCompletionSoundAtRef.current = now;
-        if (typeof api.playCompletionSound === "function") {
-          void Promise.resolve(api.playCompletionSound()).catch(() => undefined);
-        }
-      }
-    }
-    startDeparture(completed);
+    startDeparture(completed, playCompletionSoundIfEnabled);
   };
 
   const locateItem = async (target: ReminderView) => {

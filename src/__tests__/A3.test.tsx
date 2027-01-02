@@ -841,7 +841,7 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     return { mocks, today, itemState: () => itemState, restoreAllOpen };
   }
 
-  it("完成最后一条：计数实色反白、全界面边缘向内发射纸烟花、160ms 划线再 160ms 收拢，完成后进入已完成盒", async () => {
+  it("完成最后一条：离场擦除完成后才放纸烟花与音效，随后进入已完成盒", async () => {
     const task = makeItem({ id: "single", title: "唯一任务", planDay: todayIso() });
     const { mocks } = completionSetup([task]);
     const user = userEvent.setup();
@@ -850,20 +850,26 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     const check = await screen.findByRole("checkbox", { name: "完成 唯一任务" });
     await user.click(check);
     await waitFor(() => expect(mocks.completeItem).toHaveBeenCalledTimes(1));
-    // 完成后保留短暂只读离场卡（划线 → 收拢），随后移除。
-    const departing = document.querySelector(".a3-card.is-completing") as HTMLElement | null;
-    if (departing) {
-      expect(departing.dataset.completing).toMatch(/strike|wipe|collapse/);
-    }
-    await waitFor(() => expect(mocks.playCompletionSound).toHaveBeenCalledTimes(1));
+    // 完成后保留短暂只读离场卡（划线 → 擦除 → 收拢），随后移除。
+    const departing = await waitFor(() => {
+      const node = document.querySelector(".a3-card.is-completing") as HTMLElement | null;
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(departing.dataset.completing).toMatch(/strike|wipe|collapse/);
+    // 离场动画播放期间不提前放纸烟花或播放音效。
+    expect(screen.queryByTestId("completion-confetti")).toBeNull();
+    expect(mocks.playCompletionSound).not.toHaveBeenCalled();
     const allDoneCount = await waitForHeaderCount(/提醒 1\/1/);
     expect(allDoneCount).toHaveClass("is-all-done");
     expect(allDoneCount).toHaveAttribute("data-all-done", "true");
-    const confetti = screen.getByTestId("completion-confetti");
+    // 单条离场动画结束后才触发纸屑 + 完成音效，然后进入已完成盒。
+    const confetti = await screen.findByTestId("completion-confetti", {}, { timeout: 2500 });
     expect(confetti).toHaveClass("dock-confetti-stage");
     expect(confetti).toHaveAttribute("data-launch", "two-sides");
     expect(Number(confetti.getAttribute("data-piece-count"))).toBeGreaterThanOrEqual(60);
     expect(confetti.querySelector("canvas.dock-confetti-canvas")).not.toBeNull();
+    await waitFor(() => expect(mocks.playCompletionSound).toHaveBeenCalledTimes(1));
     await waitFor(
       () => expect(document.querySelector(".a3-card.is-completing")).toBeNull(),
       { timeout: 2000 },
@@ -931,7 +937,10 @@ describe("A.3c 完成反馈、全部完成、撤销与独立音效", () => {
     checks.forEach((check) => fireEvent.click(check));
     await waitFor(() => expect(setup.mocks.completeItem).toHaveBeenCalledTimes(3));
     expect(await waitForHeaderCount(/提醒 3\/3/)).toHaveClass("is-all-done");
-    await waitFor(() => expect(screen.getByTestId("completion-confetti")).toBeInTheDocument());
+    await waitFor(
+      () => expect(screen.getByTestId("completion-confetti")).toBeInTheDocument(),
+      { timeout: 2500 },
+    );
     expect(setup.mocks.playCompletionSound).toHaveBeenCalledTimes(1);
     // 同一批连续操作只有一组庆祝；重开任一已完成条目会立即取消纸屑。
     const completedBox = screen.getByLabelText("已完成盒子");

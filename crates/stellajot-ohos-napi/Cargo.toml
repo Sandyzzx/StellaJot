@@ -1,6 +1,6 @@
 [package]
 name = "stellajot-ohos-napi"
-version = "0.6.4"
+version = "0.6.5"
 description = "星便签 StellaJot 鸿蒙（HarmonyOS NEXT / 鸿蒙电脑）N-API & C-ABI 跨语言桥接层"
 authors = ["Sandyzzx <https://github.com/Sandyzzx>"]
 repository = "https://github.com/Sandyzzx/StellaJot"
