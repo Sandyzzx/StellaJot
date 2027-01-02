@@ -196,32 +196,6 @@ jobs:
           $sig = (Get-Content -LiteralPath "portable\latest.json.sig" -Raw -Encoding ASCII).Trim()
           if ($sig -notmatch '^[0-9a-f]{128}$') { throw "latest.json.sig must be 128 lowercase hex characters" }
 
-      - name: Package Microsoft Store MSIX + MSIXUPLOAD
-        env:
-          MSSTORE_PACKAGE_NAME: ${{ vars.MSSTORE_PACKAGE_NAME }}
-          MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
-          MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
-        run: |
-          $tag = "${{ steps.meta.outputs.tag }}"
-          $ver = "${{ steps.meta.outputs.version }}"
-          $pkg = if ($env:MSSTORE_PACKAGE_NAME -and $env:MSSTORE_PACKAGE_NAME.Trim()) { $env:MSSTORE_PACKAGE_NAME.Trim() } else { "Sandyzzx.StellaJot" }
-          $pub = if ($env:MSSTORE_PUBLISHER -and $env:MSSTORE_PUBLISHER.Trim()) { $env:MSSTORE_PUBLISHER.Trim() } else { "CN=Sandyzzx" }
-          $disp = if ($env:MSSTORE_PUBLISHER_DISPLAY_NAME -and $env:MSSTORE_PUBLISHER_DISPLAY_NAME.Trim()) { $env:MSSTORE_PUBLISHER_DISPLAY_NAME.Trim() } else { "Sandyzzx" }
-          powershell -ExecutionPolicy Bypass -File scripts\package-msix.ps1 -ReleaseTag $tag -BuildDir "src-tauri\target\portable-build" -PackageName "$pkg" -Publisher "$pub" -PublisherDisplayName "$disp"
-          if ($LASTEXITCODE -ne 0) { throw "package-msix failed" }
-          $msix = "portable\StellaJot-v$ver-Windows-x64.msix"
-          $upload = "portable\StellaJot-v$ver-Windows-x64.msixupload"
-          $msixSums = "portable\StellaJot-v$ver-Windows-x64.msix.SHA256SUMS.txt"
-          foreach ($asset in @($msix, $upload, $msixSums)) {
-            if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing MSIX artifact: $asset" }
-          }
-          $expectedMsixHash = (Get-FileHash -LiteralPath $msix -Algorithm SHA256).Hash.ToLowerInvariant()
-          $expectedUploadHash = (Get-FileHash -LiteralPath $upload -Algorithm SHA256).Hash.ToLowerInvariant()
-          $sumLines = @(Get-Content -LiteralPath $msixSums | ForEach-Object { $_.Trim() })
-          if ($sumLines -notcontains "$expectedMsixHash  StellaJot-v$ver-Windows-x64.msix") { throw "MSIX SHA256SUMS mismatch" }
-          if ($sumLines -notcontains "$expectedUploadHash  StellaJot-v$ver-Windows-x64.msixupload") { throw "MSIXUPLOAD SHA256SUMS mismatch" }
-          Write-Host "[msix] verified MSIX + MSIXUPLOAD + SHA256SUMS"
-
       - name: Create Draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -236,24 +210,20 @@ jobs:
           $packOcr = "portable\stellajot-pack-ocr-win-x64.zip"
           $packMemory = "portable\stellajot-pack-memory-bge-small-zh-v1.5.zip"
           $packVoice = "portable\stellajot-pack-voice-sensevoice-win-x64.zip"
-          $msix = "portable\StellaJot-v$ver-Windows-x64.msix"
-          $msixUpload = "portable\StellaJot-v$ver-Windows-x64.msixupload"
-          $msixSums = "portable\StellaJot-v$ver-Windows-x64.msix.SHA256SUMS.txt"
-          foreach ($asset in @($zip, $core, $sums, $manifest, $sig, $packOcr, $packMemory, $packVoice, $msix, $msixUpload, $msixSums)) {
+          foreach ($asset in @($zip, $core, $sums, $manifest, $sig, $packOcr, $packMemory, $packVoice)) {
             if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing release asset: $asset" }
           }
           $notes = (@'
-          ## 星便签 StellaJot __TAG__（Windows x64 便携版 + Microsoft Store MSIX）
+          ## 星便签 StellaJot __TAG__（Windows x64 便携版）
 
           - 解压到个人可写目录即可运行，完整包已随包内置离线 OCR（PP-OCRv6 Tiny）、本地语义模型（BGE-small-zh-v1.5 INT8）与离线语音引擎（SenseVoice-Small INT8 + sherpa-onnx），无需联网下载。
           - **精简主程序包**：仅含 `stellajot.exe` + `version.json`，启动后可在「设置 → 高级 → 离线引擎包」分别从更新站点、镜像站点或源分发站点按需手动下载 OCR / 记忆 / 语音三个模块。
           - **覆盖升级**：先从系统托盘完全退出旧版，用压缩包内文件覆盖 `stellajot.exe`、`ocr/`、`memory-pack/`、`voice-pack/` 与 `version.json`，**保留原有 `data/` 目录**即可自动无损迁移。
           - **应用内更新**：设置 → 数据 → 关于与数据目录可检查并安装新版（支持 AtomGit 国内镜像与 GitHub Releases，Ed25519 验签）。
-          - **Microsoft Store MSIX 发行版**：附带 `StellaJot-v__VER__-Windows-x64.msix` 与 Partner Center 提交用 `StellaJot-v__VER__-Windows-x64.msixupload`（含独立 `*.msix.SHA256SUMS.txt`）；商店版禁用应用内自更新、使用 `LocalState` 沙盒数据目录，并随包内置 OCR / 记忆 / 语音离线引擎。提交上架前请在仓库 Variables 配置 `MSSTORE_PACKAGE_NAME`、`MSSTORE_PUBLISHER`、`MSSTORE_PUBLISHER_DISPLAY_NAME` 为 Partner Center 预留身份后重新构建。
-          - **安全提示**：当前开源便携包尚未附加商业代码签名证书；若 Windows SmartScreen 提示未知发布者，请先核对 `SHA256SUMS.txt` 一致后再点击「更多信息 → 仍要运行」。Store 提交包无需本地签名，由 Microsoft Store 认证后统一签名。
+          - **安全提示**：当前开源便携包尚未附加商业代码签名证书；若 Windows SmartScreen 提示未知发布者，请先核对 `SHA256SUMS.txt` 一致后再点击「更多信息 → 仍要运行」。
           - **变更说明**：详见仓库 [CHANGELOG.md](https://github.com/Sandyzzx/StellaJot/blob/__TAG__/CHANGELOG.md)。
-          '@).Replace('__TAG__', $tag).Replace('__VER__', $ver)
+          '@).Replace('__TAG__', $tag)
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
           $notes | Set-Content -LiteralPath $notesFile -Encoding UTF8
-          & gh release create $tag $zip $core $packOcr $packMemory $packVoice $sums $manifest $sig $msix $msixUpload $msixSums --draft --title "StellaJot $tag" --notes-file $notesFile
+          & gh release create $tag $zip $core $packOcr $packMemory $packVoice $sums $manifest $sig --draft --title "StellaJot $tag" --notes-file $notesFile
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }

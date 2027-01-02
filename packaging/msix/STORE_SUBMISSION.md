@@ -35,9 +35,12 @@ powershell -ExecutionPolicy Bypass -File scripts\package-msix.ps1 -SelfSign
 
 > **显示名称必须与 Partner Center 预留名称一致**：`Package/Properties/DisplayName` 与 `uap:VisualElements DisplayName` 使用 `-DisplayName`（默认 `星便签`），`ShortName` 使用 `-ShortName`；若出现“清单使用了你未保留的显示名称”验证错误，请改为 Partner Center → 管理应用名称 中预留的显示名称后重新打包。
 
-## 2. GitHub Release 自动发行
+## 2. 分支分工与自动发行
 
-`.github/workflows/release.yml` 在正式 `vX.Y.Z` 标签构建时会同步生成 MSIX 与 MSIXUPLOAD 并附加到 Release。上架 Partner Center 前，在仓库 **Settings → Secrets and variables → Actions → Variables** 配置商店预留身份后重新打标签（或重新运行工作流）：
+- **`main` 分支**：GitHub / AtomGit 便携发行分支，`release.yml` 负责生成便携 ZIP、Ed25519 更新清单并同步 AtomGit，应用内自更新保持可用。
+- **`msstore` 分支**：Microsoft Store（MSIX）发行分支，应用内自更新按商店规则禁用，数据写入 `LocalState`，由 `.github/workflows/msstore-release.yml` 构建 MSIX / MSIXUPLOAD 并可选提交 Partner Center。
+
+在 `msstore` 分支运行 **Actions → Microsoft Store Release → Run workflow** 即可构建商店包（`submit` 勾选时自动调用 `msstore publish`）。上架 Partner Center 前，在仓库 **Settings → Secrets and variables → Actions → Variables** 配置商店预留身份：
 
 | Variable | 示例 | 说明 |
 | --- | --- | --- |
@@ -50,12 +53,12 @@ powershell -ExecutionPolicy Bypass -File scripts\package-msix.ps1 -SelfSign
 
 ### 自动提交到 Microsoft Store（可选）
 
-`.github/workflows/msstore-publish.yml` 会在 Release 发布后（或手动 `workflow_dispatch` 指定标签）下载 `.msixupload` 并调用 `msstore publish` 提交 Partner Center。需要配置以下 GitHub Actions Secrets 与 Variable：
+在 `msstore` 分支手动运行 **Microsoft Store Release** 并勾选 `submit` 时，工作流会构建 `.msixupload` 并调用 `msstore publish` 提交 Partner Center。需要配置以下 GitHub Actions Secrets 与 Variable：
 
 - Secrets：`AZURE_AD_TENANT_ID`、`AZURE_AD_APPLICATION_CLIENT_ID`、`AZURE_AD_APPLICATION_SECRET`、`SELLER_ID`
 - Variable：`MSSTORE_PRODUCT_ID`
 
-任一配置缺失时该工作流会安全跳过（不会影响 Release 与 AtomGit 镜像同步）。配置前也需在 Partner Center 完成开发者注册、预留应用名称并授予 Entra ID 应用 **Manager** 角色。也可在本地手动执行：
+提交前需在 Partner Center 完成开发者注册、预留应用名称并授予 Entra ID 应用 **Manager** 角色。也可在本地手动执行：
 
 ```powershell
 msstore reconfigure --tenantId $env:TENANT_ID --sellerId $env:SELLER_ID --clientId $env:CLIENT_ID --clientSecret $env:CLIENT_SECRET
