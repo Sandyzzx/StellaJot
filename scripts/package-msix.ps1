@@ -16,6 +16,8 @@ param(
     [string]$PackageName = "Sandyzzx.StellaJot",
     [string]$Publisher = "CN=Sandyzzx",
     [string]$PublisherDisplayName = "Sandyzzx",
+    [string]$DisplayName = "星便签",
+    [string]$ShortName = "星便签",
     [string]$ReleaseTag = "",
     [string]$BuildDir = "src-tauri\target\msix-build",
     [switch]$SelfSign,
@@ -238,6 +240,8 @@ $manifestXml = Get-Content -LiteralPath $templatePath -Raw -Encoding UTF8
 $manifestXml = $manifestXml.Replace("{{PACKAGE_NAME}}", (Escape-Xml $PackageName))
 $manifestXml = $manifestXml.Replace("{{PUBLISHER}}", (Escape-Xml $Publisher))
 $manifestXml = $manifestXml.Replace("{{PUBLISHER_DISPLAY_NAME}}", (Escape-Xml $PublisherDisplayName))
+$manifestXml = $manifestXml.Replace("{{DISPLAY_NAME}}", (Escape-Xml $DisplayName))
+$manifestXml = $manifestXml.Replace("{{SHORT_NAME}}", (Escape-Xml $ShortName))
 $manifestXml = $manifestXml.Replace("{{MSIX_VERSION}}", $msixVersion)
 [System.IO.File]::WriteAllText((Join-Path $stageDir "AppxManifest.xml"), $manifestXml, $utf8NoBom)
 

@@ -13,7 +13,7 @@
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>星便签 StellaJot</DisplayName>
+    <DisplayName>{{DISPLAY_NAME}}</DisplayName>
     <PublisherDisplayName>{{PUBLISHER_DISPLAY_NAME}}</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -33,7 +33,7 @@
       Executable="stellajot.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="星便签 StellaJot"
+        DisplayName="{{DISPLAY_NAME}}"
         Description="本地优先、按日程流转的极简桌面便签与离线语音/OCR 笔记应用"
         BackgroundColor="#4F46E5"
         Square150x150Logo="Assets\Square150x150Logo.png"
@@ -41,7 +41,7 @@
         <uap:DefaultTile
           Wide310x150Logo="Assets\Wide310x150Logo.png"
           Square71x71Logo="Assets\Square71x71Logo.png"
-          ShortName="星便签" />
+          ShortName="{{SHORT_NAME}}" />
       </uap:VisualElements>
       <Extensions>
         <uap5:Extension
@@ -51,7 +51,7 @@
           <uap5:StartupTask
             TaskId="StellaJotStartupTask"
             Enabled="false"
-            DisplayName="星便签 StellaJot" />
+            DisplayName="{{DISPLAY_NAME}}" />
         </uap5:Extension>
         <uap5:Extension
           Category="windows.appExecutionAlias"

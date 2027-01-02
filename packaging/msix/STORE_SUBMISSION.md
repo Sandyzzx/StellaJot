@@ -13,7 +13,9 @@ powershell -ExecutionPolicy Bypass -File scripts\package-msix.ps1 `
   -ReleaseTag v0.7.0 `
   -PackageName "YOUR-PARTNER-CENTER-PACKAGE-NAME" `
   -Publisher "CN=YOUR-PARTNER-CENTER-PUBLISHER-ID" `
-  -PublisherDisplayName "Sandyzzx"
+  -PublisherDisplayName "Sandyzzx" `
+  -DisplayName "星便签" `
+  -ShortName "星便签"
 
 # 或仅校验暂存目录与清单（不调用 MakeAppx）
 powershell -ExecutionPolicy Bypass -File scripts\package-msix.ps1 -StageOnly -SkipBuild
@@ -30,6 +32,8 @@ powershell -ExecutionPolicy Bypass -File scripts\package-msix.ps1 -SelfSign
 - 暂存目录 `portable/msix-stage-v<version>/` 保留完整包内容，便于本地复核与 WACK 检查。
 
 脚本会在打包前逐项校验 OCR 模型清单 SHA-256、BGE 本地记忆模型、SenseVoice 语音模型与 sherpa-onnx 运行库完整性，并拒绝任何 `.db` / 日志混入包内。
+
+> **显示名称必须与 Partner Center 预留名称一致**：`Package/Properties/DisplayName` 与 `uap:VisualElements DisplayName` 使用 `-DisplayName`（默认 `星便签`），`ShortName` 使用 `-ShortName`；若出现“清单使用了你未保留的显示名称”验证错误，请改为 Partner Center → 管理应用名称 中预留的显示名称后重新打包。
 
 ## 2. GitHub Release 自动发行
 
