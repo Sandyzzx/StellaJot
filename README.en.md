@@ -8,6 +8,9 @@
 
 A free, open-source, local-first desktop notes app for everyday capture and AI collaboration.
 
+> [!IMPORTANT]
+> This `msstore` branch is the **Microsoft Store (MSIX) release branch**: in-app self-updates are disabled per Store policy and updates are managed by Microsoft Store; application data is stored in the `LocalState` sandbox. The GitHub / AtomGit portable release branch is `main`.
+
 <sub>[简体中文](./README.md) · English</sub>
 
 <br />
@@ -126,7 +129,7 @@ During a busy day you often just want to jot down a sentence, grab a screenshot 
 > **China mirror**: if GitHub is slow to reach, download the same packages and signed update manifest from the **[AtomGit mirror](https://atomgit.com/Sandyzzx/StellaJot/releases)**.
 
 > [!NOTE]
-> **Microsoft Store MSIX**: every official release also ships a Store-compliant `StellaJot-v*-Windows-x64.msix`, a Partner Center `*.msixupload` upload package and separate checksums. The Store build disables in-app self-updates, stores data in the `LocalState` sandbox and bundles all offline OCR / memory / voice engines.
+> **Microsoft Store MSIX**: Store-compliant `StellaJot-v*-Windows-x64.msix`, Partner Center `*.msixupload` packages and separate checksums are built from the dedicated `msstore` branch; `main` releases are for the GitHub / AtomGit portable edition only.
 
 ### 2. Everyday shortcuts
 

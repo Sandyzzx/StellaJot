@@ -13,8 +13,8 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$PackageName = "Sandyzzx.StellaJot",
-    [string]$Publisher = "CN=Sandyzzx",
+    [string]$PackageName = "Sandyzzx.45256D48ED829",
+    [string]$Publisher = "CN=A7D28F08-C2D3-40EF-A9F5-A8952C5A6063",
     [string]$PublisherDisplayName = "Sandyzzx",
     [string]$DisplayName = "星便签",
     [string]$ShortName = "星便签",

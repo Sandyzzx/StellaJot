@@ -1,0 +1,185 @@
+name: Microsoft Store Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      submit:
+        description: "Submit the built MSIXUPLOAD to Microsoft Store after validation"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  msstore:
+    name: Build Store MSIXUPLOAD (+ optional Partner Center submission)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout msstore branch with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm 10
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('ocr-worker/**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust target and registry
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Install frontend dependencies
+        run: pnpm.cmd install --frozen-lockfile
+
+      - name: Publish offline OCR worker and verify OCR models
+        run: |
+          dotnet publish ocr-worker/src/StellaJot.OcrWorker/StellaJot.OcrWorker.csproj -c Release -r win-x64 --self-contained true -o ocr-worker/publish/win-x64
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
+          powershell -ExecutionPolicy Bypass -File scripts\prepare-release-ocr.ps1
+          if ($LASTEXITCODE -ne 0) { throw "prepare-release-ocr failed" }
+
+      - name: Cache bundled BGE model pack
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/resources/memory-pack
+          key: ${{ runner.os }}-bge-${{ hashFiles('src-tauri/memory-pack-manifest.json', 'scripts/prepare-release-memory.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-bge-
+
+      - name: Prepare and verify bundled local semantic model (BGE-small-zh-v1.5 INT8)
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\prepare-release-memory.ps1 -Mirror huggingface
+          if ($LASTEXITCODE -ne 0) { throw "prepare-release-memory failed" }
+
+      - name: Cache bundled SenseVoice voice pack
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/resources/voice-pack
+          key: ${{ runner.os }}-voice-${{ hashFiles('src-tauri/voice-pack-manifest.json', 'scripts/prepare-release-voice.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-voice-
+
+      - name: Prepare and verify bundled offline voice pack (SenseVoice-Small INT8 + sherpa-onnx)
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\prepare-release-voice.ps1 -Mirror github
+          if ($LASTEXITCODE -ne 0) { throw "prepare-release-voice failed" }
+
+      - name: Run 5-gate verification suite before packaging
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\verify-all.ps1
+          if ($LASTEXITCODE -ne 0) { throw "verify-all failed" }
+
+      - name: Build Store-compliant MSIX + MSIXUPLOAD
+        env:
+          MSSTORE_PACKAGE_NAME: ${{ vars.MSSTORE_PACKAGE_NAME }}
+          MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
+          MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $cargoToml = Get-Content -LiteralPath "src-tauri\Cargo.toml" -Raw -Encoding UTF8
+          $m = [regex]::Match($cargoToml, '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"')
+          if (-not $m.Success) { throw "Cannot parse version from src-tauri/Cargo.toml" }
+          $ver = $m.Groups[1].Value
+          $tag = "v$ver"
+          git tag -f $tag HEAD | Out-Null
+          $pkg = if ($env:MSSTORE_PACKAGE_NAME -and $env:MSSTORE_PACKAGE_NAME.Trim()) { $env:MSSTORE_PACKAGE_NAME.Trim() } else { "Sandyzzx.StellaJot" }
+          $pub = if ($env:MSSTORE_PUBLISHER -and $env:MSSTORE_PUBLISHER.Trim()) { $env:MSSTORE_PUBLISHER.Trim() } else { "CN=Sandyzzx" }
+          $disp = if ($env:MSSTORE_PUBLISHER_DISPLAY_NAME -and $env:MSSTORE_PUBLISHER_DISPLAY_NAME.Trim()) { $env:MSSTORE_PUBLISHER_DISPLAY_NAME.Trim() } else { "Sandyzzx" }
+          powershell -ExecutionPolicy Bypass -File scripts\package-msix.ps1 -ReleaseTag $tag -DisplayName "星便签" -ShortName "星便签" -PackageName "$pkg" -Publisher "$pub" -PublisherDisplayName "$disp"
+          if ($LASTEXITCODE -ne 0) { throw "package-msix failed" }
+          $msix = "portable\StellaJot-v$ver-Windows-x64.msix"
+          $upload = "portable\StellaJot-v$ver-Windows-x64.msixupload"
+          $sums = "portable\StellaJot-v$ver-Windows-x64.msix.SHA256SUMS.txt"
+          foreach ($f in @($msix, $upload, $sums)) {
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "Missing MSIX artifact: $f" }
+          }
+          $expectedUploadHash = (Get-FileHash -LiteralPath $upload -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sumLines = @(Get-Content -LiteralPath $sums | ForEach-Object { $_.Trim() })
+          if ($sumLines -notcontains "$expectedUploadHash  StellaJot-v$ver-Windows-x64.msixupload") { throw "MSIXUPLOAD SHA256SUMS mismatch" }
+          Write-Host "[msix] verified MSIX + MSIXUPLOAD + SHA256SUMS for v$ver"
+
+      - name: Upload Store package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: msstore-package
+          path: |
+            portable/StellaJot-v*-Windows-x64.msix
+            portable/StellaJot-v*-Windows-x64.msixupload
+            portable/StellaJot-v*-Windows-x64.msix.SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Check Microsoft Store submission configuration
+        id: guard
+        if: inputs.submit == true
+        env:
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          SELLER_ID: ${{ secrets.SELLER_ID }}
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+        run: |
+          $missing = @()
+          foreach ($name in @("AZURE_AD_TENANT_ID", "AZURE_AD_APPLICATION_CLIENT_ID", "AZURE_AD_APPLICATION_SECRET", "SELLER_ID", "MSSTORE_PRODUCT_ID")) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) { $missing += $name }
+          }
+          if ($missing.Count -gt 0) {
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            throw "Missing Microsoft Store submission configuration: $($missing -join ', ')"
+          }
+          "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Configure Microsoft Store Developer CLI
+        if: inputs.submit == true && steps.guard.outputs.enabled == 'true'
+        uses: microsoft/microsoft-store-apppublisher@v1.1
+
+      - name: Reconfigure store credentials
+        if: inputs.submit == true && steps.guard.outputs.enabled == 'true'
+        env:
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          SELLER_ID: ${{ secrets.SELLER_ID }}
+        run: |
+          msstore reconfigure --tenantId $env:AZURE_AD_TENANT_ID --sellerId $env:SELLER_ID --clientId $env:AZURE_AD_APPLICATION_CLIENT_ID --clientSecret $env:AZURE_AD_APPLICATION_SECRET
+          if ($LASTEXITCODE -ne 0) { throw "msstore reconfigure failed" }
+
+      - name: Submit MSIXUPLOAD to Microsoft Store
+        if: inputs.submit == true && steps.guard.outputs.enabled == 'true'
+        env:
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+        run: |
+          $cargoToml = Get-Content -LiteralPath "src-tauri\Cargo.toml" -Raw -Encoding UTF8
+          $m = [regex]::Match($cargoToml, '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"')
+          $ver = $m.Groups[1].Value
+          $file = "portable\StellaJot-v$ver-Windows-x64.msixupload"
+          if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing MSIXUPLOAD: $file" }
+          msstore publish $file -id $env:MSSTORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw "msstore publish failed" }
