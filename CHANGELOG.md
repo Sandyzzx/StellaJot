@@ -2,6 +2,16 @@
 
 All notable changes to **StellaJot (星便签)** are documented in this file.
 
+## [0.7.0] - 2027-01-02
+
+### 新功能
+- **Microsoft Store MSIX 发行版**：正式接入发布流程，`scripts\package-msix.ps1` 以干净 `vX.Y.Z` 标签构建商店合规 `.msix`，同时生成 Partner Center 上传用 `.msixupload` 与独立 SHA-256 校验和；发布工作流自动附加产物并支持 `MSSTORE_PACKAGE_NAME` / `MSSTORE_PUBLISHER` / `MSSTORE_PUBLISHER_DISPLAY_NAME` 仓库变量配置商店预留身份。
+- **MSIX LocalState 沙盒数据目录**：商店打包态通过 `GetCurrentPackageFamilyName` 定位 `%LOCALAPPDATA%\Packages\<PFN>\LocalState`，未注册为包时回退通用数据目录；配合 `msix-store` 特性禁用应用内自更新与运行时下载可执行文件。
+
+### 构建与合规
+- **MSIX 打包前完整性核验**：构建前逐项校验 OCR 模型、BGE 记忆模型与 SenseVoice / sherpa-onnx 语音包，拒绝 `.db` / 日志等运行数据混入；支持 `-ReleaseTag` / `-StageOnly` / `-SelfSign`。
+- **商店上架说明与审核模板**：更新 `packaging/msix/STORE_SUBMISSION.md`，补充 `.msixupload` 提交方式、GitHub 变量与 Microsoft Store Developer CLI 发布步骤。
+
 ## [0.6.5] - 2027-01-02
 
 ### 修复
