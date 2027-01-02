@@ -125,6 +125,9 @@
 > [!NOTE]
 > **国内镜像**：如果访问 GitHub 较慢，可从 **[AtomGit 国内镜像](https://atomgit.com/Sandyzzx/StellaJot/releases)** 下载同一版本安装包与签名更新清单。
 
+> [!NOTE]
+> **Microsoft Store MSIX**：每个正式 Release 同时提供商店合规 `StellaJot-v*-Windows-x64.msix`、Partner Center 上传用 `*.msixupload` 与独立校验和；商店版禁用应用内自更新、数据保存于 `LocalState` 沙盒目录，并随包内置 OCR / 记忆 / 语音离线引擎。
+
 ### 2. 常用顺手操作
 
 | 想做什么 | 操作方式 |

@@ -282,8 +282,12 @@ fn resolve_data_dir(app: &AppHandle) -> Result<PathBuf> {
     if let Ok(custom) = std::env::var("STELLAJOT_DATA_DIR") {
         if !custom.trim().is_empty() { return Ok(PathBuf::from(custom)); }
     }
-    // MSIX / Microsoft Store 打包态：安装目录只读，直接使用系统虚拟化的 LocalState 目录。
+    // MSIX / Microsoft Store 打包态：安装目录只读，使用包身份对应的
+    // `%LOCALAPPDATA%\Packages\<PFN>\LocalState` 沙盒目录；未真正注册为包时回退到通用本地数据目录。
     if platform_win::is_msix_packaged() {
+        if let Some(local_state) = platform_win::msix_local_state_dir() {
+            return Ok(local_state);
+        }
         return app
             .path()
             .app_local_data_dir()

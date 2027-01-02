@@ -125,6 +125,9 @@ During a busy day you often just want to jot down a sentence, grab a screenshot 
 > [!NOTE]
 > **China mirror**: if GitHub is slow to reach, download the same packages and signed update manifest from the **[AtomGit mirror](https://atomgit.com/Sandyzzx/StellaJot/releases)**.
 
+> [!NOTE]
+> **Microsoft Store MSIX**: every official release also ships a Store-compliant `StellaJot-v*-Windows-x64.msix`, a Partner Center `*.msixupload` upload package and separate checksums. The Store build disables in-app self-updates, stores data in the `LocalState` sandbox and bundles all offline OCR / memory / voice engines.
+
 ### 2. Everyday shortcuts
 
 | What you want | How to do it |

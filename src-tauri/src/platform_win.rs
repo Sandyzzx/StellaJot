@@ -529,3 +529,74 @@ fn is_msix_packaged_platform() -> bool {
 fn is_msix_packaged_platform() -> bool {
     false
 }
+
+/// 解析 MSIX / Microsoft Store 打包态的系统沙盒数据目录：
+/// `%LOCALAPPDATA%\Packages\<PackageFamilyName>\LocalState`。
+/// 非打包进程（或无法取得包族名）返回 `None`，由调用方回退到通用数据目录。
+pub fn msix_local_state_dir() -> Option<std::path::PathBuf> {
+    let pfn = current_package_family_name()?;
+    let local_app_data = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty())?;
+    Some(msix_local_state_path(Path::new(&local_app_data), &pfn))
+}
+
+fn msix_local_state_path(local_app_data: &Path, package_family_name: &str) -> std::path::PathBuf {
+    local_app_data
+        .join("Packages")
+        .join(package_family_name)
+        .join("LocalState")
+}
+
+#[cfg(windows)]
+fn current_package_family_name() -> Option<String> {
+    use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    type GetCurrentPackageFamilyNameFn = unsafe extern "system" fn(*mut u32, *mut u16) -> u32;
+
+    let kernel32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+    unsafe {
+        let module = GetModuleHandleW(kernel32.as_ptr());
+        if module.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(module, b"GetCurrentPackageFamilyName\0".as_ptr())?;
+        let get_pfn: GetCurrentPackageFamilyNameFn = std::mem::transmute(proc);
+        let mut len: u32 = 0;
+        let rc = get_pfn(&mut len, std::ptr::null_mut());
+        if rc != ERROR_INSUFFICIENT_BUFFER || len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; len as usize];
+        let mut cap = len;
+        let rc = get_pfn(&mut cap, buf.as_mut_ptr());
+        if rc != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&unit| unit == 0).unwrap_or(buf.len());
+        if end == 0 {
+            return None;
+        }
+        String::from_utf16(&buf[..end])
+            .ok()
+            .filter(|name| !name.trim().is_empty())
+    }
+}
+
+#[cfg(not(windows))]
+fn current_package_family_name() -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn msix_local_state_path_matches_store_sandbox_layout() {
+        let local = Path::new(r"C:\Users\demo\AppData\Local");
+        assert_eq!(
+            msix_local_state_path(local, "Sandyzzx.StellaJot_abc123"),
+            local.join("Packages").join("Sandyzzx.StellaJot_abc123").join("LocalState")
+        );
+    }
+}
